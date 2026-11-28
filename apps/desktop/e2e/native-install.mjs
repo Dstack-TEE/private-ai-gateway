@@ -52,7 +52,7 @@ function prependPath(dir) {
 }
 
 function userPath() {
-  return run("pwsh.exe", ["-NoProfile", "-Command", "[Environment]::GetEnvironmentVariable('Path','User')"])
+  return (registryValue("HKCU\\Environment", "Path") ?? "")
     .split(";").map((entry) => entry.trim()).filter(Boolean);
 }
 
@@ -61,9 +61,9 @@ function registryValue(key, name) {
   if (result.error) throw result.error;
   if (result.status === 1 && /unable to find/i.test(result.stderr)) return undefined;
   assert.equal(result.status, 0, `Could not read the Windows ${name} registration: ${result.stderr}`);
-  const value = result.stdout.match(/\s+REG_(?:EXPAND_)?SZ\s+(.+)/)?.[1].trim();
-  assert.ok(value, `Could not parse the Windows ${name} registration`);
-  return value;
+  const match = result.stdout.match(/^[ \t]+.+?[ \t]+REG_(?:EXPAND_)?SZ[ \t]*(.*)$/m);
+  assert.ok(match, `Could not parse the Windows ${name} registration`);
+  return match[1].trim();
 }
 
 function assertPath(actual, expected, description) {
