@@ -1233,11 +1233,9 @@ fn doctor(client: &Client) -> Value {
 }
 
 /// The settings files as the running backend sees them, or as this user's
-/// environment resolves them. An invalid file, or a 0.1 import the running
-/// backend could not finish, fails the doctor; unknown keys, 0.1 import
-/// notices, settings files left where macOS and Windows builds up to
-/// 0.2.0-beta.8 kept them, a credentials file other users can read and profiles without a
-/// saved key warn.
+/// environment resolves them. An invalid file fails the doctor. Unknown keys,
+/// a credentials file other users can read, and profiles without a saved key
+/// produce warnings.
 fn settings_diagnostics(
     client: &Client,
     errors: &mut Map<String, Value>,

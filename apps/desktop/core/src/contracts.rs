@@ -464,8 +464,7 @@ pub struct ConfigFiles {
     /// stay in effect), with the file, line and column.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    /// Problems that do not stop the files from applying: unknown keys, which
-    /// are ignored, and what the 0.1 import could not bring over.
+    /// Unknown settings keys, which are ignored when the files are applied.
     #[serde(default)]
     pub warnings: Vec<String>,
     /// Changes whenever applied settings change, including external edits.
