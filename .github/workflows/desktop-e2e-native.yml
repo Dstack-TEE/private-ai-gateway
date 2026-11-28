@@ -55,3 +55,11 @@ jobs:
         env:
           PAP_E2E_API_KEY: ${{ env.PAP_E2E_LIVE == 'true' && secrets.PAP_E2E_API_KEY || '' }}
         run: node native-install.mjs
+      - name: Upload WinGet timeout evidence
+        if: failure() && inputs.method == 'winget'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: pap-winget-diagnostics-${{ inputs.platform }}
+          path: ${{ runner.temp }}/pap-winget-diagnostics
+          if-no-files-found: error
+          retention-days: 14
