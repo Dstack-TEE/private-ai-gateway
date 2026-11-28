@@ -41,10 +41,6 @@ export function appStoreEntitlements(profile, bundleIdentifier) {
   if (Array.isArray(profile.ProvisionedDevices) || profile.ProvisionsAllDevices === true) {
     throw new Error("Provisioning profile is not a Mac App Store Connect distribution profile");
   }
-  const allowedGroups = entitlements?.["keychain-access-groups"];
-  if (!Array.isArray(allowedGroups) || !allowedGroups.some((group) => group === appIdentifier || (typeof group === "string" && group.endsWith(".*") && appIdentifier.startsWith(group.slice(0, -1))))) {
-    throw new Error("Provisioning profile does not allow the application Keychain group");
-  }
   const expiration = Date.parse(profile.ExpirationDate);
   if (!Number.isFinite(expiration) || expiration <= Date.now()) {
     throw new Error("Provisioning profile expiry is missing, invalid, or expired");
@@ -58,7 +54,6 @@ export function appStoreEntitlements(profile, bundleIdentifier) {
       ...runtime.main,
       "com.apple.application-identifier": appIdentifier,
       "com.apple.developer.team-identifier": teamIdentifier,
-      "keychain-access-groups": [appIdentifier],
     },
     child: runtime.child,
   };

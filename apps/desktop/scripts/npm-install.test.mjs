@@ -11,16 +11,17 @@ import path from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 
-import { binaries } from "./package-cli.mjs";
+import { binaries } from "./distribution.mjs";
 import {
   buildPlatformPackage,
   buildWrapperPackage,
-  npmArchitectures,
-  npmPlatforms,
+  npmTargets,
 } from "./package-npm.mjs";
 
 // The fake native executables are shell scripts.
-const supportedHost = ["linux", "darwin"].includes(process.platform) && npmArchitectures.includes(process.arch);
+const supportedHost = process.platform !== "win32" && npmTargets.some(
+  ({ npmPlatform, arch }) => npmPlatform === process.platform && arch === process.arch,
+);
 const hostAlias = `private-ai-proxy-${process.platform}-${process.arch}`;
 const npm = "npm";
 // Installs must not block the event loop, which serves the local registry.
@@ -87,11 +88,9 @@ test("npm, pnpm and bun install the wrapper with only the host platform version"
 async function buildRelease(root, version, output) {
   const source = await fakeBinaries(root, version);
   const platforms = [];
-  for (const platform of Object.keys(npmPlatforms)) {
-    for (const arch of npmArchitectures) {
-      const tarball = await buildPlatformPackage({ platform, arch, version, source, output });
-      platforms.push({ target: `${npmPlatforms[platform]}-${arch}`, tarball });
-    }
+  for (const { platform, npmPlatform, arch } of npmTargets) {
+    const tarball = await buildPlatformPackage({ platform, arch, version, source, output });
+    platforms.push({ target: `${npmPlatform}-${arch}`, tarball });
   }
   const wrapper = await buildWrapperPackage({ version, output });
   return { version, platforms, wrapper };

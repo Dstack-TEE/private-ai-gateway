@@ -17,19 +17,16 @@ import test from "node:test";
 import {
   buildPlatformPackage,
   buildWrapperPackage,
-  npmArchitectures,
-  npmPlatforms,
+  npmTargets,
   platformManifest,
   platformPackageAlias,
   wrapperManifest,
 } from "./package-npm.mjs";
-import { binaries } from "./package-cli.mjs";
+import { binaries } from "./distribution.mjs";
 
 const require = createRequire(import.meta.url);
 const launcherModule = require("../npm/private-ai-proxy/bin/private-ai-proxy.cjs");
 const version = "1.2.3-beta.4";
-const targets = Object.entries(npmPlatforms).flatMap(([platform, npmPlatform]) =>
-  npmArchitectures.map((arch) => ({ platform, npmPlatform, arch })));
 
 test("aliases one platform version of the same package per target", () => {
   const wrapper = wrapperManifest(version);
@@ -43,7 +40,7 @@ test("aliases one platform version of the same package per target", () => {
   });
   assert.equal(wrapper.scripts, undefined, "the wrapper must not rely on install scripts");
 
-  for (const { platform, npmPlatform, arch } of targets) {
+  for (const { platform, npmPlatform, arch } of npmTargets) {
     const manifest = platformManifest({ platform, arch, version });
     assert.equal(manifest.name, "private-ai-proxy");
     assert.equal(manifest.version, `${version}-${npmPlatform}-${arch}`);
@@ -59,16 +56,16 @@ test("aliases one platform version of the same package per target", () => {
 });
 
 test("the launcher resolves the same alias the wrapper declares for each target", () => {
-  for (const { platform, npmPlatform, arch } of targets) {
-    assert.deepEqual(launcherModule.platformPackage(npmPlatform, arch), {
+  const { optionalDependencies } = wrapperManifest(version);
+  for (const { platform, npmPlatform, arch } of npmTargets) {
+    assert.deepEqual(launcherModule.platformPackage(npmPlatform, arch, optionalDependencies), {
       alias: platformPackageAlias(platform, arch),
       target: `${npmPlatform}-${arch}`,
       executable: `vendor/private-ai-proxy${npmPlatform === "win32" ? ".exe" : ""}`,
     });
   }
-  assert.equal(launcherModule.supportedTargets.length, targets.length);
   for (const [platform, arch] of [["linux", "ia32"], ["freebsd", "x64"], ["darwin", "ppc64"]]) {
-    assert.equal(launcherModule.platformPackage(platform, arch), undefined);
+    assert.equal(launcherModule.platformPackage(platform, arch, optionalDependencies), undefined);
   }
 });
 
@@ -107,7 +104,9 @@ test("packs a thin wrapper and a native package that execute together", {
     const wrapperDirectory = path.join(modules, "private-ai-proxy");
     await extractPackage(wrapperTarball, wrapperDirectory, root);
     const launcher = path.join(wrapperDirectory, "bin/private-ai-proxy.cjs");
-    const missing = spawnSync(process.execPath, [launcher], { encoding: "utf8" });
+    const missing = spawnSync(process.execPath, [launcher], {
+      encoding: "utf8", env: { ...process.env, npm_config_user_agent: "npm/11.21.2" },
+    });
     assert.equal(missing.status, 1);
     assert.match(missing.stderr, /native binaries for linux-x64 \(private-ai-proxy@1\.2\.3-beta\.4-linux-x64\) are not installed/);
     assert.match(missing.stderr, /Reinstall with: npm install --global private-ai-proxy@1\.2\.3-beta\.4 --include=optional/);
@@ -129,10 +128,12 @@ test("packs a thin wrapper and a native package that execute together", {
     await rm(platformDirectory, { recursive: true });
     const otherTarball = await buildPlatformPackage({ platform: "linux", arch: "x64", version: "1.2.3", source, output });
     await extractPackage(otherTarball, platformDirectory, root);
-    const mismatched = spawnSync(process.execPath, [launcher], { encoding: "utf8" });
+    const mismatched = spawnSync(process.execPath, [launcher], {
+      encoding: "utf8", env: { ...process.env, npm_config_user_agent: "" },
+    });
     assert.equal(mismatched.status, 1);
     assert.match(mismatched.stderr, /private-ai-proxy@1\.2\.3-linux-x64, expected 1\.2\.3-beta\.4-linux-x64/);
-    assert.match(mismatched.stderr, /Stop any running private-ai-proxy processes, then reinstall/);
+    assert.match(mismatched.stderr, /Stop any running private-ai-proxy processes\. Reinstall private-ai-proxy@1\.2\.3-beta\.4 with optional dependencies enabled/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

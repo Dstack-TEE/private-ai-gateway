@@ -2077,9 +2077,9 @@ fn malformed_requests_and_event_streams_do_not_stop_backend() {
         .unwrap()
         .to_owned();
     use std::{io::BufRead, os::unix::net::UnixStream};
-    // A pre-0.2 frame and a truncated request are not HTTP; each closes only its connection.
+    // Each malformed request closes only its own connection.
     for garbage in [
-        &b"{\"version\":3,\"id\":1,\"command\":{\"method\":\"notACommand\"}}\n"[..],
+        &b"malformed request\r\n\r\n"[..],
         b"POST /api/rpc/stop HTTP/1.1\r\nHost: localhost\r\nContent-Length: 99\r\n\r\n{",
     ] {
         let mut stream = UnixStream::connect(&endpoint).unwrap();
@@ -2123,90 +2123,16 @@ fn malformed_requests_and_event_streams_do_not_stop_backend() {
         .is_some());
 }
 
-/// A 0.1.4 to 0.2 beta backend speaks only NDJSON on the old endpoint; this
-/// client still stops it (`client::legacy`, removed in 0.3).
-#[cfg(unix)]
-#[test]
-fn a_legacy_backend_is_stopped_over_its_own_protocol() {
-    use std::process::Command;
-    use std::{
-        io::{BufRead, BufReader},
-        os::unix::{fs::PermissionsExt, net::UnixListener},
-    };
-    use support::{executable, install, Sandbox};
-    let sandbox = Sandbox::new();
-    let cli = sandbox.path().join(executable("private-ai-proxy"));
-    install(env!("CARGO_BIN_EXE_private-ai-proxy"), &cli);
-    let home = sandbox.path().join("home");
-    let runtime = home.join(".private-ai-proxy/runtime");
-    fs::create_dir_all(&runtime).unwrap();
-    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
-    let listener = UnixListener::bind(runtime.join("backend.sock")).unwrap();
-    // Stands in for the old backend process whose exit the client awaits.
-    let mut process = Command::new("sleep").arg("60").spawn().unwrap();
-    let pid = process.id();
-    let server = std::thread::spawn(move || {
-        let request = loop {
-            let (mut stream, _) = listener.accept().unwrap();
-            let hello = json!({
-                "protocolVersion": 3,
-                "product": desktop_core::brand::APP_IDENTIFIER,
-                "version": "0.1.7",
-                "instanceId": "legacy-1",
-                "processId": pid,
-                "executable": "/opt/old/private-ai-proxy-service",
-            });
-            writeln!(stream, "{hello}").unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(10)))
-                .unwrap();
-            let mut request = String::new();
-            let _ = BufReader::new(&stream).read_line(&mut request);
-            if !request.is_empty() {
-                writeln!(stream, r#"{{"id":1,"outcome":{{"result":null}}}}"#).unwrap();
-                break request;
-            }
-        };
-        process.kill().unwrap();
-        process.wait().unwrap();
-        request
-    });
-    let command = |args: &[&str]| {
-        Command::new(&cli)
-            .args(args)
-            .env(desktop_core::paths::HOME_OVERRIDE_ENV, &home)
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
-    };
-    let status = command(&["status", "--json"]);
-    assert!(String::from_utf8_lossy(&status.stderr).contains("service start to replace it"));
-    assert_success(&command(&["service", "stop", "--yes", "--json"]));
-    let request: Value = serde_json::from_str(&server.join().unwrap()).unwrap();
-    assert_eq!(
-        request,
-        json!({
-            "version": 3,
-            "id": 1,
-            "command": {
-                "method": "shutdown",
-                "params": { "instance_id": "legacy-1", "mode": "quit" },
-            },
-        })
-    );
-}
-
 /// An older backend rejects the uninstall shutdown mode, so the client falls
 /// back to its normal shutdown before doing the offline uninstall restore.
 #[cfg(unix)]
-#[test]
-fn an_old_backend_falls_back_during_uninstall_cleanup() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_old_backend_falls_back_during_uninstall_cleanup() {
+    use axum::{http::StatusCode, routing, Json, Router};
+    use desktop_core::protocol::{self, Command as Rpc, ShutdownMode};
+    use std::os::unix::fs::PermissionsExt;
     use std::process::Command;
-    use std::{
-        io::{BufRead, BufReader},
-        os::unix::{fs::PermissionsExt, net::UnixListener},
-        sync::{Arc, Mutex},
-    };
+    use std::sync::{Arc, Mutex};
     use support::{executable, install, Sandbox};
 
     let sandbox = Sandbox::new();
@@ -2232,45 +2158,49 @@ fn an_old_backend_falls_back_during_uninstall_cleanup() {
     fs::write(bin.join("systemctl"), "#!/bin/sh\nexit 1\n").unwrap();
     fs::set_permissions(bin.join("systemctl"), fs::Permissions::from_mode(0o700)).unwrap();
 
-    let listener = UnixListener::bind(runtime.join("backend.sock")).unwrap();
-    let mut process = Command::new("sleep").arg("60").spawn().unwrap();
-    let pid = process.id();
-    let requests = Arc::new(Mutex::new(Vec::new()));
-    let observed = requests.clone();
-    let backend_path = backend.clone();
-    let server = std::thread::spawn(move || {
-        let mut attempt = 0;
-        while attempt < 2 {
-            let (mut stream, _) = listener.accept().unwrap();
-            let hello = json!({
-                "protocolVersion": 3,
-                "product": desktop_core::brand::APP_IDENTIFIER,
-                "version": "0.1.7",
-                "instanceId": "legacy-uninstall",
-                "processId": pid,
-                "executable": backend_path,
-            });
-            writeln!(stream, "{hello}").unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(10)))
-                .unwrap();
-            let mut request = String::new();
-            BufReader::new(&stream).read_line(&mut request).unwrap();
-            if request.is_empty() {
-                continue;
-            }
-            let request: Value = serde_json::from_str(&request).unwrap();
-            observed.lock().unwrap().push(request);
-            if attempt == 0 {
-                writeln!(stream, r#"{{"id":1,"outcome":{{"error":{{"code":"unsupported","message":"old backend"}}}}}}"#).unwrap();
-            } else {
-                writeln!(stream, r#"{{"id":1,"outcome":{{"result":null}}}}"#).unwrap();
-                process.kill().unwrap();
-            }
-            attempt += 1;
-        }
-        process.wait().unwrap();
+    let endpoint = runtime.join("api.sock");
+    let listener = tokio::net::UnixListener::bind(&endpoint).unwrap();
+    let process = Command::new("sleep").arg("60").spawn().unwrap();
+    let version = json!({
+        "apiVersion": protocol::API_VERSION,
+        "product": desktop_core::brand::APP_IDENTIFIER,
+        "version": "0.10.0",
+        "instanceId": "old-backend",
+        "processId": process.id(),
+        "executable": backend,
     });
+    let process = Arc::new(Mutex::new(process));
+    let (requests, mut observed) = tokio::sync::mpsc::unbounded_channel();
+    let app = Router::new()
+        .route(
+            protocol::VERSION_PATH,
+            routing::get(move || async { Json(version) }),
+        )
+        .route(
+            &format!("{}shutdown", protocol::RPC_PATH),
+            routing::post({
+                let process = process.clone();
+                move |Json(params): Json<Value>| async move {
+                    let Rpc::Shutdown { instance_id, mode } =
+                        Rpc::decode("shutdown", params).unwrap()
+                    else {
+                        panic!("unexpected request");
+                    };
+                    assert_eq!(instance_id, "old-backend");
+                    requests.send(mode).unwrap();
+                    if mode == ShutdownMode::Uninstall {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({ "error": protocol::Error::invalid_request() })),
+                        );
+                    }
+                    fs::remove_file(endpoint).unwrap();
+                    process.lock().unwrap().kill().unwrap();
+                    (StatusCode::OK, Json(json!({ "result": null })))
+                }
+            }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
     let output = Command::new(&cli)
         .args(["--yes", "service", "disable", "--for-uninstall", "--json"])
@@ -2278,13 +2208,17 @@ fn an_old_backend_falls_back_during_uninstall_cleanup() {
         .env("PATH", &bin)
         .output()
         .unwrap();
+    server.abort();
+    let mut process = process.lock().unwrap();
+    if process.try_wait().unwrap().is_none() {
+        let _ = process.kill();
+        process.wait().unwrap();
+    }
     assert!(
         !output.status.success(),
         "supervisor failure should be reported"
     );
-    server.join().unwrap();
-    let requests = requests.lock().unwrap();
-    assert_eq!(requests.len(), 2);
-    assert_eq!(requests[0]["command"]["params"]["mode"], "uninstall");
-    assert_eq!(requests[1]["command"]["params"]["mode"], "quit");
+    assert_eq!(observed.try_recv().unwrap(), ShutdownMode::Uninstall);
+    assert_eq!(observed.try_recv().unwrap(), ShutdownMode::Quit);
+    assert!(observed.try_recv().is_err());
 }

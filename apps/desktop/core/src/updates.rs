@@ -14,7 +14,10 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{self, UpdateChannel};
+use crate::{
+    config::{self, UpdateChannel},
+    distribution,
+};
 
 mod node;
 use node::NodeInstallation;
@@ -32,18 +35,15 @@ const ARCH_KEYRING: &str = "/usr/share/keyrings/private-ai-proxy-archive-keyring
 const RPM_SIGNING_KEY_URL: &str = "https://github.com/Dstack-TEE/private-ai-gateway/raw/main/apps/desktop/packaging/linux-signing-key.asc";
 const RPM_SIGNING_FINGERPRINT: &str = "18579A1441C5278FB2B1A943060C5C651FC46140";
 const RPM_SIGNING_KEY_FILE: &str = "/usr/share/keyrings/private-ai-proxy-archive-keyring.asc";
-// RPM 4 uses the primary fingerprint's low 32 bits and the creation time in hex.
-const RPM_SIGNING_KEY_PACKAGE: &str = "gpg-pubkey-1fc46140-6b0a7f59";
 const RPM_KEY_SCRIPT: &str = include_str!("updates/rpm-key.sh");
 
-fn rpm_key_command<'a>(mode: &'a str, argument: &'a str) -> [&'a str; 10] {
+fn rpm_key_command<'a>(mode: &'a str, argument: &'a str) -> [&'a str; 9] {
     [
         "sh",
         "-c",
         RPM_KEY_SCRIPT,
         "pap-rpm-key",
         RPM_SIGNING_FINGERPRINT,
-        RPM_SIGNING_KEY_PACKAGE,
         RPM_SIGNING_KEY_FILE,
         RPM_SIGNING_KEY_URL,
         mode,
@@ -294,13 +294,10 @@ fn windows_script_install(directory: &Path, local_app_data: Option<&Path>) -> bo
                     .join(format!("{} CLI", crate::brand::PRODUCT_NAME)),
             )
             .is_ok_and(|path| path == directory)
-        }) && [
-            "pap.cmd",
-            "private-ai-proxy-service.exe",
-            "private-ai-proxy-helper.exe",
-        ]
-        .iter()
-        .all(|file| directory.join(file).is_file()))
+        }) && directory.join("pap.cmd").is_file()
+            && distribution::binaries()
+                .filter(|&name| name != distribution::CLI)
+                .all(|name| directory.join(format!("{name}.exe")).is_file()))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -578,7 +575,7 @@ impl ScriptInstallation {
             std::env::split_paths(path)
                 .filter(|directory| directory.is_absolute())
                 .flat_map(|directory| {
-                    ["private-ai-proxy", "pap", "aci"].map(|name| directory.join(name))
+                    distribution::commands().map(move |name| directory.join(name))
                 })
                 .find(|command| {
                     fs::read_link(command).is_ok_and(|target| {
@@ -1317,7 +1314,6 @@ mod tests {
                 rpm[4..],
                 [
                     RPM_SIGNING_FINGERPRINT,
-                    RPM_SIGNING_KEY_PACKAGE,
                     RPM_SIGNING_KEY_FILE,
                     RPM_SIGNING_KEY_URL,
                     "install",

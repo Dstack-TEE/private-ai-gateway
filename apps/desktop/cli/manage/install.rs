@@ -26,14 +26,11 @@ mod windows_alias {
     /// launcher and symlinks do through `argv[0]`. The Windows archive ships
     /// the same file (`scripts/package-cli.mjs`).
     const SCRIPT: &[u8] = include_bytes!("alias.cmd");
-    /// The shim registered up to 0.1.x; registration replaces it.
-    const LEGACY_SCRIPT: &[u8] = b"@echo off\r\n\"%~dp0private-ai-proxy.exe\" %*\r\n";
-    const ALIASES: [&str; 2] = ["pap", "aci"];
 
     pub(super) fn install(executable: &Path) -> Result<(), String> {
         reject_alias_collision(executable)?;
         let mut created = Vec::new();
-        for name in ALIASES {
+        for name in desktop_core::distribution::aliases() {
             match install_one(executable, name) {
                 Ok(true) => created.push(name),
                 Ok(false) => {}
@@ -64,10 +61,6 @@ mod windows_alias {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 if matches(&alias)? {
                     Ok(false)
-                } else if is_legacy(&alias)? {
-                    fs::write(&alias, SCRIPT)
-                        .map_err(|_| format!("Cannot update the {name}.cmd alias"))?;
-                    Ok(false)
                 } else {
                     Err(format!("Refusing to replace an unrelated {name}.cmd"))
                 }
@@ -78,10 +71,10 @@ mod windows_alias {
 
     pub(super) fn uninstall(executable: &Path) -> Result<(), String> {
         let mut existing = Vec::new();
-        for name in ALIASES {
+        for name in desktop_core::distribution::aliases() {
             let alias = alias_path(executable, name, "cmd");
             match fs::symlink_metadata(&alias) {
-                Ok(_) if matches(&alias)? || is_legacy(&alias)? => existing.push((name, alias)),
+                Ok(_) if matches(&alias)? => existing.push((name, alias)),
                 Ok(_) => return Err(format!("Refusing to remove an unrelated {name}.cmd")),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(_) => return Err(format!("Cannot inspect the {name}.cmd alias")),
@@ -94,7 +87,7 @@ mod windows_alias {
     }
 
     pub(super) fn reject_alias_collision(executable: &Path) -> Result<(), String> {
-        for name in ALIASES {
+        for name in desktop_core::distribution::aliases() {
             match fs::symlink_metadata(alias_path(executable, name, "exe")) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Ok(_) => return Err(format!("An existing {name}.exe shadows the {name} alias; remove the conflicting executable or choose a clean directory")),
@@ -110,22 +103,15 @@ mod windows_alias {
             .map_err(|_| format!("Cannot verify the {} alias", alias.display()))
     }
 
-    fn is_legacy(alias: &Path) -> Result<bool, String> {
-        fs::read(alias)
-            .map(|bytes| bytes == LEGACY_SCRIPT)
-            .map_err(|_| format!("Cannot verify the {} alias", alias.display()))
-    }
-
     #[cfg(windows)]
     pub(super) fn all_match(executable: &Path) -> bool {
-        ALIASES
-            .iter()
+        desktop_core::distribution::aliases()
             .all(|name| matches(&alias_path(executable, name, "cmd")).unwrap_or(false))
     }
 
     #[cfg(windows)]
     pub(super) fn names() -> impl Iterator<Item = &'static str> {
-        ALIASES.into_iter()
+        desktop_core::distribution::aliases()
     }
 
     fn alias_path(executable: &Path, name: &str, extension: &str) -> std::path::PathBuf {
@@ -152,24 +138,17 @@ mod windows_alias {
             fs::write(&executable, b"cli").unwrap();
             install(&executable).unwrap();
             install(&executable).unwrap();
-            for name in ALIASES {
+            for name in desktop_core::distribution::aliases() {
                 assert_eq!(
                     fs::read(root.path().join(format!("{name}.cmd"))).unwrap(),
                     SCRIPT
                 );
             }
             uninstall(&executable).unwrap();
-            for name in ALIASES {
+            for name in desktop_core::distribution::aliases() {
                 assert!(!root.path().join(format!("{name}.cmd")).exists());
             }
             assert!(executable.exists());
-            // Shims registered by earlier releases are updated and removed as ours.
-            fs::write(root.path().join("aci.cmd"), LEGACY_SCRIPT).unwrap();
-            install(&executable).unwrap();
-            assert_eq!(fs::read(root.path().join("aci.cmd")).unwrap(), SCRIPT);
-            fs::write(root.path().join("aci.cmd"), LEGACY_SCRIPT).unwrap();
-            uninstall(&executable).unwrap();
-            assert!(!root.path().join("aci.cmd").exists());
             let alias = root.path().join("pap.cmd");
             fs::write(&alias, b"other").unwrap();
             assert!(install(&executable).is_err());
@@ -276,8 +255,7 @@ mod platform {
         executable: &Path,
         directory: &Path,
     ) -> Result<Vec<(PathBuf, CommandState)>, String> {
-        ["private-ai-proxy", "pap", "aci"]
-            .into_iter()
+        desktop_core::distribution::commands()
             .map(|name| {
                 let path = directory.join(name);
                 command_state(executable, &path).map(|state| (path, state))
@@ -333,15 +311,6 @@ mod platform {
         let target = command_path
             .canonicalize()
             .map_err(|_| format!("Cannot resolve {}", command_path.display()))?;
-        #[cfg(target_os = "linux")]
-        if executable == Path::new("/usr/bin/private-ai-proxy")
-            && (target == Path::new("/usr/bin/pap") || target == Path::new("/usr/bin/aci"))
-            && metadata.permissions().mode() & 0o111 != 0
-            && fs::read(&target)
-                .is_ok_and(|bytes| bytes == b"#!/bin/sh\nexec /usr/bin/private-ai-proxy \"$@\"\n")
-        {
-            return Ok(CommandState::Executable);
-        }
         if target == executable {
             Ok(CommandState::Executable)
         } else {

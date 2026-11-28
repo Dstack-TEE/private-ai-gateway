@@ -571,6 +571,16 @@ fn opencode_installed_major_moves_only_the_journaled_provider() {
             .projector
             .apply(agent, true, revision, Some(&catalog), &options)
     };
+    let probe_conflict = |result: Result<(), AgentError>| match result {
+        Err(AgentError::ConfigurationConflict(message)) => message,
+        result => panic!("Expected an OpenCode probe conflict, got {result:?}"),
+    };
+
+    let missing = probe_conflict(preview().map(|_| ()));
+    assert!(missing.contains("OpenCode executable not found on PATH"));
+    assert!(missing.contains(env_path("PATH").unwrap().to_str().unwrap()));
+    assert!(missing.contains("`pap agents connect opencode` from a terminal"));
+    assert_eq!(read(), original);
 
     install("1.19.6");
     apply(&preview().unwrap().revision).unwrap();
@@ -604,6 +614,28 @@ fn opencode_installed_major_moves_only_the_journaled_provider() {
     apply(&preview().unwrap().revision).unwrap();
     assert!(read().pointer("/providers/private-ai-proxy").is_none());
     assert_eq!(read()["provider"]["custom"], original["provider"]["custom"]);
+
+    // A legacy config can contain the v2 keys. The recorded provider field
+    // still selects the legacy shape when the executable cannot be probed.
+    let mut legacy = read();
+    legacy["policies"] = json!([]);
+    write(&config, &legacy.to_string());
+    let token = sandbox.projector.tokens.read(agent.id()).unwrap().unwrap();
+    write_executable(&bin.join("opencode"), "#!/bin/sh\nexit 1\n");
+    let retargeted = Projector {
+        endpoint: "http://127.0.0.1:4181".into(),
+        ..sandbox.projector.clone()
+    };
+    assert!(retargeted.retarget(&catalog).unwrap().is_empty());
+    let updated = read();
+    assert_eq!(
+        updated["provider"]["private-ai-proxy"]["options"]["baseURL"],
+        "http://127.0.0.1:4181/v1"
+    );
+    assert!(updated.pointer("/providers/private-ai-proxy").is_none());
+    let (statuses, _) = retargeted.scan(Some(&catalog)).unwrap();
+    assert!(agent_status(&statuses, agent).authorized);
+    assert_eq!(retargeted.tokens.read(agent.id()).unwrap(), Some(token));
 
     install("opencode v2.4.2");
     apply(&preview().unwrap().revision).unwrap();
@@ -639,11 +671,19 @@ fn opencode_installed_major_moves_only_the_journaled_provider() {
     assert_eq!(read()["provider"], original["provider"]);
     assert!(sandbox.projector.tokens.read(agent.id()).unwrap().is_none());
 
-    install("unknown");
-    assert!(preview()
-        .unwrap()
-        .note
-        .contains("chose the provider shape from the config file"));
+    let disconnected_config = read();
+    install("1.19.6");
+    let ready = preview().unwrap();
+    for (version, expected) in [
+        ("unknown", "`opencode --version` probe failed or timed out"),
+        ("3.0.0", "OpenCode major version 3 is unsupported"),
+    ] {
+        install(version);
+        assert!(probe_conflict(preview().map(|_| ())).contains(expected));
+        assert!(probe_conflict(apply(&ready.revision).map(|_| ())).contains(expected));
+        assert_eq!(read(), disconnected_config);
+        assert!(sandbox.projector.tokens.read(agent.id()).unwrap().is_none());
+    }
 
     if location == "path" {
         let supplied = sandbox.projector.home.join("version-manager/bin/opencode");

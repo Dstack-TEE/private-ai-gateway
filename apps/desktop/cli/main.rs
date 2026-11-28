@@ -18,9 +18,6 @@ struct Cli {
     global: Global,
     #[command(subcommand)]
     command: Command,
-    /// Deprecated compatibility flag; clients no longer check the gateway OS image.
-    #[arg(long, global = true, hide = true)]
-    require_production_os: bool,
 }
 
 /// Options every command accepts.
@@ -58,11 +55,7 @@ async fn main() {
     desktop_core::logging::init();
     private_ai_proxy::install_crypto_provider();
     legacy_alias_hint();
-    let Cli {
-        global,
-        command,
-        require_production_os,
-    } = Cli::try_parse().and_then(|cli| {
+    let Cli { global, command } = Cli::try_parse().and_then(|cli| {
         if let Command::Manage(action) = &cli.command {
             manage::validate_arguments(action)?;
         }
@@ -75,14 +68,6 @@ async fn main() {
         }
         error.exit()
     });
-    if require_production_os
-        && !matches!(
-            &command,
-            Command::Manage(action) if manage::has_profile_require_production_os(action)
-        )
-    {
-        eprintln!("warning: --require-production-os is deprecated and has no effect; clients no longer check the gateway OS image.");
-    }
     let json = global.json;
     let aci = |result: Result<i32, String>| result.map_err(CallError::Local);
     let (result, failure_code) = match command {
@@ -158,13 +143,13 @@ fn invocation_command() -> (clap::Command, &'static str) {
 fn invocation_name(argv0: Option<&OsStr>, alias: Option<&OsStr>) -> &'static str {
     let stem = argv0.and_then(|name| Path::new(name).file_stem());
     for name in [alias, stem].into_iter().flatten() {
-        for known in ["pap", "aci", "private-ai-proxy"] {
+        for known in desktop_core::distribution::commands() {
             if name == OsStr::new(known) {
                 return known;
             }
         }
     }
-    "private-ai-proxy"
+    desktop_core::distribution::CLI
 }
 
 /// Symlinks and the npm launcher name the alias in `argv[0]`; Windows `.cmd`
@@ -176,44 +161,6 @@ fn invoked_as_aci(argv0: Option<&OsStr>, alias: Option<&OsStr>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_deprecated_os_flags_are_still_accepted() {
-        for args in [
-            vec![
-                "pap",
-                "--require-production-os",
-                "verify",
-                "https://tee.example",
-            ],
-            vec![
-                "pap",
-                "verify",
-                "https://tee.example",
-                "--require-production-os",
-            ],
-        ] {
-            assert!(Cli::try_parse_from(args).unwrap().require_production_os);
-        }
-        for args in [
-            vec!["pap", "profiles", "edit", "work", "--require-production-os"],
-            vec![
-                "pap",
-                "profiles",
-                "add",
-                "--id",
-                "work",
-                "--name",
-                "Work",
-                "--url",
-                "https://tee.example",
-                "--allow-development-os",
-            ],
-            vec!["pap", "profiles", "edit", "work", "--allow-development-os"],
-        ] {
-            assert!(Cli::try_parse_from(args).is_ok());
-        }
-    }
 
     #[test]
     fn every_alias_channel_is_recognized() {

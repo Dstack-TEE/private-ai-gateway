@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import semver from "semver";
 
-import { binaries } from "./package-cli.mjs";
+import { aliases, binaries, cliTargets } from "./distribution.mjs";
 
 const scriptPath = fileURLToPath(import.meta.url);
 const appRoot = path.resolve(path.dirname(scriptPath), "..");
@@ -14,12 +14,14 @@ const repositoryRoot = path.resolve(appRoot, "../..");
 const wrapperTemplate = path.join(appRoot, "npm/private-ai-proxy");
 
 export const npmPackageName = "private-ai-proxy";
-export const npmPlatforms = {
+const npmPlatforms = {
   macos: "darwin",
   linux: "linux",
   windows: "win32",
 };
-export const npmArchitectures = ["arm64", "x64"];
+export const npmTargets = cliTargets
+  .map(({ platform, arch }) => ({ platform, arch, npmPlatform: npmPlatforms[platform] }))
+  .sort((a, b) => `${a.npmPlatform}-${a.arch}`.localeCompare(`${b.npmPlatform}-${b.arch}`));
 
 // Like @openai/codex (codex-cli/scripts/build_npm_package.py), every platform
 // payload is a version of the wrapper's own package name, such as
@@ -37,7 +39,7 @@ export function platformPackageVersion(version, platform, arch) {
 
 function platformTarget(platform, arch) {
   const npmPlatform = npmPlatforms[platform];
-  if (!npmPlatform || !npmArchitectures.includes(arch)) {
+  if (!npmTargets.some((target) => target.platform === platform && target.arch === arch)) {
     throw new Error(`Unsupported npm package target ${platform}-${arch}`);
   }
   return `${npmPlatform}-${arch}`;
@@ -53,12 +55,10 @@ export function validateNpmVersion(version) {
 
 export function wrapperManifest(version) {
   validateNpmVersion(version);
-  const optionalDependencies = Object.keys(npmPlatforms).flatMap((platform) =>
-    npmArchitectures.map((arch) => [
-      platformPackageAlias(platform, arch),
-      `npm:${npmPackageName}@${platformPackageVersion(version, platform, arch)}`,
-    ]),
-  );
+  const optionalDependencies = npmTargets.map(({ platform, arch }) => [
+    platformPackageAlias(platform, arch),
+    `npm:${npmPackageName}@${platformPackageVersion(version, platform, arch)}`,
+  ]);
   return {
     name: npmPackageName,
     version,
@@ -71,11 +71,9 @@ export function wrapperManifest(version) {
     },
     homepage: "https://github.com/Dstack-TEE/private-ai-gateway#readme",
     bugs: "https://github.com/Dstack-TEE/private-ai-gateway/issues",
-    bin: {
-      "private-ai-proxy": "bin/private-ai-proxy.cjs",
-      pap: "bin/private-ai-proxy.cjs",
-      aci: "bin/aci.cjs",
-    },
+    bin: Object.fromEntries([npmPackageName, ...aliases].map((name) => [
+      name, name === "aci" ? "bin/aci.cjs" : "bin/private-ai-proxy.cjs",
+    ])),
     files: ["bin"],
     engines: { node: ">=18" },
     optionalDependencies: Object.fromEntries(optionalDependencies),
@@ -124,12 +122,13 @@ export async function buildPlatformPackage({ platform, arch, version, source, ou
 
 export async function buildWrapperPackage({ version, output }) {
   const readme = await readFile(path.join(wrapperTemplate, "README.md"), "utf8");
-  return pack(output, wrapperManifest(version), readme, async (directory) => {
-    const bin = path.join(directory, "bin");
-    await mkdir(bin);
-    for (const name of ["private-ai-proxy.cjs", "aci.cjs"]) {
-      await copyFile(path.join(wrapperTemplate, "bin", name), path.join(bin, name));
-      await chmod(path.join(bin, name), 0o755);
+  const manifest = wrapperManifest(version);
+  return pack(output, manifest, readme, async (directory) => {
+    await mkdir(path.join(directory, "bin"));
+    for (const name of new Set(Object.values(manifest.bin))) {
+      const destination = path.join(directory, name);
+      await copyFile(path.join(wrapperTemplate, name), destination);
+      await chmod(destination, 0o755);
     }
   });
 }

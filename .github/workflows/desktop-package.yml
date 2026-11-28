@@ -53,34 +53,38 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       matrix: ${{ steps.matrix.outputs.include }}
+      binaries: ${{ steps.matrix.outputs.binaries }}
+      aliases: ${{ steps.matrix.outputs.aliases }}
       version: ${{ inputs.version || steps.version.outputs.version }}
     steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
       - id: matrix
         shell: bash
         env:
           LINUX_X64_ONLY: ${{ inputs.linux_x64_only }}
           PLATFORMS: ${{ inputs.platforms || '[]' }}
         run: |
-          include="$(jq -ce --arg linuxOnly "$LINUX_X64_ONLY" --argjson platforms "$PLATFORMS" '
-            if $linuxOnly == "true" then map(select(.platform == "linux-x64")) else . end
-            | if $platforms == [] then . else map(select(.platform as $platform | $platforms | index($platform))) end
-            | select(length > 0)
-          ' <<'JSON'
-          [
-            {"platform":"macos-arm64",   "os":"xcode-27",        "target":"aarch64-apple-darwin", "bundle_dir":"aarch64-apple-darwin/release/bundle", "bundles":"app,dmg", "cli_platform":"macos",   "cli_arch":"arm64"},
-            {"platform":"macos-x64",     "os":"xcode-27",        "target":"x86_64-apple-darwin",  "bundle_dir":"x86_64-apple-darwin/release/bundle",  "bundles":"app,dmg", "cli_platform":"macos",   "cli_arch":"x64"},
-            {"platform":"windows-x64",   "os":"windows-2025",    "target":"",                    "bundle_dir":"release/bundle",                   "bundles":"nsis",    "cli_platform":"windows", "cli_arch":"x64"},
-            {"platform":"windows-arm64", "os":"windows-11-arm",  "target":"",                    "bundle_dir":"release/bundle",                   "bundles":"nsis",    "cli_platform":"windows", "cli_arch":"arm64"},
-            {"platform":"linux-x64",     "os":"ubuntu-22.04",    "target":"", "musl_target":"x86_64-unknown-linux-musl", "bundle_dir":"release/bundle",                   "bundles":"deb,rpm", "cli_platform":"linux",   "cli_arch":"x64"},
-            {"platform":"linux-arm64",   "os":"ubuntu-22.04-arm","target":"", "musl_target":"aarch64-unknown-linux-musl",   "bundle_dir":"release/bundle",                   "bundles":"deb,rpm", "cli_platform":"linux",   "cli_arch":"arm64"}
-          ]
-          JSON
-          )"
-          printf 'include=%s\n' "$include" >> "$GITHUB_OUTPUT"
-      - if: inputs.version == ''
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
+          manifest=apps/desktop/packaging/distribution.json
+          jq -cr --arg linuxOnly "$LINUX_X64_ONLY" --argjson platforms "$PLATFORMS" '
+            "binaries=\(.binaries | keys_unsorted | join(" "))",
+            "aliases=\(.aliases | join(" "))",
+            "include=\(.targets | map(
+              select($linuxOnly != "true" or (.platform == "linux" and .arch == "x64")) |
+              {
+                platform: "\(.platform)-\(.arch)",
+                os: .runner,
+                target: (.rustTarget // ""),
+                musl_target: (.muslTarget // ""),
+                bundle_dir: ([.rustTarget, "release/bundle"] | map(select(. != null)) | join("/")),
+                bundles: {macos: "app,dmg", windows: "nsis", linux: "deb,rpm"}[.platform],
+                cli_platform: .platform,
+                cli_arch: .arch
+              } |
+              select(.platform as $platform | $platforms == [] or ($platforms | index($platform)))
+            ) | if length > 0 then tojson else error("No selected package platforms") end)"
+          ' "$manifest" >> "$GITHUB_OUTPUT"
       - if: inputs.version == ''
         uses: ./.github/actions/desktop-node
         with:
@@ -103,6 +107,8 @@ jobs:
       RELEASE_CHANNEL: ${{ inputs.channel }}
       VERSION: ${{ needs.prepare.outputs.version }}
       PAP_BUILD_TARGET: ${{ matrix.target }}
+      PAP_BINARIES: ${{ needs.prepare.outputs.binaries }}
+      PAP_ALIASES: ${{ needs.prepare.outputs.aliases }}
       PAP_BUNDLE_DIR: ${{ github.workspace }}/apps/desktop/target/${{ matrix.bundle_dir }}
       PAP_RUST_CACHE_NAMESPACE: ${{ matrix.os }}
       TAURI_UPDATER_PUBLIC_KEY: ${{ inputs.channel && vars.TAURI_UPDATER_PUBLIC_KEY || '' }}
@@ -145,7 +151,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev gnome-keyring dbus-x11 binutils libarchive-tools xvfb x11-utils musl-tools cmake
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev dbus-x11 binutils libarchive-tools rpm xvfb x11-utils musl-tools cmake
       - name: Install nfpm
         if: runner.os == 'Linux'
         run: bash apps/desktop/scripts/install-nfpm.sh
@@ -302,7 +308,8 @@ jobs:
           test -n "$app_bundle"
           architecture=arm64
           if [[ "$PAP_BUILD_TARGET" == x86_64-apple-darwin ]]; then architecture=x86_64; fi
-          for binary in private-ai-proxy-desktop private-ai-proxy private-ai-proxy-service private-ai-proxy-helper; do
+          read -r -a binaries <<< "$PAP_BINARIES"
+          for binary in private-ai-proxy-desktop "${binaries[@]}"; do
             test "$(xcrun lipo -archs "$app_bundle/Contents/MacOS/$binary")" = "$architecture"
           done
           if [[ "$architecture" == x86_64 ]] && ! arch -x86_64 /usr/bin/true 2>/dev/null; then
@@ -322,13 +329,9 @@ jobs:
           scratch="$(mktemp -d "$RUNNER_TEMP/glibc-baseline.XXXXXX")"
           trap 'rm -rf "$scratch"' EXIT
           dpkg-deb -x "release/private-ai-proxy-${VERSION}-linux-${{ matrix.cli_arch }}.deb" "$scratch"
-          executables=(
-            "$scratch/usr/bin/private-ai-proxy-desktop"
-            "$scratch/usr/bin/private-ai-proxy"
-            "$scratch/usr/bin/private-ai-proxy-service"
-            "$scratch/usr/bin/private-ai-proxy-helper"
-          )
-          for executable in "${executables[@]}"; do
+          read -r -a binaries <<< "$PAP_BINARIES"
+          for binary in private-ai-proxy-desktop "${binaries[@]}"; do
+            executable="$scratch/usr/bin/$binary"
             test -x "$executable"
             highest="$(
               readelf --version-info "$executable" |
@@ -354,9 +357,10 @@ jobs:
           set -euo pipefail
           target='${{ matrix.musl_target }}'
           rustup target add "$target"
-          cargo build --locked --release --target "$target" --package private-ai-proxy --bin private-ai-proxy
-          cargo build --locked --release --target "$target" --package private-ai-proxy --bin private-ai-proxy-service
-          cargo build --locked --release --target "$target" --package private-ai-proxy-agent-bridge --bin private-ai-proxy-helper
+          jq -r '.binaries | to_entries[] | [.key, .value] | @tsv' packaging/distribution.json |
+            while IFS=$'\t' read -r binary package; do
+              cargo build --locked --release --target "$target" --package "$package" --bin "$binary"
+            done
 
       - name: Package CLI-only distribution
         working-directory: apps/desktop
@@ -406,7 +410,8 @@ jobs:
           node scripts/cli-package-smoke.mjs "$scratch/$base" "$VERSION"
 
           if [[ '${{ matrix.cli_platform }}' == linux ]]; then
-            for binary in private-ai-proxy private-ai-proxy-service private-ai-proxy-helper; do
+            read -r -a binaries <<< "$PAP_BINARIES"
+            for binary in "${binaries[@]}"; do
               executable="$scratch/$base/$binary"
               if readelf -d "$executable" 2>&1 | grep -q 'NEEDED'; then
                 echo "$binary has dynamic dependencies" >&2
@@ -420,10 +425,10 @@ jobs:
             for image in alpine:3 almalinux:8; do
               docker run --rm -v "$scratch/$base:/cli:ro" "$image" /bin/sh -c '
                 set -eu
-                for binary in private-ai-proxy private-ai-proxy-service private-ai-proxy-helper; do
+                for binary do
                   "/cli/$binary" --version
                 done
-              '
+              ' sh "${binaries[@]}"
             done
           fi
 
@@ -453,11 +458,12 @@ jobs:
               *) bsdtar -xf "$1" -C "$scratch/$2" ;;
             esac
           }
+          read -r -a binaries <<< "$PAP_BINARIES"
           for suffix in deb rpm pkg.tar.zst; do
             extract "release/private-ai-proxy-cli-${VERSION}-linux-${{ matrix.cli_arch }}.$suffix" "cli-$suffix"
             node scripts/cli-package-smoke.mjs "$scratch/cli-$suffix/usr/libexec/private-ai-proxy" "$VERSION" "$scratch/cli-$suffix/usr/bin"
             if [[ "$suffix" == deb ]]; then
-              for binary in private-ai-proxy private-ai-proxy-service private-ai-proxy-helper; do
+              for binary in "${binaries[@]}"; do
                 executable="$scratch/cli-$suffix/usr/libexec/private-ai-proxy/$binary"
                 if readelf -d "$executable" 2>&1 | grep -q 'NEEDED'; then
                   echo "$binary in the CLI DEB has dynamic dependencies" >&2
@@ -515,7 +521,6 @@ jobs:
           host="$(rustc -vV | sed -n 's/^host: //p')"
           cargo test --release --locked --package private-ai-proxy-core --target "$host" --lib
           cargo test --release --locked --package private-ai-proxy-runtime --target "$host" --lib
-          cargo test --release --locked --package private-ai-proxy-runtime --target "$host" --lib -- --ignored legacy_keychain_import_round_trip
 
       # verify-windows-x64 already tested these libraries on x64.
       - name: Test Windows desktop libraries
@@ -637,13 +642,14 @@ jobs:
             $env:PAP_TEST_HELPER_PATH = "$installDir/private-ai-proxy-helper.exe"
             cargo test --release --locked --package private-ai-proxy-agent-bridge --lib -- --ignored hermes_windows_installed_command_round_trip
             if ($LASTEXITCODE -ne 0) { throw 'Hermes credential command failed' }
-            cargo test --release --locked --package private-ai-proxy-runtime --lib -- --ignored legacy_keychain_import_round_trip
-            if ($LASTEXITCODE -ne 0) { throw 'Credential Manager import check failed' }
           } finally {
             if (Test-Path "$installDir/uninstall.exe") {
               Run-Installer "$installDir/uninstall.exe" "/S _?=$installDir"
             }
-            foreach ($binary in @('private-ai-proxy-desktop.exe', 'private-ai-proxy.exe', 'pap.cmd', 'aci.cmd', 'private-ai-proxy-service.exe', 'private-ai-proxy-helper.exe')) {
+            $binaries = @('private-ai-proxy-desktop.exe')
+            $binaries += $env:PAP_BINARIES.Split(' ') | ForEach-Object { "$_.exe" }
+            $binaries += $env:PAP_ALIASES.Split(' ') | ForEach-Object { "$_.cmd" }
+            foreach ($binary in $binaries) {
               if (Test-Path "$installDir/$binary") { throw "Uninstall left $binary" }
             }
             $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
@@ -666,12 +672,14 @@ jobs:
             exit 1
           fi
           scratch=$(mktemp -d "$RUNNER_TEMP/tauri-installed.XXXXXX")
+          read -r -a binaries <<< "$PAP_BINARIES"
+          read -r -a aliases <<< "$PAP_ALIASES"
           cleanup() {
             local status=$?
             if dpkg-query -W "$package" >/dev/null 2>&1; then
               sudo apt-get remove -y "$package" || status=1
             fi
-            for binary in private-ai-proxy-desktop private-ai-proxy pap aci private-ai-proxy-service private-ai-proxy-helper; do
+            for binary in private-ai-proxy-desktop "${binaries[@]}" "${aliases[@]}"; do
               if [[ -e "/usr/bin/$binary" ]]; then status=1; fi
             done
             rm -rf "$scratch"
@@ -687,18 +695,6 @@ jobs:
           sudo dpkg -i "$deb"
           test "$(dpkg-query -W -f='${Version}' "$package")" = "$(dpkg-deb -f "$deb" Version)"
           node scripts/packaged-sidecars-smoke.mjs /usr/bin
-          export TAURI_CHECK_KEYRING_HOME="$scratch"
-          export XDG_RUNTIME_DIR="$scratch/runtime"
-          mkdir -m 700 "$XDG_RUNTIME_DIR"
-          # The child shell expands the variables inside this session.
-          # shellcheck disable=SC2016
-          dbus-run-session -- bash -euc '
-            HOME="$TAURI_CHECK_KEYRING_HOME" gnome-keyring-daemon --foreground --unlock --components=secrets <<< ci-check-only &
-            keyring_pid=$!
-            trap "kill $keyring_pid 2>/dev/null || true; wait $keyring_pid || true" EXIT
-            gdbus wait --session --timeout 10 org.freedesktop.secrets
-            cargo test --release --locked --package private-ai-proxy-runtime --lib -- --ignored legacy_keychain_import_round_trip
-          '
           # Install again over the running app and backend, as later in-app updates do.
           xvfb-run -a dbus-run-session -- node scripts/native-backend-smoke.mjs /usr/bin sudo dpkg -i "$deb"
       - name: Stage and inspect macOS package
@@ -786,7 +782,8 @@ jobs:
             sleep 0.1
           done
           cli="$(realpath "$app_bundle/Contents/MacOS/private-ai-proxy")"
-          for command in pap aci private-ai-proxy; do
+          read -r -a aliases <<< "$PAP_ALIASES"
+          for command in private-ai-proxy "${aliases[@]}"; do
             test -L "$registration_home/.local/bin/$command"
             test "$(readlink "$registration_home/.local/bin/$command")" = "$cli"
           done

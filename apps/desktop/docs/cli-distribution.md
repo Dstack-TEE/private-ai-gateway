@@ -85,9 +85,7 @@ to the native binary. A `.cmd` script cannot set `argv[0]`, so the Windows
 shims, written like npm's `cmd-shim` with `setlocal` and `%~dp0`, set
 `PRIVATE_AI_PROXY_ALIAS=%~n0` for the executable instead; processes the CLI
 starts never inherit it, including system curl (`pap curl` replaces the CLI
-process on Unix and starts and waits for curl on Windows). `pap cli install`
-replaces the shims earlier releases wrote, which lack that line, as its own; that migration is removed in 0.3 (see
-[Removal in 0.3](configuration.md#removal-in-03)).
+process on Unix and starts and waits for curl on Windows).
 
 Linux also publishes CLI-only DEB, RPM, and Arch Linux packages. They install the three real
 executables under `/usr/libexec/private-ai-proxy` and package-owned

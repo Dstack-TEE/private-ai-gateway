@@ -1,20 +1,19 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { dump } from "js-yaml";
 
-import { aliases } from "./package-linux.mjs";
-import { binaries } from "./package-cli.mjs";
+import { aliases, binaries } from "./distribution.mjs";
 import { artifactName, desktopPackages, releaseChecksumAssets } from "./release-artifacts.mjs";
+import { downloadSignedRelease } from "./release-download.mjs";
 import { publishedRelease } from "./release-channel.mjs";
 
-const [output, repository, tag, legacyOption] = process.argv.slice(2);
-if (!output || !/^[\w.-]+\/[\w.-]+$/.test(repository ?? "") || (legacyOption && legacyOption !== "--legacy")) {
-  throw new Error("Usage: package-winget.mjs OUTPUT OWNER/REPOSITORY RELEASE_TAG [--legacy]");
+const [output, repository, tag] = process.argv.slice(2);
+if (process.argv.length !== 5 || !output || !/^[\w.-]+\/[\w.-]+$/.test(repository ?? "")) {
+  throw new Error("Usage: package-winget.mjs OUTPUT OWNER/REPOSITORY RELEASE_TAG");
 }
 const { version } = publishedRelease(tag, false);
 const release = JSON.parse(execFileSync("gh", [
@@ -36,48 +35,27 @@ const installers = desktopPackages.filter(({ platform }) => platform === "window
 const pairs = installers.flatMap((entry) => [
   { ...entry, cli: false }, { ...entry, suffix: ".zip", cli: true },
 ].map((variant) => ({ ...variant, name: artifactName({ version, ...variant }) })));
-const [checksumFile] = releaseChecksumAssets;
-const legacy = !release.assets.some(({ name }) => name === releaseChecksumAssets[1]);
-if (legacy && legacyOption !== "--legacy") throw new Error("Missing signed release checksums");
+if (!releaseChecksumAssets.every((name) => release.assets.some((asset) => asset.name === name))) {
+  throw new Error("Missing signed release checksums");
+}
 const scratch = await mkdtemp(path.join(os.tmpdir(), "pap-winget-"));
 try {
-  const checksums = legacy ? [checksumFile] : releaseChecksumAssets;
-  execFileSync("gh", [
-    "release", "download", tag, "--repo", repository, "--dir", scratch,
-    ...[...checksums, ...pairs.map(({ name }) => name)].flatMap((name) => ["--pattern", name]),
-  ], { stdio: "inherit" });
-  if (!legacy) {
-    const key = new URL("../packaging/linux-signing-key.asc", import.meta.url).pathname;
-    const keyring = path.join(scratch, "release-keyring.gpg");
-    execFileSync("gpg", ["--batch", "--dearmor", "--output", keyring, key], { stdio: "inherit" });
-    execFileSync("gpgv", ["--keyring", keyring, ...checksums.toReversed()], { cwd: scratch, stdio: "inherit" });
-  }
-  const sums = new Map((await readFile(path.join(scratch, checksumFile), "utf8")).trimEnd().split("\n").map((line) => {
-    const match = /^([0-9a-f]{64}) [ *]([\w.+-]+)$/.exec(line);
-    if (!match) throw new Error("Invalid SHA256SUMS");
-    return [match[2], match[1]];
-  }));
+  const key = fileURLToPath(new URL("../packaging/linux-signing-key.asc", import.meta.url));
+  const keyring = path.join(scratch, "release-keyring.gpg");
+  execFileSync("gpg", ["--batch", "--dearmor", "--output", keyring, key], { stdio: "inherit" });
+  const sums = await downloadSignedRelease(repository, tag, scratch, pairs.map(({ name }) => name), keyring);
   const entries = [];
   for (const { arch, cli, name } of pairs) {
     const asset = release.assets.find((asset) => asset.name === name);
     if (asset?.browser_download_url !== `${web}/releases/download/${tag}/${name}`) {
       throw new Error(`Missing or unexpected release asset URL for ${name}`);
     }
-    const file = path.join(scratch, name);
-    const hash = createHash("sha256");
-    for await (const chunk of createReadStream(file)) hash.update(chunk);
-    const digest = hash.digest("hex");
-    if (sums.get(name) !== digest || (legacy && asset.digest !== `sha256:${digest}`)) {
-      throw new Error(`SHA256 checksum mismatch for ${name}`);
-    }
     const installer = {
-      Architecture: arch, InstallerUrl: asset.browser_download_url, InstallerSha256: digest.toUpperCase(),
-      // Pre-transition releases with legacy checksums shipped dynamically linked sidecars.
-      ...(legacy ? { Dependencies: { PackageDependencies: [{ PackageIdentifier: `Microsoft.VCRedist.2015+.${arch}` }] } } : {}),
+      Architecture: arch, InstallerUrl: asset.browser_download_url, InstallerSha256: sums[name].toUpperCase(),
     };
     if (cli) {
       const directory = path.basename(name, ".zip");
-      const contents = new Set(execFileSync("unzip", ["-Z1", file], { encoding: "utf8" }).trimEnd().split("\n"));
+      const contents = new Set(execFileSync("unzip", ["-Z1", path.join(scratch, name)], { encoding: "utf8" }).trimEnd().split("\n"));
       for (const binary of binaries) {
         if (!contents.has(`${directory}/${binary}.exe`)) throw new Error(`Missing ${binary}.exe in ${name}`);
       }

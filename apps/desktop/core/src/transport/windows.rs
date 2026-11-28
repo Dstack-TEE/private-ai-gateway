@@ -33,9 +33,6 @@ use windows_sys::Win32::{
 
 use super::endpoint_hash;
 
-pub(super) const SOCKET_FILE: &str = "api";
-/// The endpoint of 0.1.4 to 0.2 beta backends; see `client::legacy`.
-pub(super) const LEGACY_SOCKET_FILE: &str = "";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECT_RETRY_DELAY: Duration = Duration::from_millis(20);
 
@@ -132,19 +129,14 @@ pub async fn connect(endpoint: &Path) -> io::Result<ClientStream> {
     Ok(client)
 }
 
-pub(super) fn endpoint_path(data_dir: &Path, file: &str) -> io::Result<PathBuf> {
+pub(super) fn endpoint_path(data_dir: &Path) -> io::Result<PathBuf> {
     let mut bytes = Vec::new();
     for unit in data_dir.as_os_str().encode_wide() {
         bytes.extend_from_slice(&unit.to_le_bytes());
     }
     let hash = endpoint_hash(&bytes);
-    let suffix = if file.is_empty() {
-        String::new()
-    } else {
-        format!("-{file}")
-    };
     Ok(PathBuf::from(format!(
-        r"\\.\pipe\{APP_IDENTIFIER}-{hash:016x}{suffix}"
+        r"\\.\pipe\{APP_IDENTIFIER}-{hash:016x}-api"
     )))
 }
 

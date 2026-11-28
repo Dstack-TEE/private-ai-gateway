@@ -22,9 +22,7 @@ use tokio::net::{UnixListener, UnixStream};
 
 use super::endpoint_hash;
 
-pub(super) const SOCKET_FILE: &str = "api.sock";
-/// The endpoint of 0.1.4 to 0.2 beta backends; see `client::legacy`.
-pub(super) const LEGACY_SOCKET_FILE: &str = "backend.sock";
+const SOCKET_FILE: &str = "api.sock";
 #[cfg(any(test, all(target_os = "macos", feature = "mac-app-store")))]
 const MAS_RUNTIME_DIR: &str = "pap-ipc";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -148,13 +146,13 @@ pub async fn connect(endpoint: &Path) -> io::Result<ClientStream> {
     Ok(stream)
 }
 
-pub(super) fn endpoint_path(data_dir: &Path, file: &str) -> io::Result<PathBuf> {
+pub(super) fn endpoint_path(data_dir: &Path) -> io::Result<PathBuf> {
     let hash = endpoint_hash(data_dir.as_os_str().as_bytes());
     if env::var_os(crate::paths::HOME_OVERRIDE_ENV).is_some()
         || (env::var_os(crate::paths::APP_DATA_OVERRIDE_ENV).is_some()
             && !cfg!(all(target_os = "macos", feature = "mac-app-store")))
     {
-        let endpoint = data_dir.join("runtime").join(file);
+        let endpoint = data_dir.join("runtime").join(SOCKET_FILE);
         if socket_path_fits(&endpoint) {
             return Ok(endpoint);
         }
@@ -168,7 +166,7 @@ pub(super) fn endpoint_path(data_dir: &Path, file: &str) -> io::Result<PathBuf> 
                 "the MAS app container runtime directory is unavailable",
             )
         })?;
-        let endpoint = base.join(MAS_RUNTIME_DIR).join(file);
+        let endpoint = base.join(MAS_RUNTIME_DIR).join(SOCKET_FILE);
         if socket_path_fits(&endpoint) {
             return Ok(endpoint);
         }
@@ -189,7 +187,7 @@ pub(super) fn endpoint_path(data_dir: &Path, file: &str) -> io::Result<PathBuf> 
         .chain([PathBuf::from(format!("/run/user/{}", effective_uid()))])
     {
         if is_private_runtime_base(&runtime) {
-            let endpoint = runtime_endpoint(&runtime, hash, file);
+            let endpoint = runtime_endpoint(&runtime, hash);
             if socket_path_fits(&endpoint) {
                 return Ok(endpoint);
             }
@@ -199,7 +197,7 @@ pub(super) fn endpoint_path(data_dir: &Path, file: &str) -> io::Result<PathBuf> 
     // The per-user temporary directory `NSTemporaryDirectory` returns.
     #[cfg(target_os = "macos")]
     if let Some(runtime) = darwin_user_temp_dir() {
-        let endpoint = runtime_endpoint(&runtime, hash, file);
+        let endpoint = runtime_endpoint(&runtime, hash);
         if is_safe_temporary_base(&runtime) && socket_path_fits(&endpoint) {
             return Ok(endpoint);
         }
@@ -210,7 +208,7 @@ pub(super) fn endpoint_path(data_dir: &Path, file: &str) -> io::Result<PathBuf> 
     } else {
         Path::new("/tmp")
     };
-    let endpoint = runtime_endpoint(fallback, hash, file);
+    let endpoint = runtime_endpoint(fallback, hash);
     if is_safe_temporary_base(fallback) && socket_path_fits(&endpoint) {
         return Ok(endpoint);
     }
@@ -220,16 +218,8 @@ pub(super) fn endpoint_path(data_dir: &Path, file: &str) -> io::Result<PathBuf> 
     ))
 }
 
-pub(super) fn endpoint_path_for(
-    data_dir: &Path,
-    file: &str,
-    runtime_dir: &Path,
-) -> io::Result<PathBuf> {
-    let endpoint = runtime_endpoint(
-        runtime_dir,
-        endpoint_hash(data_dir.as_os_str().as_bytes()),
-        file,
-    );
+pub(super) fn endpoint_path_for(data_dir: &Path, runtime_dir: &Path) -> io::Result<PathBuf> {
+    let endpoint = runtime_endpoint(runtime_dir, endpoint_hash(data_dir.as_os_str().as_bytes()));
     socket_path_fits(&endpoint)
         .then_some(endpoint)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "IPC runtime path is too long"))
@@ -272,8 +262,8 @@ fn darwin_user_temp_dir() -> Option<PathBuf> {
     Some(PathBuf::from(OsString::from_vec(buffer)))
 }
 
-fn runtime_endpoint(base: &Path, hash: u64, file: &str) -> PathBuf {
-    base.join(format!("pap-{hash:016x}")).join(file)
+fn runtime_endpoint(base: &Path, hash: u64) -> PathBuf {
+    base.join(format!("pap-{hash:016x}")).join(SOCKET_FILE)
 }
 
 fn socket_path_fits(path: &Path) -> bool {

@@ -1,4 +1,11 @@
+import { readFileSync } from "node:fs";
 import { appVersion } from "./release-channel.mjs";
+
+const manifest = JSON.parse(readFileSync(new URL("../packaging/distribution.json", import.meta.url), "utf8"));
+export const binaryPackages = manifest.binaries;
+export const binaries = Object.keys(binaryPackages);
+export const aliases = manifest.aliases;
+export const cliTargets = manifest.targets;
 
 export const DIRECT_DISTRIBUTION = "direct";
 export const MAC_APP_STORE_DISTRIBUTION = "mac-app-store";
@@ -7,7 +14,7 @@ export const MAC_APP_STORE_SIDECARS = Object.freeze([
 ]);
 // Mac App Store builds, and the CLI packaged from them, are Universal.
 export const UNIVERSAL_MACOS_TARGET = "universal-apple-darwin";
-export const MACOS_TARGETS = ["aarch64-apple-darwin", "x86_64-apple-darwin"];
+export const MACOS_TARGETS = cliTargets.filter(({ platform }) => platform === "macos").map(({ rustTarget }) => rustTarget);
 
 export function distribution(value = process.env.PAP_DISTRIBUTION) {
   const channel = value?.trim() || DIRECT_DISTRIBUTION;

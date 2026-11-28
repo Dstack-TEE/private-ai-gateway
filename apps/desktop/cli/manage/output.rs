@@ -116,7 +116,7 @@ pub(super) fn render(action: &Action, value: &Value) -> String {
             Settings::Reset => {
                 "Backend settings reset. Profiles, keys and usage kept; protection is off.".into()
             }
-            Settings::Set { key, .. } => format!("Updated {}.", safe(&key.key.to_string())),
+            Settings::Set { key, .. } => format!("Updated {}.", safe(&key.to_string())),
             Settings::Show | Settings::Schema => details(value),
         },
         Action::Token { command } => match command {

@@ -12,6 +12,7 @@ pub mod brand;
 pub mod client;
 pub mod config;
 pub mod contracts;
+pub mod distribution;
 pub mod launch;
 pub mod listen;
 pub mod lock;
@@ -21,7 +22,6 @@ pub mod paths;
 pub mod private_fs;
 pub mod protection;
 pub mod protocol;
-pub mod relocation;
 #[cfg(feature = "server")]
 pub mod serve;
 pub mod sse;

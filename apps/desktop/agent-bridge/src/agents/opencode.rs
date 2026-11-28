@@ -4,11 +4,15 @@
 use super::*;
 use desktop_core::agents::{is_opencode_executable, OPENCODE_EXECUTABLE_NAMES};
 use std::{
+    ffi::OsStr,
     io::{Read, Seek},
     process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
+
+const LEGACY: &[&str] = &["provider", "private-ai-proxy"];
+const NATIVE: &[&str] = &["providers", "private-ai-proxy"];
 
 #[derive(Clone, Copy)]
 pub(super) enum OpenCodeVersion {
@@ -17,7 +21,7 @@ pub(super) enum OpenCodeVersion {
 }
 
 impl OpenCodeVersion {
-    fn detect(environment: &ToolEnvironment, recorded: Option<&Path>) -> Option<Self> {
+    fn detect(environment: &ToolEnvironment, recorded: Option<&Path>) -> Result<Self, AgentError> {
         let paths: Vec<_> = environment.search_paths().collect();
         let executable = recorded.map(Path::to_path_buf).or_else(|| {
             paths
@@ -28,10 +32,44 @@ impl OpenCodeVersion {
                         .map(move |name| dir.join(name))
                 })
                 .find_map(|candidate| validate_opencode_executable(&candidate).ok())
-        })?;
+        });
+        let executable = executable.ok_or_else(|| AgentError::ConfigurationConflict(format!(
+            "OpenCode executable not found on PATH (searched {paths:?}). Run `pap agents connect opencode` from a terminal where `opencode --version` succeeds."
+        )))?;
         let legacy_dir = recorded.and_then(Path::parent).map(Path::to_path_buf);
-        let child_path = env::join_paths(legacy_dir.into_iter().chain(paths)).ok()?;
+        let version = env::join_paths(legacy_dir.into_iter().chain(paths))
+            .ok()
+            .and_then(|child_path| Self::probe_version(&executable, &child_path))
+            .ok_or_else(|| AgentError::ConfigurationConflict(
+                "The `opencode --version` probe failed or timed out. Run `opencode --version` and fix any errors, then reconnect.".into(),
+            ))?;
+        match version.major {
+            1 => Ok(Self::V1),
+            2 => Ok(Self::V2),
+            major => Err(AgentError::ConfigurationConflict(format!(
+                "OpenCode major version {major} is unsupported. Install OpenCode 1 or 2, then reconnect."
+            ))),
+        }
+    }
 
+    fn journaled(record: &Connection) -> Option<Self> {
+        // The journal can also record removal of the other shape.
+        record
+            .fields
+            .iter()
+            .filter(|field| field.value.is_some())
+            .find_map(|field| {
+                if field.path == LEGACY {
+                    Some(Self::V1)
+                } else if field.path == NATIVE {
+                    Some(Self::V2)
+                } else {
+                    None
+                }
+            })
+    }
+
+    fn probe_version(executable: &Path, child_path: &OsStr) -> Option<semver::Version> {
         // Both releases initialize OpenCode directories even for --version.
         let home = tempfile::Builder::new()
             .prefix("pap-opencode-")
@@ -84,11 +122,7 @@ impl OpenCodeVersion {
         stdout.take(256).read_to_string(&mut output).ok()?;
         let version = output.trim();
         let version = version.strip_prefix("opencode v").unwrap_or(version);
-        match semver::Version::parse(version).ok()?.major {
-            1 => Some(Self::V1),
-            2 => Some(Self::V2),
-            _ => None,
-        }
+        semver::Version::parse(version).ok()
     }
 }
 
@@ -121,13 +155,25 @@ impl Projector {
         connect: bool,
         catalog: Option<&'a Catalog>,
         executable: Option<&Path>,
-    ) -> Option<ConnectionCatalog<'a>> {
-        catalog.map(|catalog| ConnectionCatalog {
+        reprojecting: Option<&Connection>,
+    ) -> Result<Option<ConnectionCatalog<'a>>, AgentError> {
+        let Some(catalog) = catalog else {
+            return Ok(None);
+        };
+        let opencode_version = if agent == Agent::OpenCode && connect && self.tool_env.enabled() {
+            let version = OpenCodeVersion::detect(&self.tool_env, executable);
+            Some(version.or_else(|error| {
+                reprojecting
+                    .and_then(OpenCodeVersion::journaled)
+                    .ok_or(error)
+            })?)
+        } else {
+            None
+        };
+        Ok(Some(ConnectionCatalog {
             catalog,
-            opencode_version: (agent == Agent::OpenCode && connect && self.tool_env.enabled())
-                .then(|| OpenCodeVersion::detect(&self.tool_env, executable))
-                .flatten(),
-        })
+            opencode_version,
+        }))
     }
 
     pub(super) fn opencode_executable(
@@ -165,8 +211,6 @@ pub(super) fn project_opencode_shape(
     prior: Option<&Connection>,
     connection: ConnectionCatalog<'_>,
 ) {
-    const LEGACY: &[&str] = &["provider", "private-ai-proxy"];
-    const NATIVE: &[&str] = &["providers", "private-ai-proxy"];
     let v2 = match connection.opencode_version {
         Some(OpenCodeVersion::V1) => false,
         Some(OpenCodeVersion::V2) => true,

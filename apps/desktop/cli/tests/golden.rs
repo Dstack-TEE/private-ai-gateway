@@ -84,40 +84,6 @@ fn serve_json(body: Vec<u8>) -> String {
 }
 
 #[test]
-fn the_deprecated_os_flag_warns_without_changing_verification() {
-    let report =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/aci_report_fixture.json");
-    let service = serve_json(fs::read(report).unwrap());
-    let nonce = "cd20088d763605cf78564e5b35524ad52715419624b76e029582a3652758708d";
-    let mut results = Vec::new();
-    for deprecated in [false, true] {
-        let mut command = std::process::Command::new(cargo_bin!("private-ai-proxy"));
-        command.args(["verify", &service, "--nonce", nonce, "--json"]);
-        if deprecated {
-            command.arg("--require-production-os");
-        }
-        let output = command.output().unwrap();
-        assert_eq!(output.status.code(), Some(1)); // The stub quote still fails.
-        assert_eq!(
-            String::from_utf8(output.stderr).unwrap(),
-            if deprecated {
-                "warning: --require-production-os is deprecated and has no effect; clients no longer check the gateway OS image.\n"
-            } else {
-                ""
-            }
-        );
-        let mut transcript: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        // The clock can tick between the two runs.
-        transcript["checks"][2]
-            .as_object_mut()
-            .unwrap()
-            .remove("detail");
-        results.push(transcript);
-    }
-    assert_eq!(results[0], results[1]);
-}
-
-#[test]
 fn aci_output_stops_quietly_when_stdout_is_closed() {
     let report =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/aci_report_fixture.json");
@@ -247,7 +213,7 @@ Global Options:
     let script = pap().args(["completions", "bash"]).output().unwrap().stdout;
     snapbox::assert_data_eq!(
         hex::encode(Sha256::digest(&script)),
-        str!["4b042b614c9ad1484968d9f368f2105a4c56a3098d532887185facbda7f49e71"]
+        str!["fec001d7088e05cc25673d890af55bbb9640d3699fba24de59ae7723770295de"]
     );
 }
 
@@ -445,8 +411,10 @@ error: invalid URL: relative URL without a base
 error: Enter an API key
 
 "#]]);
-    fails(2, &["send", &refused, "--api-key-stdin", "--api-key", "k"]).stderr_eq(str![[r#"
-error: the argument '--api-key-stdin' cannot be used with '--api-key <KEY>'
+    fails(2, &["send", &refused, "--api-key", "k"]).stderr_eq(str![[r#"
+error: unexpected argument '--api-key' found
+
+  tip: a similar argument exists: '--api-key-stdin'
 
 Usage: private-ai-proxy send --api-key-stdin <BASE_URL>
 
@@ -588,23 +556,6 @@ error: Backend is not running. Run pap service start.
 
 "#]]);
     }
-    fails(
-        1,
-        &[
-            "profiles",
-            "edit",
-            "work",
-            "--allow-development-os",
-            "--require-production-os",
-            "--json",
-        ],
-    )
-    .stderr_eq(str![[r#"
-warning: --allow-development-os is deprecated and has no effect; clients no longer check the gateway OS image.
-warning: --require-production-os is deprecated and has no effect; clients no longer check the gateway OS image.
-{"error":{"code":"command_failed","message":"Backend is not running. Run pap service start."}}
-
-"#]]);
     fails(1, &["token", "show"]).stderr_eq(str![[r#"
 error: Confirmation required. Pass --yes to reveal the Local API token noninteractively.
 
@@ -801,14 +752,10 @@ Usage: private-ai-proxy [OPTIONS] <COMMAND>
 For more information, try '--help'.
 
 "#]]);
-    let deprecated = json(&["settings", "set", "autoCliRegistration", "false", "--yes"]);
-    deprecated.stdout_eq(str![[r#"
+    json(&["settings", "set", "auto-cli-registration", "false", "--yes"]).stdout_eq(str![[r#"
 {"connect-on-launch":false,"appearance":"system","auto-cli-registration":false,"notifications":{"enabled":true,"gateway":true,"local-api":true,"verification":true},"local-api":{"listen-address":"127.0.0.1","allow-network-access":false,"port":0},"web-ui":{"enabled":false,"listen-address":"127.0.0.1","allow-network-access":false,"port":4182}}
 
-"#]]).stderr_eq(str![[r#"
-warning: `autoCliRegistration` is deprecated and will be removed in 0.3; use `auto-cli-registration`
-
-"#]]);
+"#]]).stderr_eq("");
     let password = pap(&[
         "settings",
         "set",
@@ -924,7 +871,10 @@ fn argument_failures_use_the_documented_exit_code_and_json_error_code() {
             "invalid",
         ],
         vec!["settings", "set", "appearance"],
-        vec!["settings", "set", "connectOnLaunch"],
+        vec!["settings", "set", "connectOnLaunch", "true"],
+        vec!["settings", "set", "notifications", "{}"],
+        vec!["verify", "https://example.com", "--require-production-os"],
+        vec!["profiles", "edit", "work", "--allow-development-os"],
         vec!["settings", "set", "appearance", "dark", "--value-stdin"],
         vec!["settings", "set", "appearance", "--value-stdin"],
         vec![

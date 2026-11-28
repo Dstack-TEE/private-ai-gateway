@@ -230,8 +230,8 @@ lists only the commits since the last beta, so curate the notes before merging.
    release](#stopping-a-bad-stable-release) restores, then merge the PR:
 
    ```sh
-   gh release download desktop-updates-stable --dir feeds/stable
-   gh release download desktop-updates-beta --dir feeds/beta
+   gh release download desktop-updates-stable --pattern latest.json --dir feeds/stable
+   gh release download desktop-updates-beta --pattern latest.json --dir feeds/beta
    ```
 
 6. If the tag's `Desktop release` run fails, use only **Re-run failed jobs**,
@@ -273,22 +273,20 @@ release, the feeds and npm are unchanged.
 
 #### Stopping a bad stable release
 
-A stable release rewrites the stable feed's `latest.json` and its
-`latest-<os>-<arch>.json` files, which clients up to 0.1.7-beta.4, including
-every 0.1.6 installation, read. In the beta feed it rewrites only `latest.json`.
+A stable release advances `latest.json` in both update feeds.
 
 1. Restore the saved feeds. Installed updates are not rolled back; clients
    never downgrade.
 
    ```sh
-   gh release upload desktop-updates-stable feeds/stable/latest*.json --clobber
+   gh release upload desktop-updates-stable feeds/stable/latest.json --clobber
    gh release upload desktop-updates-beta feeds/beta/latest.json --clobber
    ```
 
-   Without the saved copy, the `latest.json` assets of the previous stable
-   tag and of the latest beta tag are the previous `latest.json` files, but the
-   per-platform files existed only in the stable feed. To find the latest
-   beta tag:
+   If the saved copies are unavailable, download `latest.json` from the release
+   each feed previously referenced. Compare the previous stable release with
+   the latest beta by version to find which one the beta feed carried.
+   Find the latest beta tag with:
 
    ```sh
    gh release list --exclude-drafts --json tagName,isPrerelease \
@@ -326,10 +324,7 @@ suppresses Windows loader dialogs and releases the startup lock before finishing
 the installation. If registration fails, the installer details show how to
 retry with `private-ai-proxy cli install` from the installed executable.
 
-When bootstrapping from a release that predates signed checksums, pass
-`--legacy` to `scripts/package-winget.mjs`. It retains the legacy installers'
-Redistributable dependency and verifies each downloaded installer against the
-asset SHA-256 recorded by GitHub.
+WinGet packaging verifies installer checksums against the signed release manifest.
 
 The maintainer creates an organization-owned fork of
 [`microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs). Set
@@ -368,18 +363,7 @@ Feeds are the GitHub releases `desktop-updates-beta` and `desktop-updates-stable
 `<os>-<arch>-<installer>` keys; its `version` must belong to the feed. Every
 artifact is signed with the updater key and verified before installation.
 
-Clients up to 0.1.7-beta.4 read per-platform `latest-<os>-<arch>.json` files
-instead and require their `channel` to match the feed. Releases 0.1.7-beta.2 to
-0.1.7-beta.4 read both the beta and the stable feed and offer whichever release
-is newer; releases up to and including 0.1.7-beta.1 only read their own
-channel's feed. Each release keeps writing those files to its own channel's
-feed until 0.3 (see [Removal in 0.3](configuration.md#removal-in-03)).
-
-Beta builds that predate per-platform feeds (before 0.1.2-beta.44) read the beta
-feed's `latest.json` and accept only a beta. After a stable release is published
-to the beta feed, they report "The update does not match the selected channel"
-until the next beta is published. This is an accepted consequence of
-publishing stable releases to the beta feed.
+Only a manifest with every desktop target advances a feed.
 
 | Installation | Update key or source | How it updates | Backend and restart |
 | --- | --- | --- | --- |
@@ -456,13 +440,13 @@ just the signing subkey. Keep the primary secret key out of CI. The Linux jobs
 verify the subkey against the public certificate and clean up their temporary
 signing files. Test packages from `desktop-build` remain unsigned.
 
-RPM updaters skip import when the key is already registered and use the
-installed certificate at `/usr/share/keyrings/private-ai-proxy-archive-keyring.asc`
-when available. Older packages may need the
-[public certificate on GitHub `raw/main`](https://github.com/Dstack-TEE/private-ai-gateway/raw/main/apps/desktop/packaging/linux-signing-key.asc).
-The updater verifies its pinned primary fingerprint with GnuPG before
-importing a downloaded certificate. Keep the permanent fallback URL when
-rotating the key.
+RPM updaters first look for the primary fingerprint in the RPM keyring. If
+that lookup fails, GnuPG verifies the pinned fingerprint and reads the
+certificate metadata to check for a legacy RPM key package. The updater uses
+the installed certificate at `/usr/share/keyrings/private-ai-proxy-archive-keyring.asc`
+when available and downloads the [public certificate on GitHub `raw/main`](https://github.com/Dstack-TEE/private-ai-gateway/raw/main/apps/desktop/packaging/linux-signing-key.asc)
+for older packages. The updater skips import when the key is already
+registered. Keep the permanent fallback URL when rotating the key.
 
 The primary key fingerprint is
 `1857 9A14 41C5 278F B2B1 A943 060C 5C65 1FC4 6140`. The install guide and
@@ -569,7 +553,7 @@ before upgrading. Older RPM versions may require removing the stored copy
 before importing the updated certificate. If the primary is compromised,
 publish its revocation and announce and distribute the replacement primary
 fingerprint through an authenticated channel. Update the pinned fingerprint
-and RPM key package identifier in `core/src/updates.rs`, plus the fingerprint
+in `core/src/updates.rs`, plus the fingerprint
 in this guide, the install guide, and `scripts/release-notes.mjs`. Each release
 links to the certificate from its build commit for historical verification.
 
@@ -793,24 +777,8 @@ start.
 
 ## Removed duplication and retained boundaries
 
-The macOS Direct LaunchAgent plugin is removed. A one-time Direct-only upgrade
-bridge queries and removes that registration with `auto-launch`'s LaunchAgent
-mode, the same crate Windows and Linux use for Open at Login.
-The verified tauri-plugin-autostart 2.5.1 contract uses `app.package_info().name`
-for both label and `~/Library/LaunchAgents/{name}.plist`, with the canonical
-executable followed by `--autostart` in ProgramArguments. No path is guessed.
-
-An existing registration preserves the user's prior Enable choice: startup
-registers SMAppService silently and removes the legacy entry only after the new
-service reports Enabled. Failure or pending approval retains the old entry and
-retries on the next launch without opening Settings or a global error. The UI
-continues to reflect the retained registration. Explicit Disable attempts both
-native unregister and legacy removal, reporting failure rather than a false
-success. Legacy `--autostart` launches remain quiet during this transition.
-Successful removal makes later launches a no-op; the bridge and argument support
-can be removed when upgrades from plugin-based releases are no longer supported.
-MAS and non-macOS production builds exclude the bridge entirely. New login-item
-registration otherwise occurs only through the user's toggle.
+On macOS, the Open at Login toggle uses `SMAppService`. Windows and Linux
+use `auto-launch` for desktop login-item registration.
 
 Updater initialization and native commands check the same policy as the renderer;
 MAS has no background feed checks. The MAS overlay also removes updater config

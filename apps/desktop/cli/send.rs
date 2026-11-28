@@ -200,20 +200,13 @@ where
     Ok(if transcript.verified() { 0 } else { 1 })
 }
 
-/// The bearer key: piped to stdin, the deprecated `--api-key`, or `ACI_API_KEY`.
+/// The bearer key from stdin or `ACI_API_KEY`.
 fn api_key(args: &SendArgs) -> Result<Option<String>, String> {
     if args.api_key_stdin {
         if std::io::stdin().is_terminal() {
             return Err("Refusing to read the API key from a terminal with --api-key-stdin; pipe it in or set ACI_API_KEY.".into());
         }
         return crate::read_api_key(std::io::stdin()).map(Some);
-    }
-    if let Some(key) = &args.api_key {
-        // Like the `aci` alias note, never mixed into JSON-mode stderr.
-        if !args.json {
-            tracing::warn!("warning: --api-key exposes the key to other local processes and will be removed in 0.3; use --api-key-stdin or ACI_API_KEY.");
-        }
-        return Ok(Some(key.clone()));
     }
     Ok(std::env::var("ACI_API_KEY").ok())
 }
@@ -504,7 +497,6 @@ mod tests {
             prompt: Some("hi".into()),
             max_tokens: None,
             api_key_stdin: false,
-            api_key: None,
             no_stream: true,
             json: true,
             allow_unverified: true,

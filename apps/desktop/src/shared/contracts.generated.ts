@@ -174,8 +174,7 @@ export type ConfigFiles = { configPath: string, credentialsPath: string,
  */
 error?: string,
 /**
- * Problems that do not stop the files from applying: unknown keys, which
- * are ignored, and what the 0.1 import could not bring over.
+ * Unknown settings keys, which are ignored when the files are applied.
  */
 warnings: Array<string>,
 /**

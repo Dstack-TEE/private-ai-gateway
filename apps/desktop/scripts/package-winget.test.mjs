@@ -8,13 +8,14 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { load } from "js-yaml";
 
-import { binaries } from "./package-cli.mjs";
-import { artifactName, desktopPackages } from "./release-artifacts.mjs";
+import { binaries } from "./distribution.mjs";
+import { artifactName, desktopPackages, releaseChecksumAssets } from "./release-artifacts.mjs";
 
-const hasZipTools = ["zip", "unzip"].every((command) => spawnSync(command, ["-v"]).status === 0);
+const hasTools = ["zip", "unzip"].every((command) => spawnSync(command, ["-v"]).status === 0)
+  && spawnSync("gpg", ["--version"]).status === 0;
 
-test("writes WinGet filenames and scope and retains runtime dependencies for legacy releases", {
-  skip: process.platform === "win32" || !hasZipTools,
+test("writes WinGet manifests for Windows artifacts from a signed release", {
+  skip: process.platform === "win32" || !hasTools,
 }, async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "pap-winget-test-"));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -22,8 +23,8 @@ test("writes WinGet filenames and scope and retains runtime dependencies for leg
   const tag = `desktop-v${version}`;
   const repository = "fixture/repo";
   const releaseUrl = `https://github.com/${repository}/releases`;
-  const assets = [];
-  const sums = [];
+  const assets = releaseChecksumAssets.map((name) => ({ name }));
+  const sums = new Map();
   for (const entry of desktopPackages.filter(({ platform }) => platform === "windows")) {
     const installer = artifactName({ version, ...entry });
     const archive = artifactName({ version, ...entry, cli: true, suffix: ".zip" });
@@ -36,15 +37,18 @@ test("writes WinGet filenames and scope and retains runtime dependencies for leg
     execFileSync("zip", ["-qr", archive, directory], { cwd: root });
     for (const name of [installer, archive]) {
       const digest = createHash("sha256").update(await readFile(path.join(root, name))).digest("hex");
-      sums.push(`${digest}  ${name}`);
-      assets.push({ name, digest: `sha256:${digest}`, browser_download_url: `${releaseUrl}/download/${tag}/${name}` });
+      sums.set(name, digest);
+      assets.push({ name, browser_download_url: `${releaseUrl}/download/${tag}/${name}` });
     }
   }
-  await writeFile(path.join(root, "SHA256SUMS"), sums.join("\n"));
-  await writeFile(path.join(root, "release.json"), JSON.stringify({
+  await writeFile(path.join(root, releaseChecksumAssets[0]), [...sums].map(([name, digest]) => `${digest}  ${name}\n`).join(""));
+  await writeFile(path.join(root, releaseChecksumAssets[1]), "fixture signature");
+  const release = {
     tag_name: tag, draft: false, prerelease: false, published_at: "2026-01-01T00:00:00Z",
     html_url: `${releaseUrl}/tag/${tag}`, assets,
-  }));
+  };
+  const metadata = path.join(root, "release.json");
+  await writeFile(metadata, JSON.stringify(release));
   await writeFile(path.join(root, "gh"), `#!/usr/bin/env node
 const { copyFileSync, readFileSync } = require("node:fs");
 const path = require("node:path");
@@ -63,11 +67,22 @@ if (command === "api") {
   throw new Error("Unexpected gh command");
 }
 `, { mode: 0o755 });
+  await writeFile(path.join(root, "gpgv"), `#!/usr/bin/env node
+const assert = require("node:assert/strict");
+const { readFileSync, statSync } = require("node:fs");
+const [option, keyring, signature, checksums] = process.argv.slice(2);
+assert.equal(option, "--keyring");
+assert(statSync(keyring).size > 0);
+assert.equal(signature, "SHA256SUMS.asc");
+assert.equal(checksums, "SHA256SUMS");
+assert.equal(readFileSync(signature, "utf8"), "fixture signature");
+`, { mode: 0o755 });
 
   const output = path.join(root, "output");
-  execFileSync(process.execPath, [
-    fileURLToPath(new URL("./package-winget.mjs", import.meta.url)), output, repository, tag, "--legacy",
+  const packageRelease = () => execFileSync(process.execPath, [
+    fileURLToPath(new URL("./package-winget.mjs", import.meta.url)), output, repository, tag,
   ], { env: { ...process.env, PATH: `${root}${path.delimiter}${process.env.PATH}` } });
+  packageRelease();
   for (const id of ["DstackTEE.PrivateAIProxy", "DstackTEE.PrivateAIProxy.CLI"]) {
     const directory = path.join(output, "manifests", "d", ...id.split("."), version);
     assert.deepEqual((await readdir(directory)).sort(), [
@@ -76,9 +91,12 @@ if (command === "api") {
     const manifest = load(await readFile(path.join(directory, `${id}.installer.yaml`), "utf8"));
     assert.equal(manifest.Scope, id.endsWith(".CLI") ? undefined : "user");
     for (const installer of manifest.Installers) {
-      assert.deepEqual(installer.Dependencies.PackageDependencies, [
-        { PackageIdentifier: `Microsoft.VCRedist.2015+.${installer.Architecture}` },
-      ]);
+      assert.equal(installer.Dependencies, undefined);
+      assert.equal(installer.InstallerSha256, sums.get(path.basename(installer.InstallerUrl)).toUpperCase());
     }
   }
+  await writeFile(metadata, JSON.stringify({
+    ...release, assets: assets.filter(({ name }) => name !== releaseChecksumAssets[1]),
+  }));
+  assert.throws(packageRelease, /Missing signed release checksums/);
 });

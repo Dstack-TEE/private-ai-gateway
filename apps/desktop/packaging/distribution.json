@@ -1,0 +1,16 @@
+{
+  "binaries": {
+    "private-ai-proxy": "private-ai-proxy",
+    "private-ai-proxy-service": "private-ai-proxy",
+    "private-ai-proxy-helper": "private-ai-proxy-agent-bridge"
+  },
+  "aliases": ["pap", "aci"],
+  "targets": [
+    { "platform": "macos", "arch": "arm64", "runner": "xcode-27", "rustTarget": "aarch64-apple-darwin" },
+    { "platform": "macos", "arch": "x64", "runner": "xcode-27", "rustTarget": "x86_64-apple-darwin" },
+    { "platform": "windows", "arch": "x64", "runner": "windows-2025" },
+    { "platform": "windows", "arch": "arm64", "runner": "windows-11-arm" },
+    { "platform": "linux", "arch": "x64", "runner": "ubuntu-22.04", "muslTarget": "x86_64-unknown-linux-musl" },
+    { "platform": "linux", "arch": "arm64", "runner": "ubuntu-22.04-arm", "muslTarget": "aarch64-unknown-linux-musl" }
+  ]
+}

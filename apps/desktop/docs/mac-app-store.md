@@ -91,23 +91,20 @@ APPLE_APP_STORE_BUILD_NUMBER=1 npm run dist:app-store -- --bundles app
 The build number in the example is not an ASC reservation. The dedicated
 Tauri overlay disables native updates and produces an app rather than a DMG.
 The packaging script checks identifier, Developer Tools category, macOS >=13,
-versions, exact executable inventory, both architectures, profile validity and
-Keychain group before signing children, app, then installer. The app receives
-App Sandbox, network client/server, user-selected read/write, app-scoped bookmark
-and profile-derived identity/Keychain entitlements. Children receive only sandbox
-and inherit entitlements. No temporary sandbox exception is used. Settings and
-credentials live in `config.toml` and `credentials.toml` inside the app
-container ([Settings files](configuration.md)); the Keychain group remains only
-so the backend can import and delete what 0.1 saved there. Remove it together
-with that import (planned for 0.3; see
-[Removal in 0.3](configuration.md#removal-in-03)).
+versions, exact executable inventory, both architectures, and profile validity
+before signing children, app, then installer. The app receives App Sandbox,
+network client/server, user-selected read/write, app-scoped bookmark and
+profile-derived identity entitlements. Children receive only sandbox and inherit
+entitlements. No temporary sandbox exception is used. Settings and credentials
+live in `config.toml` and `credentials.toml` inside the app container.
+See [Settings files](configuration.md).
 
 Apple does not allow a Mac App Store distribution-signed app to launch before
 App Store processing. The workflow therefore smoke-tests a temporary ad-hoc
 signed copy of the same Universal MAS binaries with the shared runtime sandbox
 entitlements, then signs the untouched build output for distribution. The smoke
-copy omits profile-authorized identity and Keychain groups; the packaging script
-validates those separately on the final app, and `altool --validate-app` validates
+copy omits the profile-derived identity entitlements. The packaging script
+validates those on the final app, and `altool --validate-app` validates
 the final pkg before upload. Apple's [current upload documentation](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds/)
 still supports altool validation and upload; its [deprecation applies to notarization](https://developer.apple.com/documentation/technotes/tn3147-migrating-to-the-latest-notarization-tool).
 Do not attempt to make the distribution package
@@ -197,8 +194,6 @@ References: [SDK requirements](https://developer.apple.com/support/third-party-S
   App Store processing.
 - Confirm macOS 13+ login registration requires a user toggle, approval-required
   status opens System Settings, disabling unregisters, and login opens quietly.
-  Check a Direct upgrade preserves an existing LaunchAgent choice, migrates once,
-  stays quiet on failure/pending approval, and clears both registrations on Disable.
 - Follow the linked activation flow from both Overview and Agents: their Enable
   buttons share the same action and query. Before Enable, no picker or Home scan
   occurs and Agent connection toggles are disabled. Cancellation stays inactive;
@@ -217,10 +212,9 @@ References: [SDK requirements](https://developer.apple.com/support/third-party-S
 - Quit and crash the GUI with protection active. Verify the service exits, the
   Local API port closes, and no external Agent restarts the backend.
   Disabling protection must withdraw authority and restore owned configuration.
-- Verify the upgrade from 0.1 imports its Keychain entries into
-  `credentials.toml` and deletes them, OAuth callback behavior, balance-button eligibility, external
-  browser routing to the correct scoped provider account, blocked general account
-  portals, and absence of updater network calls.
+- Verify OAuth callback behavior, balance-button eligibility, external browser
+  routing to the correct scoped provider account, blocked general account portals,
+  and absence of updater network calls.
 - Upload to TestFlight, complete beta review as required, and repeat against the
   downloaded App Store-signed artifact. Supply reviewer credentials and precise
   instructions explaining Home access and the local proxy token model.
@@ -287,8 +281,8 @@ Agent contract tests cover both credential modes, missing helper, quoted Home
 paths, restoration, revocation and rotation. Package tests validate manifest/profile
 and updater/executable policy, including real plist Date/Data decoding; they do
 not validate signatures. The signing and upload preflights run only in the
-package job, for release tags and manual runs. macOS CI checks Direct
-migration code as well as the MAS feature.
+package job, for release tags and manual runs. macOS CI checks both the Direct
+and Mac App Store builds.
 Agent Integrations tests exercise inactive refresh, explicit Enable, cancellation,
 silent restoration, access loss, shared query publication, request serialization,
 connection gates and non-MAS behavior. Runtime access tests check that inactive

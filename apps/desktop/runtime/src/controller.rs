@@ -31,7 +31,7 @@ use desktop_core::{
     },
     listen::ResolvedListen,
     lock,
-    paths::{app_data_dir, config_dir, legacy_config_dir},
+    paths::{app_data_dir, config_dir},
     usage::{UsagePage, UsageQuery},
 };
 use tokio::{runtime::Handle, sync::watch, task::JoinHandle};
@@ -266,19 +266,10 @@ impl DesktopRuntime {
                 }
             }
         }
-        let (settings_dir, relocation_notices) = match legacy_config_dir() {
-            Some(legacy) => desktop_core::relocation::relocate(&legacy, &config_dir()?, &data_dir),
-            None => (config_dir()?, Vec::new()),
-        };
-        let (settings, mut settings_problems) = Settings::open(settings_dir, &data_dir);
-        settings.add_import_notices(&relocation_notices);
-        settings_problems.extend(relocation_notices);
+        let (settings, mut settings_problems) = Settings::open(config_dir()?);
         let settings = Arc::new(settings);
         let local_state = Arc::new(LocalState::open(&data_dir));
         settings_problems.extend(local_state.read().err());
-        // Until the 0.1 credential store import (run once the service is
-        // listening) is recorded, missing agent restore values may still be there.
-        local_state.set_importing(crate::settings::legacy::secrets_pending(&data_dir));
         let snapshot = settings.snapshot()?;
         let runtime_config = snapshot.config.runtime_config();
         let profiles = settings.profile_views(&snapshot);
@@ -633,7 +624,6 @@ pub fn restore_agents_offline(
         Ok(())
     };
     let local_state = LocalState::open(&data_dir);
-    local_state.set_importing(crate::settings::legacy::secrets_pending(&data_dir));
     // Restoring never depends on the Local API endpoint.
     let projector = Projector::new(helper_path, "", Arc::new(local_state))?;
     if purge_provider {
