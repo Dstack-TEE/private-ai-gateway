@@ -95,6 +95,35 @@ async fn download(
     Ok(digest.finalize().into())
 }
 
+fn read_signing_key(public_key: &str, fingerprint: &str) -> Result<SignedPublicKey, String> {
+    let (key, _) = SignedPublicKey::from_armor_single(public_key.as_bytes())
+        .map_err(|_| "Could not read the compiled release signing key")?;
+    if !key
+        .fingerprint()
+        .to_string()
+        .eq_ignore_ascii_case(fingerprint)
+    {
+        return Err("The release signing key has an unexpected fingerprint".into());
+    }
+    Ok(key)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn rpm_key_package() -> Result<String, String> {
+    let key = read_signing_key(PUBLIC_KEY, RELEASE_SIGNING_FINGERPRINT)?;
+    Ok(legacy_rpm_package(&key))
+}
+
+#[cfg(target_os = "linux")]
+fn legacy_rpm_package(key: &SignedPublicKey) -> String {
+    // RPM 4 registers a virtual package using the v4 primary key's low
+    // 32 bits and creation timestamp, both encoded in lowercase hex.
+    let id = key.legacy_key_id();
+    let short_id = hex::encode(&id.as_ref()[4..]);
+    let created = key.created_at().as_secs();
+    format!("gpg-pubkey-{short_id}-{created:08x}")
+}
+
 struct VerifiedChecksums<'a>(&'a str);
 
 impl<'a> VerifiedChecksums<'a> {
@@ -104,15 +133,7 @@ impl<'a> VerifiedChecksums<'a> {
         checksums: &'a [u8],
         signature: &[u8],
     ) -> Result<Self, String> {
-        let (key, _) = SignedPublicKey::from_armor_single(public_key.as_bytes())
-            .map_err(|_| "Could not read the compiled release signing key")?;
-        if !key
-            .fingerprint()
-            .to_string()
-            .eq_ignore_ascii_case(fingerprint)
-        {
-            return Err("The release signing key has an unexpected fingerprint".into());
-        }
+        let key = read_signing_key(public_key, fingerprint)?;
         let (signature, _) = DetachedSignature::from_armor_single(signature)
             .map_err(|_| "Could not read the release checksum signature")?;
         // The primary key is offline. Only a subkey with a verified binding
@@ -161,6 +182,13 @@ mod tests {
     const TEST_SIGNATURE: &[u8] = include_bytes!("fixtures/SHA256SUMS.asc");
     const TEST_INSTALLER: &str = "install-private-ai-proxy.sh";
     const INSTALLER_BYTES: &[u8] = b"#!/bin/sh\nexit 0\n";
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn derives_the_rpm4_package_id_from_the_certificates_primary_key() {
+        let key = read_signing_key(TEST_KEY, TEST_FINGERPRINT).unwrap();
+        assert_eq!(legacy_rpm_package(&key), "gpg-pubkey-a579bee7-6b0b4a02");
+    }
 
     #[test]
     fn verifies_the_release_signing_subkey() {

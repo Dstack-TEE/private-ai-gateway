@@ -380,7 +380,7 @@ Only a manifest with every desktop target advances a feed.
 | Windows NSIS (current user) | `windows-<arch>` (the updater falls back from `windows-<arch>-nsis`) | In-app: the signed setup runs with `/P /UPDATE /R` | The owned backend is stopped first; the installer hooks stop any remaining backend under the startup lock, keep the user `PATH` entry, and relaunch the app |
 | Linux packages with an APT, DNF, or Zypper repository | Enabled stable and beta repositories | `pap update` and Settings > About show the package manager’s upgrade command | The next launch starts the new backend |
 | Linux desktop DEB without its repository | `linux-<arch>-deb` | In-app: `pkexec dpkg -i` (then zenity/kdialog with `sudo -S`, then `sudo`) | The owned backend is stopped first. The relaunched app starts the new backend using the packaged systemd user service when enabled |
-| Linux desktop RPM without its repository | `linux-<arch>-rpm` | In-app: [reuse the registered key, import the local certificate, or verify a downloaded certificate's fingerprint](#linux-release-signing), then run `rpm -U`. Privileged operations use `pkexec` with the same fallbacks as DEB | As DEB |
+| Linux desktop RPM without its repository | `linux-<arch>-rpm` | In-app: [reuse the registered key or import the embedded release certificate](#linux-release-signing), then run `rpm -U`. Privileged operations use `pkexec` with the same fallbacks as DEB | As DEB |
 | Arch User Repository desktop and CLI packages | Stable releases | Update with an AUR helper or rebuild with `makepkg`. The app shows the AUR package details | The next launch starts the new backend |
 | Arch desktop package | Version from `latest.json` | Settings > About directs users to `pap update`, which verifies the package against the signed `SHA256SUMS` before `sudo pacman -U ./<file>` | `pap update` restarts the backend after installation |
 | CLI-only DEB without its repository | Same | `pap update` verifies the DEB against the release's signed `SHA256SUMS`, then runs `sudo apt install ./<file>` | `pap update` restarts the backend after installation |
@@ -445,13 +445,10 @@ just the signing subkey. Keep the primary secret key out of CI. The Linux jobs
 verify the subkey against the public certificate and clean up their temporary
 signing files. Test packages from `desktop-build` remain unsigned.
 
-RPM updaters first look for the primary fingerprint in the RPM keyring. If
-that lookup fails, GnuPG verifies the pinned fingerprint and reads the
-certificate metadata to check for a legacy RPM key package. The updater uses
-the installed certificate at `/usr/share/keyrings/private-ai-proxy-archive-keyring.asc`
-when available and downloads the [public certificate on GitHub `raw/main`](https://github.com/Dstack-TEE/private-ai-gateway/raw/main/apps/desktop/packaging/linux-signing-key.asc)
-for older packages. The updater skips import when the key is already
-registered. Keep the permanent fallback URL when rotating the key.
+RPM updaters first look for the primary fingerprint in the RPM keyring. On
+older RPM versions, the updater derives the legacy key package name from the
+same embedded OpenPGP certificate used for release verification. If neither
+lookup finds the key, the updater stages the embedded certificate for import.
 
 The primary key fingerprint is
 `1857 9A14 41C5 278F B2B1 A943 060C 5C65 1FC4 6140`. The install guide and

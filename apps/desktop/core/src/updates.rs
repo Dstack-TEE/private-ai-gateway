@@ -34,46 +34,21 @@ pub const RELEASE_FEED: Option<&str> = option_env!("TAURI_UPDATER_ENDPOINT");
 
 const INVALID_FEED: &str = "Updates are not configured correctly for this build";
 
-const RPM_SIGNING_KEY_URL: &str = "https://github.com/Dstack-TEE/private-ai-gateway/raw/main/apps/desktop/packaging/linux-signing-key.asc";
 const RELEASE_SIGNING_FINGERPRINT: &str = "18579A1441C5278FB2B1A943060C5C651FC46140";
-#[cfg(target_os = "linux")]
-const RPM_SIGNING_KEY_FILE: &str = "/usr/share/keyrings/private-ai-proxy-archive-keyring.asc";
-const RPM_KEY_SCRIPT: &str = include_str!("updates/rpm-key.sh");
 const POSIX_INSTALLER: &str = "install-private-ai-proxy.sh";
 const WINDOWS_INSTALLER: &str = "install-private-ai-proxy.ps1";
 
-fn rpm_key_command<'a>(mode: &'a str, argument: &'a str, key_file: &'a str) -> [&'a str; 9] {
-    [
-        "sh",
-        "-c",
-        RPM_KEY_SCRIPT,
-        "pap-rpm-key",
-        RELEASE_SIGNING_FINGERPRINT,
-        key_file,
-        RPM_SIGNING_KEY_URL,
-        mode,
-        argument,
-    ]
-}
-
-/// Resolve a local RPM certificate, downloading and checking it if needed.
-/// A missing result means the certificate is already in the RPM keyring.
+/// Stage the trusted release certificate if it is absent from the RPM database.
 #[cfg(target_os = "linux")]
-pub fn prepare_rpm_signing_key(scratch: &Path) -> Result<Option<std::path::PathBuf>, String> {
-    let scratch = scratch
-        .to_str()
-        .ok_or("The update directory is not UTF-8")?;
-    let [program, arguments @ ..] = rpm_key_command("prepare", scratch, RPM_SIGNING_KEY_FILE);
-    let output = std::process::Command::new(program)
-        .args(arguments)
-        .output()
-        .map_err(|_| "Could not check the Private AI Proxy RPM signing key.")?;
-    if !output.status.success() {
-        return Err("Could not download or verify the Private AI Proxy RPM signing key.".into());
+pub fn prepare_rpm_signing_key(scratch: &Path) -> Result<Option<PathBuf>, String> {
+    if ownership_query("rpmkeys", &["--list", RELEASE_SIGNING_FINGERPRINT]).is_some()
+        || ownership_query("rpm", &["-q", &release::rpm_key_package()?]).is_some()
+    {
+        return Ok(None);
     }
-    let path = String::from_utf8(output.stdout)
-        .map_err(|_| "Could not read the Private AI Proxy RPM signing key path.")?;
-    Ok((!path.is_empty()).then(|| path.into()))
+    let key = scratch.join("linux-signing-key.asc");
+    fs::write(&key, release::PUBLIC_KEY).map_err(|_| "Could not stage the RPM signing key")?;
+    Ok(Some(key))
 }
 
 pub fn channel_name(channel: UpdateChannel) -> &'static str {
@@ -679,7 +654,7 @@ impl ScriptInstallation {
                 .find(|command| {
                     fs::read_link(command).is_ok_and(|target| {
                         target.is_absolute()
-                            && target.file_name() == Some(OsStr::new("private-ai-proxy"))
+                            && target.file_name() == Some(OsStr::new(distribution::CLI))
                             && target.parent().and_then(Path::file_name) == version_dir.file_name()
                             && target.parent().is_some_and(|parent| {
                                 fs::canonicalize(parent).is_ok_and(|path| path == version_dir)
@@ -841,6 +816,8 @@ pub struct PreparedReleaseUpdate {
     directory: tempfile::TempDir,
     restart: PathBuf,
     command: Command,
+    #[cfg(target_os = "linux")]
+    rpm_key: Option<PathBuf>,
 }
 
 impl PreparedReleaseUpdate {
@@ -849,6 +826,18 @@ impl PreparedReleaseUpdate {
     }
 
     pub fn apply(mut self) -> Result<(), String> {
+        #[cfg(target_os = "linux")]
+        if let Some(key) = self.rpm_key {
+            let status = Command::new("sudo")
+                .args(["rpm", "--import"])
+                .arg(key)
+                .stdout(std::io::stderr())
+                .status()
+                .map_err(|_| "Could not run RPM key import")?;
+            if !status.success() {
+                return Err("Could not import the RPM signing key".into());
+            }
+        }
         #[cfg(windows)]
         {
             // Windows locks the running executable. The apply process waits
@@ -921,6 +910,12 @@ pub async fn prepare_release_update(
         directory.path(),
     )
     .await?;
+    #[cfg(target_os = "linux")]
+    let rpm_key = if installation == Installation::Rpm {
+        prepare_rpm_signing_key(directory.path())?
+    } else {
+        None
+    };
     let channel = channel_name(build_channel(version));
     let asset_path = format!("./{asset}");
     let mut command = match installation {
@@ -943,13 +938,8 @@ pub async fn prepare_release_update(
             command
         }
         Installation::Rpm => {
-            let keyring = directory.path().join("linux-signing-key.asc");
-            fs::write(&keyring, release::PUBLIC_KEY)
-                .map_err(|_| "Could not stage the release signing key")?;
-            let [program, arguments @ ..] =
-                rpm_key_command("install", &asset_path, "./linux-signing-key.asc");
-            let mut command = Command::new(program);
-            command.args(arguments);
+            let mut command = Command::new("sudo");
+            command.args(["rpm", "-U", &asset_path]);
             command
         }
         _ => {
@@ -963,6 +953,8 @@ pub async fn prepare_release_update(
         directory,
         restart,
         command,
+        #[cfg(target_os = "linux")]
+        rpm_key,
     })
 }
 
@@ -1479,7 +1471,7 @@ flock -n "$PAP_TEST_INSTANCE_LOCK" true"#,
         // Existing links can spell the install root through a symlink.
         let old_root = root.join("install alias");
         symlink(&install, &old_root).unwrap();
-        for name in ["private-ai-proxy", "pap", "aci"] {
+        for name in distribution::commands() {
             symlink(
                 old_root.join("versions/0.1.7/private-ai-proxy"),
                 bin.join(name),
@@ -1498,10 +1490,10 @@ flock -n "$PAP_TEST_INSTANCE_LOCK" true"#,
             &payload.join("private-ai-proxy"),
             "echo 'private-ai-proxy 0.1.8'",
         );
-        for name in ["private-ai-proxy-helper", "private-ai-proxy-service"] {
+        for name in distribution::binaries().filter(|&name| name != distribution::CLI) {
             write_script(&payload.join(name), "exit 0");
         }
-        for name in ["pap", "aci"] {
+        for name in distribution::aliases() {
             symlink("private-ai-proxy", payload.join(name)).unwrap();
         }
         let archive = format!("{base}.tar.gz");
@@ -1582,7 +1574,7 @@ cp "$PAP_TEST_RELEASE/${url##*/}" "$output""#,
             String::from_utf8_lossy(&updated.stderr)
         );
         assert_eq!(fs::read_to_string(stop_log).unwrap(), "stop\n");
-        for name in ["private-ai-proxy", "pap", "aci"] {
+        for name in distribution::commands() {
             assert_eq!(
                 fs::read_link(bin.join(name)).unwrap(),
                 install.join("versions/0.1.8/private-ai-proxy")
