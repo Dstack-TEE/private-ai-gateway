@@ -6,7 +6,6 @@ import os from "node:os";
 import path from "node:path";
 
 import { assertLoginBackend, launchdJob, launchdLabel, processExists, restartInstalledBackend, serviceStdio, waitFor } from "./install-lifecycle.mjs";
-import { installWithWinGet } from "./winget-install.mjs";
 
 const env = process.env;
 const { PAP_E2E_INSTALL_METHOD: method, PAP_E2E_PLATFORM: platform, PAP_E2E_TAG: tag, RUNNER_TEMP } = env;
@@ -96,8 +95,6 @@ let commands;
 let desktop;
 let app;
 let windowsPathBefore;
-let winget;
-let localManifestsEnabled = false;
 let installed = false;
 
 async function install() {
@@ -141,7 +138,6 @@ async function install() {
       run("pwsh.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Version", version]);
       break;
     }
-    case "winget":
     case "nsis": {
       const installer = artifact("exe");
       version = installer.version;
@@ -149,21 +145,7 @@ async function install() {
       commands = directory;
       binary = path.join(directory, commandName);
       desktop = path.join(directory, desktopName);
-      if (method === "winget") {
-        winget = run("pwsh.exe", ["-NoProfile", "-Command", [
-          "$command = Get-Command winget.exe -ErrorAction SilentlyContinue",
-          "if ($command) { $command.Source } else {",
-          "  $package = Get-AppxPackage Microsoft.DesktopAppInstaller",
-          "  if (!$package) { throw 'Microsoft Desktop App Installer is unavailable on this runner' }",
-          "  Join-Path $package.InstallLocation 'winget.exe'",
-          "}",
-        ].join("\n")]);
-        run(winget, ["settings", "--enable", "LocalManifestFiles"]);
-        localManifestsEnabled = true;
-        await installWithWinGet(winget, installer, directory, scratch);
-      } else {
-        nsis(installer.file, `/S /D=${directory}`);
-      }
+      nsis(installer.file, `/S /D=${directory}`);
       break;
     }
     default:
@@ -270,9 +252,7 @@ function runLiveHarness() {
 async function uninstall() {
   await stopApp();
   const backendPid = status().backend?.processId;
-  if (method === "winget") {
-    run(winget, ["uninstall", "--product-code", product, "--silent", "--accept-source-agreements", "--disable-interactivity"]);
-  } else if (method === "nsis") {
+  if (method === "nsis") {
     const uninstaller = path.join(directory, "uninstall.exe");
     nsis(uninstaller, `/S _?=${directory}`);
   } else {
@@ -342,7 +322,6 @@ try {
   } catch (error) {
     errors.push(error);
   } finally {
-    if (localManifestsEnabled) run(winget, ["settings", "--disable", "LocalManifestFiles"]);
     if (fixtureWritten) rmSync(opencodeConfig, { force: true });
     env.PATH = originalPath;
     rmSync(scratch, { recursive: true, force: true });
