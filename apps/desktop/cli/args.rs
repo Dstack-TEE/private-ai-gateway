@@ -252,14 +252,6 @@ pub struct SendArgs {
                 ACI_API_KEY environment variable"
     )]
     pub api_key_stdin: bool,
-    /// Deprecated: a key in argv is visible to other local processes. Removed in 0.3.
-    #[arg(
-        long = "api-key",
-        value_name = "KEY",
-        hide = true,
-        conflicts_with = "api_key_stdin"
-    )]
-    pub api_key: Option<String>,
     #[arg(long = "no-stream", help = "Request a non-streaming chat completion")]
     pub no_stream: bool,
     #[arg(

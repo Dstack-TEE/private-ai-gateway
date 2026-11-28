@@ -144,8 +144,6 @@ fn stop_app_store_backend(app: &AppHandle) {
 
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let show_on_launch = !autostart::launched_at_login();
-    #[cfg(all(target_os = "macos", not(feature = "mac-app-store")))]
-    autostart::migrate_legacy(app.handle());
     #[cfg(all(target_os = "macos", feature = "mac-app-store"))]
     {
         let data_dir = app.path().app_data_dir()?;

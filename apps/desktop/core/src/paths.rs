@@ -25,8 +25,7 @@ pub mod agent_environment;
 /// The settings directory name under `~/.config` (`$XDG_CONFIG_HOME` on Linux).
 const CONFIG_DIR_NAME: &str = "private-ai-proxy";
 /// The settings subdirectory of the app directory where settings cannot live
-/// in `~/.config`: the Mac App Store container and the overrides. Direct macOS
-/// and Windows builds used it up to 0.2.0-beta.8 (see [`legacy_config_dir`]).
+/// in `~/.config`: the Mac App Store container and the overrides.
 const CONFIG_SUBDIR: &str = "Config";
 
 /// The layout a build follows; only the tests pick another than their own.
@@ -130,30 +129,6 @@ fn config_dir_in(platform: Platform, env: Env) -> Result<PathBuf, String> {
             Ok,
         )?;
     Ok(base.join(CONFIG_DIR_NAME))
-}
-
-/// Where direct macOS and Windows builds kept the settings up to
-/// 0.2.0-beta.8 (the `Config` subdirectory of the app data directory), from
-/// which the backend moves them once to [`config_dir`]. `None` where the
-/// location did not change: Linux, the Mac App Store build and the overrides.
-pub fn legacy_config_dir() -> Option<PathBuf> {
-    legacy_config_dir_in(Platform::CURRENT, &env_path)
-}
-
-fn legacy_config_dir_in(platform: Platform, env: Env) -> Option<PathBuf> {
-    let overridden = [
-        CONFIG_OVERRIDE_ENV,
-        APP_DATA_OVERRIDE_ENV,
-        HOME_OVERRIDE_ENV,
-    ]
-    .into_iter()
-    .any(|name| env(name).is_some());
-    if overridden || !matches!(platform, Platform::MacOs | Platform::Windows) {
-        return None;
-    }
-    app_data_dir_in(platform, env)
-        .ok()
-        .map(|dir| dir.join(CONFIG_SUBDIR))
 }
 
 pub fn env_path(name: &str) -> Option<PathBuf> {
@@ -269,13 +244,10 @@ mod tests {
         env::temp_dir().join(name)
     }
 
-    fn resolve(platform: Platform, vars: &[(&str, PathBuf)]) -> (PathBuf, Option<PathBuf>) {
+    fn resolve(platform: Platform, vars: &[(&str, PathBuf)]) -> PathBuf {
         let vars: HashMap<_, _> = vars.iter().cloned().collect();
         let env = |name: &str| vars.get(name).cloned();
-        (
-            config_dir_in(platform, &env).unwrap(),
-            legacy_config_dir_in(platform, &env),
-        )
+        config_dir_in(platform, &env).unwrap()
     }
 
     #[test]
@@ -286,21 +258,9 @@ mod tests {
         let unix = [("HOME", home.clone())];
         let windows = [("USERPROFILE", home.clone()), ("APPDATA", appdata.clone())];
 
-        assert_eq!(resolve(Platform::Linux, &unix), (settings.clone(), None));
-        assert_eq!(
-            resolve(Platform::MacOs, &unix),
-            (
-                settings.clone(),
-                Some(home.join("Library/Application Support/org.dstack.private-ai-proxy/Config"))
-            )
-        );
-        assert_eq!(
-            resolve(Platform::Windows, &windows),
-            (
-                settings,
-                Some(appdata.join("org.dstack.private-ai-proxy").join("Config"))
-            )
-        );
+        assert_eq!(resolve(Platform::Linux, &unix), settings);
+        assert_eq!(resolve(Platform::MacOs, &unix), settings);
+        assert_eq!(resolve(Platform::Windows, &windows), settings);
     }
 
     #[test]
@@ -319,11 +279,11 @@ mod tests {
                 ("APPDATA", absolute("appdata")),
                 ("XDG_CONFIG_HOME", xdg.clone()),
             ];
-            assert_eq!(resolve(platform, &vars).0, expected, "{platform:?}");
+            assert_eq!(resolve(platform, &vars), expected, "{platform:?}");
             // The spec: a relative value is invalid and ignored.
             let mut vars = vars.to_vec();
             vars[3].1 = PathBuf::from("relative");
-            assert_eq!(resolve(platform, &vars).0, default, "{platform:?}");
+            assert_eq!(resolve(platform, &vars), default, "{platform:?}");
         }
     }
 
@@ -332,7 +292,7 @@ mod tests {
         // In the sandbox HOME is the container, and the app sets the data override.
         let container = absolute("Library/Containers/org.dstack.private-ai-proxy/Data");
         let data = container.join("Library/Application Support/org.dstack.private-ai-proxy");
-        let expected = (data.join("Config"), None);
+        let expected = data.join("Config");
         assert_eq!(
             resolve(Platform::MacAppStore, &[("HOME", container.clone())]),
             expected
@@ -351,7 +311,7 @@ mod tests {
     }
 
     #[test]
-    fn overrides_win_and_nothing_is_migrated_under_them() {
+    fn settings_directory_overrides_take_precedence() {
         let config = absolute("config");
         let data = absolute("data");
         let test_home = absolute("test-home");
@@ -362,17 +322,14 @@ mod tests {
                 vars.push(extra);
                 resolve(platform, &vars)
             };
-            assert_eq!(
-                with((CONFIG_OVERRIDE_ENV, config.clone())),
-                (config.clone(), None)
-            );
+            assert_eq!(with((CONFIG_OVERRIDE_ENV, config.clone())), config);
             assert_eq!(
                 with((APP_DATA_OVERRIDE_ENV, data.clone())),
-                (data.join("Config"), None)
+                data.join("Config")
             );
             assert_eq!(
                 with((HOME_OVERRIDE_ENV, test_home.clone())),
-                (test_home.join(".private-ai-proxy").join("Config"), None)
+                test_home.join(".private-ai-proxy").join("Config")
             );
         }
     }

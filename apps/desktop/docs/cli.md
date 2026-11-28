@@ -138,9 +138,7 @@ pin mismatch stops the request.
 
 `send` reads the API key from the `ACI_API_KEY` environment variable or, with
 `--api-key-stdin`, from stdin (as `docker login --password-stdin` does), never
-from an argument that other local processes can see. The old `--api-key KEY`
-option is hidden, still works with a warning, and will be removed in 0.3
-(see [Removal in 0.3](configuration.md#removal-in-03)).
+from an argument that other local processes can see.
 
 Use `pap send <url> --max-tokens <N>` to limit the generated response to a
 positive number of tokens. This sends `max_tokens: N` in the chat completion
@@ -466,7 +464,7 @@ states do not by themselves establish a verified inference session.
 
 Settings live in `config.toml` and the user's credentials in `credentials.toml`.
 [Settings files](configuration.md) covers their locations, contents, hand
-edits, syncing and the upgrade from 0.1.
+edits and syncing.
 
 ```sh
 pap settings show                          # settings in effect and both file paths; never secrets
@@ -482,9 +480,6 @@ A `settings set` key is the setting's dotted path in `config.toml`, the way
 `local-api.listen-address`, `local-api.allow-network-access`, `local-api.port`,
 `local-api.client-host`, the same four under `web-ui.`, `web-ui.enabled` and
 `web-ui.password`. `settings show` prints the settings under the same names.
-The flat camelCase names of 0.1 (`connectOnLaunch`, `port`, `webUi`,
-`webUiPort` and so on, and `notifications` with a JSON object) still work,
-print a deprecation warning naming the new key, and are removed in 0.3.
 
 `settings set` changes go through the backend like the desktop app's Settings
 page. Hand edits apply as soon as they are saved, and `settings show` reports
@@ -816,11 +811,9 @@ identifies failed checks. `settings` names the settings files; an invalid file
 is an error. `warnings` lists problems that do not fail `doctor`: a
 `credentials.toml` other users can read (`credentials`), profiles without a
 saved credential (`profileCredentials`, with a command to replace it), and
-settings files left where macOS and Windows builds up to 0.2.0-beta.8 kept them
-(`legacySettingsDirectory`; see
-[Settings files](configuration.md#moving-from-the-earlier-macos-and-windows-location)). The `update` check is advisory: when the release
-feed is unreachable it reports an `error` inside `update` without failing
-`doctor`. `logs` is the directory of the service's log files.
+unknown settings keys (`settingsFiles`). The `update` check is advisory: when
+the release feed is unreachable it reports an `error` inside `update` without
+failing `doctor`. `logs` is the directory of the service's log files.
 
 ## Logs
 

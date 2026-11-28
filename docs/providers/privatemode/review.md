@@ -79,7 +79,7 @@ through v1.56 was rechecked. The v1.64.0 source was checked on 2026-11-14 PST.
 > from v1.24.1 to v1.25.0; the live Phala run covers this update.
 > The [live test][v159-live-evidence] ran on the `dstack-0.5.9` production OS.
 > The attested Compose equaled the local render.
-> `pap verify --require-production-os --accept-compose` passed `id-1` through
+> The verifier passed `id-1` through
 > `id-4` and `policy-os`. Buffered and streaming chat returned HTTP 200.
 > The receipt audit passed. The endpoint-binding check (`id-6`) failed in this
 > test.
@@ -302,7 +302,7 @@ simulator sample data.
 
 The [2026-10-13 live test][v158-live-evidence] ran the pinned v1.58.0 proxy on the
 `dstack-0.5.9` production OS. The attested Compose equaled the local render.
-`pap verify --require-production-os --accept-compose` passed `id-1` through
+The verifier passed `id-1` through
 `id-4` and `policy-os`. Buffered and streaming chat returned HTTP 200.
 The receipt audit passed. The endpoint-binding check (`id-6`) failed in this
 test. The session's `proxy_image_sha256` binding matched the

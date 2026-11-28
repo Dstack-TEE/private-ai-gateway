@@ -2,7 +2,7 @@ use super::*;
 use desktop_core::{config::Appearance, contracts::ServiceProvider};
 
 fn open(dir: &Path) -> Settings {
-    let (settings, problems) = Settings::open(dir.join("config"), &dir.join("data"));
+    let (settings, problems) = Settings::open(dir.join("config"));
     assert!(problems.is_empty(), "{problems:?}");
     settings
 }

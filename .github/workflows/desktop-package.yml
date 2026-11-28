@@ -139,7 +139,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev gnome-keyring dbus-x11 binutils libarchive-tools xvfb x11-utils musl-tools cmake
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev dbus-x11 binutils libarchive-tools xvfb x11-utils musl-tools cmake
       - name: Install nfpm
         if: runner.os == 'Linux'
         run: bash apps/desktop/scripts/install-nfpm.sh
@@ -509,7 +509,6 @@ jobs:
           host="$(rustc -vV | sed -n 's/^host: //p')"
           cargo test --release --locked --package private-ai-proxy-core --target "$host" --lib
           cargo test --release --locked --package private-ai-proxy-runtime --target "$host" --lib
-          cargo test --release --locked --package private-ai-proxy-runtime --target "$host" --lib -- --ignored legacy_keychain_import_round_trip
 
       # verify-windows-x64 already tested these libraries on x64.
       - name: Test Windows desktop libraries
@@ -631,8 +630,6 @@ jobs:
             $env:PAP_TEST_HELPER_PATH = "$installDir/private-ai-proxy-helper.exe"
             cargo test --release --locked --package private-ai-proxy-agent-bridge --lib -- --ignored hermes_windows_installed_command_round_trip
             if ($LASTEXITCODE -ne 0) { throw 'Hermes credential command failed' }
-            cargo test --release --locked --package private-ai-proxy-runtime --lib -- --ignored legacy_keychain_import_round_trip
-            if ($LASTEXITCODE -ne 0) { throw 'Credential Manager import check failed' }
           } finally {
             if (Test-Path "$installDir/uninstall.exe") {
               Run-Installer "$installDir/uninstall.exe" "/S _?=$installDir"
@@ -681,18 +678,6 @@ jobs:
           sudo dpkg -i "$deb"
           test "$(dpkg-query -W -f='${Version}' "$package")" = "$(dpkg-deb -f "$deb" Version)"
           node scripts/packaged-sidecars-smoke.mjs /usr/bin
-          export TAURI_CHECK_KEYRING_HOME="$scratch"
-          export XDG_RUNTIME_DIR="$scratch/runtime"
-          mkdir -m 700 "$XDG_RUNTIME_DIR"
-          # The child shell expands the variables inside this session.
-          # shellcheck disable=SC2016
-          dbus-run-session -- bash -euc '
-            HOME="$TAURI_CHECK_KEYRING_HOME" gnome-keyring-daemon --foreground --unlock --components=secrets <<< ci-check-only &
-            keyring_pid=$!
-            trap "kill $keyring_pid 2>/dev/null || true; wait $keyring_pid || true" EXIT
-            gdbus wait --session --timeout 10 org.freedesktop.secrets
-            cargo test --release --locked --package private-ai-proxy-runtime --lib -- --ignored legacy_keychain_import_round_trip
-          '
           # Install again over the running app and backend, as later in-app updates do.
           xvfb-run -a dbus-run-session -- node scripts/native-backend-smoke.mjs /usr/bin sudo dpkg -i "$deb"
       - name: Stage and inspect macOS package

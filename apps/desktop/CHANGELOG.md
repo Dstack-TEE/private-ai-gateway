@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Upgrade notes
+
+* Removed `pap send --api-key`. Use `--api-key-stdin` or `ACI_API_KEY`.
+* Removed `--require-production-os` and `--allow-development-os`. Remove them from command lines.
+* Use dotted settings keys with `pap settings set`, such as `web-ui.enabled` and `notifications.enabled`. The old flat keys and JSON `notifications` option were removed.
+* Upgrades from 0.1 and early 0.2 prereleases need the [0.2.0 migration step](docs/configuration.md#upgrading-from-01-or-a-02-prerelease) to carry forward settings.
+
 ## [0.11.1](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.11.0...desktop-v0.11.1) (2026-11-26)
 
 Private AI Proxy 0.11.1 configures each coding agent with the reasoning efforts, limits and capabilities RedPill lists for every model.

@@ -12,7 +12,8 @@ glibc 2.35 or newer.
 
 The steps below install the stable release. `pap curl` and the key-custody
 flags (`--accept-subject` with `--accept-dstack-kms-root-public-key`) need
-0.2.0 or later.
+0.2.0 or later. If you are upgrading from 0.1 or an early 0.2 prerelease,
+see [configuration upgrade steps](../apps/desktop/docs/configuration.md#upgrading-from-01-or-a-02-prerelease).
 
 ## Native install (recommended)
 

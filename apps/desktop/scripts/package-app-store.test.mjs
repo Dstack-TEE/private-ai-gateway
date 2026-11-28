@@ -51,7 +51,6 @@ const profile = {
   Entitlements: {
     "com.apple.application-identifier": "TEAM123.org.dstack.private-ai-proxy",
     "com.apple.developer.team-identifier": "TEAM123",
-    "keychain-access-groups": ["TEAM123.*"],
     "get-task-allow": false,
   },
 };
@@ -59,12 +58,11 @@ const profile = {
 test("derives separate main and child App Sandbox entitlements", () => {
   const runtime = appStoreRuntimeEntitlements();
   const result = appStoreEntitlements(profile, "org.dstack.private-ai-proxy");
-  assert.deepEqual(
-    Object.fromEntries(Object.keys(runtime.main).map((key) => [key, result.main[key]])),
-    runtime.main,
-  );
-  assert(!("keychain-access-groups" in runtime.main));
-  assert.deepEqual(result.main["keychain-access-groups"], ["TEAM123.org.dstack.private-ai-proxy"]);
+  assert.deepEqual(result.main, {
+    ...runtime.main,
+    "com.apple.application-identifier": "TEAM123.org.dstack.private-ai-proxy",
+    "com.apple.developer.team-identifier": "TEAM123",
+  });
   assert.deepEqual(result.child, runtime.child);
 });
 

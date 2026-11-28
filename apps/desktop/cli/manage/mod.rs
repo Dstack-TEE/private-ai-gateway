@@ -28,18 +28,6 @@ mod output;
 pub use args::Action;
 use args::*;
 
-pub fn has_profile_require_production_os(action: &Action) -> bool {
-    matches!(
-        action,
-        Action::Profiles {
-            command: Profiles::Edit {
-                require_production_os: true,
-                ..
-            },
-        }
-    )
-}
-
 pub fn validate_arguments(action: &Action) -> Result<(), clap::Error> {
     if let Action::Settings {
         command:
@@ -50,7 +38,7 @@ pub fn validate_arguments(action: &Action) -> Result<(), clap::Error> {
             },
     } = action
     {
-        if key.key != SettingsKey::WebUiPassword {
+        if *key != SettingsKey::WebUiPassword {
             if *value_stdin {
                 return Err(crate::invocation_command().0.error(
                     clap::error::ErrorKind::ArgumentConflict,
@@ -60,7 +48,7 @@ pub fn validate_arguments(action: &Action) -> Result<(), clap::Error> {
             if value.is_none() {
                 return Err(crate::invocation_command().0.error(
                     clap::error::ErrorKind::MissingRequiredArgument,
-                    format!("Missing the value for {}", key.key),
+                    format!("Missing the value for {key}"),
                 ));
             }
         }
@@ -69,7 +57,6 @@ pub fn validate_arguments(action: &Action) -> Result<(), clap::Error> {
 }
 
 pub fn run(global: &Global, action: &Action) -> Result<(), CallError> {
-    warn_deprecated_os_flags(action);
     let client = Client::new();
     let value = match action {
         Action::Status { watch: true } => return watch_status(global),
@@ -184,38 +171,6 @@ pub fn run(global: &Global, action: &Action) -> Result<(), CallError> {
         }
     };
     output::print(action, global, &value)
-}
-
-fn warn_deprecated_os_flags(action: &Action) {
-    let warning = |flag: &str| {
-        eprintln!(
-            "warning: {flag} is deprecated and has no effect; clients no longer check the gateway OS image."
-        );
-    };
-    let (allow_development_os, require_production_os) = match action {
-        Action::Profiles {
-            command:
-                Profiles::Add {
-                    allow_development_os,
-                    ..
-                },
-        } => (*allow_development_os, false),
-        Action::Profiles {
-            command:
-                Profiles::Edit {
-                    allow_development_os,
-                    require_production_os,
-                    ..
-                },
-        } => (*allow_development_os, *require_production_os),
-        _ => return,
-    };
-    if allow_development_os {
-        warning("--allow-development-os");
-    }
-    if require_production_os {
-        warning("--require-production-os");
-    }
 }
 
 fn apply_supervision_notice(
@@ -1006,12 +961,7 @@ fn settings(client: &Client, global: &Global, command: &Settings) -> Result<Valu
             key,
             value: input,
             value_stdin,
-        } => {
-            if let Some(warning) = key.deprecation() {
-                eprintln!("{warning}");
-            }
-            set_setting(global, client, key.key, input.as_deref(), *value_stdin)
-        }
+        } => set_setting(global, client, *key, input.as_deref(), *value_stdin),
     }
 }
 
@@ -1052,11 +1002,6 @@ fn set_setting(
             },
             enabled: parse_bool(input)?,
         },
-        SettingsKey::Notifications => {
-            Preference::Notifications(serde_json::from_str(input).map_err(|_| {
-                "Expected notification settings as a JSON object with boolean values"
-            })?)
-        }
         SettingsKey::ConnectOnLaunch => Preference::ConnectOnLaunch(parse_bool(input)?),
         SettingsKey::Appearance => {
             Preference::Appearance(parse_name(input, "Expected system, light, or dark")?)
@@ -1288,11 +1233,9 @@ fn doctor(client: &Client) -> Value {
 }
 
 /// The settings files as the running backend sees them, or as this user's
-/// environment resolves them. An invalid file, or a 0.1 import the running
-/// backend could not finish, fails the doctor; unknown keys, 0.1 import
-/// notices, settings files left where macOS and Windows builds up to
-/// 0.2.0-beta.8 kept them, a credentials file other users can read and profiles without a
-/// saved key warn.
+/// environment resolves them. An invalid file fails the doctor. Unknown keys,
+/// a credentials file other users can read, and profiles without a saved key
+/// produce warnings.
 fn settings_diagnostics(
     client: &Client,
     errors: &mut Map<String, Value>,
@@ -1339,10 +1282,6 @@ fn settings_diagnostics(
     }
     if !notices.is_empty() {
         warnings.insert("settingsFiles".into(), json!(notices));
-    }
-    // Also without the backend, which reports it only when it starts.
-    if let Some(leftover) = desktop_core::relocation::diagnostic() {
-        warnings.insert("legacySettingsDirectory".into(), json!(leftover));
     }
     match desktop_core::private_fs::readable_by_others(Path::new(&credentials)) {
         Ok(Some(true)) => {

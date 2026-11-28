@@ -19,7 +19,6 @@
 //! and reports the error with its line and column; an unknown key only warns
 //! (see `desktop_core::config::parse_toml`).
 
-pub(crate) mod legacy;
 #[cfg(test)]
 mod tests;
 
@@ -51,10 +50,6 @@ const CREDENTIALS_HEADER: &str =
 # [profiles.<profile id>]
 # api-key = \"...\"
 ";
-
-/// Why writes are refused while this device's 0.1 settings are not imported;
-/// the cause, which can name OS errors, is only in [`Settings::files`].
-const IMPORT_PENDING: &str = "Settings from 0.1 are not imported yet, so settings cannot be changed. Fix the problem shown in Settings or by `pap doctor`, then restart Private AI Proxy.";
 
 /// Everything in `credentials.toml`. Keys are kebab-case like `config.toml`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -114,8 +109,6 @@ struct Applied {
     /// Unknown keys of the files in effect, ignored.
     config_unknown: Vec<String>,
     credentials_unknown: Vec<String>,
-    /// What the 0.1 import could not bring over (see [`legacy`]).
-    import_notices: Vec<String>,
     revision: u64,
 }
 
@@ -123,18 +116,13 @@ pub struct Settings {
     dir: PathBuf,
     /// Keys the credential identities; never leaves this process.
     identity_key: [u8; 32],
-    /// Why this device's 0.1 settings are not imported yet. Nothing is
-    /// written until a later start imports them, so the import still sees
-    /// the files as they were.
-    import_error: Option<String>,
     applied: Mutex<Applied>,
 }
 
 impl Settings {
-    /// Imports this device's 0.1 settings (see [`legacy`]), then loads both
-    /// files. Problems are returned for the state rather than failing
-    /// startup; an unreadable file keeps the defaults in effect.
-    pub fn open(dir: PathBuf, data_dir: &Path) -> (Self, Vec<String>) {
+    /// Loads both settings files. Problems are returned for the state rather
+    /// than failing startup; an unreadable file keeps the defaults in effect.
+    pub fn open(dir: PathBuf) -> (Self, Vec<String>) {
         let mut problems = Vec::new();
         if let Err(error) = private_fs::create_private_dir(&dir) {
             problems.push(format!(
@@ -142,24 +130,10 @@ impl Settings {
                 dir.display()
             ));
         }
-        let (import_error, import_notices) = match legacy::import_settings(&dir, data_dir) {
-            Ok(notices) => (None, notices),
-            Err(error) => (
-                Some(format!(
-                    "Settings: The settings from 0.1 could not be imported: {error}. The 0.1 files are unchanged and the import is retried on the next start; until then settings cannot be changed."
-                )),
-                Vec::new(),
-            ),
-        };
-        problems.extend(import_error.iter().chain(&import_notices).cloned());
         let settings = Self {
             dir,
             identity_key: rand::random(),
-            import_error,
-            applied: Mutex::new(Applied {
-                import_notices,
-                ..Applied::default()
-            }),
+            applied: Mutex::new(Applied::default()),
         };
         if let Err(error) = settings.create_missing() {
             problems.push(error);
@@ -169,11 +143,10 @@ impl Settings {
     }
 
     /// A new `config.toml` starts with its header and schema directive; the
-    /// schema beside it always matches this build. A pending 0.1 import
-    /// creates `config.toml` itself.
+    /// schema beside it always matches this build.
     fn create_missing(&self) -> Result<(), String> {
         let path = self.dir.join(CONFIG_FILE);
-        if self.import_error.is_none() && !path.exists() {
+        if !path.exists() {
             private_fs::write_atomic(&path, &new_file(CONFIG_HEADER), Some(None))
                 .map_err(|error| format!("Cannot create {}: {error}", path.display()))?;
         }
@@ -203,19 +176,14 @@ impl Settings {
     pub fn files(&self) -> ConfigFiles {
         let (error, warnings, revision) = match self.lock() {
             Ok(applied) => (
-                [
-                    &self.import_error,
-                    &applied.config_error,
-                    &applied.credentials_error,
-                ]
-                .into_iter()
-                .flatten()
-                .cloned()
-                .reduce(|left, right| format!("{left}\n{right}")),
+                [&applied.config_error, &applied.credentials_error]
+                    .into_iter()
+                    .flatten()
+                    .cloned()
+                    .reduce(|left, right| format!("{left}\n{right}")),
                 applied
-                    .import_notices
+                    .config_unknown
                     .iter()
-                    .chain(&applied.config_unknown)
                     .chain(&applied.credentials_unknown)
                     .cloned()
                     .collect(),
@@ -234,31 +202,6 @@ impl Settings {
             warnings,
             revision,
         }
-    }
-
-    /// Adds notices from after the settings were opened: what the 0.1
-    /// credential import could not bring over, and the settings directory move
-    /// (see `desktop_core::relocation`).
-    pub(crate) fn add_import_notices(&self, notices: &[String]) {
-        if notices.is_empty() {
-            return;
-        }
-        if let Ok(mut applied) = self.lock() {
-            applied.import_notices.extend_from_slice(notices);
-            applied.revision += 1;
-        }
-    }
-
-    /// Whether this device's 0.1 settings are imported (or there were none).
-    pub(crate) fn import_ready(&self) -> bool {
-        self.import_error.is_none()
-    }
-
-    fn writable(&self) -> Result<MutexGuard<'_, Applied>, Error> {
-        if self.import_error.is_some() {
-            return Err(Error::invalid_state(IMPORT_PENDING));
-        }
-        Ok(self.lock()?)
     }
 
     pub fn profile_key(&self, profile_id: &str) -> Result<Option<String>, String> {
@@ -290,7 +233,7 @@ impl Settings {
         &self,
         change: impl FnOnce(&mut Config) -> Result<(), Error>,
     ) -> Result<Config, Error> {
-        let mut applied = self.writable()?;
+        let mut applied = self.lock()?;
         let mut next = applied.current.config.clone();
         change(&mut next)?;
         config::validate(&mut next).map_err(|invalid| Error::invalid_state(invalid.message))?;
@@ -315,7 +258,7 @@ impl Settings {
         &self,
         change: impl FnOnce(&mut Credentials) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        let mut applied = self.writable()?;
+        let mut applied = self.lock()?;
         let mut next = applied.current.credentials.clone();
         change(&mut next)?;
         if next != applied.current.credentials {

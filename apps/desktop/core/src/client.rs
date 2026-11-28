@@ -37,7 +37,6 @@ use crate::{
     transport,
 };
 
-mod legacy;
 #[cfg(any(
     target_os = "linux",
     all(target_os = "macos", not(feature = "mac-app-store"))
@@ -46,8 +45,6 @@ mod shell_environment;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 /// Bounds the initial version handshake, including response headers and body.
-/// This follows the legacy protocol's HELLO timeout so a live but wedged
-/// backend cannot make management commands hang indefinitely.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 /// Bounds the response headers when opening an event stream.
 const EVENTS_HEADER_TIMEOUT: Duration = HELLO_TIMEOUT;
@@ -174,7 +171,7 @@ impl Client {
         block_on(async {
             match open().await {
                 Ok(_) => Ok(true),
-                Err(error) if absent(&error) => Ok(legacy::is_running().await),
+                Err(error) if absent(&error) => Ok(false),
                 Err(error) => Err(connection_error(error)),
             }
         })?
@@ -214,12 +211,7 @@ impl Client {
                 drop(connection);
                 Client::new().shutdown_owned(Some(&expected), ShutdownMode::UpdateRestart)?;
             }
-            Err(error) if absent(&error) => {
-                if block_on(legacy::is_running())? {
-                    Client::new()
-                        .shutdown_owned(Some(&installed_backend()?), ShutdownMode::UpdateRestart)?;
-                }
-            }
+            Err(error) if absent(&error) => {}
             Err(error) => return Err(connection_error(error)),
         }
         // Under the service manager a crashed backend is started again.
@@ -771,30 +763,20 @@ impl Client {
         let data = crate::paths::app_data_dir()?;
         let _startup = acquire_startup(&data, STARTUP_GATE_WAIT, crate::lock::startup)?;
         let instance = match block_on(open())? {
-            Ok(connection) => Some(connection.version),
-            Err(error) if absent(&error) => {
-                if !block_on(legacy::is_running())? {
-                    return Ok(false);
-                }
-                None
-            }
+            Ok(connection) => connection.version,
+            Err(error) if absent(&error) => return Ok(false),
             Err(error) => return Err(connection_error(error)),
         };
         let Some(supervisor_pid) = crate::supervisor::running_pid()? else {
             return Ok(false);
         };
-        if instance
-            .as_ref()
-            .is_some_and(|version| version.process_id == supervisor_pid)
-        {
+        if instance.process_id == supervisor_pid {
             return Ok(false);
         }
         self.shutdown_matching(
             Some(&installed_backend()?),
             ShutdownMode::UpdateRestart,
-            instance
-                .as_ref()
-                .map(|version| version.instance_id.as_str()),
+            Some(&instance.instance_id),
         )?;
         match Self::ensure_service_locked(StartMode::Supervised) {
             Ok(_) => Ok(true),
@@ -814,9 +796,6 @@ impl Client {
             Ok(_) => return Ok(()),
             Err(error) if absent(&error) || error.kind() == io::ErrorKind::TimedOut => {}
             Err(error) => return Err(connection_error(error)),
-        }
-        if block_on(legacy::is_running())? {
-            return Ok(());
         }
         // A replacement may still be starting with no management socket.
         let Some(instance) = crate::lock::instance(data)
@@ -845,9 +824,6 @@ impl Client {
         let process = block_on(async {
             let mut connection = match open().await {
                 Ok(connection) => connection,
-                Err(error) if absent(&error) && instance.is_none() => {
-                    return legacy::shutdown(expected, mode).await
-                }
                 Err(error) => return Err(connection_error(error)),
             };
             let before = connection.version.clone();
@@ -1041,14 +1017,12 @@ async fn open_at(endpoint: &Path, timeout: Duration) -> io::Result<Connection> {
     .await
 }
 
-/// A connection to a backend of this build. A backend of another build,
-/// including one that speaks only the legacy protocol, is reported with the
-/// command that replaces it.
+/// A connection to a backend of this build. A backend of another build is
+/// reported with the command that replaces it.
 async fn open_current() -> Result<Connection, String> {
     match open().await {
         Ok(connection) if connection.version.version == protocol::BUILD_VERSION => Ok(connection),
         Ok(_) => Err(OTHER_BUILD.into()),
-        Err(error) if absent(&error) && legacy::is_running().await => Err(OTHER_BUILD.into()),
         Err(error) => Err(connection_error(error)),
     }
 }

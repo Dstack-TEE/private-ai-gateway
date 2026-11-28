@@ -1,9 +1,6 @@
 use std::{fmt, path::PathBuf};
 
-use clap::{
-    builder::{PossibleValuesParser, TypedValueParser},
-    Args, Subcommand, ValueEnum,
-};
+use clap::{Args, Subcommand, ValueEnum};
 use clap_complete::Shell;
 
 #[derive(Subcommand)]
@@ -299,9 +296,6 @@ pub enum Profiles {
         /// Read the credential from stdin instead of a hidden terminal prompt.
         #[arg(long)]
         key_stdin: bool,
-        /// Deprecated compatibility flag; clients no longer check the gateway OS image.
-        #[arg(long, hide = true)]
-        allow_development_os: bool,
     },
     /// Validate and save a profile, optionally replacing its credential.
     Verify {
@@ -334,12 +328,6 @@ pub enum Profiles {
         /// Read a replacement credential from stdin.
         #[arg(long)]
         key_stdin: bool,
-        /// Deprecated compatibility flag; clients no longer check the gateway OS image.
-        #[arg(long, hide = true)]
-        allow_development_os: bool,
-        /// Deprecated compatibility flag; clients no longer check the gateway OS image.
-        #[arg(long, hide = true)]
-        require_production_os: bool,
     },
     /// Make a saved profile active.
     #[command(
@@ -455,7 +443,7 @@ pub enum Usage {
 /// `web-ui.password` sets the password kept in `credentials.toml`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum SettingsKey {
-    #[value(name = "auto-cli-registration", alias = "autoCliRegistration")]
+    #[value(name = "auto-cli-registration")]
     AutoCliRegistration,
     #[value(name = "notifications.enabled")]
     NotificationsEnabled,
@@ -465,37 +453,31 @@ pub enum SettingsKey {
     NotificationsLocalApi,
     #[value(name = "notifications.verification")]
     NotificationsVerification,
-    /// Deprecated: all notification settings as one JSON object.
-    #[value(name = "notifications", hide = true)]
-    Notifications,
-    #[value(name = "connect-on-launch", alias = "connectOnLaunch")]
+    #[value(name = "connect-on-launch")]
     ConnectOnLaunch,
     #[value(name = "appearance")]
     Appearance,
-    #[value(name = "update-channel", alias = "updateChannel")]
+    #[value(name = "update-channel")]
     UpdateChannel,
-    #[value(name = "local-api.listen-address", alias = "listenAddress")]
+    #[value(name = "local-api.listen-address")]
     ListenAddress,
-    #[value(name = "local-api.allow-network-access", alias = "allowNetworkAccess")]
+    #[value(name = "local-api.allow-network-access")]
     AllowNetworkAccess,
-    #[value(name = "local-api.port", alias = "port")]
+    #[value(name = "local-api.port")]
     Port,
-    #[value(name = "local-api.client-host", alias = "clientHost")]
+    #[value(name = "local-api.client-host")]
     ClientHost,
-    #[value(name = "web-ui.enabled", alias = "webUi")]
+    #[value(name = "web-ui.enabled")]
     WebUi,
-    #[value(name = "web-ui.port", alias = "webUiPort")]
+    #[value(name = "web-ui.port")]
     WebUiPort,
-    #[value(name = "web-ui.listen-address", alias = "webUiListenAddress")]
+    #[value(name = "web-ui.listen-address")]
     WebUiListenAddress,
-    #[value(
-        name = "web-ui.allow-network-access",
-        alias = "webUiAllowNetworkAccess"
-    )]
+    #[value(name = "web-ui.allow-network-access")]
     WebUiAllowNetworkAccess,
-    #[value(name = "web-ui.client-host", alias = "webUiClientHost")]
+    #[value(name = "web-ui.client-host")]
     WebUiClientHost,
-    #[value(name = "web-ui.password", alias = "webUiPassword")]
+    #[value(name = "web-ui.password")]
     WebUiPassword,
 }
 
@@ -503,41 +485,6 @@ impl fmt::Display for SettingsKey {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let value = self.to_possible_value();
         formatter.write_str(value.as_ref().map_or("", |value| value.get_name()))
-    }
-}
-
-/// A key as typed. The flat camelCase names of 0.1 still work as hidden
-/// aliases and print a deprecation warning, as `git config` keeps accepting
-/// renamed keys; they are removed in 0.3.
-#[derive(Clone, Debug)]
-pub struct SettingsKeyArg {
-    pub key: SettingsKey,
-    typed: String,
-}
-
-impl SettingsKeyArg {
-    /// Accepts every key name and alias, keeping the spelling typed.
-    fn parser() -> impl TypedValueParser<Value = Self> {
-        let names = SettingsKey::value_variants()
-            .iter()
-            .filter_map(ValueEnum::to_possible_value);
-        PossibleValuesParser::new(names).try_map(|typed| {
-            let key = SettingsKey::from_str(&typed, false)?;
-            Ok::<_, String>(Self { key, typed })
-        })
-    }
-
-    /// The warning for a deprecated spelling, if this is one.
-    pub fn deprecation(&self) -> Option<String> {
-        let replacement = match self.key {
-            SettingsKey::Notifications => "`notifications.enabled`, `notifications.gateway`, `notifications.local-api` or `notifications.verification`".to_string(),
-            key if key.to_string() != self.typed => format!("`{key}`"),
-            _ => return None,
-        };
-        Some(format!(
-            "warning: `{}` is deprecated and will be removed in 0.3; use {replacement}",
-            self.typed
-        ))
     }
 }
 
@@ -552,8 +499,8 @@ pub enum Settings {
     /// Change one setting. This may restart the Local API or protection.
     Set {
         /// The setting's dotted path in config.toml, for example web-ui.enabled.
-        #[arg(value_parser = SettingsKeyArg::parser())]
-        key: SettingsKeyArg,
+        #[arg(value_enum)]
+        key: SettingsKey,
         /// Boolean keys use true/false; appearance uses system/light/dark; update-channel uses beta/stable.
         /// "" clears local-api.client-host or web-ui.client-host. web-ui.password uses --value-stdin
         /// or the hidden prompt and cannot be cleared.
