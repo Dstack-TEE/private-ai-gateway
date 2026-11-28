@@ -199,7 +199,7 @@ jobs:
   native-package:
     name: Build current macOS and Windows packages
     needs: native-rows
-    if: needs.native-rows.outputs.artifacts != '[]'
+    if: ${{ !cancelled() && needs.native-rows.result == 'success' && needs.native-rows.outputs.artifacts != '[]' }}
     uses: ./.github/workflows/desktop-package.yml
     with:
       package_only: true
@@ -208,7 +208,7 @@ jobs:
   native-artifacts:
     name: ${{ matrix.row.name }} (${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request && 'live request' || 'no request' }})
     needs: [native-rows, native-package]
-    if: needs.native-package.result == 'success'
+    if: ${{ !cancelled() && needs.native-package.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
