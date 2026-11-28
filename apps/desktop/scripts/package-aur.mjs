@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { linuxPackages, maintainer, markerDirectory, releaseVersionParts } from "./package-linux.mjs";
+import { linuxPackages, maintainer, releaseVersionParts } from "./package-linux.mjs";
 import { artifactName, releaseChecksumAssets } from "./release-artifacts.mjs";
 import { publishedRelease } from "./release-channel.mjs";
 
@@ -91,7 +91,6 @@ for (const [kind, definition] of Object.entries(linuxPackages)) {
   lines.push(
     "  esac",
     '  bsdtar -xpf "$srcdir/$archive" -C "$pkgdir" usr/',
-    `  printf '%s\\n' aur > "$pkgdir"${quote(`${markerDirectory}/package-manager`)}`,
     "}", "",
   );
   await writeFile(path.join(directory, "PKGBUILD"), lines.join("\n"));

@@ -141,7 +141,6 @@ fn installation_supports_automatic_supervision() -> bool {
         | Installation::LinuxRepo
         | Installation::Pacman
         | Installation::Aur
-        | Installation::SystemPackage
         | Installation::Npm
         | Installation::Pnpm
         | Installation::Bun

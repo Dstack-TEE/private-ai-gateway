@@ -382,13 +382,13 @@ Only a manifest with every desktop target advances a feed.
 | Linux desktop DEB without its repository | `linux-<arch>-deb` | In-app: `pkexec dpkg -i` (then zenity/kdialog with `sudo -S`, then `sudo`) | The owned backend is stopped first. The relaunched app starts the new backend using the packaged systemd user service when enabled |
 | Linux desktop RPM without its repository | `linux-<arch>-rpm` | In-app: [reuse the registered key, import the local certificate, or verify a downloaded certificate's fingerprint](#linux-release-signing), then run `rpm -U`. Privileged operations use `pkexec` with the same fallbacks as DEB | As DEB |
 | Arch User Repository desktop and CLI packages | Stable releases | Update with an AUR helper or rebuild with `makepkg`. The app shows the AUR package details | The next launch starts the new backend |
-| Arch desktop package | Version from `latest.json` | Settings > About shows how to stop the service, download the package and signature, verify with `gpgv` against the shipped keyring, and install with `sudo pacman -U ./<file>` | The next launch starts the new backend |
+| Arch desktop package | Version from `latest.json` | Settings > About directs users to `pap update`, which verifies the package against the signed `SHA256SUMS` before `sudo pacman -U ./<file>` | `pap update` restarts the backend after installation |
 | CLI-only DEB without its repository | Same | `pap update` verifies the DEB against the release's signed `SHA256SUMS`, then runs `sudo apt install ./<file>` | `pap update` restarts the backend after installation |
-| CLI-only RPM without its repository | Same | `pap update` [uses the same key selection as the desktop updater](#linux-release-signing), then runs `sudo rpm -U <package URL>` | As above |
-| CLI-only Arch | Same | `pap update` downloads the package and signature, verifies with `gpgv` against the shipped keyring, and runs `sudo pacman -U ./<file>` | As above |
+| CLI-only RPM without its repository | Same | `pap update` verifies the RPM against the signed `SHA256SUMS`, then runs `sudo rpm -U ./<file>` with the release key | As above |
+| CLI-only Arch | Same | `pap update` verifies the package against the signed `SHA256SUMS`, then runs `sudo pacman -U ./<file>` | As above |
 | Homebrew formula | Homebrew tap | `pap update` prints `brew upgrade private-ai-proxy` | Close any running processes before upgrading |
 | npm, pnpm, Bun, Yarn Classic | Version from `latest.json` | `pap update` prints the manager’s global command. npm targets the prefix of the installed wrapper | As above |
-| Official Windows install script | Same | `pap update` prints a PowerShell command that verifies and runs the target release's installer in the recorded install directory | The installer stops running processes and replaces the CLI registration |
+| Official Windows install script | Same | `pap update` verifies the tagged installer and schedules it to run in the recorded install directory once the CLI exits | The installer stops running processes and replaces the CLI registration |
 | Official install script (macOS and Linux) | Same | `pap update` verifies and runs the target release's installer using the recorded install directory and existing command links. `pap doctor` prints manual steps | `pap update` stops the backend under the update locks and restarts through the updated command link. Manual installs stop protection before switching links |
 | Portable archive | Same | As above with the archive URL; extract it into a fresh directory | As above |
 | Mac App Store | App Store | App Store | MAS has no feed checks |
@@ -492,7 +492,8 @@ runs after the desktop release publishes its assets. It can also be dispatched
 from the default branch to rebuild the repositories. It uses the
 `desktop-release` environment's existing OpenPGP signing key,
 `PKG_REPO_R2_ACCESS_KEY_ID`, and `PKG_REPO_R2_SECRET_ACCESS_KEY` along with the
-`PKG_REPO_R2_ENDPOINT`, `PKG_REPO_R2_BUCKET`, and `PKG_REPO_URL` variables.
+`PKG_REPO_R2_ENDPOINT` and `PKG_REPO_R2_BUCKET` variables. The repository URL in
+`packaging/linux-repository-url.txt` is shared with the CLI's APT detection.
 
 The build reconstructs the latest five signed stable and ten signed beta
 versions from public GitHub release assets. It verifies `SHA256SUMS.asc`

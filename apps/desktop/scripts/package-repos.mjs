@@ -119,7 +119,7 @@ async function writeRpm(root, channel, releases, downloads, sign) {
 export async function buildRepos({ root, baseUrl, downloads, releases, publicKey, keyring, sign }) {
   const url = new URL(baseUrl);
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
-    throw new Error("PKG_REPO_URL must be an HTTP(S) base URL");
+    throw new Error("The package repository base URL must be an HTTP(S) URL");
   }
   const base = url.href.replace(/\/$/, "");
   await mkdir(root);

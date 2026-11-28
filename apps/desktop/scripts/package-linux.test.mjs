@@ -125,9 +125,6 @@ test("the Tauri payload and dependencies ship with signed updater packages", { s
     assert.match(debListing(deb), /\.\/usr\/bin\/pap -> private-ai-proxy$/m);
     assert.match(debListing(deb), /\.\/usr\/bin\/aci -> private-ai-proxy$/m);
     assert.match(debListing(deb), /\.\/usr\/share\/applications\/Private AI Proxy\.desktop$/m);
-    const marker = "usr/share/private-ai-proxy/package-manager";
-    assert.equal(execFileSync("bsdtar", ["-xOf", "-", `./${marker}`], { input: payloadTar, encoding: "utf8" }), "deb\n");
-    assert.equal(member(rpm, `./${marker}`), "rpm\n");
     const tauri = JSON.parse(await readFile(path.join(appRoot, "src-tauri/tauri.conf.json"), "utf8"));
     // Debian Policy 5.6.2: a name and an email address, in every format.
     assert.equal(output("dpkg-deb", ["-f", deb, "Maintainer"]), maintainer);
@@ -147,7 +144,7 @@ test("the Tauri payload and dependencies ship with signed updater packages", { s
       assert.equal(query("%{PACKAGER}"), maintainer);
       assert.equal(
         query("[%{FILENAMES}|%{FILEMODES:perms}|%{FILELINKTOS}\n]").replace(/\|l[-rwx]{9}\|/g, "|link|"),
-        "/usr/bin/aci|link|private-ai-proxy\n/usr/bin/pap|link|private-ai-proxy\n/usr/bin/private-ai-proxy|-rwxr-xr-x|\n/usr/bin/private-ai-proxy-desktop|-rwxr-xr-x|\n/usr/lib/systemd/user/private-ai-proxy.service|-rw-r--r--|\n/usr/share/applications/Private AI Proxy.desktop|-rw-r--r--|\n/usr/share/private-ai-proxy|drwxr-xr-x|\n/usr/share/private-ai-proxy/package-manager|-rw-r--r--|",
+        "/usr/bin/aci|link|private-ai-proxy\n/usr/bin/pap|link|private-ai-proxy\n/usr/bin/private-ai-proxy|-rwxr-xr-x|\n/usr/bin/private-ai-proxy-desktop|-rwxr-xr-x|\n/usr/lib/systemd/user/private-ai-proxy.service|-rw-r--r--|\n/usr/share/applications/Private AI Proxy.desktop|-rw-r--r--|",
       );
       assert.match(output("rpm", ["-qp", "--requires", rpm]), /^libwebkit2gtk-4\.1\.so\.0\(\)\(64bit\)$/m);
       assert.match(output("rpm", ["-qp", "--requires", rpm]), /^test-package >= 1\.0$/m);
@@ -165,7 +162,6 @@ test("the Tauri payload and dependencies ship with signed updater packages", { s
     assert.match(info, /^conflict = private-ai-proxy-cli$/m);
     assert.match(info, /^depend = webkit2gtk-4\.1$/m);
     assert.doesNotMatch(info, /^replaces/m);
-    assert.equal(member(arch, "usr/share/private-ai-proxy/package-manager"), "pacman\n");
     const archHooks = member(arch, ".INSTALL");
     assert.match(archHooks, /function pre_remove\(\)/);
     assert.match(archHooks, uninstall);
@@ -178,7 +174,7 @@ test("the Tauri payload and dependencies ship with signed updater packages", { s
   }
 });
 
-test("CLI packages keep executables in libexec, alias symlinks and their package manager", { skip: !nfpmAvailable }, async () => {
+test("CLI packages keep executables in libexec, alias symlinks", { skip: !nfpmAvailable }, async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "pap-package-cli-linux-"));
   try {
     const portable = path.join(root, "portable");
@@ -199,21 +195,14 @@ test("CLI packages keep executables in libexec, alias symlinks and their package
     for (const name of binaries) assert.match(listing, new RegExp(`-rwxr-xr-x root/root .* \\./usr/libexec/private-ai-proxy/${name}$`, "m"));
     // An optional user unit that nothing enables.
     assert.match(listing, /-rw-r--r-- root\/root .* \.\/usr\/lib\/systemd\/user\/private-ai-proxy\.service$/m);
-    const extracted = path.join(root, "deb");
-    execFileSync("dpkg-deb", ["-x", deb, extracted]);
-    assert.equal(await readFile(path.join(extracted, "usr/share/private-ai-proxy/package-manager"), "utf8"), "deb\n");
     if (available("rpm")) {
       assert.equal(output("rpm", ["-qp", "--qf", "%{VERSION}-%{RELEASE} %{ARCH}", rpm]), "1.2.3-1 aarch64");
       const files = output("rpm", ["-qp", "--qf", "[%{FILENAMES}|%{FILEMODES:perms}\n]", rpm]);
       assert.match(files, /^\/usr\/libexec\/private-ai-proxy\|drwxr-xr-x$/m);
-      assert.match(files, /^\/usr\/share\/private-ai-proxy\|drwxr-xr-x$/m);
-      assert.equal(member(rpm, "./usr/share/private-ai-proxy/package-manager"), "rpm\n");
     }
     if (available("rpmkeys")) assert.doesNotMatch(output("rpmkeys", ["-Kv", rpm]), /Signature, key ID/);
     assert.doesNotMatch(pkginfo(arch), /^depend = glibc$/m);
-    assert.match(pkginfo(arch), /^depend = gnupg$/m);
     assert.match(pkginfo(arch), /^arch = aarch64$/m);
-    assert.equal(member(arch, "usr/share/private-ai-proxy/package-manager"), "pacman\n");
   } finally {
     await rm(root, { recursive: true, force: true });
   }

@@ -1,4 +1,4 @@
-# Shared by the desktop updater and the CLI's printed update command.
+# Shared by the desktop updater and the CLI update command.
 set -eu
 fingerprint=$1
 local_key=$2

@@ -50,8 +50,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag }}
-          PKG_REPO_URL: ${{ vars.PKG_REPO_URL }}
-        run: node scripts/package-repos.mjs "$RUNNER_TEMP/pap-repos" "$GITHUB_REPOSITORY" "$PKG_REPO_URL" "$RELEASE_TAG"
+        run: node scripts/package-repos.mjs "$RUNNER_TEMP/pap-repos" "$GITHUB_REPOSITORY" "$(cat packaging/linux-repository-url.txt)" "$RELEASE_TAG"
       - name: Publish repositories
         env:
           PKG_REPO_R2_ENDPOINT: ${{ vars.PKG_REPO_R2_ENDPOINT }}
