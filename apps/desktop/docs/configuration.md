@@ -238,9 +238,11 @@ helper's DACL may grant modification rights only to those principals.
   The snapshot excludes inline OpenCode config and the dsh token.
   PAP probes OpenCode on the saved PATH, then on the backend's PATH. It checks
   executable ownership and permissions before probing. OpenCode 2 uses
-  `providers` and OpenCode 1 uses `provider`. If the probe fails, make sure
-  OpenCode 1 or 2 is on PATH and `opencode --version` succeeds before
-  reconnecting. In a scoped Agent Home, PAP skips executable discovery and
+  `providers` and OpenCode 1 uses `provider`. If the desktop app cannot find
+  OpenCode, run `pap agents connect opencode` from a terminal where
+  `opencode --version` reports version 1 or 2. When updating an existing
+  connection automatically, PAP can use the provider shape it recorded if
+  the probe fails. In a scoped Agent Home, PAP skips executable discovery and
   uses `providers` when the file has a `providers` or `policies` key. It
   uses `provider` otherwise.
   Reconnecting moves the PAP entry when the shape changes and preserves

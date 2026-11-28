@@ -569,6 +569,11 @@ mod platform {
     }
 
     /// The D-Bus string array preserves paths containing spaces.
+    ///
+    /// Read the drop-ins for the execution checks. EnvironmentFiles reports
+    /// only paths, older systemd versions lack some properties, and a missing
+    /// property fails the entire busctl call. Effective service properties
+    /// also cannot express the restriction on the drop-in's location.
     fn safe_drop_ins() -> bool {
         let Some(properties) = properties("org.freedesktop.systemd1.Unit", &["DropInPaths"]) else {
             return false;
