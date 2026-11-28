@@ -24,12 +24,10 @@ jobs:
   package:
     runs-on: ubuntu-22.04
     timeout-minutes: 15
-    env:
-      # Every CLI archive's <platform>-<arch>; Windows archives are zip files.
-      TARGETS: macos-arm64 macos-x64 linux-arm64 linux-x64 windows-arm64 windows-x64
     outputs:
       dist_tag: ${{ steps.release.outputs.dist_tag }}
       version: ${{ steps.release.outputs.version }}
+      npm_targets: ${{ steps.targets.outputs.npm_targets }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -37,6 +35,16 @@ jobs:
       - uses: ./.github/actions/desktop-node
         with:
           ignore-scripts: true
+      - id: targets
+        name: Resolve CLI and npm targets
+        working-directory: apps/desktop
+        run: |
+          node --input-type=module <<'JS' >> "$GITHUB_OUTPUT"
+          import { npmTargets } from "./scripts/package-npm.mjs";
+          const targets = (key) => npmTargets.map((target) => [target[key], target.arch].join("-")).join(" ");
+          console.log("cli_targets=" + targets("platform"));
+          console.log("npm_targets=" + targets("npmPlatform"));
+          JS
       - id: release
         name: Validate release
         env:
@@ -46,6 +54,7 @@ jobs:
         run: node apps/desktop/scripts/release-request.mjs npm
       - name: Download and verify CLI release assets
         env:
+          PAP_CLI_TARGETS: ${{ steps.targets.outputs.cli_targets }}
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag }}
           VERSION: ${{ steps.release.outputs.version }}
@@ -60,7 +69,8 @@ jobs:
             --pattern "private-ai-proxy-cli-${VERSION}-*.zip"
 
           : > release-downloads/npm-SHA256SUMS
-          for target in $TARGETS; do
+          read -r -a targets <<< "$PAP_CLI_TARGETS"
+          for target in "${targets[@]}"; do
             extension=tar.gz
             if [[ "$target" == windows-* ]]; then extension=zip; fi
             filename="private-ai-proxy-cli-${VERSION}-${target}.${extension}"
@@ -73,11 +83,13 @@ jobs:
           sha256sum --check npm-SHA256SUMS
       - name: Build npm tarballs
         env:
+          PAP_CLI_TARGETS: ${{ steps.targets.outputs.cli_targets }}
           VERSION: ${{ steps.release.outputs.version }}
         run: |
           set -euo pipefail
           mkdir extracted npm-packages
-          for target in $TARGETS; do
+          read -r -a targets <<< "$PAP_CLI_TARGETS"
+          for target in "${targets[@]}"; do
             base="private-ai-proxy-cli-${VERSION}-${target}"
             mkdir "extracted/$target"
             if [[ "$target" == windows-* ]]; then
@@ -99,26 +111,33 @@ jobs:
       # each tarball holds exactly the expected files and the released binaries.
       - name: Verify npm tarballs
         env:
+          PAP_CLI_TARGETS: ${{ steps.targets.outputs.cli_targets }}
+          PAP_NPM_TARGETS: ${{ steps.targets.outputs.npm_targets }}
           VERSION: ${{ steps.release.outputs.version }}
         run: |
           set -euo pipefail
-          for target in $TARGETS; do
-            npm_platform="${target%-*}" binary_extension=""
-            case "$npm_platform" in
-              macos) npm_platform=darwin ;;
-              windows) npm_platform=win32 binary_extension=.exe ;;
-            esac
-            tarball="npm-packages/private-ai-proxy-${VERSION}-${npm_platform}-${target#*-}.tgz"
+          read -r -a targets <<< "$PAP_CLI_TARGETS"
+          read -r -a npm_targets <<< "$PAP_NPM_TARGETS"
+          binary_list="$(jq -r '.binaries | keys_unsorted | join(" ")' apps/desktop/packaging/distribution.json)"
+          read -r -a binaries <<< "$binary_list"
+          for index in "${!targets[@]}"; do
+            target="${targets[index]}"
+            binary_extension=""
+            if [[ "$target" == windows-* ]]; then binary_extension=.exe; fi
+            tarball="npm-packages/private-ai-proxy-${VERSION}-${npm_targets[index]}.tgz"
             source="extracted/${target}/private-ai-proxy-cli-${VERSION}-${target}"
             destination="verified/${target}"
             mkdir -p "$destination"
             tar -xzf "$tarball" -C "$destination"
-            diff -u \
-              <(printf '%s\n' package/LICENSE package/README.md package/package.json "package/vendor/private-ai-proxy${binary_extension}" "package/vendor/private-ai-proxy-helper${binary_extension}" "package/vendor/private-ai-proxy-service${binary_extension}" | sort) \
-              <(tar -tzf "$tarball" | sort)
-            for binary in private-ai-proxy private-ai-proxy-helper private-ai-proxy-service; do
-              cmp "$source/${binary}${binary_extension}" "$destination/package/vendor/${binary}${binary_extension}"
+            files=(package/LICENSE package/README.md package/package.json)
+            for binary in "${binaries[@]}"; do
+              filename="${binary}${binary_extension}"
+              files+=("package/vendor/$filename")
+              cmp "$source/$filename" "$destination/package/vendor/$filename"
             done
+            diff -u \
+              <(printf '%s\n' "${files[@]}" | sort) \
+              <(tar -tzf "$tarball" | sort)
           done
           wrapper="npm-packages/private-ai-proxy-${VERSION}.tgz"
           diff -u \
@@ -184,12 +203,14 @@ jobs:
       - name: Publish platform versions
         env:
           DIST_TAG: ${{ needs.package.outputs.dist_tag }}
+          PAP_NPM_TARGETS: ${{ needs.package.outputs.npm_targets }}
           VERSION: ${{ needs.package.outputs.version }}
         run: |
           set -euo pipefail
           npm_version="$(npm --version)"
           node -e 'const [major, minor, patch] = process.argv[1].split(".").map(Number); if (major < 11 || (major === 11 && (minor < 5 || (minor === 5 && patch < 1)))) process.exit(1)' "$npm_version"
-          for target in darwin-arm64 darwin-x64 linux-arm64 linux-x64 win32-arm64 win32-x64; do
+          read -r -a targets <<< "$PAP_NPM_TARGETS"
+          for target in "${targets[@]}"; do
             platform_tag="$target"
             if [[ "$DIST_TAG" != latest ]]; then
               platform_tag="${DIST_TAG}-${target}"

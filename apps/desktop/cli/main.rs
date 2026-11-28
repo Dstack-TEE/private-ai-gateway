@@ -143,13 +143,13 @@ fn invocation_command() -> (clap::Command, &'static str) {
 fn invocation_name(argv0: Option<&OsStr>, alias: Option<&OsStr>) -> &'static str {
     let stem = argv0.and_then(|name| Path::new(name).file_stem());
     for name in [alias, stem].into_iter().flatten() {
-        for known in ["pap", "aci", "private-ai-proxy"] {
+        for known in desktop_core::distribution::commands() {
             if name == OsStr::new(known) {
                 return known;
             }
         }
     }
-    "private-ai-proxy"
+    desktop_core::distribution::CLI
 }
 
 /// Symlinks and the npm launcher name the alias in `argv[0]`; Windows `.cmd`

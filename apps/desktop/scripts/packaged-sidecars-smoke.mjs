@@ -6,11 +6,12 @@ import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { binaries } from "./distribution.mjs";
 
 const [directory] = process.argv.slice(2);
 assert.ok(directory && path.isAbsolute(directory), "Supply the installed binary directory");
 const binary = (name) => path.join(directory, `${name}${process.platform === "win32" ? ".exe" : ""}`);
-for (const name of ["private-ai-proxy", "private-ai-proxy-service", "private-ai-proxy-helper"]) {
+for (const name of binaries) {
   await access(binary(name), process.platform === "win32" ? constants.F_OK : constants.X_OK);
 }
 const home = await mkdtemp(path.join(os.tmpdir(), "tauri-sidecars-"));

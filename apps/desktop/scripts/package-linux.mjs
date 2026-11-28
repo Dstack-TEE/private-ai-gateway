@@ -12,6 +12,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import semver from "semver";
 
+import { aliases } from "./distribution.mjs";
 import { artifactName } from "./release-artifacts.mjs";
 
 const scriptPath = fileURLToPath(import.meta.url);
@@ -28,11 +29,16 @@ const packagers = {
 export const markerDirectory = "/usr/share/private-ai-proxy";
 // `pap` and the legacy `aci` are symlinks, so the executable sees the alias
 // in argv[0].
-export const aliases = ["pap", "aci"];
 export const aliasLinks = aliases.map((alias) => ({ src: "private-ai-proxy", dst: `/usr/bin/${alias}`, type: "symlink" }));
 const linuxPreremove = path.join(appRoot, "src-tauri/installer/linux-preremove.sh");
 const userUnit = "private-ai-proxy.service";
+const userUnitSource = path.join(appRoot, "src-tauri/installer", userUnit);
 const desktopBinary = "/usr/bin/private-ai-proxy-desktop";
+
+export function packagedUnit(src = userUnitSource) {
+  // systemd.unit(5) places packaged user units in /usr/lib/systemd/user.
+  return { src, dst: `/usr/lib/systemd/user/${userUnit}`, file_info: { mode: 0o644 } };
+}
 
 // Tauri names the desktop package after the product and describes it with the
 // bundle metadata; the CLI and Arch packages use the same values.
@@ -52,11 +58,8 @@ export const linuxPackages = {
     other: cliName,
     // The desktop package includes the CLI, so it stands in for it.
     provides: true,
-    // The libraries Tauri's bundler declares for WebKitGTK, GTK and the
-    // Ayatana tray (tauri-cli src/interface/rust.rs), in each format's terms.
+    // Tauri only builds DEBs and RPMs. Arch dependencies also serve the AUR.
     depends: {
-      deb: ["libayatana-appindicator3-1", "libwebkit2gtk-4.1-0", "libgtk-3-0"],
-      rpm: ["libayatana-appindicator3.so.1()(64bit)", "libwebkit2gtk-4.1.so.0()(64bit)", "libgtk-3.so.0()(64bit)"],
       archlinux: [
         "cairo", "dbus", "desktop-file-utils", "gdk-pixbuf2", "glib2", "glibc", "gnupg", "gtk3", "hicolor-icon-theme",
         "libayatana-appindicator", "libgcc", "libsoup3", "pango", "webkit2gtk-4.1",
@@ -102,7 +105,7 @@ function packageTime() {
 
 // `contents` is the package's payload in nfpm terms; `marker` a file holding
 // the owning package manager, when this format carries one.
-function nfpmConfig(kind, packager, { version, arch, contents, marker, mtime, signing }) {
+function nfpmConfig(kind, packager, { version, arch, contents, marker, mtime, signing, dependencies }) {
   const definition = linuxPackages[kind];
   if (!definition) throw new Error(`Unsupported Linux package kind ${JSON.stringify(kind)}`);
   if (!packagers[packager]) throw new Error(`Unsupported Linux packager ${JSON.stringify(packager)}`);
@@ -132,7 +135,7 @@ function nfpmConfig(kind, packager, { version, arch, contents, marker, mtime, si
     homepage: tauri.bundle.homepage,
     license: "Apache-2.0",
     description: definition.description,
-    depends: definition.depends[packager],
+    depends: dependencies?.[packager] ?? definition.depends[packager],
     provides: definition.provides ? [provides] : [],
     conflicts: [definition.other],
     replaces: packager === "deb" ? [definition.other] : [],
@@ -177,7 +180,7 @@ async function releaseSigning() {
 }
 
 // Writes `<output>/<artifact name>` in every Linux format and returns the paths.
-export async function buildLinuxPackages({ kind, version, arch, contents, output }) {
+export async function buildLinuxPackages({ kind, version, arch, contents, output, dependencies }) {
   const signing = await releaseSigning();
   const mtime = packageTime();
   await mkdir(output, { recursive: true });
@@ -188,7 +191,7 @@ export async function buildLinuxPackages({ kind, version, arch, contents, output
       const marker = path.join(scratch, `${packager}.marker`);
       await writeFile(marker, `${manager}\n`);
       const config = path.join(scratch, `${packager}.json`);
-      await writeFile(config, JSON.stringify(nfpmConfig(kind, packager, { version, arch, contents, marker, mtime, signing })));
+      await writeFile(config, JSON.stringify(nfpmConfig(kind, packager, { version, arch, contents, marker, mtime, signing, dependencies })));
       const target = path.join(output, artifactName({ version, platform: "linux", arch, suffix, cli: kind === "cli" }));
       execFileSync(process.env.NFPM ?? "nfpm", ["package", "--config", config, "--packager", packager, "--target", target], { stdio: "inherit" });
       packages.push(target);
@@ -213,6 +216,13 @@ export async function packageDesktop({ bundleDir, version, arch, output }) {
   const tauriRpm = await tauriPackage(bundleDir, "rpm");
   const name = execFileSync("dpkg-deb", ["-f", tauriDeb, "Package"], { encoding: "utf8" }).trim();
   if (name !== linuxPackages.desktop.name) throw new Error(`Tauri built package ${JSON.stringify(name)}, expected ${linuxPackages.desktop.name}`);
+  const dependencies = {
+    deb: execFileSync("dpkg-deb", ["-f", tauriDeb, "Depends"], { encoding: "utf8" }).trim().split(/,\s*/).filter(Boolean),
+    // RPM adds its own capabilities for the package format. nfpm sets those
+    // for the new package.
+    rpm: execFileSync("rpm", ["-qpR", tauriRpm], { encoding: "utf8" }).trim().split("\n")
+      .filter((requirement) => requirement && !requirement.startsWith("rpmlib(")),
+  };
   const signed = Boolean(await stat(`${tauriDeb}.sig`).catch(() => undefined));
   if (signed && !process.env.TAURI_SIGNING_PRIVATE_KEY && !process.env.TAURI_SIGNING_PRIVATE_KEY_PATH) {
     throw new Error("Cannot sign the desktop packages without the updater signing key");
@@ -230,7 +240,7 @@ export async function packageDesktop({ bundleDir, version, arch, output }) {
     await mkdir(rpmRoot);
     execFileSync("bsdtar", ["-xf", tauriRpm, "-C", rpmRoot, `.${desktopBinary}`], { stdio: "inherit" });
     const rpmBinary = path.join(rpmRoot, desktopBinary);
-    const unit = (await readFile(path.join(appRoot, "src-tauri/installer", userUnit), "utf8"))
+    const unit = (await readFile(userUnitSource, "utf8"))
       .replace("ExecStart=/usr/libexec/private-ai-proxy/", "ExecStart=/usr/bin/");
     const unitPath = path.join(scratch, userUnit);
     await writeFile(unitPath, unit);
@@ -242,9 +252,9 @@ export async function packageDesktop({ bundleDir, version, arch, output }) {
         packager,
       })),
       ...aliasLinks,
-      { src: unitPath, dst: `/usr/lib/systemd/user/${userUnit}`, file_info: { mode: 0o644 } },
+      packagedUnit(unitPath),
     ];
-    packages = await buildLinuxPackages({ kind: "desktop", version, arch, contents, output });
+    packages = await buildLinuxPackages({ kind: "desktop", version, arch, contents, output, dependencies });
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }

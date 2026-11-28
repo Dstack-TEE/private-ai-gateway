@@ -703,22 +703,20 @@ mod platform {
             .replace('\\', "\\\\")
             .replace('"', "\\\"")
             .replace('%', "%%");
-        Ok(format!(
-            "{MARKER}\n\
-             [Unit]\n\
-             Description=Private AI Proxy backend\n\
-             StartLimitIntervalSec=60\n\
-             StartLimitBurst=4\n\
-             \n\
-             [Service]\n\
-             ExecStart=:\"{path}\" service run\n\
-             Restart=on-failure\n\
-             RestartSec=1\n\
-             RestartPreventExitStatus=75\n\
-             \n\
-             [Install]\n\
-             WantedBy=default.target\n",
-        ))
+        // Preserve the bytes of existing user units for the ownership check.
+        let mut unit = format!("{MARKER}\n");
+        for line in PACKAGED_CONTENTS.lines() {
+            if line.starts_with('#') || line.starts_with("Documentation=") {
+                continue;
+            }
+            if line.starts_with("ExecStart=") {
+                unit.push_str(&format!("ExecStart=:\"{path}\" service run"));
+            } else {
+                unit.push_str(line);
+            }
+            unit.push('\n');
+        }
+        Ok(unit)
     }
 
     struct Registration {
@@ -943,7 +941,10 @@ mod platform {
                 assert!(contents
                     .lines()
                     .any(|line| line == format!("ExecStart={backend} --supervised")));
-                assert!(contents.contains("RestartPreventExitStatus=75\n"));
+                assert!(contents.contains(&format!(
+                    "RestartPreventExitStatus={}\n",
+                    crate::launch::EXIT_ALREADY_RUNNING
+                )));
             }
             assert!(super::packaged_contents(Path::new("/opt/private-ai-proxy-service")).is_none());
         }
@@ -953,7 +954,7 @@ mod platform {
             use serde_json::json;
             let safe = [
                 json!("on-failure"),
-                json!([[75], []]),
+                json!([[crate::launch::EXIT_ALREADY_RUNNING], []]),
                 json!([[], []]),
                 json!([[], []]),
             ];

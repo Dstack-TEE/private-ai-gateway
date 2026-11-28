@@ -121,13 +121,23 @@ impl Projector {
         connect: bool,
         catalog: Option<&'a Catalog>,
         executable: Option<&Path>,
-    ) -> Option<ConnectionCatalog<'a>> {
-        catalog.map(|catalog| ConnectionCatalog {
+    ) -> Result<Option<ConnectionCatalog<'a>>, AgentError> {
+        let Some(catalog) = catalog else {
+            return Ok(None);
+        };
+        let opencode_version = if agent == Agent::OpenCode && connect && self.tool_env.enabled() {
+            Some(OpenCodeVersion::detect(&self.tool_env, executable).ok_or_else(|| {
+                AgentError::ConfigurationConflict(
+                    "PAP could not determine the OpenCode version. Make sure OpenCode 1 or 2 is on PATH and `opencode --version` succeeds, then reconnect.".into(),
+                )
+            })?)
+        } else {
+            None
+        };
+        Ok(Some(ConnectionCatalog {
             catalog,
-            opencode_version: (agent == Agent::OpenCode && connect && self.tool_env.enabled())
-                .then(|| OpenCodeVersion::detect(&self.tool_env, executable))
-                .flatten(),
-        })
+            opencode_version,
+        }))
     }
 
     pub(super) fn opencode_executable(

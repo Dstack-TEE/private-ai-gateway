@@ -1,36 +1,41 @@
 # Shared by the desktop updater and the CLI's printed update command.
 set -eu
 fingerprint=$1
-key_package=$2
-local_key=$3
-key_url=$4
-mode=$5
+local_key=$2
+key_url=$3
+mode=$4
+argument=$5
 
 key=
-# Older RPM versions represent imported keys as virtual packages. RPM 6
-# supports querying its keyring directly by full fingerprint.
-if ! rpm -q "$key_package" >/dev/null 2>&1 &&
-   ! rpmkeys --list "$fingerprint" >/dev/null 2>&1; then
+if ! rpmkeys --list "$fingerprint" >/dev/null 2>&1; then
+    if [ "$mode" = prepare ]; then
+        scratch=$argument
+    else
+        scratch=$(mktemp -d)
+        trap 'rm -r -- "$scratch"' EXIT
+    fi
     key=$local_key
     if [ ! -f "$key" ]; then
-        if [ "$mode" = prepare ]; then
-            scratch=$6
-        else
-            scratch=$(mktemp -d)
-            trap 'rm -r -- "$scratch"' EXIT
-        fi
         key="$scratch/linux-signing-key.asc"
         curl -fsSL --proto '=https' --proto-redir '=https' --max-time 30 -o "$key" -- "$key_url"
-        keys=$(gpg --no-options --batch --homedir "$scratch" --with-colons --show-keys -- "$key")
-        if ! printf '%s\n' "$keys" | awk -F: -v expected="$fingerprint" '
-            $1 == "pub" { primary++; next_fingerprint = 1 }
-            $1 == "sec" { invalid = 1 }
-            $1 == "fpr" && next_fingerprint { actual = $10; next_fingerprint = 0 }
-            END { exit !(primary == 1 && !invalid && actual == expected) }
-        '; then
-            echo "The downloaded Private AI Proxy RPM key has an unexpected primary fingerprint." >&2
-            exit 1
-        fi
+    fi
+    keys=$(gpg --no-options --batch --homedir "$scratch" --with-colons --show-keys -- "$key")
+    # Legacy RPM stores a virtual package named for the primary key's short
+    # ID and creation timestamp. Derive both from the verified certificate.
+    if ! key_package=$(printf '%s\n' "$keys" | awk -F: -v expected="$fingerprint" '
+        $1 == "pub" { primary++; created = $6; next_fingerprint = 1 }
+        $1 == "sec" { invalid = 1 }
+        $1 == "fpr" && next_fingerprint { actual = $10; next_fingerprint = 0 }
+        END {
+            if (primary != 1 || invalid || actual != expected || created !~ /^[0-9]+$/) exit 1
+            printf "gpg-pubkey-%s-%08x", tolower(substr(actual, length(actual) - 7)), created
+        }
+    '); then
+        echo "The Private AI Proxy RPM key has an unexpected primary fingerprint or timestamp." >&2
+        exit 1
+    fi
+    if rpm -q "$key_package" >/dev/null 2>&1; then
+        key=
     fi
 fi
 
@@ -40,5 +45,5 @@ else
     if [ -n "$key" ]; then
         sudo rpm --import "$key"
     fi
-    sudo rpm -U "$6"
+    sudo rpm -U "$argument"
 fi

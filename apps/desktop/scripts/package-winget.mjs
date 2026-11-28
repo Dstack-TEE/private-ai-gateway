@@ -6,8 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { dump } from "js-yaml";
 
-import { aliases } from "./package-linux.mjs";
-import { binaries } from "./package-cli.mjs";
+import { aliases, binaries } from "./distribution.mjs";
 import { artifactName, desktopPackages, releaseChecksumAssets } from "./release-artifacts.mjs";
 import { downloadSignedRelease } from "./release-download.mjs";
 import { publishedRelease } from "./release-channel.mjs";

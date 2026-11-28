@@ -18,7 +18,7 @@ test("RPM updates only import a downloaded certificate with the pinned primary f
     const key = path.join(scratch, "public.asc");
     await mkdir(bin);
     await mkdir(home, { mode: 0o700 });
-    await writeFile(path.join(bin, "rpm"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+    await writeFile(path.join(bin, "rpm"), '#!/bin/sh\n[ "$1" = -q ] && [ "$2" = "${PAP_TEST_RPM_KEY:-}" ]\n', { mode: 0o700 });
     await writeFile(path.join(bin, "rpmkeys"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
     await writeFile(path.join(bin, "curl"), `#!/bin/sh
 set -eu
@@ -43,12 +43,13 @@ printf '%s %s\\n' "$1" "$2" >> "$PAP_TEST_LOG"
       return result.stdout;
     };
     runGpg("--pinentry-mode", "loopback", "--passphrase", "", "--quick-generate-key", "Throwaway RPM test <test@example.invalid>", "rsa2048", "cert", "1d");
-    const fingerprint = runGpg("--with-colons", "--list-keys").split("\n")
-      .find((record) => record.startsWith("fpr:")).split(":")[9];
+    const records = runGpg("--with-colons", "--list-keys").split("\n").map((line) => line.split(":"));
+    const fingerprint = records.find(([type]) => type === "fpr")[9];
+    const timestamp = Number(records.find(([type]) => type === "pub")[5]);
     await writeFile(key, runGpg("--armor", "--export", fingerprint));
     const script = await readFile(new URL("../core/src/updates/rpm-key.sh", import.meta.url), "utf8");
     const install = (expected) => spawnSync("sh", [
-      "-c", script, "pap-rpm-key", expected, "gpg-pubkey-missing",
+      "-c", script, "pap-rpm-key", expected,
       path.join(scratch, "missing.asc"), "https://example.invalid/key", "install", "test.rpm",
     ], { env, encoding: "utf8" });
 
@@ -60,6 +61,12 @@ printf '%s %s\\n' "$1" "$2" >> "$PAP_TEST_LOG"
     const accepted = install(fingerprint);
     assert.equal(accepted.status, 0, accepted.stderr);
     assert.equal(await readFile(log, "utf8"), "rpm --import\nrpm -U\n");
+
+    await rm(log);
+    env.PAP_TEST_RPM_KEY = `gpg-pubkey-${fingerprint.slice(-8).toLowerCase()}-${timestamp.toString(16).padStart(8, "0")}`;
+    const alreadyImported = install(fingerprint);
+    assert.equal(alreadyImported.status, 0, alreadyImported.stderr);
+    assert.equal(await readFile(log, "utf8"), "rpm -U\n");
   } finally {
     spawnSync("gpgconf", ["--homedir", home, "--kill", "gpg-agent"], { stdio: "ignore" });
     await rm(scratch, { recursive: true, force: true });

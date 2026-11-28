@@ -8,8 +8,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { stringify } from "smol-toml";
 
-import { binaries } from "./package-cli.mjs";
-import { aliases } from "./package-linux.mjs";
+import { aliases, binaries } from "./distribution.mjs";
 
 const [directory, expectedVersion, aliasDirectory = directory] = process.argv.slice(2);
 assert.ok(directory && path.isAbsolute(directory), "Supply an absolute CLI binary directory");

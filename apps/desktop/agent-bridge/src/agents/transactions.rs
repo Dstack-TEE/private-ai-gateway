@@ -46,7 +46,7 @@ impl Projector {
             let prior = projector.current_record(agent, record);
             let executable = projector.opencode_executable(agent, connect, options, prior)?;
             let connection =
-                projector.connection_catalog(agent, connect, catalog, executable.as_deref());
+                projector.connection_catalog(agent, connect, catalog, executable.as_deref())?;
             let (text, read_error) = projector.config_text_at(&path);
             if revision(
                 agent,
@@ -357,7 +357,7 @@ impl Projector {
             ..ConnectOptions::default()
         };
         let connection = projector
-            .connection_catalog(agent, true, catalog, options.opencode_executable.as_deref())
+            .connection_catalog(agent, true, catalog, options.opencode_executable.as_deref())?
             .ok_or(AgentError::InvalidState)?;
         projector.connect(agent, store, text, &path, connection, &options)
     }

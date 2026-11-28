@@ -639,11 +639,24 @@ fn opencode_installed_major_moves_only_the_journaled_provider() {
     assert_eq!(read()["provider"], original["provider"]);
     assert!(sandbox.projector.tokens.read(agent.id()).unwrap().is_none());
 
-    install("unknown");
-    assert!(preview()
-        .unwrap()
-        .note
-        .contains("chose the provider shape from the config file"));
+    let disconnected_config = read();
+    let probe_conflict = |result: Result<_, AgentError>| {
+        assert!(matches!(
+            result,
+            Err(AgentError::ConfigurationConflict(message))
+                if message.contains("opencode --version")
+        ));
+    };
+    probe_conflict(preview().map(|_| ()));
+    install("1.19.6");
+    let ready = preview().unwrap();
+    for version in ["unknown", "3.0.0"] {
+        install(version);
+        probe_conflict(preview().map(|_| ()));
+        probe_conflict(apply(&ready.revision).map(|_| ()));
+        assert_eq!(read(), disconnected_config);
+        assert!(sandbox.projector.tokens.read(agent.id()).unwrap().is_none());
+    }
 
     if location == "path" {
         let supplied = sandbox.projector.home.join("version-manager/bin/opencode");
