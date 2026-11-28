@@ -15,6 +15,9 @@ on:
       linux_x64_only:
         description: Build only the Linux x64 package.
         type: boolean
+      platforms:
+        description: Optional JSON array of platforms to build.
+        type: string
     secrets:
       APPLE_API_ISSUER:
         required: false
@@ -56,9 +59,12 @@ jobs:
         shell: bash
         env:
           LINUX_X64_ONLY: ${{ inputs.linux_x64_only }}
+          PLATFORMS: ${{ inputs.platforms || '[]' }}
         run: |
-          include="$(jq -c --arg linuxOnly "$LINUX_X64_ONLY" '
+          include="$(jq -ce --arg linuxOnly "$LINUX_X64_ONLY" --argjson platforms "$PLATFORMS" '
             if $linuxOnly == "true" then map(select(.platform == "linux-x64")) else . end
+            | if $platforms == [] then . else map(select(.platform as $platform | $platforms | index($platform))) end
+            | select(length > 0)
           ' <<'JSON'
           [
             {"platform":"macos-arm64",   "os":"xcode-27",        "target":"aarch64-apple-darwin", "bundle_dir":"aarch64-apple-darwin/release/bundle", "bundles":"app,dmg", "cli_platform":"macos",   "cli_arch":"arm64"},

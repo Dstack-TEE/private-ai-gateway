@@ -16,6 +16,7 @@ import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { parse as parseYaml, parseDocument } from "yaml";
 
 import { classifyReplyFailure, latestReplyUsage, repeatedOutput } from "./reply-failure.mjs";
+import { restartInstalledBackend, waitFor } from "./install-lifecycle.mjs";
 
 const MODEL = "z-ai/glm-5.3-flash";
 const PROMPT = "Reply with exactly: PAP-OK";
@@ -25,11 +26,15 @@ const SERVICE_URL = "https://tee.redpill.ai";
 // Phases of a protection session that lost its verified service.
 const OUTAGE_PHASES = ["reconnecting", "interrupted"];
 const HOME = os.homedir();
+const NATIVE_INSTALL = process.env.PAP_E2E_NATIVE_INSTALL === "1";
 // The key reaches pap, so pap and node run from root-owned paths. Only agents
 // search the installer-writable directories in AGENT_PATH.
 const PAP = process.env.PAP_E2E_PAP || "/usr/bin/pap";
-const AGENT_ENV = { ...process.env, PATH: `${process.env.AGENT_PATH}:${process.env.PATH}` };
-const TOKENS = path.join(HOME, ".local/share/org.dstack.private-ai-proxy/agent-tokens");
+const AGENT_ENV = { ...process.env };
+if (process.env.AGENT_PATH) AGENT_ENV.PATH = [process.env.AGENT_PATH, process.env.PATH].join(path.delimiter);
+const DATA_HOME = process.platform === "darwin" ? path.join(HOME, "Library/Application Support")
+  : process.platform === "win32" ? process.env.APPDATA : path.join(HOME, ".local/share");
+const TOKENS = path.join(DATA_HOME, "org.dstack.private-ai-proxy/agent-tokens");
 
 // `files` are the configuration files a connection edits; `prompt` is the
 // agent's one-shot command, which must use the default model connect selects;
@@ -66,7 +71,7 @@ const ALL_AGENTS = [
     sentinel: { file: ".config/opencode/opencode.json", path: ["autoupdate"], value: false },
     surface: "chat",
     files: [".config/opencode/opencode.json"],
-    prompt: ["opencode", "run", PROMPT],
+    prompt: [process.env.PAP_E2E_OPENCODE || "opencode", "run", PROMPT],
     selfWritten: ["$schema"],
   },
   {
@@ -172,17 +177,6 @@ function redact(text) {
     .replace(/(bearer\s+)[\w.~+/=-]+/gi, "$1[redacted]")
     .replace(/((?:api[_-]?key|token|secret|password|authorization)["']?\s*[:=]\s*["']?)[^\s"',;}]+/gi, "$1[redacted]")
     .replace(/\b[0-9a-f]{32,}\b/gi, "[redacted]");
-}
-
-// Waits for `check` to return a truthy value, which it returns.
-async function waitFor(description, check, timeout = 60_000) {
-  const deadline = Date.now() + timeout;
-  for (;;) {
-    const value = await check();
-    if (value) return value;
-    assert.ok(Date.now() < deadline, `timed out waiting for ${description}`);
-    await sleep(1_000);
-  }
 }
 
 function reachable(host) {
@@ -451,6 +445,12 @@ before(async () => {
   pap(["service", "start"]);
   addProfile("redpill", "RedPill");
   pap(["start", "--yes"]);
+  if (NATIVE_INSTALL) {
+    const status = papJson("status");
+    assert.equal(status.gateway.protection.phase, "protected", "The native install did not start verified protection");
+    localApiUrl = status.gateway.proxyUrl;
+    return;
+  }
   // A second verified profile for the same service: switching to it during
   // the outage restarts protection, which then cannot verify. Adding it may
   // restart protection on it, and a switch is refused until that settles.
@@ -504,7 +504,7 @@ const connected = new Map();
 // Each check is its own subtest, so one failure does not hide the others.
 const check = (t, name, assertion) => t.test(name, () => step(session, name, assertion));
 
-test("fails closed while the network is down", async (t) => {
+test("fails closed while the network is down", { skip: NATIVE_INSTALL && "requires the Linux container network" }, async (t) => {
   const agents = passed();
   assert.ok(agents.length > 0, "no agent passed its own test");
   for (const agent of agents) {
@@ -552,7 +552,7 @@ test("fails closed while the network is down", async (t) => {
   });
 });
 
-test("recovers when the network returns", async () => {
+test("recovers when the network returns", { skip: NATIVE_INSTALL && "requires the Linux container network" }, async () => {
   const agents = passed().filter((agent) => connected.has(agent.id));
   assert.ok(agents.length > 0, "no agent is connected");
   await step(session, "recovered", async () => {
@@ -569,7 +569,7 @@ test("recovers when the network returns", async () => {
   });
 });
 
-test("stop restores every agent and revokes every token", { skip: process.env.PAP_E2E_KEEP_SERVICE === "1" }, async () => {
+test("stop restores every agent and revokes every token", { skip: NATIVE_INSTALL || process.env.PAP_E2E_KEEP_SERVICE === "1" }, async () => {
   const agents = passed().filter((agent) => connected.has(agent.id));
   assert.ok(agents.length > 0, "no agent is connected");
   await step(session, "stop restores", async () => {
@@ -585,6 +585,29 @@ test("stop restores every agent and revokes every token", { skip: process.env.PA
     }
   });
 });
+
+if (NATIVE_INSTALL) {
+  test("the installed backend resumes verified requests after restart", async () => {
+    const agents = passed();
+    assert.equal(agents.length, 1, "The native install must pass the OpenCode connection and request first");
+    const [agent] = agents;
+    connect(agent);
+    const token = readToken(agent);
+    const connectedConfig = readFiles(agent);
+    await restartInstalledBackend(pap, () => papJson("status"), process.env.PAP_E2E_LAUNCHD_PLIST, ({ gateway }) =>
+      gateway?.protection.phase === "protected" && gateway.status === "verified" && gateway.sessionActive === true);
+    localApiUrl = papJson("status").gateway.proxyUrl;
+    assert.deepEqual(readFiles(agent), connectedConfig, "The restart changed the connected OpenCode configuration");
+    await waitFor("the resumed Local API to accept the connected agent token", async () =>
+      (await localApi(token, "/v1/models")).status === 200);
+    const since = nowSeconds();
+    assertReply(agent);
+    const records = await settledUsage(agent, since);
+    assert.ok(records.length > 0, "The resumed request has no usage record");
+    assert.ok(records.every(({ status, verified }) => status === 200 && verified), "The resumed request did not verify");
+    // The outer install test leaves OpenCode connected for the documented uninstaller.
+  });
+}
 
 after(() => {
   const rows = [["agent", ...STEPS], ...[...results].map(([id, row]) => [id, ...STEPS.map((name) => row[name] ?? "-")])];

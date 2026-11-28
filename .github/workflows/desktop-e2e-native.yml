@@ -1,0 +1,62 @@
+name: macOS and Windows install E2E
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        type: string
+        required: true
+      platform:
+        type: string
+        required: true
+      method:
+        type: string
+        required: true
+      tag:
+        type: string
+      live:
+        type: boolean
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: Install, restart and uninstall
+    runs-on: ${{ inputs.runner }}
+    environment: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && inputs.live && 'desktop-e2e' || 'desktop-build' }}
+    timeout-minutes: 35
+    env:
+      PAP_E2E_PLATFORM: ${{ inputs.platform }}
+      PAP_E2E_INSTALL_METHOD: ${{ inputs.method }}
+      PAP_E2E_TAG: ${{ inputs.tag }}
+      PAP_E2E_LIVE: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && inputs.live }}
+      HOMEBREW_NO_AUTO_UPDATE: 1
+    defaults:
+      run:
+        working-directory: apps/desktop/e2e
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        if: inputs.tag == ''
+        with:
+          name: desktop-package-${{ inputs.platform }}
+          path: ${{ runner.temp }}/pap-packages
+      - name: Install the E2E harness dependencies
+        if: env.PAP_E2E_LIVE == 'true'
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Inspect Windows Package Manager availability
+        if: runner.os == 'Windows'
+        run: |
+          Get-Command winget -ErrorAction SilentlyContinue | Select-Object Name, Source
+          Get-AppxPackage Microsoft.DesktopAppInstaller | Select-Object Name, Version
+      - name: Execute the installed lifecycle
+        env:
+          PAP_E2E_API_KEY: ${{ env.PAP_E2E_LIVE == 'true' && secrets.PAP_E2E_API_KEY || '' }}
+        run: node native-install.mjs
