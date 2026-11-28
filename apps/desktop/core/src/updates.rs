@@ -36,6 +36,7 @@ const INVALID_FEED: &str = "Updates are not configured correctly for this build"
 
 const RPM_SIGNING_KEY_URL: &str = "https://github.com/Dstack-TEE/private-ai-gateway/raw/main/apps/desktop/packaging/linux-signing-key.asc";
 const RELEASE_SIGNING_FINGERPRINT: &str = "18579A1441C5278FB2B1A943060C5C651FC46140";
+#[cfg(target_os = "linux")]
 const RPM_SIGNING_KEY_FILE: &str = "/usr/share/keyrings/private-ai-proxy-archive-keyring.asc";
 const RPM_KEY_SCRIPT: &str = include_str!("updates/rpm-key.sh");
 const POSIX_INSTALLER: &str = "install-private-ai-proxy.sh";
