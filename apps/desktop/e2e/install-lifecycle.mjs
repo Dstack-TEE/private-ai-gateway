@@ -18,14 +18,17 @@ export async function waitFor(description, check, timeout = 60_000) {
 
 export function assertLoginBackend(status) {
   assert.ok(status.backend?.processId > 0, "PAP status did not report a running backend process");
+  // Older published CLIs only report the backend. Inspect their native login
+  // mechanism directly, just as for current builds.
+  const login = status.loginService;
+  assert.ok(login || process.env.PAP_E2E_TAG, "PAP status did not report login supervision for a current build");
   if (process.platform === "darwin") {
-    assert.ok(status.loginService.enabled && status.loginService.active,
-      `PAP did not report active launchd supervision: ${status.loginService.detail}`);
+    if (login) assert.ok(login.enabled && login.active, `PAP did not report active launchd supervision: ${login.detail}`);
     const job = execFileSync("launchctl", ["print", launchdTarget()], { encoding: "utf8" });
     assert.match(job, new RegExp(`^\\s*pid = ${status.backend.processId}\\s*$`, "m"),
       "The installed backend is not the process running under launchd");
-  } else {
-    assert.equal(status.loginService.reason, "unsupported", "Windows should report the absence of CLI backend login supervision");
+  } else if (login) {
+    assert.equal(login.reason, "unsupported", "Windows should report the absence of CLI backend login supervision");
   }
 }
 

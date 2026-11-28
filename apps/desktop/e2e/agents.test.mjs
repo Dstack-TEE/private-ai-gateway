@@ -362,10 +362,11 @@ function assertReply(agent) {
 }
 
 // Receipt audits finish after delivery, so wait for every record to settle.
-async function settledUsage(agent, since) {
+async function settledUsage(agent, since, previousIds = new Set()) {
   const deadline = Date.now() + 120_000;
   for (;;) {
-    const { items } = papJson("usage", "list", "--agent", agent.id, "--since", String(since), "--limit", "100");
+    const { items: page } = papJson("usage", "list", "--agent", agent.id, "--since", String(since), "--limit", "100");
+    const items = page.filter(({ id }) => !previousIds.has(id));
     if ((items.length > 0 && items.every(({ verified }) => verified != null)) || Date.now() > deadline) {
       return items;
     }
@@ -492,9 +493,10 @@ for (const agent of AGENTS) {
     await step(row, "restored", () => {
       const { path: keys, value } = agent.sentinel;
       assert.deepEqual(readSetting(agent.sentinel), value, `the user setting ${keys.join(".")} was lost`);
-      assert.deepEqual(routing(agent), original);
+      assert.deepEqual(routing(agent), original, `${agent.id} disconnect did not restore its original routing`);
     });
-    await step(row, "revoked", async () => assert.equal((await localApi(token, "/v1/models")).status, 401));
+    await step(row, "revoked", async () => assert.equal((await localApi(token, "/v1/models")).status, 401,
+      `${agent.id} token was still accepted after disconnect`));
   });
 }
 
@@ -601,8 +603,9 @@ if (NATIVE_INSTALL) {
     await waitFor("the resumed Local API to accept the connected agent token", async () =>
       (await localApi(token, "/v1/models")).status === 200);
     const since = nowSeconds();
+    const previousIds = new Set(agentUsage(agent).map(({ id }) => id));
     assertReply(agent);
-    const records = await settledUsage(agent, since);
+    const records = await settledUsage(agent, since, previousIds);
     assert.ok(records.length > 0, "The resumed request has no usage record");
     assert.ok(records.every(({ status, verified }) => status === 200 && verified), "The resumed request did not verify");
     // The outer install test leaves OpenCode connected for the documented uninstaller.

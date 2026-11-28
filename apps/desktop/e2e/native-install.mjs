@@ -30,7 +30,11 @@ const runKey = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const product = "Private AI Proxy";
 const originalPath = env.PATH;
 const opencodeConfig = path.join(home, ".config/opencode/opencode.json");
-const originalConfig = { autoupdate: false, provider: { user: { name: "Original user provider" } } };
+const originalConfig = {
+  $schema: "https://opencode.ai/config.json",
+  autoupdate: false,
+  provider: { user: { name: "Original user provider" } },
+};
 
 function run(executable, args, options = {}) {
   const result = spawnSync(executable, args, { encoding: "utf8", timeout: 120_000, ...options });
@@ -102,7 +106,7 @@ async function install() {
       commands = path.join(run("brew", ["--prefix"]), "bin");
       binary = path.join(commands, commandName);
       assert.ok(!exists(binary), "The Homebrew command already exists on this runner");
-      run("brew", ["install", formula]);
+      run("brew", ["install", "--formula", formula]);
       break;
     }
     case "dmg": {
@@ -188,6 +192,7 @@ async function checkDesktopLogin() {
   await launchApp(desktop, ["--autostart"]);
   const entry = await waitFor("the app's Windows Open at Login registry entry", () => registryValue(runKey, product));
   assert.equal(entry.toLowerCase(), expected.toLowerCase(), "Windows Open at Login did not register the quoted installed app command");
+  await waitFor("the installed Windows app to start its backend", () => status().backend);
   await stopApp();
   pap(["--yes", "service", "stop"]);
   assert.equal(status().status, "not_running", "The backend must be stopped before replaying the Windows login command");
@@ -275,7 +280,7 @@ async function uninstall() {
     pap(["--yes", "service", "stop"]);
     pap(["--yes", "stop", "--offline", ...uninstallFlag]);
     if (method === "homebrew") {
-      run("brew", ["uninstall", formula]);
+      run("brew", ["uninstall", "--formula", formula]);
     } else {
       pap(["--yes", "cli", "uninstall"]);
       rmSync(directory, { recursive: true });
@@ -298,9 +303,8 @@ async function uninstall() {
     assert.match(result.stderr, /Could not find service/, "Uninstall left a launchd job or its absence could not be established");
     if (directory) assert.ok(!exists(directory), "Uninstall left the application bundle in /Applications");
   }
-  const restored = JSON.parse(readFileSync(opencodeConfig, "utf8"));
-  delete restored.$schema; // OpenCode may add this when it reads its global config.
-  assert.deepEqual(restored, originalConfig, "Uninstall did not restore the original OpenCode configuration");
+  assert.deepEqual(JSON.parse(readFileSync(opencodeConfig, "utf8")), originalConfig,
+    "Uninstall did not restore the original OpenCode configuration");
 }
 
 let fixtureWritten = false;
@@ -328,6 +332,7 @@ try {
   } else {
     console.log("NO REQUEST: profile verification, model requests and protected-session resume are skipped");
     pap(windows ? ["service", "start"] : ["service", "enable"]);
+    await waitFor("the installed backend to start", () => status().backend);
     await restartInstalledBackend(pap, status, launchdPlist);
   }
   assertLoginBackend(status());
