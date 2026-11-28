@@ -5,7 +5,7 @@ import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathS
 import os from "node:os";
 import path from "node:path";
 
-import { assertLoginBackend, launchdLabel, launchdTarget, restartInstalledBackend, serviceStdio, waitFor } from "./install-lifecycle.mjs";
+import { assertLoginBackend, launchdJob, launchdLabel, processExists, restartInstalledBackend, serviceStdio, waitFor } from "./install-lifecycle.mjs";
 import { installWithWinGet } from "./winget-install.mjs";
 
 const env = process.env;
@@ -67,7 +67,8 @@ function registryValue(key, name) {
 }
 
 function assertPath(actual, expected, description) {
-  assert.equal(realpathSync(actual), realpathSync(expected), description);
+  const canonical = (file) => windows ? path.toNamespacedPath(realpathSync(file)).toLowerCase() : realpathSync(file);
+  assert.equal(canonical(actual), canonical(expected), description);
 }
 
 function nsis(executable, argumentsText) {
@@ -286,9 +287,7 @@ async function uninstall() {
       rmSync(directory, { recursive: true });
     }
   }
-  if (backendPid) {
-    assert.throws(() => process.kill(backendPid, 0), { code: "ESRCH" }, "The installed backend process survived uninstall");
-  }
+  assert.ok(!backendPid || !processExists(backendPid), "The installed backend process survived uninstall");
   for (const name of windows ? [commandName, "pap.cmd", "aci.cmd", "private-ai-proxy-service.exe", "private-ai-proxy-helper.exe", desktopName]
     : [commandName, "pap", "aci"]) {
     assert.ok(!exists(path.join(commands, name)), `Uninstall left the ${name} command or executable`);
@@ -298,9 +297,7 @@ async function uninstall() {
     assert.equal(registryValue(runKey, product), undefined, "Uninstall left the Windows Open at Login entry");
   } else {
     assert.ok(!exists(launchdPlist), "Uninstall left the launchd property list");
-    const result = spawnSync("launchctl", ["print", launchdTarget()], { encoding: "utf8", timeout: 15_000 });
-    if (result.error) throw result.error;
-    assert.match(result.stderr, /Could not find service/, "Uninstall left a launchd job or its absence could not be established");
+    assert.equal(launchdJob(), null, "Uninstall left the launchd job loaded");
     if (directory) assert.ok(!exists(directory), "Uninstall left the application bundle in /Applications");
   }
   assert.deepEqual(JSON.parse(readFileSync(opencodeConfig, "utf8")), originalConfig,

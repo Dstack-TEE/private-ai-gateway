@@ -1,10 +1,28 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 
 export const launchdLabel = "org.dstack.private-ai-proxy.backend";
 const launchdDomain = () => `gui/${process.getuid()}`;
 export const launchdTarget = () => `${launchdDomain()}/${launchdLabel}`;
+
+export function launchdJob() {
+  const result = spawnSync("launchctl", ["print", launchdTarget()], { encoding: "utf8", timeout: 15_000 });
+  if (result.error) throw result.error;
+  if (result.status === 113 || result.stderr.includes("Could not find service")) return null;
+  assert.equal(result.status, 0, `Could not inspect the PAP launchd job: ${result.stderr}`);
+  return result.stdout;
+}
+
+export function processExists(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    if (error.code === "ESRCH") return false;
+    throw error;
+  }
+}
 
 // Windows backends can inherit the CLI's pipe handles and keep them open
 // after the CLI exits. Stream these two commands directly to the CI log.
@@ -32,7 +50,8 @@ export function assertLoginBackend(status) {
   assert.ok(login || process.env.PAP_E2E_TAG, "PAP status did not report login supervision for a current build");
   if (process.platform === "darwin") {
     if (login) assert.ok(login.enabled && login.active, `PAP did not report active launchd supervision: ${login.detail}`);
-    const job = execFileSync("launchctl", ["print", launchdTarget()], { encoding: "utf8" });
+    const job = launchdJob();
+    assert.ok(job, "PAP did not register its LaunchAgent in the GUI login domain");
     assert.match(job, new RegExp(`^\\s*pid = ${status.backend.processId}\\s*$`, "m"),
       "The installed backend is not the process running under launchd");
   } else if (login) {
@@ -45,8 +64,9 @@ export async function restartInstalledBackend(pap, status, plist, ready = () => 
   assertLoginBackend(previous);
   if (process.platform === "darwin") {
     // This replays the same unload and RunAtLoad sequence as a new login.
-    execFileSync("launchctl", ["bootout", launchdTarget()]);
-    execFileSync("launchctl", ["bootstrap", launchdDomain(), plist]);
+    execFileSync("launchctl", ["bootout", launchdTarget()], { encoding: "utf8" });
+    await waitFor("launchd to unload and stop the previous backend", () => !launchdJob() && !processExists(previous.backend.processId));
+    execFileSync("launchctl", ["bootstrap", launchdDomain(), plist], { encoding: "utf8" });
   } else {
     // Windows CLI starts on demand. Its restart command preserves protection.
     pap(["service", "restart"]);
