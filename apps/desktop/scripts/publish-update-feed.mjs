@@ -46,8 +46,17 @@ async function advance(channel) {
     if (feed?.assets.some((asset) => asset.name === name)) {
       current = await (await request(`https://github.com/${repo}/releases/download/${feedRelease}/${name}`)).json();
     }
-    if (shouldAdvance(release.version, current?.version, channel)) {
-      pending.push([name, candidate]);
+    const advances = shouldAdvance(release.version, current?.version, channel);
+    if (advances) {
+      pending.push([name, `${JSON.stringify(candidate, null, 2)}\n`]);
+    }
+    if (channel === "beta" && name === "latest.json") {
+      const version = advances ? release.version : current.version;
+      const versionAsset = "latest-version";
+      const published = feed?.assets.some((asset) => asset.name === versionAsset)
+        ? (await (await request(`https://github.com/${repo}/releases/download/${feedRelease}/${versionAsset}`)).text()).trim()
+        : undefined;
+      if (shouldAdvance(version, published, channel)) pending.push([versionAsset, `${version}\n`]);
     }
   }
   if (!pending.length) {
@@ -62,9 +71,9 @@ async function advance(channel) {
   const directory = await mkdtemp(path.resolve(".update-feed-"));
   try {
     const files = [];
-    for (const [name, candidate] of pending) {
+    for (const [name, contents] of pending) {
       const file = path.join(directory, name);
-      await writeFile(file, `${JSON.stringify(candidate, null, 2)}\n`);
+      await writeFile(file, contents);
       files.push(file);
     }
     gh("release", "upload", feedRelease, ...files, "--clobber");

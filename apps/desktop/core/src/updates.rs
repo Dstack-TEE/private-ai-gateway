@@ -9,6 +9,7 @@ use std::{
     ffi::OsStr,
     fs,
     path::{Path, PathBuf},
+    process::Command,
     time::Duration,
 };
 
@@ -20,8 +21,11 @@ use crate::{
 };
 
 mod node;
+mod release;
 use node::NodeInstallation;
 
+const LINUX_REPOSITORY_URL: &str =
+    include_str!("../../packaging/linux-repository-url.txt").trim_ascii();
 const PACKAGE_NAME: &str = "private-ai-proxy";
 const HOMEBREW_FORMULA: &str = "dstack-tee/private-ai/private-ai-proxy";
 
@@ -29,46 +33,22 @@ const HOMEBREW_FORMULA: &str = "dstack-tee/private-ai/private-ai-proxy";
 pub const RELEASE_FEED: Option<&str> = option_env!("TAURI_UPDATER_ENDPOINT");
 
 const INVALID_FEED: &str = "Updates are not configured correctly for this build";
-const PACKAGE_MANAGER_MARKER: &str = "/usr/share/private-ai-proxy/package-manager";
 
-const ARCH_KEYRING: &str = "/usr/share/keyrings/private-ai-proxy-archive-keyring.gpg";
-const RPM_SIGNING_KEY_URL: &str = "https://github.com/Dstack-TEE/private-ai-gateway/raw/main/apps/desktop/packaging/linux-signing-key.asc";
-const RPM_SIGNING_FINGERPRINT: &str = "18579A1441C5278FB2B1A943060C5C651FC46140";
-const RPM_SIGNING_KEY_FILE: &str = "/usr/share/keyrings/private-ai-proxy-archive-keyring.asc";
-const RPM_KEY_SCRIPT: &str = include_str!("updates/rpm-key.sh");
+const RELEASE_SIGNING_FINGERPRINT: &str = "18579A1441C5278FB2B1A943060C5C651FC46140";
+const POSIX_INSTALLER: &str = "install-private-ai-proxy.sh";
+const WINDOWS_INSTALLER: &str = "install-private-ai-proxy.ps1";
 
-fn rpm_key_command<'a>(mode: &'a str, argument: &'a str) -> [&'a str; 9] {
-    [
-        "sh",
-        "-c",
-        RPM_KEY_SCRIPT,
-        "pap-rpm-key",
-        RPM_SIGNING_FINGERPRINT,
-        RPM_SIGNING_KEY_FILE,
-        RPM_SIGNING_KEY_URL,
-        mode,
-        argument,
-    ]
-}
-
-/// Resolve a local RPM certificate, downloading and checking it if needed.
-/// A missing result means the certificate is already in the RPM keyring.
+/// Stage the trusted release certificate if it is absent from the RPM database.
 #[cfg(target_os = "linux")]
-pub fn prepare_rpm_signing_key(scratch: &Path) -> Result<Option<std::path::PathBuf>, String> {
-    let scratch = scratch
-        .to_str()
-        .ok_or("The update directory is not UTF-8")?;
-    let [program, arguments @ ..] = rpm_key_command("prepare", scratch);
-    let output = std::process::Command::new(program)
-        .args(arguments)
-        .output()
-        .map_err(|_| "Could not check the Private AI Proxy RPM signing key.")?;
-    if !output.status.success() {
-        return Err("Could not download or verify the Private AI Proxy RPM signing key.".into());
+pub fn prepare_rpm_signing_key(scratch: &Path) -> Result<Option<PathBuf>, String> {
+    if ownership_query("rpmkeys", &["--list", RELEASE_SIGNING_FINGERPRINT]).is_some()
+        || ownership_query("rpm", &["-q", &release::rpm_key_package()?]).is_some()
+    {
+        return Ok(None);
     }
-    let path = String::from_utf8(output.stdout)
-        .map_err(|_| "Could not read the Private AI Proxy RPM signing key path.")?;
-    Ok((!path.is_empty()).then(|| path.into()))
+    let key = scratch.join("linux-signing-key.asc");
+    fs::write(&key, release::PUBLIC_KEY).map_err(|_| "Could not stage the RPM signing key")?;
+    Ok(Some(key))
 }
 
 pub fn channel_name(channel: UpdateChannel) -> &'static str {
@@ -163,8 +143,6 @@ pub enum Installation {
     /// CLI installed by the official install script.
     InstallScript,
     WindowsInstallScript,
-    /// A native package from a release that did not record its package manager.
-    SystemPackage,
     Homebrew,
     Npm,
     Pnpm,
@@ -192,14 +170,21 @@ impl Installation {
     pub fn delegates_updates(self) -> bool {
         matches!(
             self,
-            Self::Homebrew
-                | Self::Npm
-                | Self::Pnpm
-                | Self::Bun
-                | Self::Yarn
-                | Self::WindowsInstallScript
+            Self::Homebrew | Self::Npm | Self::Pnpm | Self::Bun | Self::Yarn
         )
     }
+    pub fn uses_verified_release(self) -> bool {
+        matches!(
+            self,
+            Self::InstallScript
+                | Self::WindowsInstallScript
+                | Self::Deb
+                | Self::Rpm
+                | Self::Pacman
+                | Self::DesktopPacman
+        )
+    }
+
     pub fn aur_package_url(self) -> Option<String> {
         self.aur_package()
             .map(|name| format!("https://aur.archlinux.org/packages/{name}"))
@@ -278,26 +263,144 @@ fn tool_on_path(path: &[PathBuf], program: &str, windows: bool) -> Option<PathBu
         })
 }
 
-fn homebrew_formula(directory: &Path, cellar: &Path) -> bool {
-    let formula = fs::canonicalize(cellar).unwrap_or_else(|_| cellar.to_owned());
-    directory.strip_prefix(formula).is_ok_and(|relative| {
-        relative.components().count() == 2 && relative.file_name() == Some(OsStr::new("libexec"))
+fn homebrew_owns(executable: &Path, files: &str) -> bool {
+    files.lines().any(|file| {
+        Path::new(file).is_absolute() && fs::canonicalize(file).is_ok_and(|path| path == executable)
     })
 }
 
-fn windows_script_install(directory: &Path, local_app_data: Option<&Path>) -> bool {
-    fs::read_to_string(directory.join(".private-ai-proxy-install"))
-        .is_ok_and(|marker| marker.trim() == "windows-script")
-        || (local_app_data.is_some_and(|root| {
-            fs::canonicalize(
-                root.join("Programs")
-                    .join(format!("{} CLI", crate::brand::PRODUCT_NAME)),
-            )
-            .is_ok_and(|path| path == directory)
-        }) && directory.join("pap.cmd").is_file()
-            && distribution::binaries()
-                .filter(|&name| name != distribution::CLI)
-                .all(|name| directory.join(format!("{name}.exe")).is_file()))
+struct InstallReceipt {
+    installation: Installation,
+    install_dir: PathBuf,
+}
+
+impl InstallReceipt {
+    fn read(directory: &Path) -> Option<Self> {
+        let receipt = fs::read_to_string(directory.join(".private-ai-proxy-receipt")).ok()?;
+        let mut fields = receipt.splitn(3, '\n');
+        let method = fields.next()?;
+        let version = fields.next()?;
+        semver::Version::parse(version).ok()?;
+        let root = Path::new(fields.next()?);
+        if !root.is_absolute() {
+            return None;
+        }
+        let install_dir = fs::canonicalize(root).ok()?;
+        let installation = match method {
+            "unix-script"
+                if fs::canonicalize(install_dir.join("versions").join(version))
+                    .is_ok_and(|path| path == directory) =>
+            {
+                Installation::InstallScript
+            }
+            "windows-script" if install_dir == directory => Installation::WindowsInstallScript,
+            _ => return None,
+        };
+        Some(Self {
+            installation,
+            install_dir,
+        })
+    }
+}
+
+fn recorded_installation(directory: &Path) -> Option<Installation> {
+    let receipt = InstallReceipt::read(directory).map(|receipt| receipt.installation);
+    if cfg!(windows) {
+        // The original Windows installer already recorded ownership, including
+        // for a custom installation directory.
+        receipt
+            .filter(|method| *method == Installation::WindowsInstallScript)
+            .or_else(|| {
+                fs::read_to_string(directory.join(".private-ai-proxy-install"))
+                    .is_ok_and(|marker| marker.trim() == "windows-script")
+                    .then_some(Installation::WindowsInstallScript)
+            })
+    } else {
+        receipt.filter(|method| *method == Installation::InstallScript)
+    }
+}
+
+fn ownership_query(program: &str, args: &[&str]) -> Option<String> {
+    let path = std::env::var_os("PATH")?;
+    let path: Vec<_> = std::env::split_paths(&path).collect();
+    let executable = tool_on_path(&path, program, false)?;
+    let output = std::process::Command::new(executable)
+        .args(args)
+        .env("LC_ALL", "C")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    output.status.success().then_some(())?;
+    String::from_utf8(output.stdout).ok()
+}
+
+#[derive(Clone, Copy)]
+struct NativeOwner {
+    manager: Installation,
+    desktop: bool,
+}
+
+impl NativeOwner {
+    fn current() -> Option<Self> {
+        static OWNER: std::sync::OnceLock<Option<NativeOwner>> = std::sync::OnceLock::new();
+        *OWNER.get_or_init(|| {
+            if !cfg!(target_os = "linux") {
+                return None;
+            }
+            let executable = std::env::current_exe().and_then(fs::canonicalize).ok()?;
+            Self::query(executable.to_str()?)
+        })
+    }
+
+    fn query(executable: &str) -> Option<Self> {
+        for (manager, program, args) in [
+            (
+                Installation::Deb,
+                "dpkg-query",
+                &["-S", "--", executable][..],
+            ),
+            (
+                Installation::Rpm,
+                "rpm",
+                &["-qf", "--queryformat", "%{NAME}\n", "--", executable][..],
+            ),
+            (
+                Installation::Pacman,
+                "pacman",
+                &["-Qoq", "--", executable][..],
+            ),
+        ] {
+            let Some(output) = ownership_query(program, args) else {
+                continue;
+            };
+            for line in output.lines() {
+                let package = if manager == Installation::Deb {
+                    let Some((owner, path)) = line.rsplit_once(": ") else {
+                        continue;
+                    };
+                    if path != executable {
+                        continue;
+                    }
+                    owner.split(':').next().unwrap_or(owner)
+                } else {
+                    line.trim()
+                };
+                let (manager, desktop) = match package {
+                    PACKAGE_NAME => (manager, true),
+                    "private-ai-proxy-cli" => (manager, false),
+                    "private-ai-proxy-bin" if manager == Installation::Pacman => {
+                        (Installation::Aur, true)
+                    }
+                    "private-ai-proxy-cli-bin" if manager == Installation::Pacman => {
+                        (Installation::Aur, false)
+                    }
+                    _ => continue,
+                };
+                return Some(Self { manager, desktop });
+            }
+        }
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -308,55 +411,57 @@ enum LinuxRepository {
 }
 
 impl LinuxRepository {
-    fn detect(root: &Path, manager: &str) -> Option<(Self, UpdateChannel)> {
-        let repositories: &[(Self, &str, &str)] = match manager {
-            "deb" => &[(Self::Apt, "apt/sources.list.d", "sources")],
-            "rpm" => &[
-                (Self::Dnf, "yum.repos.d", "repo"),
-                (Self::Zypper, "zypp/repos.d", "repo"),
-            ],
-            _ => return None,
+    fn apt_channel(targets: &str) -> Option<UpdateChannel> {
+        let has_target = |suite| {
+            let prefix = format!("{LINUX_REPOSITORY_URL}/apt/dists/{suite}/main/binary-");
+            targets.lines().any(|line| line.starts_with(&prefix))
         };
-        repositories
-            .iter()
-            .find_map(|&(manager, directory, extension)| {
-                let directory = root.join(directory);
-                let enabled = |suffix: &str| {
-                    fs::read_to_string(
-                        directory.join(format!("{PACKAGE_NAME}{suffix}.{extension}")),
-                    )
-                    .is_ok_and(|contents| {
-                        let (separator, source_key) = if manager == Self::Apt {
-                            (':', "uris")
-                        } else {
-                            ('=', "baseurl")
-                        };
-                        let mut configured = false;
-                        for (key, value) in contents
-                            .lines()
-                            .map(str::trim)
-                            .filter_map(|line| line.split_once(separator))
-                        {
-                            if key.trim().eq_ignore_ascii_case("enabled")
-                                && ["false", "0", "no"]
-                                    .iter()
-                                    .any(|disabled| value.trim().eq_ignore_ascii_case(disabled))
-                            {
-                                return false;
-                            }
-                            configured |= key.trim().eq_ignore_ascii_case(source_key);
-                        }
-                        configured
-                    })
-                };
-                if enabled("-beta") {
-                    Some((manager, UpdateChannel::Beta))
-                } else if enabled("") {
-                    Some((manager, UpdateChannel::Stable))
-                } else {
-                    None
-                }
-            })
+        if has_target("beta") {
+            Some(UpdateChannel::Beta)
+        } else {
+            has_target("stable").then_some(UpdateChannel::Stable)
+        }
+    }
+
+    fn rpm_channel<'a>(repo_ids: impl Iterator<Item = &'a str>) -> Option<UpdateChannel> {
+        let mut channel = None;
+        for id in repo_ids {
+            match id {
+                "private-ai-proxy-beta" => return Some(UpdateChannel::Beta),
+                PACKAGE_NAME => channel = Some(UpdateChannel::Stable),
+                _ => {}
+            }
+        }
+        channel
+    }
+
+    fn rpm_repository() -> Option<(Self, UpdateChannel)> {
+        let dnf = ownership_query("dnf", &["-q", "--cacheonly", "repolist", "--enabled"]).and_then(
+            |repos| {
+                Self::rpm_channel(
+                    repos
+                        .lines()
+                        .filter_map(|line| line.split_whitespace().next()),
+                )
+            },
+        );
+        if let Some(channel) = dnf {
+            return Some((Self::Dnf, channel));
+        }
+        let repos = ownership_query(
+            "zypper",
+            &[
+                "--non-interactive",
+                "--no-refresh",
+                "--terse",
+                "repos",
+                "--show-enabled-only",
+            ],
+        )?;
+        let aliases = repos
+            .lines()
+            .filter_map(|line| line.split('|').nth(1).map(str::trim));
+        Some((Self::Zypper, Self::rpm_channel(aliases)?))
     }
 
     fn upgrade(self, installation: Installation) -> String {
@@ -375,11 +480,26 @@ impl LinuxRepository {
 
 /// The active repository and suite are controlled by the package manager.
 fn linux_repository() -> Option<(LinuxRepository, UpdateChannel)> {
-    if !cfg!(target_os = "linux") {
-        return None;
+    match NativeOwner::current()?.manager {
+        Installation::Deb => {
+            let targets = ownership_query(
+                "apt-get",
+                &[
+                    "indextargets",
+                    "--no-release-info",
+                    "--format",
+                    "$(URI)",
+                    "Created-By: Packages",
+                ],
+            )?;
+            Some((
+                LinuxRepository::Apt,
+                LinuxRepository::apt_channel(&targets)?,
+            ))
+        }
+        Installation::Rpm => LinuxRepository::rpm_repository(),
+        _ => None,
     }
-    let marker = fs::read_to_string(PACKAGE_MANAGER_MARKER).ok()?;
-    LinuxRepository::detect(Path::new("/etc"), marker.trim())
 }
 
 /// The command to show to a user whose configured repository owns upgrades.
@@ -439,40 +559,42 @@ pub fn installation() -> Installation {
         return Installation::Portable;
     };
     let directory = executable.parent().unwrap_or(Path::new(""));
-    let desktop = directory
+    if let Some(installation) = recorded_installation(directory) {
+        return installation;
+    }
+    if let Some(owner) = NativeOwner::current() {
+        return match (owner.manager, owner.desktop) {
+            (Installation::Pacman, true) => Installation::DesktopPacman,
+            (Installation::Aur, true) => Installation::DesktopAur,
+            (_, true) if linux_repository().is_some() => Installation::DesktopLinuxRepo,
+            (_, true) => Installation::DesktopApp,
+            (Installation::Deb | Installation::Rpm, false) if linux_repository().is_some() => {
+                Installation::LinuxRepo
+            }
+            (manager, false) => manager,
+        };
+    }
+    if directory
         .join(format!(
             "private-ai-proxy-desktop{}",
             std::env::consts::EXE_SUFFIX
         ))
-        .is_file();
-    let package_manager = std::fs::read_to_string(PACKAGE_MANAGER_MARKER).ok();
-    let install = classify(
-        directory,
-        desktop,
-        package_manager.as_deref().map(str::trim),
-    );
-    if install == Installation::Portable
-        && cfg!(windows)
-        && windows_script_install(
-            directory,
-            std::env::var_os("LOCALAPPDATA").as_deref().map(Path::new),
-        )
+        .is_file()
     {
-        return Installation::WindowsInstallScript;
+        return Installation::DesktopApp;
     }
-    if directory == Path::new("/usr/bin")
-        && desktop
-        && install == Installation::DesktopApp
-        && linux_repository().is_some()
-    {
-        Installation::DesktopLinuxRepo
-    } else if matches!(install, Installation::Deb | Installation::Rpm)
-        && linux_repository().is_some()
-    {
-        Installation::LinuxRepo
-    } else {
-        install
+    if cfg!(windows) && winget_package_directory(directory) {
+        return Installation::Winget;
     }
+    if node::wrapper_directory(
+        &executable,
+        std::env::var_os("PAP_NODE_PACKAGE_ROOT").as_deref(),
+    )
+    .is_some()
+    {
+        return Installation::Npm;
+    }
+    Installation::Portable
 }
 
 async fn update_owner(
@@ -490,15 +612,12 @@ async fn update_owner(
                 let Ok(executable) = std::env::current_exe().and_then(fs::canonicalize) else {
                     return false;
                 };
-                let Some(directory) = executable
-                    .parent()
-                    .filter(|directory| directory.file_name() == Some(OsStr::new("libexec")))
-                else {
-                    return false;
-                };
-                tool_output("brew", &["--cellar", HOMEBREW_FORMULA])
-                    .await
-                    .is_some_and(|cellar| homebrew_formula(directory, Path::new(&cellar)))
+                tool_output(
+                    "brew",
+                    &["list", "--verbose", "--formula", HOMEBREW_FORMULA],
+                )
+                .await
+                .is_some_and(|files| homebrew_owns(&executable, &files))
             })
             .await;
         if *owned {
@@ -506,55 +625,6 @@ async fn update_owner(
         }
     }
     (installation, None)
-}
-
-fn classify(directory: &Path, desktop: bool, package_manager: Option<&str>) -> Installation {
-    let packaged = cfg!(target_os = "linux")
-        && (directory == Path::new("/usr/bin")
-            || directory == Path::new("/usr/libexec/private-ai-proxy"));
-    let package_manager = package_manager.filter(|_| packaged);
-    if desktop {
-        return match package_manager.filter(|_| directory == Path::new("/usr/bin")) {
-            Some("pacman") => Installation::DesktopPacman,
-            Some("aur") => Installation::DesktopAur,
-            _ => Installation::DesktopApp,
-        };
-    }
-    if cfg!(windows) && winget_package_directory(directory) {
-        return Installation::Winget;
-    }
-    if cfg!(any(target_os = "linux", target_os = "macos"))
-        && script_install_root(directory).is_some()
-    {
-        return Installation::InstallScript;
-    }
-    match package_manager {
-        Some("deb") => Installation::Deb,
-        Some("rpm") => Installation::Rpm,
-        Some("pacman") => Installation::Pacman,
-        Some("aur") => Installation::Aur,
-        _ if packaged => Installation::SystemPackage,
-        _ if directory
-            .components()
-            .any(|component| component.as_os_str() == "node_modules") =>
-        {
-            Installation::Npm
-        }
-        _ => Installation::Portable,
-    }
-}
-
-/// The official installer keeps each release in `versions/<semver>` and
-/// points the user's command links at that directory. Canonicalizing the
-/// executable before classification makes this work with custom install and
-/// bin directories too.
-fn script_install_root(directory: &Path) -> Option<&Path> {
-    semver::Version::parse(directory.file_name()?.to_str()?).ok()?;
-    let versions = directory.parent()?;
-    if versions.file_name()? != "versions" {
-        return None;
-    }
-    versions.parent()
 }
 
 struct ScriptInstallation {
@@ -570,7 +640,11 @@ impl ScriptInstallation {
 
     fn discover(executable: &Path, path: Option<&OsStr>) -> Option<Self> {
         let version_dir = executable.parent()?;
-        let install_dir = script_install_root(version_dir)?.to_owned();
+        let receipt = InstallReceipt::read(version_dir)?;
+        if receipt.installation != Installation::InstallScript {
+            return None;
+        }
+        let install_dir = receipt.install_dir;
         let command = path.and_then(|path| {
             std::env::split_paths(path)
                 .filter(|directory| directory.is_absolute())
@@ -580,7 +654,7 @@ impl ScriptInstallation {
                 .find(|command| {
                     fs::read_link(command).is_ok_and(|target| {
                         target.is_absolute()
-                            && target.file_name() == Some(OsStr::new("private-ai-proxy"))
+                            && target.file_name() == Some(OsStr::new(distribution::CLI))
                             && target.parent().and_then(Path::file_name) == version_dir.file_name()
                             && target.parent().is_some_and(|parent| {
                                 fs::canonicalize(parent).is_ok_and(|path| path == version_dir)
@@ -670,9 +744,6 @@ pub async fn check(
     } else {
         (installation, None)
     };
-    let script = (installation == Installation::InstallScript && latest.is_some())
-        .then(ScriptInstallation::current)
-        .flatten();
     let (commands, download_url) = match (&latest, repository) {
         (Some(_), Some((manager, _))) => (vec![manager.upgrade(installation)], None),
         (Some(version), None) => upgrade_steps(
@@ -680,7 +751,6 @@ pub async fn check(
             release_root(configured)?.as_str(),
             &version.to_string(),
             std::env::consts::ARCH,
-            script.as_ref(),
             node,
         )?,
         (None, _) => (Vec::new(), None),
@@ -742,74 +812,222 @@ pub fn step(words: &[&str]) -> Result<String, String> {
 /// restores connected agents, as stopping by hand should.
 pub const STOP_STEP: &str = "private-ai-proxy --yes service stop";
 
-/// The command to restart through and the installer steps to run while the
-/// caller holds the update locks and the backend is stopped.
-pub fn install_script_update(version: &str) -> Result<(PathBuf, Vec<String>), String> {
-    script_update(version, ScriptInstallation::current().as_ref())
+pub struct PreparedReleaseUpdate {
+    directory: tempfile::TempDir,
+    restart: PathBuf,
+    command: Command,
+    #[cfg(target_os = "linux")]
+    rpm_key: Option<PathBuf>,
 }
 
-fn script_update(
-    version: &str,
-    script: Option<&ScriptInstallation>,
-) -> Result<(PathBuf, Vec<String>), String> {
-    if let Some(script) = script {
-        if let Some(command) = &script.command {
-            return Ok((command.clone(), script_steps(version, Some(script), true)?));
+impl PreparedReleaseUpdate {
+    pub fn restart_command(&self) -> &Path {
+        &self.restart
+    }
+
+    pub fn apply(mut self) -> Result<(), String> {
+        #[cfg(target_os = "linux")]
+        if let Some(key) = self.rpm_key {
+            let status = Command::new("sudo")
+                .args(["rpm", "--import"])
+                .arg(key)
+                .stdout(std::io::stderr())
+                .status()
+                .map_err(|_| "Could not run RPM key import")?;
+            if !status.success() {
+                return Err("Could not import the RPM signing key".into());
+            }
+        }
+        #[cfg(windows)]
+        {
+            // Windows locks the running executable. The apply process waits
+            // for this command to exit and owns the directory after it starts.
+            self.command
+                .spawn()
+                .map_err(|_| "Could not start the verified release installer")?;
+            let _ = self.directory.keep();
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        {
+            let status = self
+                .command
+                .current_dir(self.directory.path())
+                .status()
+                .map_err(|_| "Could not start the verified release installer")?;
+            status
+                .success()
+                .then_some(())
+                .ok_or_else(|| "The verified release installer failed".into())
         }
     }
-    let manual = script_steps(version, script, false)?;
-    Err(format!(
-        "Cannot find a managed Private AI Proxy command link on PATH. Run these commands with the original install and bin directories:\n  {}",
-        manual.join("\n  ")
-    ))
 }
 
-fn script_steps(
+/// Prepare the exact release before the caller acquires the backend's update locks.
+pub async fn prepare_release_update(
+    installation: Installation,
     version: &str,
-    script: Option<&ScriptInstallation>,
-    backend_stopped: bool,
-) -> Result<Vec<String>, String> {
-    let version_number =
-        semver::Version::parse(version).map_err(|_| "The update version is invalid")?;
-    let channel = if version_number.pre.is_empty() {
-        "stable"
-    } else {
-        "beta"
+) -> Result<PreparedReleaseUpdate, String> {
+    let configured = RELEASE_FEED.ok_or("Update checks are unavailable in this build")?;
+    let release = ReleaseAssets::new(release_root(configured)?.as_str(), version)?;
+    let platform = ReleasePlatform::current(std::env::consts::ARCH)
+        .ok_or("This platform has no release downloads")?;
+    let asset = match installation {
+        Installation::InstallScript => POSIX_INSTALLER.to_owned(),
+        Installation::WindowsInstallScript => WINDOWS_INSTALLER.to_owned(),
+        Installation::Deb => platform.name(version, true, ".deb"),
+        Installation::Rpm => platform.name(version, true, ".rpm"),
+        Installation::DesktopPacman | Installation::Pacman => platform.name(
+            version,
+            installation == Installation::Pacman,
+            ".pkg.tar.zst",
+        ),
+        _ => return Err("This installation does not use direct release updates".into()),
     };
-    let install_dir = script.map_or(Path::new("/path/to/original/install"), |script| {
-        &script.install_dir
-    });
-    let bin_dir = script
-        .and_then(|script| script.command.as_deref())
-        .and_then(Path::parent)
-        .unwrap_or(Path::new("/path/to/original/bin"));
-    let mut install = vec![
-        "sh",
-        "private-ai-proxy-install.sh",
-        "--channel",
-        channel,
-        "--version",
-        version,
-        "--install-dir",
-        install_dir
-            .to_str()
-            .ok_or("The install directory is not UTF-8")?,
-        "--bin-dir",
-        bin_dir.to_str().ok_or("The bin directory is not UTF-8")?,
-    ];
-    if backend_stopped {
-        install.push("--skip-service-stop");
+    let installer_archive = match installation {
+        Installation::InstallScript => Some(platform.name(version, true, ".tar.gz")),
+        Installation::WindowsInstallScript => Some(platform.name(version, true, ".zip")),
+        _ => None,
+    };
+    let directory =
+        tempfile::tempdir().map_err(|_| "Could not create a private update directory")?;
+    let executable = std::env::current_exe().map_err(|_| "Could not locate this command")?;
+    let script = (installation == Installation::InstallScript)
+        .then(|| {
+            ScriptInstallation::current()
+                .ok_or("Rerun the installer with the original install and bin directories to record the installation")
+        }).transpose()?;
+    let restart = match &script {
+        Some(script) => script.command.as_ref().ok_or(
+            "Cannot find a managed Private AI Proxy command link on PATH. Rerun the installer with the original install and bin directories.",
+        )?.clone(),
+        None => executable.clone(),
+    };
+    release::stage(
+        release.url.as_str(),
+        &asset,
+        installer_archive.as_deref(),
+        directory.path(),
+    )
+    .await?;
+    #[cfg(target_os = "linux")]
+    let rpm_key = if installation == Installation::Rpm {
+        prepare_rpm_signing_key(directory.path())?
+    } else {
+        None
+    };
+    let channel = channel_name(build_channel(version));
+    let asset_path = format!("./{asset}");
+    let mut command = match installation {
+        Installation::InstallScript => {
+            let script = script.ok_or("Cannot locate the script installation")?;
+            let bin = restart
+                .parent()
+                .ok_or("Cannot locate the command link directory")?;
+            posix_install_command(&script.install_dir, bin, channel, version)
+        }
+        Installation::WindowsInstallScript => {
+            let install_dir = executable
+                .parent()
+                .ok_or("Cannot locate the installation directory")?;
+            windows_install_command(directory.path(), install_dir, channel, version)?
+        }
+        Installation::Deb => {
+            let mut command = Command::new("sudo");
+            command.args(["apt", "install", &asset_path]);
+            command
+        }
+        Installation::Rpm => {
+            let mut command = Command::new("sudo");
+            command.args(["rpm", "-U", &asset_path]);
+            command
+        }
+        _ => {
+            let mut command = Command::new("sudo");
+            command.args(["pacman", "-U", &asset_path]);
+            command
+        }
+    };
+    command.stdout(std::io::stderr());
+    Ok(PreparedReleaseUpdate {
+        directory,
+        restart,
+        command,
+        #[cfg(target_os = "linux")]
+        rpm_key,
+    })
+}
+
+fn posix_install_command(
+    install_dir: &Path,
+    bin_dir: &Path,
+    channel: &str,
+    version: &str,
+) -> Command {
+    let mut command = Command::new("sh");
+    command
+        .args([
+            POSIX_INSTALLER,
+            "--channel",
+            channel,
+            "--version",
+            version,
+            "--verified-checksums",
+            "SHA256SUMS",
+            "--skip-service-stop",
+        ])
+        .arg("--install-dir")
+        .arg(install_dir)
+        .arg("--bin-dir")
+        .arg(bin_dir);
+    command
+}
+
+struct ReleaseAssets {
+    url: url::Url,
+}
+
+impl ReleaseAssets {
+    fn new(root: &str, version: &str) -> Result<Self, String> {
+        let version =
+            semver::Version::parse(version).map_err(|_| "The update version is invalid")?;
+        let url = crate::endpoint(root, &[&format!("desktop-v{version}")])?;
+        Ok(Self { url })
     }
-    Ok(vec![
-        step(&[
-            "curl",
-            "-fsSL",
-            "https://redpill.ai/private-ai-proxy/install.sh",
-            "-o",
-            "private-ai-proxy-install.sh",
-        ])?,
-        step(&install)?,
-    ])
+
+    fn asset(&self, name: &str) -> Result<String, String> {
+        Ok(crate::endpoint(self.url.as_str(), &[name])?.into())
+    }
+}
+
+struct ReleasePlatform {
+    os: &'static str,
+    arch: &'static str,
+}
+
+impl ReleasePlatform {
+    fn current(architecture: &str) -> Option<Self> {
+        let os = if cfg!(windows) {
+            "windows"
+        } else if cfg!(target_os = "macos") {
+            "macos"
+        } else {
+            "linux"
+        };
+        let arch = match architecture {
+            "aarch64" => "arm64",
+            "x86_64" => "x64",
+            _ => return None,
+        };
+        Some(Self { os, arch })
+    }
+
+    // Mirrors artifactName() in scripts/release-artifacts.mjs.
+    fn name(&self, version: &str, cli: bool, suffix: &str) -> String {
+        let kind = if cli { "-cli" } else { "" };
+        let Self { os, arch } = self;
+        format!("private-ai-proxy{kind}-{version}-{os}-{arch}{suffix}")
+    }
 }
 
 fn powershell_argument(value: &str) -> String {
@@ -845,22 +1063,45 @@ pub(super) fn without_windows_verbatim_prefix(value: &str) -> std::borrow::Cow<'
     }
 }
 
-fn windows_install_command(directory: &Path, version: &str) -> Result<String, String> {
-    let parsed = semver::Version::parse(version).map_err(|_| "The update version is invalid")?;
-    let channel = if parsed.pre.is_empty() {
-        "stable"
-    } else {
-        "beta"
+fn windows_install_command(
+    directory: &Path,
+    install_dir: &Path,
+    channel: &str,
+    version: &str,
+) -> Result<Command, String> {
+    let windows_path = |path: &Path| {
+        path.to_str()
+            .map(|value| without_windows_verbatim_prefix(value).into_owned())
+            .ok_or("The installation path is not UTF-8")
     };
-    let directory = directory
-        .to_str()
-        .ok_or("The install directory is not UTF-8")?;
-    let directory = without_windows_verbatim_prefix(directory);
-    Ok(format!(
-        "$installer = Join-Path $env:TEMP ('pap-install-' + [guid]::NewGuid() + '.ps1'); try {{ Invoke-WebRequest 'https://redpill.ai/private-ai-proxy/install.ps1' -UseBasicParsing -OutFile $installer -ErrorAction Stop; powershell -ExecutionPolicy Bypass -File $installer -Channel {channel} -Version {} -InstallDir {} }} finally {{ Remove-Item -LiteralPath $installer -ErrorAction SilentlyContinue }}",
-        powershell_argument(version),
-        powershell_argument(&directory),
-    ))
+    let pid = std::process::id();
+    let command = format!(
+        "$ErrorActionPreference = 'Stop'; $scratch = $env:PAP_UPDATE_SCRATCH; try {{ \
+        $parentProcess = Get-Process -Id {pid} -ErrorAction SilentlyContinue; \
+        if ($parentProcess -and !$parentProcess.WaitForExit(30000)) {{ throw 'The running CLI did not exit' }}; \
+        & (Join-Path $scratch '{WINDOWS_INSTALLER}') -Channel $env:PAP_UPDATE_CHANNEL -Version $env:PAP_UPDATE_VERSION -InstallDir $env:PAP_UPDATE_INSTALL_DIR -VerifiedChecksums (Join-Path $scratch 'SHA256SUMS') \
+        }} finally {{ Remove-Item -LiteralPath $scratch -Recurse -Force }}",
+    );
+    let system_root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .filter(|root| root.is_absolute())
+        .ok_or("Cannot locate Windows PowerShell")?;
+    let mut powershell =
+        Command::new(system_root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
+    powershell
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &command,
+        ])
+        .env("PAP_UPDATE_SCRATCH", windows_path(directory)?)
+        .env("PAP_UPDATE_INSTALL_DIR", windows_path(install_dir)?)
+        .env("PAP_UPDATE_CHANNEL", channel)
+        .env("PAP_UPDATE_VERSION", version);
+    Ok(powershell)
 }
 
 /// Runs upgrade `steps` in order, in a scratch directory for what they
@@ -888,90 +1129,32 @@ pub fn run(steps: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// `root` and `version` come from the compiled feed and a parsed SemVer, so the
-/// steps contain no text from the downloaded manifest. Commands are POSIX
-/// shell words joined by `shlex`.
+/// Upgrade steps for the release root compiled into this build and the
+/// version announced by its feed.
 fn upgrade_steps(
     installation: Installation,
     root: &str,
     version: &str,
     architecture: &str,
-    script: Option<&ScriptInstallation>,
     node: Option<&NodeInstallation>,
 ) -> Result<(Vec<String>, Option<String>), String> {
-    let platform = if cfg!(windows) {
-        "windows"
-    } else if cfg!(target_os = "macos") {
-        "macos"
-    } else {
-        "linux"
+    let Some(platform) = ReleasePlatform::current(architecture) else {
+        return Ok((Vec::new(), None));
     };
-    let arch = match architecture {
-        "aarch64" => "arm64",
-        "x86_64" => "x64",
-        _ => return Ok((Vec::new(), None)),
-    };
-    // Mirrors artifactName() in scripts/release-artifacts.mjs.
-    let name = |cli: bool, suffix: &str| {
-        let kind = if cli { "-cli" } else { "" };
-        format!("private-ai-proxy{kind}-{version}-{platform}-{arch}{suffix}")
-    };
-    let tag = format!("desktop-v{version}");
-    let asset =
-        |name: &str| -> Result<String, String> { Ok(crate::endpoint(root, &[&tag, name])?.into()) };
-    let command = step;
-    let stop = STOP_STEP.to_string();
+    let release = ReleaseAssets::new(root, version)?;
+    let asset = |name: &str| release.asset(name);
     Ok(match installation {
         Installation::DesktopApp
-        | Installation::SystemPackage
         | Installation::DesktopLinuxRepo
         | Installation::LinuxRepo
         | Installation::DesktopAur
         | Installation::Aur => (Vec::new(), None),
-        Installation::DesktopPacman | Installation::Pacman => {
-            let file = name(installation == Installation::Pacman, ".pkg.tar.zst");
-            let signature = format!("{file}.sig");
-            // pacman checks an adjacent .sig against its own keyring. Give the
-            // download a different name so gpgv can verify it with our keyring.
-            let detached = format!("{signature}.download");
-            (
-                vec![
-                    stop,
-                    command(&["curl", "-fLO", &asset(&file)?])?,
-                    command(&["curl", "-fL", "-o", &detached, &asset(&signature)?])?,
-                    // Keep verification and installation in one step so copied
-                    // commands also refuse to install when verification fails.
-                    command(&[
-                        "sh",
-                        "-c",
-                        r#"gpgv --keyring "$1" "$2" "$3" && sudo pacman -U "$3""#,
-                        "pap-arch-update",
-                        ARCH_KEYRING,
-                        &detached,
-                        &format!("./{file}"),
-                    ])?,
-                ],
-                None,
-            )
-        }
-        Installation::Rpm => {
-            let package = asset(&name(true, ".rpm"))?;
-            (
-                vec![stop, command(&rpm_key_command("install", &package))?],
-                None,
-            )
-        }
-        Installation::Deb => {
-            let file = name(true, ".deb");
-            (
-                vec![
-                    stop,
-                    command(&["curl", "-fLO", &asset(&file)?])?,
-                    command(&["sudo", "apt", "install", &format!("./{file}")])?,
-                ],
-                None,
-            )
-        }
+        Installation::DesktopPacman
+        | Installation::Pacman
+        | Installation::Rpm
+        | Installation::Deb
+        | Installation::WindowsInstallScript
+        | Installation::InstallScript => (vec!["private-ai-proxy update".into()], None),
         Installation::Winget => (vec![winget_upgrade()], None),
         Installation::Homebrew => (vec![format!("brew upgrade {HOMEBREW_FORMULA}")], None),
         Installation::Npm | Installation::Pnpm | Installation::Bun | Installation::Yarn => {
@@ -983,19 +1166,10 @@ fn upgrade_steps(
                 None,
             )
         }
-        Installation::WindowsInstallScript => {
-            let executable = std::env::current_exe()
-                .and_then(fs::canonicalize)
-                .map_err(|_| "Cannot locate the installed CLI")?;
-            let directory = executable
-                .parent()
-                .ok_or("Cannot locate the installation directory")?;
-            (vec![windows_install_command(directory, version)?], None)
-        }
-        Installation::InstallScript => (script_steps(version, script, false)?, None),
         Installation::Portable => (
             Vec::new(),
-            Some(asset(&name(
+            Some(asset(&platform.name(
+                version,
                 true,
                 if cfg!(windows) { ".zip" } else { ".tar.gz" },
             ))?),
@@ -1021,72 +1195,58 @@ mod tests {
     }
 
     #[test]
-    fn homebrew_formula_must_belong_to_the_reported_cellar() {
-        let cellar = Path::new("/custom/brew-prefix/Cellar/private-ai-proxy");
-        assert!(homebrew_formula(&cellar.join("1.2.3/libexec"), cellar));
-        assert!(!homebrew_formula(
-            Path::new("/other/prefix/Cellar/private-ai-proxy/1.2.3/libexec"),
-            cellar
-        ));
+    fn homebrew_must_list_the_running_executable() {
+        let temp = tempfile::tempdir().unwrap();
+        let executable = temp.path().join("private-ai-proxy");
+        fs::write(&executable, "").unwrap();
+        let executable = executable.canonicalize().unwrap();
+        assert!(!homebrew_owns(&executable, "/other/private-ai-proxy"));
+        assert!(homebrew_owns(&executable, executable.to_str().unwrap()));
     }
 
     #[test]
-    fn windows_script_uses_its_marked_directory_and_quotes_it_in_powershell() {
+    fn windows_script_uses_its_recorded_directory() {
         let temp = tempfile::tempdir().unwrap();
-        assert!(!windows_script_install(temp.path(), None));
+        let directory = temp.path().canonicalize().unwrap();
+        assert!(InstallReceipt::read(&directory).is_none());
         fs::write(
-            temp.path().join(".private-ai-proxy-install"),
-            "windows-script\r\n",
+            directory.join(".private-ai-proxy-receipt"),
+            format!("windows-script\n1.2.3-beta.1\n{}", directory.display()),
         )
         .unwrap();
-        assert!(windows_script_install(temp.path(), None));
-        let command =
-            windows_install_command(Path::new(r"\\?\C:\O'Brien PAP"), "1.2.3-beta.1").unwrap();
-        assert!(command
-            .contains(r"-Channel beta -Version '1.2.3-beta.1' -InstallDir 'C:\O''Brien PAP'"));
+        let receipt = InstallReceipt::read(&directory).unwrap();
+        assert_eq!(receipt.installation, Installation::WindowsInstallScript);
+        assert_eq!(receipt.install_dir, directory);
     }
 
     #[test]
     fn linux_repo_channel_and_upgrade_command_follow_enabled_sources() {
-        let temp = tempfile::tempdir().unwrap();
-        let etc = temp.path();
-        fs::create_dir_all(etc.join("apt/sources.list.d")).unwrap();
-        fs::create_dir_all(etc.join("zypp/repos.d")).unwrap();
-        let source =
-            |suffix| etc.join(format!("apt/sources.list.d/{PACKAGE_NAME}{suffix}.sources"));
-        fs::write(source(""), "URIs: https://example.test/apt\n").unwrap();
-        for disabled in ["no", "false", "0"] {
-            fs::write(
-                source("-beta"),
-                format!("URIs: https://example.test/apt\nEnabled: {disabled}\n"),
-            )
-            .unwrap();
-            assert_eq!(
-                LinuxRepository::detect(etc, "deb"),
-                Some((LinuxRepository::Apt, UpdateChannel::Stable))
-            );
-        }
-        fs::write(
-            source("-beta"),
-            "URIs: https://example.test/apt\nEnabled: yes\n",
-        )
-        .unwrap();
+        let stable = format!("{LINUX_REPOSITORY_URL}/apt/dists/stable/main/binary-amd64/Packages");
+        let beta = format!("{LINUX_REPOSITORY_URL}/apt/dists/beta/main/binary-amd64/Packages");
+        assert_eq!(LinuxRepository::apt_channel(""), None);
         assert_eq!(
-            LinuxRepository::detect(etc, "deb"),
-            Some((LinuxRepository::Apt, UpdateChannel::Beta))
+            LinuxRepository::apt_channel(&stable),
+            Some(UpdateChannel::Stable)
+        );
+        assert_eq!(
+            LinuxRepository::apt_channel(&format!("{stable}\n{beta}")),
+            Some(UpdateChannel::Beta)
         );
         assert_eq!(
             LinuxRepository::Apt.upgrade(Installation::DesktopLinuxRepo),
             "sudo apt update && sudo apt install --only-upgrade private-ai-proxy"
         );
-        fs::write(
-            etc.join("zypp/repos.d/private-ai-proxy.repo"),
-            "baseurl=https://example.test/stable\nenabled=1\n",
-        )
-        .unwrap();
         assert_eq!(
-            LinuxRepository::detect(etc, "rpm"),
-            Some((LinuxRepository::Zypper, UpdateChannel::Stable))
+            LinuxRepository::rpm_channel(["private-ai-proxy-testing", "fedora"].into_iter()),
+            None
+        );
+        assert_eq!(
+            LinuxRepository::rpm_channel([PACKAGE_NAME, "fedora"].into_iter()),
+            Some(UpdateChannel::Stable)
+        );
+        assert_eq!(
+            LinuxRepository::rpm_channel([PACKAGE_NAME, "private-ai-proxy-beta"].into_iter()),
+            Some(UpdateChannel::Beta)
         );
         assert_eq!(
             LinuxRepository::Zypper.upgrade(Installation::LinuxRepo),
@@ -1186,60 +1346,23 @@ mod tests {
         .is_err());
     }
 
+    #[cfg(unix)]
     #[test]
-    fn installations_are_classified_by_their_owner() {
-        let classify =
-            |directory: &str, desktop, manager| classify(Path::new(directory), desktop, manager);
+    fn unix_script_detection_requires_a_receipt_for_the_running_version() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap().join("custom install");
+        let directory = root.join("versions/1.2.3");
+        fs::create_dir_all(&directory).unwrap();
+        assert_eq!(recorded_installation(&directory), None);
+
+        let receipt = directory.join(".private-ai-proxy-receipt");
+        fs::write(&receipt, format!("unix-script\n1.2.2\n{}", root.display())).unwrap();
+        assert_eq!(recorded_installation(&directory), None);
+        fs::write(receipt, format!("unix-script\n1.2.3\n{}", root.display())).unwrap();
         assert_eq!(
-            classify(
-                "/Applications/Private AI Proxy.app/Contents/MacOS",
-                true,
-                None
-            ),
-            Installation::DesktopApp
+            recorded_installation(&directory),
+            Some(Installation::InstallScript)
         );
-        assert_eq!(
-            classify(
-                "/home/u/.npm-global/lib/node_modules/private-ai-proxy/node_modules/private-ai-proxy-linux-x64/vendor",
-                false,
-                None
-            ),
-            Installation::Npm
-        );
-        assert_eq!(
-            classify("/home/u/private-ai-proxy-cli-0.1.7-linux-x64", false, None),
-            Installation::Portable
-        );
-        if cfg!(unix) {
-            assert_eq!(
-                classify(
-                    "/home/u/.local/share/private-ai-proxy/versions/0.1.7",
-                    false,
-                    None
-                ),
-                Installation::InstallScript
-            );
-        }
-        if cfg!(target_os = "linux") {
-            assert_eq!(classify("/usr/bin", true, None), Installation::DesktopApp);
-            assert_eq!(
-                classify("/usr/bin", true, Some("pacman")),
-                Installation::DesktopPacman
-            );
-            let libexec = "/usr/libexec/private-ai-proxy";
-            assert_eq!(classify(libexec, false, Some("deb")), Installation::Deb);
-            assert_eq!(classify(libexec, false, Some("rpm")), Installation::Rpm);
-            assert_eq!(
-                classify(libexec, false, Some("pacman")),
-                Installation::Pacman
-            );
-            assert_eq!(classify(libexec, false, None), Installation::SystemPackage);
-            assert_eq!(
-                classify("/opt/pap", false, Some("deb")),
-                Installation::Portable,
-                "the marker only describes package-owned paths"
-            );
-        }
     }
 
     #[test]
@@ -1247,88 +1370,36 @@ mod tests {
         let root = release_root(FEED).expect("valid feed");
         let root = root.as_str();
         assert_eq!(root, "https://example.test/o/r/releases/download/");
-        let upgrade_steps = |installation, root, version| {
-            super::upgrade_steps(
-                installation,
-                root,
-                version,
-                std::env::consts::ARCH,
-                None,
-                None,
-            )
-            .unwrap()
+        let steps = |installation, version| {
+            super::upgrade_steps(installation, root, version, "x86_64", None).unwrap()
         };
         assert_eq!(
-            upgrade_steps(Installation::Homebrew, root, "0.1.8").0,
+            steps(Installation::Homebrew, "0.1.8").0,
             ["brew upgrade dstack-tee/private-ai/private-ai-proxy"]
         );
-        assert_eq!(
-            upgrade_steps(Installation::InstallScript, root, "0.1.8-beta.2").0,
-            [
-                "curl -fsSL https://redpill.ai/private-ai-proxy/install.sh -o private-ai-proxy-install.sh",
-                "sh private-ai-proxy-install.sh --channel beta --version 0.1.8-beta.2 --install-dir /path/to/original/install --bin-dir /path/to/original/bin",
-            ]
-        );
-        assert_eq!(
-            upgrade_steps(Installation::DesktopApp, root, "0.1.8"),
-            (Vec::new(), None)
-        );
-        if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-            for (installation, file) in [
-                (
-                    Installation::DesktopPacman,
-                    "private-ai-proxy-0.1.8-beta.2-linux-x64.pkg.tar.zst",
-                ),
-                (
-                    Installation::Pacman,
-                    "private-ai-proxy-cli-0.1.8-beta.2-linux-x64.pkg.tar.zst",
-                ),
-            ] {
-                let (commands, _) = upgrade_steps(installation, root, "0.1.8-beta.2");
-                assert_eq!(
-                    commands[..3],
-                    [
-                        STOP_STEP.to_string(),
-                        format!("curl -fLO {root}desktop-v0.1.8-beta.2/{file}"),
-                        format!("curl -fL -o {file}.sig.download {root}desktop-v0.1.8-beta.2/{file}.sig"),
-                    ]
-                );
-                let install = shlex::split(&commands[3]).unwrap();
-                assert_eq!(
-                    install[2],
-                    r#"gpgv --keyring "$1" "$2" "$3" && sudo pacman -U "$3""#
-                );
-                assert_eq!(
-                    install[4..],
-                    [
-                        ARCH_KEYRING.to_string(),
-                        format!("{file}.sig.download"),
-                        format!("./{file}")
-                    ]
-                );
-            }
-            let (rpm, _) = upgrade_steps(Installation::Rpm, root, "0.1.8");
-            let rpm = shlex::split(&rpm[1]).unwrap();
-            assert_eq!(rpm[2], RPM_KEY_SCRIPT);
+        for installation in [
+            Installation::DesktopPacman,
+            Installation::Pacman,
+            Installation::InstallScript,
+            Installation::WindowsInstallScript,
+            Installation::Deb,
+            Installation::Rpm,
+        ] {
+            assert!(installation.uses_verified_release());
             assert_eq!(
-                rpm[4..],
-                [
-                    RPM_SIGNING_FINGERPRINT,
-                    RPM_SIGNING_KEY_FILE,
-                    RPM_SIGNING_KEY_URL,
-                    "install",
-                    "https://example.test/o/r/releases/download/desktop-v0.1.8/private-ai-proxy-cli-0.1.8-linux-x64.rpm",
-                ]
+                steps(installation, "0.1.8-beta.2").0,
+                ["private-ai-proxy update"]
             );
+        }
+        assert_eq!(steps(Installation::DesktopApp, "0.1.8"), (Vec::new(), None));
+        let release = ReleaseAssets::new(root, "0.1.8").unwrap();
+        assert_eq!(
+            release.asset(POSIX_INSTALLER).unwrap(),
+            "https://example.test/o/r/releases/download/desktop-v0.1.8/install-private-ai-proxy.sh",
+        );
+        if cfg!(target_os = "linux") {
             assert_eq!(
-                upgrade_steps(Installation::Deb, root, "0.1.8").0[1..],
-                [
-                    "curl -fLO https://example.test/o/r/releases/download/desktop-v0.1.8/private-ai-proxy-cli-0.1.8-linux-x64.deb",
-                    "sudo apt install ./private-ai-proxy-cli-0.1.8-linux-x64.deb"
-                ]
-            );
-            assert_eq!(
-                upgrade_steps(Installation::Portable, root, "0.1.8").1.as_deref(),
+                steps(Installation::Portable, "0.1.8").1.as_deref(),
                 Some("https://example.test/o/r/releases/download/desktop-v0.1.8/private-ai-proxy-cli-0.1.8-linux-x64.tar.gz")
             );
         }
@@ -1344,15 +1415,14 @@ mod tests {
                 Installation::DesktopPacman,
             ] {
                 assert_eq!(
-                    super::upgrade_steps(installation, FEED, "0.1.8", arch, None, None).unwrap(),
+                    super::upgrade_steps(installation, FEED, "0.1.8", arch, None).unwrap(),
                     (Vec::new(), None)
                 );
             }
         }
         for (arch, asset_arch) in [("aarch64", "arm64"), ("x86_64", "x64")] {
             let (_, url) =
-                super::upgrade_steps(Installation::Portable, FEED, "0.1.8", arch, None, None)
-                    .unwrap();
+                super::upgrade_steps(Installation::Portable, FEED, "0.1.8", arch, None).unwrap();
             assert!(url.unwrap().contains(&format!("-{asset_arch}.")));
         }
     }
@@ -1362,7 +1432,7 @@ mod tests {
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
     #[test]
-    fn script_updates_custom_links_while_the_backend_instance_is_locked() {
+    fn script_installer_moves_custom_links_while_backend_is_locked() {
         use std::{
             os::unix::fs::{symlink, PermissionsExt},
             process::Command,
@@ -1393,10 +1463,15 @@ mod tests {
 printf 'stop\n' >> "$PAP_TEST_STOP_LOG"
 flock -n "$PAP_TEST_INSTANCE_LOCK" true"#,
         );
+        fs::write(
+            old.join(".private-ai-proxy-receipt"),
+            format!("unix-script\n0.1.7\n{}", install.display()),
+        )
+        .unwrap();
         // Existing links can spell the install root through a symlink.
         let old_root = root.join("install alias");
         symlink(&install, &old_root).unwrap();
-        for name in ["private-ai-proxy", "pap", "aci"] {
+        for name in distribution::commands() {
             symlink(
                 old_root.join("versions/0.1.7/private-ai-proxy"),
                 bin.join(name),
@@ -1415,10 +1490,10 @@ flock -n "$PAP_TEST_INSTANCE_LOCK" true"#,
             &payload.join("private-ai-proxy"),
             "echo 'private-ai-proxy 0.1.8'",
         );
-        for name in ["private-ai-proxy-helper", "private-ai-proxy-service"] {
+        for name in distribution::binaries().filter(|&name| name != distribution::CLI) {
             write_script(&payload.join(name), "exit 0");
         }
-        for name in ["pap", "aci"] {
+        for name in distribution::aliases() {
             symlink("private-ai-proxy", payload.join(name)).unwrap();
         }
         let archive = format!("{base}.tar.gz");
@@ -1428,6 +1503,12 @@ flock -n "$PAP_TEST_INSTANCE_LOCK" true"#,
             .status()
             .unwrap()
             .success());
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../scripts/install-private-ai-proxy.sh"),
+            release.join(POSIX_INSTALLER),
+        )
+        .unwrap();
         let checksum = Command::new("sha256sum")
             .current_dir(&release)
             .arg(&archive)
@@ -1435,12 +1516,6 @@ flock -n "$PAP_TEST_INSTANCE_LOCK" true"#,
             .unwrap();
         assert!(checksum.status.success());
         fs::write(release.join("SHA256SUMS"), checksum.stdout).unwrap();
-        fs::copy(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../../scripts/install-private-ai-proxy.sh"),
-            release.join("install.sh"),
-        )
-        .unwrap();
         write_script(
             &tools.join("curl"),
             r#"while [ "$#" -gt 0 ]; do
@@ -1460,22 +1535,15 @@ cp "$PAP_TEST_RELEASE/${url##*/}" "$output""#,
         )
         .unwrap();
         let script = ScriptInstallation::discover(&executable, Some(&path)).unwrap();
-        let unlinked = ScriptInstallation::discover(&executable, Some(old.as_os_str())).unwrap();
-        let refusal = script_update("0.1.8", Some(&unlinked)).unwrap_err();
-        assert!(refusal.contains("--bin-dir /path/to/original/bin"));
-        assert!(refusal.contains(&step(&[install.to_str().unwrap()]).unwrap()));
-        assert!(!refusal.contains("--skip-service-stop"));
-        let (command, upgrade) = script_update("0.1.8", Some(&script)).unwrap();
+        let command = script.command.unwrap();
         assert_eq!(command, bin.join("private-ai-proxy"));
 
         let stop_log = root.join("stop-log");
         let _startup = crate::lock::startup(&data).unwrap().unwrap();
         let _instance = crate::lock::instance(&data).unwrap().unwrap();
-        let run = |step: &str| {
-            let words = shlex::split(step).unwrap();
-            Command::new(&words[0])
-                .args(&words[1..])
-                .current_dir(&root)
+        let run = |command: &mut Command| {
+            command
+                .current_dir(&release)
                 .env("PATH", &path)
                 .env("XDG_DATA_HOME", root.join("changed XDG data home"))
                 .env("PAP_TEST_RELEASE", &release)
@@ -1484,24 +1552,29 @@ cp "$PAP_TEST_RELEASE/${url##*/}" "$output""#,
                 .output()
                 .unwrap()
         };
-        let downloaded = run(&upgrade[0]);
-        assert!(
-            downloaded.status.success(),
-            "{}",
-            String::from_utf8_lossy(&downloaded.stderr)
-        );
-        let manual = script_steps("0.1.8", Some(&script), false).unwrap();
-        let refused = run(&manual[1]);
+        let mut manual = Command::new("sh");
+        manual
+            .args([POSIX_INSTALLER, "--version", "0.1.8"])
+            .arg("--install-dir")
+            .arg(&install)
+            .arg("--bin-dir")
+            .arg(&bin);
+        let refused = run(&mut manual);
         assert!(!refused.status.success());
         assert!(String::from_utf8_lossy(&refused.stderr).contains("cannot stop the existing"));
-        let updated = run(&upgrade[1]);
+        let updated = run(&mut posix_install_command(
+            &script.install_dir,
+            &bin,
+            "stable",
+            "0.1.8",
+        ));
         assert!(
             updated.status.success(),
             "{}",
             String::from_utf8_lossy(&updated.stderr)
         );
         assert_eq!(fs::read_to_string(stop_log).unwrap(), "stop\n");
-        for name in ["private-ai-proxy", "pap", "aci"] {
+        for name in distribution::commands() {
             assert_eq!(
                 fs::read_link(bin.join(name)).unwrap(),
                 install.join("versions/0.1.8/private-ai-proxy")

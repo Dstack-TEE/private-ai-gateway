@@ -18,15 +18,7 @@ import { artifactName } from "./release-artifacts.mjs";
 const scriptPath = fileURLToPath(import.meta.url);
 const appRoot = path.resolve(path.dirname(scriptPath), "..");
 
-// Each nfpm packager's file suffix and the package manager name the marker records.
-const packagers = {
-  deb: { suffix: ".deb", manager: "deb" },
-  rpm: { suffix: ".rpm", manager: "rpm" },
-  archlinux: { suffix: ".pkg.tar.zst", manager: "pacman" },
-};
-// Names the package manager that owns an install, so update notices can print
-// its upgrade command (core/src/updates.rs).
-export const markerDirectory = "/usr/share/private-ai-proxy";
+const packagers = { deb: ".deb", rpm: ".rpm", archlinux: ".pkg.tar.zst" };
 // `pap` and the legacy `aci` are symlinks, so the executable sees the alias
 // in argv[0].
 export const aliasLinks = aliases.map((alias) => ({ src: "private-ai-proxy", dst: `/usr/bin/${alias}`, type: "symlink" }));
@@ -61,7 +53,7 @@ export const linuxPackages = {
     // Tauri only builds DEBs and RPMs. Arch dependencies also serve the AUR.
     depends: {
       archlinux: [
-        "cairo", "dbus", "desktop-file-utils", "gdk-pixbuf2", "glib2", "glibc", "gnupg", "gtk3", "hicolor-icon-theme",
+        "cairo", "dbus", "desktop-file-utils", "gdk-pixbuf2", "glib2", "glibc", "gtk3", "hicolor-icon-theme",
         "libayatana-appindicator", "libgcc", "libsoup3", "pango", "webkit2gtk-4.1",
       ],
     },
@@ -71,7 +63,7 @@ export const linuxPackages = {
     description: `${tauri.productName} command line client and user backend`,
     other: desktopName,
     provides: false,
-    depends: { deb: [], rpm: [], archlinux: ["gnupg"] },
+    depends: { deb: [], rpm: [], archlinux: [] },
   },
 };
 
@@ -103,9 +95,7 @@ function packageTime() {
   return new Date(seconds * 1000).toISOString();
 }
 
-// `contents` is the package's payload in nfpm terms; `marker` a file holding
-// the owning package manager, when this format carries one.
-function nfpmConfig(kind, packager, { version, arch, contents, marker, mtime, signing, dependencies }) {
+function nfpmConfig(kind, packager, { version, arch, contents, mtime, signing, dependencies }) {
   const definition = linuxPackages[kind];
   if (!definition) throw new Error(`Unsupported Linux package kind ${JSON.stringify(kind)}`);
   if (!packagers[packager]) throw new Error(`Unsupported Linux packager ${JSON.stringify(packager)}`);
@@ -146,8 +136,6 @@ function nfpmConfig(kind, packager, { version, arch, contents, marker, mtime, si
         dst: `${archiveKeyring}.${packager === "rpm" ? "asc" : "gpg"}`,
         file_info: { mode: 0o644 },
       }] : []),
-      { dst: markerDirectory, type: "dir" },
-      { src: marker, dst: `${markerDirectory}/package-manager`, file_info: { mode: 0o644 } },
     ],
     overrides: {
       deb: { scripts: { preremove: linuxPreremove } },
@@ -187,11 +175,9 @@ export async function buildLinuxPackages({ kind, version, arch, contents, output
   const scratch = await mkdtemp(path.join(output, ".pap-nfpm-"));
   const packages = [];
   try {
-    for (const [packager, { suffix, manager }] of Object.entries(packagers)) {
-      const marker = path.join(scratch, `${packager}.marker`);
-      await writeFile(marker, `${manager}\n`);
+    for (const [packager, suffix] of Object.entries(packagers)) {
       const config = path.join(scratch, `${packager}.json`);
-      await writeFile(config, JSON.stringify(nfpmConfig(kind, packager, { version, arch, contents, marker, mtime, signing, dependencies })));
+      await writeFile(config, JSON.stringify(nfpmConfig(kind, packager, { version, arch, contents, mtime, signing, dependencies })));
       const target = path.join(output, artifactName({ version, platform: "linux", arch, suffix, cli: kind === "cli" }));
       execFileSync(process.env.NFPM ?? "nfpm", ["package", "--config", config, "--packager", packager, "--target", target], { stdio: "inherit" });
       packages.push(target);

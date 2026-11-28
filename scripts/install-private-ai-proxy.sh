@@ -11,6 +11,7 @@ VERSION=""
 INSTALL_DIR="${XDG_DATA_HOME:-${HOME:?HOME is required}/.local/share}/private-ai-proxy"
 BIN_DIR="${HOME}/.local/bin"
 SKIP_SERVICE_STOP=false
+VERIFIED_CHECKSUMS=""
 
 usage() {
   cat <<'USAGE'
@@ -63,6 +64,11 @@ while [ "$#" -gt 0 ]; do
       ;;
     --bin-dir=*) BIN_DIR=${1#*=}; shift ;;
     --skip-service-stop) SKIP_SERVICE_STOP=true; shift ;;
+    --verified-checksums)
+      [ "$#" -ge 2 ] || fail "--verified-checksums requires a path"
+      VERIFIED_CHECKSUMS=$2
+      shift 2
+      ;;
     -h|--help) usage; exit 0 ;;
     *) fail "unknown option: $1" ;;
   esac
@@ -82,16 +88,19 @@ curl_get() {
 }
 
 if [ -z "$VERSION" ]; then
-  feed_url="https://github.com/$REPOSITORY/releases/download/desktop-updates-$CHANNEL/latest.json"
-  feed=$(curl_get "$feed_url") || fail "cannot read the $CHANNEL release feed"
-  VERSION=$(printf '%s\n' "$feed" | sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
-  [ -n "$VERSION" ] || fail "release feed does not contain a version"
+  if [ "$CHANNEL" = stable ]; then
+    latest=$(curl_get --head --output /dev/null --write-out '%{url_effective}' "https://github.com/$REPOSITORY/releases/latest") || fail "cannot resolve the latest stable release"
+    VERSION=${latest#"https://github.com/$REPOSITORY/releases/tag/desktop-v"}
+  else
+    VERSION=$(curl_get "https://github.com/$REPOSITORY/releases/download/desktop-updates-beta/latest-version") || fail "cannot read the beta release feed; use --version to select a published release"
+  fi
 fi
 
+case "$VERSION" in *[!0-9.beta-]*) fail "invalid version $VERSION" ;; esac
 if [ "$CHANNEL" = stable ]; then
   printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || fail "version $VERSION does not match the stable channel"
 else
-  printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+-beta\.[1-9][0-9]*$' || fail "version $VERSION does not match the beta channel"
+  printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]*)?$' || fail "version $VERSION does not match the beta channel"
 fi
 
 case "$(uname -s)" in
@@ -111,8 +120,10 @@ RELEASE_URL="https://github.com/$REPOSITORY/releases/download/desktop-v$VERSION"
 TMP_ROOT=${TMPDIR:-/tmp}
 TEMP_DIR=$(mktemp -d "$TMP_ROOT/private-ai-proxy-install.XXXXXX") || fail "cannot create a temporary directory"
 STAGE_DIR=""
+RECEIPT_TEMP=""
 cleanup() {
   if [ -n "$STAGE_DIR" ] && [ -d "$STAGE_DIR" ]; then rm -rf "$STAGE_DIR"; fi
+  if [ -n "$RECEIPT_TEMP" ]; then rm -f "$RECEIPT_TEMP"; fi
   # shellcheck disable=SC2086
   for command_name in $COMMANDS; do
     temporary_link="$BIN_DIR/.$command_name.$$"
@@ -123,9 +134,12 @@ cleanup() {
 trap cleanup EXIT HUP INT TERM
 
 curl_get --output "$TEMP_DIR/$ARCHIVE" "$RELEASE_URL/$ARCHIVE" || fail "cannot download $ARCHIVE"
-curl_get --output "$TEMP_DIR/SHA256SUMS" "$RELEASE_URL/SHA256SUMS" || fail "cannot download SHA256SUMS"
+if [ -z "$VERIFIED_CHECKSUMS" ]; then
+  VERIFIED_CHECKSUMS="$TEMP_DIR/SHA256SUMS"
+  curl_get --output "$VERIFIED_CHECKSUMS" "$RELEASE_URL/SHA256SUMS" || fail "cannot download SHA256SUMS"
+fi
 
-EXPECTED_SHA=$(awk -v name="$ARCHIVE" '$2 == name { print $1 }' "$TEMP_DIR/SHA256SUMS")
+EXPECTED_SHA=$(awk -v name="$ARCHIVE" '$2 == name { print $1 }' "$VERIFIED_CHECKSUMS")
 [ "$(printf '%s\n' "$EXPECTED_SHA" | grep -c .)" -eq 1 ] || fail "SHA256SUMS must contain exactly one entry for $ARCHIVE"
 if command -v sha256sum >/dev/null 2>&1; then
   ACTUAL_SHA=$(sha256sum "$TEMP_DIR/$ARCHIVE" | awk '{ print $1 }')
@@ -199,13 +213,15 @@ fi
 
 if [ -e "$TARGET_DIR" ]; then
   [ -d "$TARGET_DIR" ] || fail "$TARGET_DIR exists and is not a directory"
-  [ "$("$TARGET_DIR/private-ai-proxy" --version 2>/dev/null || true)" = "private-ai-proxy $VERSION" ] || fail "$TARGET_DIR is not a valid $VERSION installation"
   # shellcheck disable=SC2086
   for executable in $BINARIES; do
-    if [ ! -f "$TARGET_DIR/$executable" ] || [ ! -x "$TARGET_DIR/$executable" ]; then
-      fail "$TARGET_DIR is missing executable $executable"
-    fi
+    [ -x "$TARGET_DIR/$executable" ] && cmp -s "$SOURCE_DIR/$executable" "$TARGET_DIR/$executable" ||
+      fail "$TARGET_DIR/$executable does not match the release"
   done
+  RECEIPT_TEMP=$(mktemp "$TARGET_DIR/.install-receipt.XXXXXX") || fail "cannot stage the install receipt"
+  printf 'unix-script\n%s\n%s' "$VERSION" "$INSTALL_DIR" > "$RECEIPT_TEMP"
+  mv -f "$RECEIPT_TEMP" "$TARGET_DIR/.private-ai-proxy-receipt"
+  RECEIPT_TEMP=""
 else
   STAGE_DIR="$VERSIONS_DIR/.stage-$VERSION-$$"
   [ ! -e "$STAGE_DIR" ] || fail "staging directory already exists: $STAGE_DIR"
@@ -215,6 +231,7 @@ else
     cp "$SOURCE_DIR/$executable" "$STAGE_DIR/$executable"
     chmod 755 "$STAGE_DIR/$executable"
   done
+  printf 'unix-script\n%s\n%s' "$VERSION" "$INSTALL_DIR" > "$STAGE_DIR/.private-ai-proxy-receipt"
   mv "$STAGE_DIR" "$TARGET_DIR"
   STAGE_DIR=""
 fi
