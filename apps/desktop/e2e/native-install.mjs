@@ -5,7 +5,7 @@ import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathS
 import os from "node:os";
 import path from "node:path";
 
-import { assertLoginBackend, launchdLabel, launchdTarget, restartInstalledBackend, waitFor } from "./install-lifecycle.mjs";
+import { assertLoginBackend, launchdLabel, launchdTarget, restartInstalledBackend, serviceStdio, waitFor } from "./install-lifecycle.mjs";
 import { installWithWinGet } from "./winget-install.mjs";
 
 const env = process.env;
@@ -172,7 +172,7 @@ async function install() {
   prependPath(commands);
 }
 
-const pap = (args) => run(binary, args);
+const pap = (args) => run(binary, args, { stdio: serviceStdio(args) });
 const status = () => JSON.parse(pap(["--json", "status"]));
 
 function launchApp(executable, args = []) {

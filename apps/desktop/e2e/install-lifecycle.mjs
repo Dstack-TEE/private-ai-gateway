@@ -6,6 +6,14 @@ export const launchdLabel = "org.dstack.private-ai-proxy.backend";
 const launchdDomain = () => `gui/${process.getuid()}`;
 export const launchdTarget = () => `${launchdDomain()}/${launchdLabel}`;
 
+// Windows backends can inherit the CLI's pipe handles and keep them open
+// after the CLI exits. Stream these two commands directly to the CI log.
+export function serviceStdio([command, action]) {
+  if (process.platform === "win32" && command === "service" && ["start", "restart"].includes(action)) {
+    return ["ignore", "inherit", "inherit"];
+  }
+}
+
 export async function waitFor(description, check, timeout = 60_000) {
   const deadline = Date.now() + timeout;
   for (;;) {

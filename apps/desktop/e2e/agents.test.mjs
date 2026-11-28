@@ -16,7 +16,7 @@ import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { parse as parseYaml, parseDocument } from "yaml";
 
 import { classifyReplyFailure, latestReplyUsage, repeatedOutput } from "./reply-failure.mjs";
-import { restartInstalledBackend, waitFor } from "./install-lifecycle.mjs";
+import { restartInstalledBackend, serviceStdio, waitFor } from "./install-lifecycle.mjs";
 
 const MODEL = "z-ai/glm-5.3-flash";
 const PROMPT = "Reply with exactly: PAP-OK";
@@ -131,11 +131,11 @@ const results = new Map(AGENTS.map((agent) => [agent.id, {}]));
 const session = {};
 let localApiUrl;
 
-function spawn(command, args, { input, env, timeout = 120_000 } = {}) {
+function spawn(command, args, { input, env, stdio, timeout = 120_000 } = {}) {
   return spawnSync(command, args, {
     input,
     env,
-    stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+    stdio: stdio ?? [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
     encoding: "utf8",
     timeout,
     maxBuffer: 64 * 1024 * 1024,
@@ -149,8 +149,8 @@ function run(command, args, options) {
 }
 
 function pap(args, options) {
-  const result = run(PAP, args, options);
-  assert.equal(result.status, 0, `pap ${args.join(" ")} exited ${result.status}: ${result.stderr.trim()}`);
+  const result = run(PAP, args, { ...options, stdio: serviceStdio(args) });
+  assert.equal(result.status, 0, `pap ${args.join(" ")} exited ${result.status}: ${result.stderr?.trim() ?? "see the command output"}`);
   return result.stdout;
 }
 
