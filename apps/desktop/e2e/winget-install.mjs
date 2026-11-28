@@ -52,7 +52,7 @@ ManifestVersion: 1.6.0
 `);
     try {
       const { stdout } = await promisify(execFile)(winget, ["install", "--manifest", manifest, "--location", directory,
-        "--scope", "user", "--architecture", process.arch, "--silent", "--disable-interactivity", "--no-proxy"],
+        "--scope", "user", "--architecture", process.arch, "--silent", "--disable-interactivity"],
       { timeout: 180_000, windowsHide: true });
       assert.match(stdout, /Successfully installed/, "WinGet did not report that the same-run installer was installed");
     } catch (error) {

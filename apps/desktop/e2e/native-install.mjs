@@ -271,7 +271,7 @@ async function uninstall() {
   await stopApp();
   const backendPid = status().backend?.processId;
   if (method === "winget") {
-    run(winget, ["uninstall", "--product-code", product, "--silent", "--disable-interactivity"]);
+    run(winget, ["uninstall", "--product-code", product, "--silent", "--accept-source-agreements", "--disable-interactivity"]);
   } else if (method === "nsis") {
     const uninstaller = path.join(directory, "uninstall.exe");
     nsis(uninstaller, `/S _?=${directory}`);

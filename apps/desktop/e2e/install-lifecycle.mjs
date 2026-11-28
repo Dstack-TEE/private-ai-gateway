@@ -4,7 +4,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 export const launchdLabel = "org.dstack.private-ai-proxy.backend";
 const launchdDomain = () => `gui/${process.getuid()}`;
-export const launchdTarget = () => `${launchdDomain()}/${launchdLabel}`;
+const launchdTarget = () => `${launchdDomain()}/${launchdLabel}`;
 
 export function launchdJob() {
   const result = spawnSync("launchctl", ["print", launchdTarget()], { encoding: "utf8", timeout: 15_000 });
