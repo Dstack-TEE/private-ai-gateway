@@ -4,11 +4,8 @@
 //! executable path, so it would rewrite existing login items into ones that
 //! break for paths with spaces; this module writes the same entries quoted.
 
-#[cfg(not(all(target_os = "macos", feature = "mac-app-store")))]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 const AUTOSTART_ARG: &str = "--autostart";
-
-#[cfg(any(test, all(target_os = "macos", not(feature = "mac-app-store"))))]
-mod migration;
 
 pub use platform::*;
 
@@ -319,10 +316,6 @@ mod platform {
     use tauri::AppHandle;
 
     pub fn is_enabled(_app: &AppHandle) -> Result<bool, String> {
-        #[cfg(not(feature = "mac-app-store"))]
-        if LegacyBackend(_app).legacy_enabled()? {
-            return Ok(true);
-        }
         match unsafe { SMAppService::mainAppService().status() } {
             SMAppServiceStatus::Enabled => Ok(true),
             SMAppServiceStatus::NotRegistered | SMAppServiceStatus::RequiresApproval => Ok(false),
@@ -333,25 +326,12 @@ mod platform {
         }
     }
 
-    pub fn set_enabled(_app: &AppHandle, enabled: bool) -> Result<(), String> {
-        #[cfg(not(feature = "mac-app-store"))]
-        if !enabled {
-            return super::migration::disable(&LegacyBackend(_app));
-        }
-        set_native_enabled(enabled, true)?;
-        #[cfg(not(feature = "mac-app-store"))]
-        LegacyBackend(_app).remove_legacy()?;
-        Ok(())
-    }
-
-    fn approval_required(interactive: bool) -> String {
-        if interactive {
-            unsafe { SMAppService::openSystemSettingsLoginItems() };
-        }
+    fn approval_required() -> String {
+        unsafe { SMAppService::openSystemSettingsLoginItems() };
         "Approve Private AI Proxy in System Settings > General > Login Items".to_string()
     }
 
-    fn set_native_enabled(enabled: bool, interactive: bool) -> Result<(), String> {
+    pub fn set_enabled(_app: &AppHandle, enabled: bool) -> Result<(), String> {
         let service = unsafe { SMAppService::mainAppService() };
         let current = unsafe { service.status() };
         if enabled {
@@ -359,7 +339,7 @@ mod platform {
                 return Ok(());
             }
             if current == SMAppServiceStatus::RequiresApproval {
-                return Err(approval_required(interactive));
+                return Err(approval_required());
             }
             unsafe { service.registerAndReturnError() }.map_err(|error| {
                 tracing::warn!(
@@ -369,7 +349,7 @@ mod platform {
                 "Open at Login could not be enabled".to_string()
             })?;
             if unsafe { service.status() } == SMAppServiceStatus::RequiresApproval {
-                return Err(approval_required(interactive));
+                return Err(approval_required());
             }
             if unsafe { service.status() } != SMAppServiceStatus::Enabled {
                 return Err("Open at Login could not be enabled".to_string());
@@ -387,11 +367,6 @@ mod platform {
     }
 
     pub fn launched_at_login() -> bool {
-        // Keep legacy launches quiet until the one-time migration removes their registration.
-        #[cfg(not(feature = "mac-app-store"))]
-        if std::env::args_os().any(|arg| arg == super::AUTOSTART_ARG) {
-            return true;
-        }
         let manager = NSAppleEventManager::sharedAppleEventManager();
         let Some(event) = manager.currentAppleEvent() else {
             return false;
@@ -400,57 +375,5 @@ mod platform {
             && event
                 .paramDescriptorForKeyword(keyAEPropData)
                 .is_some_and(|descriptor| descriptor.enumCodeValue() == keyAELaunchedAsLogInItem)
-    }
-
-    #[cfg(not(feature = "mac-app-store"))]
-    use super::migration::Backend;
-
-    #[cfg(not(feature = "mac-app-store"))]
-    struct LegacyBackend<'a>(&'a AppHandle);
-
-    #[cfg(not(feature = "mac-app-store"))]
-    impl LegacyBackend<'_> {
-        fn registration(&self) -> Result<auto_launch::AutoLaunch, String> {
-            // Match tauri-plugin-autostart 2.5.1's LaunchAgent registration:
-            // package_info.name is the label/plist basename; the path is the
-            // canonical executable. The legacy backend is never enabled.
-            let executable = std::env::current_exe()
-                .and_then(|path| path.canonicalize())
-                .map_err(|_| "Cannot locate the previous login registration".to_string())?;
-            auto_launch::AutoLaunchBuilder::new()
-                .set_app_name(self.0.package_info().name.as_str())
-                .set_app_path(&executable.display().to_string())
-                .set_macos_launch_mode(auto_launch::MacOSLaunchMode::LaunchAgent)
-                .set_args(&[super::AUTOSTART_ARG])
-                .build()
-                .map_err(|_| "Cannot locate the previous login registration".to_string())
-        }
-    }
-
-    #[cfg(not(feature = "mac-app-store"))]
-    impl Backend for LegacyBackend<'_> {
-        fn legacy_enabled(&self) -> Result<bool, String> {
-            self.registration()?
-                .is_enabled()
-                .map_err(|_| "Cannot read the previous login registration".into())
-        }
-
-        fn set_native_enabled(&self, enabled: bool) -> Result<(), String> {
-            set_native_enabled(enabled, false)
-        }
-
-        fn remove_legacy(&self) -> Result<(), String> {
-            self.registration()?
-                .disable()
-                .map_err(|_| "Cannot remove the previous login registration".into())
-        }
-    }
-
-    #[cfg(not(feature = "mac-app-store"))]
-    pub fn migrate_legacy(app: &AppHandle) {
-        if let Err(error) = super::migration::migrate(&LegacyBackend(app)) {
-            // Retain the old registration and retry on next launch; startup stays usable and silent.
-            tracing::warn!("Open at Login migration deferred: {error}");
-        }
     }
 }

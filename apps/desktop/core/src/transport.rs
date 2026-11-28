@@ -25,7 +25,7 @@ const ENDPOINT_HASH_PRIME: u64 = 0x0000_0100_0000_01b3;
 
 /// Resolve the endpoint used by both the backend and its local clients.
 pub fn endpoint_path() -> io::Result<PathBuf> {
-    platform::endpoint_path(&data_dir()?, platform::SOCKET_FILE)
+    platform::endpoint_path(&data_dir()?)
 }
 
 /// Resolve a Unix endpoint for an explicit data and runtime directory.
@@ -36,12 +36,7 @@ pub fn endpoint_path_for(
     data_dir: &std::path::Path,
     runtime_dir: &std::path::Path,
 ) -> io::Result<PathBuf> {
-    platform::endpoint_path_for(data_dir, platform::SOCKET_FILE, runtime_dir)
-}
-
-/// The endpoint where a 0.1.4 to 0.2 beta backend answers its NDJSON protocol.
-pub fn legacy_endpoint_path() -> io::Result<PathBuf> {
-    platform::endpoint_path(&data_dir()?, platform::LEGACY_SOCKET_FILE)
+    platform::endpoint_path_for(data_dir, runtime_dir)
 }
 
 fn data_dir() -> io::Result<PathBuf> {

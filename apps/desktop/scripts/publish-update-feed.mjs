@@ -41,7 +41,7 @@ async function advance(channel) {
     if (!/release not found|HTTP 404/i.test(String(error.stderr ?? ""))) throw error;
   }
   const pending = [];
-  for (const [name, candidate] of updateFeeds(manifest, selectedTargets, channel)) {
+  for (const [name, candidate] of updateFeeds(manifest, selectedTargets)) {
     let current;
     if (feed?.assets.some((asset) => asset.name === name)) {
       current = await (await request(`https://github.com/${repo}/releases/download/${feedRelease}/${name}`)).json();

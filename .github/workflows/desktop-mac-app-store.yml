@@ -75,14 +75,12 @@ jobs:
       - name: Check the App Store smoke script
         working-directory: apps/desktop
         run: node --check scripts/macos-app-store-smoke.mjs
-      - name: Verify Direct macOS upgrade
+      - name: Verify Direct macOS sources
         working-directory: apps/desktop
         run: |
           npm run build:sidecars:debug
           cargo clippy --locked --all-targets --package private-ai-proxy-desktop -- -D warnings
-          cargo test --locked --package private-ai-proxy-desktop autostart
-          # The 0.1 Keychain import, through the real login keychain and its deadline.
-          cargo test --locked --package private-ai-proxy-runtime --lib -- --ignored legacy_keychain_import_round_trip
+          cargo test --locked --package private-ai-proxy-desktop
           cargo test --locked --package private-ai-proxy-core --lib -- --ignored launchd_round_trip
       - name: Stage Tauri sidecars
         working-directory: apps/desktop
