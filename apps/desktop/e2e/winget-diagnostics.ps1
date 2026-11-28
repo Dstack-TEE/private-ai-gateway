@@ -2,9 +2,9 @@ param([Parameter(Mandatory)][string] $OutputDirectory)
 
 $ErrorActionPreference = 'Stop'
 $processes = @(Get-CimInstance Win32_Process | Select-Object Name, ProcessId, ParentProcessId, SessionId, ExecutablePath, CommandLine)
-$processes | ConvertTo-Json -Depth 3 | Set-Content (Join-Path $OutputDirectory 'processes.json')
-Get-Process | Where-Object MainWindowTitle | Select-Object Id, ProcessName, SessionId, MainWindowTitle |
-    ConvertTo-Json -Depth 3 | Set-Content (Join-Path $OutputDirectory 'main-windows.json')
+ConvertTo-Json -InputObject $processes -Depth 3 | Set-Content (Join-Path $OutputDirectory 'processes.json')
+$mainWindows = @(Get-Process | Where-Object MainWindowTitle | Select-Object Id, ProcessName, SessionId, MainWindowTitle)
+ConvertTo-Json -InputObject $mainWindows -Depth 3 | Set-Content (Join-Path $OutputDirectory 'main-windows.json')
 
 # Modal ShellExecute warnings can have a window even if MainWindowTitle skips it.
 try {
@@ -56,7 +56,13 @@ foreach ($root in @(
 
 $launches = @($logs | Select-String -Pattern "Starting: '(?<exe>[^']+\.exe)'", 'Installer args:', 'Installer hash', 'Mark.of.the.web')
 $launches | Out-String -Width 4096 | Set-Content (Join-Path $OutputDirectory 'winget-launch-lines.txt')
-$installers = @($launches | ForEach-Object { $_.Matches.Groups['exe'].Value } | Where-Object { $_ })
+$installers = @(
+    foreach ($line in $launches) {
+        foreach ($match in $line.Matches) {
+            if ($match.Groups['exe'].Success) { $match.Groups['exe'].Value }
+        }
+    }
+)
 $downloadRoot = Join-Path $env:TEMP 'WinGet'
 if (Test-Path -LiteralPath $downloadRoot) {
     $installers += @(Get-ChildItem -LiteralPath $downloadRoot -Filter '*.exe' -Recurse -File |
@@ -69,7 +75,7 @@ $report = foreach ($installer in ($installers | Sort-Object -Unique)) {
         $stream = Get-Item -LiteralPath $installer -Stream Zone.Identifier -ErrorAction SilentlyContinue
         if ($stream) { Get-Content -LiteralPath $installer -Stream Zone.Identifier }
         else { 'Zone.Identifier is absent' }
-        $active = @($processes | Where-Object ExecutablePath -EQ $installer)
+        $active = @($processes | Where-Object { $_.ExecutablePath -eq $installer -or $_.Name -eq [IO.Path]::GetFileName($installer) })
         if ($active) { $active | ConvertTo-Json -Depth 3 }
         else { 'No process has this executable path' }
     } else {
