@@ -131,6 +131,7 @@ every macOS and Windows row.
 | --- | --- |
 | `macos-arm64-dmg`, `macos-x64-dmg` | Same-run DMG, copied to `/Applications` |
 | `windows-x64-nsis`, `windows-arm64-nsis` | Same-run desktop installer, run silently |
+| `windows-x64-winget`, `windows-arm64-winget` | Same-run desktop installer, installed through a local WinGet manifest |
 | `macos-arm64-homebrew`, `macos-x64-homebrew` | Official Homebrew formula |
 | `windows-x64-script`, `windows-arm64-script` | Official hosted PowerShell installer |
 
@@ -153,6 +154,9 @@ profile and exercise OpenCode before and after restart. These runs leave
 OpenCode connected and check that uninstall restores the original config and
 removes the PAP-created provider. Pass `skip_request: true` to dispatch just
 the native smoke on `main`.
+
+For older published releases, cleanup uses the flags available in that CLI.
+The strict restore comparison still runs against the original configuration.
 
 ## Versions
 

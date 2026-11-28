@@ -30,7 +30,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.ref == 'refs/heads/main' && 'desktop-e2e' || format('desktop-e2e-{0}', github.ref) }}
+  group: ${{ github.ref == 'refs/heads/main' && 'desktop-e2e' || format('desktop-e2e-{0}-{1}', github.ref, inputs.matrix) }}
   cancel-in-progress: false
 
 jobs:

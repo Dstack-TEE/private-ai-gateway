@@ -51,11 +51,6 @@ jobs:
       - name: Install the E2E harness dependencies
         if: env.PAP_E2E_LIVE == 'true'
         run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Inspect Windows Package Manager availability
-        if: runner.os == 'Windows'
-        run: |
-          Get-Command winget -ErrorAction SilentlyContinue | Select-Object Name, Source
-          Get-AppxPackage Microsoft.DesktopAppInstaller | Select-Object Name, Version
       - name: Execute the installed lifecycle
         env:
           PAP_E2E_API_KEY: ${{ env.PAP_E2E_LIVE == 'true' && secrets.PAP_E2E_API_KEY || '' }}

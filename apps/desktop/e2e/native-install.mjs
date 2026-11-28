@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { assertLoginBackend, launchdLabel, launchdTarget, restartInstalledBackend, waitFor } from "./install-lifecycle.mjs";
+import { installWithWinGet } from "./winget-install.mjs";
 
 const env = process.env;
 const { PAP_E2E_INSTALL_METHOD: method, PAP_E2E_PLATFORM: platform, PAP_E2E_TAG: tag, RUNNER_TEMP } = env;
@@ -47,7 +48,7 @@ function prependPath(dir) {
 }
 
 function userPath() {
-  return run("powershell.exe", ["-NoProfile", "-Command", "[Environment]::GetEnvironmentVariable('Path','User')"])
+  return run("pwsh.exe", ["-NoProfile", "-Command", "[Environment]::GetEnvironmentVariable('Path','User')"])
     .split(";").map((entry) => entry.trim()).filter(Boolean);
 }
 
@@ -67,7 +68,7 @@ function assertPath(actual, expected, description) {
 
 function nsis(executable, argumentsText) {
   // NSIS /D and _?= take the remaining raw command line, including spaces.
-  run("powershell.exe", ["-NoProfile", "-Command", [
+  run("pwsh.exe", ["-NoProfile", "-Command", [
     "$ErrorActionPreference = 'Stop'",
     "$p = Start-Process -FilePath $env:PAP_NSIS_EXE -ArgumentList $env:PAP_NSIS_ARGS -PassThru",
     "if (!$p.WaitForExit(90000)) { throw 'NSIS did not finish within 90 seconds' }",
@@ -90,6 +91,8 @@ let commands;
 let desktop;
 let app;
 let windowsPathBefore;
+let winget;
+let localManifestsEnabled = false;
 let installed = false;
 
 async function install() {
@@ -130,9 +133,10 @@ async function install() {
       assert.ok(response.ok, `Could not download the official Windows installer: HTTP ${response.status}`);
       const script = path.join(scratch, "install.ps1");
       writeFileSync(script, Buffer.from(await response.arrayBuffer()));
-      run("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Version", version]);
+      run("pwsh.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Version", version]);
       break;
     }
+    case "winget":
     case "nsis": {
       const installer = artifact("exe");
       version = installer.version;
@@ -140,7 +144,21 @@ async function install() {
       commands = directory;
       binary = path.join(directory, commandName);
       desktop = path.join(directory, desktopName);
-      nsis(installer.file, `/S /D=${directory}`);
+      if (method === "winget") {
+        winget = run("pwsh.exe", ["-NoProfile", "-Command", [
+          "$command = Get-Command winget.exe -ErrorAction SilentlyContinue",
+          "if ($command) { $command.Source } else {",
+          "  $package = Get-AppxPackage Microsoft.DesktopAppInstaller",
+          "  if (!$package) { throw 'Microsoft Desktop App Installer is unavailable on this runner' }",
+          "  Join-Path $package.InstallLocation 'winget.exe'",
+          "}",
+        ].join("\n")]);
+        run(winget, ["settings", "--enable", "LocalManifestFiles"]);
+        localManifestsEnabled = true;
+        await installWithWinGet(winget, installer, directory, scratch);
+      } else {
+        nsis(installer.file, `/S /D=${directory}`);
+      }
       break;
     }
     default:
@@ -246,13 +264,16 @@ function runLiveHarness() {
 async function uninstall() {
   await stopApp();
   const backendPid = status().backend?.processId;
-  if (method === "nsis") {
+  if (method === "winget") {
+    run(winget, ["uninstall", "--product-code", product, "--silent", "--disable-interactivity"]);
+  } else if (method === "nsis") {
     const uninstaller = path.join(directory, "uninstall.exe");
     nsis(uninstaller, `/S _?=${directory}`);
   } else {
-    pap(["--yes", "service", "disable", "--for-uninstall"]);
+    const uninstallFlag = !tag || pap(["service", "disable", "--help"]).includes("--for-uninstall") ? ["--for-uninstall"] : [];
+    if (uninstallFlag.length || !windows) pap(["--yes", "service", "disable", ...uninstallFlag]);
     pap(["--yes", "service", "stop"]);
-    pap(["--yes", "stop", "--offline", "--for-uninstall"]);
+    pap(["--yes", "stop", "--offline", ...uninstallFlag]);
     if (method === "homebrew") {
       run("brew", ["uninstall", formula]);
     } else {
@@ -283,6 +304,7 @@ async function uninstall() {
 }
 
 let fixtureWritten = false;
+const errors = [];
 try {
   checkKnownEnvironment();
   assert.ok(!exists(opencodeConfig), "The runner already has an OpenCode config where the test needs to write its fixture");
@@ -310,13 +332,20 @@ try {
   }
   assertLoginBackend(status());
   checkDoctor();
+} catch (error) {
+  errors.push(error);
 } finally {
   try {
     if (installed) await uninstall();
+  } catch (error) {
+    errors.push(error);
   } finally {
+    if (localManifestsEnabled) run(winget, ["settings", "--disable", "LocalManifestFiles"]);
     if (fixtureWritten) rmSync(opencodeConfig, { force: true });
     env.PATH = originalPath;
     rmSync(scratch, { recursive: true, force: true });
   }
 }
+if (errors.length === 1) throw errors[0];
+if (errors.length) throw new AggregateError(errors, "The install lifecycle and cleanup both failed");
 console.log(`PASS ${platform}-${method} (${live ? "live request" : "no request"})`);
