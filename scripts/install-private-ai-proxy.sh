@@ -2,6 +2,10 @@
 set -eu
 
 REPOSITORY="Dstack-TEE/private-ai-gateway"
+# This installer runs standalone. CI checks these against packaging/distribution.json.
+BINARIES="private-ai-proxy private-ai-proxy-service private-ai-proxy-helper"
+ALIASES="pap aci"
+COMMANDS="private-ai-proxy $ALIASES"
 CHANNEL="stable"
 VERSION=""
 INSTALL_DIR="${XDG_DATA_HOME:-${HOME:?HOME is required}/.local/share}/private-ai-proxy"
@@ -109,7 +113,8 @@ TEMP_DIR=$(mktemp -d "$TMP_ROOT/private-ai-proxy-install.XXXXXX") || fail "canno
 STAGE_DIR=""
 cleanup() {
   if [ -n "$STAGE_DIR" ] && [ -d "$STAGE_DIR" ]; then rm -rf "$STAGE_DIR"; fi
-  for command_name in private-ai-proxy pap aci; do
+  # shellcheck disable=SC2086
+  for command_name in $COMMANDS; do
     temporary_link="$BIN_DIR/.$command_name.$$"
     if [ -L "$temporary_link" ]; then rm -f "$temporary_link"; fi
   done
@@ -133,24 +138,25 @@ fi
 
 mkdir "$TEMP_DIR/extracted"
 tar -tzf "$TEMP_DIR/$ARCHIVE" | sort > "$TEMP_DIR/archive.list"
-cat > "$TEMP_DIR/expected.list" <<EOF_EXPECTED
-$BASE/
-$BASE/aci
-$BASE/pap
-$BASE/private-ai-proxy
-$BASE/private-ai-proxy-helper
-$BASE/private-ai-proxy-service
-EOF_EXPECTED
+{
+  printf '%s/\n' "$BASE"
+  # shellcheck disable=SC2086
+  for entry in $BINARIES $ALIASES; do
+    printf '%s/%s\n' "$BASE" "$entry"
+  done
+} > "$TEMP_DIR/expected.list"
 sort "$TEMP_DIR/expected.list" -o "$TEMP_DIR/expected.list"
 cmp -s "$TEMP_DIR/archive.list" "$TEMP_DIR/expected.list" || fail "archive contains unexpected paths"
 tar -xzf "$TEMP_DIR/$ARCHIVE" -C "$TEMP_DIR/extracted"
 SOURCE_DIR="$TEMP_DIR/extracted/$BASE"
-for executable in private-ai-proxy private-ai-proxy-service private-ai-proxy-helper; do
+# shellcheck disable=SC2086
+for executable in $BINARIES; do
   if [ ! -f "$SOURCE_DIR/$executable" ] || [ ! -x "$SOURCE_DIR/$executable" ]; then
     fail "archive is missing executable $executable"
   fi
 done
-for alias in pap aci; do
+# shellcheck disable=SC2086
+for alias in $ALIASES; do
   if [ ! -L "$SOURCE_DIR/$alias" ] || [ "$(readlink "$SOURCE_DIR/$alias")" != private-ai-proxy ]; then
     fail "archive has an invalid $alias alias"
   fi
@@ -163,7 +169,8 @@ mkdir -p "$VERSIONS_DIR" "$BIN_DIR"
 versions_real=$(CDPATH='' cd -P "$VERSIONS_DIR" && pwd -P) || fail "cannot resolve $VERSIONS_DIR"
 
 old_executable=""
-for command_name in private-ai-proxy pap aci; do
+# shellcheck disable=SC2086
+for command_name in $COMMANDS; do
   command_path="$BIN_DIR/$command_name"
   if [ -e "$command_path" ] || [ -L "$command_path" ]; then
     [ -L "$command_path" ] || fail "$command_path exists and is not managed by this installer"
@@ -193,7 +200,8 @@ fi
 if [ -e "$TARGET_DIR" ]; then
   [ -d "$TARGET_DIR" ] || fail "$TARGET_DIR exists and is not a directory"
   [ "$("$TARGET_DIR/private-ai-proxy" --version 2>/dev/null || true)" = "private-ai-proxy $VERSION" ] || fail "$TARGET_DIR is not a valid $VERSION installation"
-  for executable in private-ai-proxy private-ai-proxy-service private-ai-proxy-helper; do
+  # shellcheck disable=SC2086
+  for executable in $BINARIES; do
     if [ ! -f "$TARGET_DIR/$executable" ] || [ ! -x "$TARGET_DIR/$executable" ]; then
       fail "$TARGET_DIR is missing executable $executable"
     fi
@@ -202,7 +210,8 @@ else
   STAGE_DIR="$VERSIONS_DIR/.stage-$VERSION-$$"
   [ ! -e "$STAGE_DIR" ] || fail "staging directory already exists: $STAGE_DIR"
   mkdir "$STAGE_DIR"
-  for executable in private-ai-proxy private-ai-proxy-service private-ai-proxy-helper; do
+  # shellcheck disable=SC2086
+  for executable in $BINARIES; do
     cp "$SOURCE_DIR/$executable" "$STAGE_DIR/$executable"
     chmod 755 "$STAGE_DIR/$executable"
   done
@@ -210,7 +219,8 @@ else
   STAGE_DIR=""
 fi
 
-for command_name in private-ai-proxy pap aci; do
+# shellcheck disable=SC2086
+for command_name in $COMMANDS; do
   command_path="$BIN_DIR/$command_name"
   temporary_link="$BIN_DIR/.$command_name.$$"
   ln -s "$TARGET_DIR/private-ai-proxy" "$temporary_link"

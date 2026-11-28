@@ -4,11 +4,9 @@ import { chmod, copyFile, mkdir, mkdtemp, rm, stat, symlink } from "node:fs/prom
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { UNIVERSAL_MACOS_TARGET } from "./distribution.mjs";
-import { aliases, aliasLinks, buildLinuxPackages, releaseVersionParts } from "./package-linux.mjs";
+import { aliases, binaries, UNIVERSAL_MACOS_TARGET } from "./distribution.mjs";
+import { aliasLinks, buildLinuxPackages, packagedUnit, releaseVersionParts } from "./package-linux.mjs";
 import { artifactName } from "./release-artifacts.mjs";
-
-export const binaries = ["private-ai-proxy", "private-ai-proxy-service", "private-ai-proxy-helper"];
 
 const scriptPath = fileURLToPath(import.meta.url);
 const appRoot = path.resolve(path.dirname(scriptPath), "..");
@@ -20,13 +18,12 @@ export async function assertWebBundle(root = appRoot) {
   }
 }
 
-export async function stagePortable({ sourceDir, targetTriple, platform, destination }) {
+export async function stagePortable({ sourceDir, targetTriple, platform, destination, targetSuffixed = true }) {
   await mkdir(destination, { recursive: true });
   for (const name of binaries) {
     const extension = platform === "windows" ? ".exe" : "";
-    const staged = path.join(sourceDir, `${name}-${targetTriple}${extension}`);
-    const source = (await stat(staged).catch(() => undefined))?.isFile()
-      ? staged : path.join(sourceDir, `${name}${extension}`);
+    const suffix = targetSuffixed ? `-${targetTriple}` : "";
+    const source = path.join(sourceDir, `${name}${suffix}${extension}`);
     const target = path.join(destination, `${name}${extension}`);
     const metadata = await stat(source).catch(() => undefined);
     if (!metadata?.isFile()) {
@@ -63,8 +60,7 @@ export function linuxContents(portable) {
     ...binaries.map((name) => ({ src: path.join(portable, name), dst: `${libexec}/${name}`, file_info: { mode: 0o755 } })),
     { src: "../libexec/private-ai-proxy/private-ai-proxy", dst: "/usr/bin/private-ai-proxy", type: "symlink" },
     ...aliasLinks,
-    // systemd.unit(5): packages install user units in /usr/lib/systemd/user.
-    { src: path.join(appRoot, "src-tauri/installer/private-ai-proxy.service"), dst: "/usr/lib/systemd/user/private-ai-proxy.service", file_info: { mode: 0o644 } },
+    packagedUnit(),
   ];
 }
 
@@ -83,6 +79,7 @@ async function main() {
       targetTriple: options.targetTriple,
       platform: options.platform,
       destination: portable,
+      targetSuffixed: options.targetSuffixed,
     });
     const archive = path.join(
       options.output,
@@ -128,6 +125,7 @@ function parseArguments(args) {
     version,
     targetTriple,
     source: path.resolve(values.source ?? path.join(appRoot, "src-tauri/binaries")),
+    targetSuffixed: values.source === undefined,
     output: path.resolve(values.output ?? path.join(appRoot, "release")),
   };
 }

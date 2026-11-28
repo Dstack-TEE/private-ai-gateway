@@ -6,7 +6,8 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { binaries, linuxContents } from "./package-cli.mjs";
+import { linuxContents } from "./package-cli.mjs";
+import { binaries } from "./distribution.mjs";
 import { buildLinuxPackages, maintainer, packageDesktop, releaseVersionParts } from "./package-linux.mjs";
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -58,7 +59,7 @@ const member = (file, name) => execFileSync("bsdtar", ["-xOf", file, name], { en
 const pkginfo = (file) => member(file, ".PKGINFO");
 const debListing = (file) => output("dpkg-deb", ["-c", file]);
 
-test("the Tauri payload ships as DEB, RPM and Arch packages with signed updater packages", { skip: !nfpmAvailable }, async () => {
+test("the Tauri payload and dependencies ship with signed updater packages", { skip: !nfpmAvailable || !available("rpm") }, async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "pap-package-linux-"));
   try {
     const payload = path.join(root, "payload");
@@ -68,7 +69,8 @@ test("the Tauri payload ships as DEB, RPM and Arch packages with signed updater 
     await writeFile(path.join(payload, "usr/bin/private-ai-proxy"), "binary", { mode: 0o755 });
     await writeFile(path.join(payload, "usr/bin/private-ai-proxy-desktop"), "__TAURI_BUNDLE_TYPE_VAR_DEB", { mode: 0o755 });
     await writeFile(path.join(payload, "usr/share/applications/Private AI Proxy.desktop"), "entry", { mode: 0o644 });
-    await writeFile(path.join(payload, "DEBIAN/control"), "Package: private-ai-proxy\nVersion: 1.2.3-beta.4\nArchitecture: amd64\nMaintainer: Test\nDescription: Test\n");
+    const debDepends = "test-first (>= 1.0), test-second | test-fallback";
+    await writeFile(path.join(payload, "DEBIAN/control"), `Package: private-ai-proxy\nVersion: 1.2.3-beta.4\nArchitecture: amd64\nMaintainer: Test\nDescription: Test\nDepends: ${debDepends}\n`);
     const bundle = path.join(root, "bundle");
     await mkdir(path.join(bundle, "deb"), { recursive: true });
     const tauriDeb = path.join(bundle, "deb/Private AI Proxy_1.2.3-beta.4_amd64.deb");
@@ -84,6 +86,7 @@ test("the Tauri payload ships as DEB, RPM and Arch packages with signed updater 
       arch: "amd64",
       platform: "linux",
       version: "1.2.3-beta.4",
+      depends: ["libwebkit2gtk-4.1.so.0()(64bit)", "test-package >= 1.0"],
       contents: [{ src: rpmBinary, dst: desktopExecutable }],
     }));
     execFileSync("nfpm", ["package", "--config", rpmConfig, "--packager", "rpm", "--target", path.join(bundle, "rpm/tauri.rpm")], { stdio: "ignore" });
@@ -104,7 +107,7 @@ test("the Tauri payload ships as DEB, RPM and Arch packages with signed updater 
     assert.deepEqual(packages, [deb, rpm, arch]);
     assert.deepEqual((await readdir(release)).sort(), [deb, `${deb}.sig`, arch, rpm, `${rpm}.sig`].map((file) => path.basename(file)).sort());
     assert.equal(output("dpkg-deb", ["-f", deb, "Version"]), "1.2.3~beta.4");
-    assert.equal(output("dpkg-deb", ["-f", deb, "Depends"]), "libayatana-appindicator3-1, libwebkit2gtk-4.1-0, libgtk-3-0");
+    assert.equal(output("dpkg-deb", ["-f", deb, "Depends"]), debDepends);
     assert.equal(output("dpkg-deb", ["-f", deb, "Provides"]), "private-ai-proxy-cli (= 1.2.3~beta.4)");
     assert.equal(output("dpkg-deb", ["-f", deb, "Conflicts"]), "private-ai-proxy-cli");
     const unit = "usr/lib/systemd/user/private-ai-proxy.service";
@@ -147,6 +150,7 @@ test("the Tauri payload ships as DEB, RPM and Arch packages with signed updater 
         "/usr/bin/aci|link|private-ai-proxy\n/usr/bin/pap|link|private-ai-proxy\n/usr/bin/private-ai-proxy|-rwxr-xr-x|\n/usr/bin/private-ai-proxy-desktop|-rwxr-xr-x|\n/usr/lib/systemd/user/private-ai-proxy.service|-rw-r--r--|\n/usr/share/applications/Private AI Proxy.desktop|-rw-r--r--|\n/usr/share/private-ai-proxy|drwxr-xr-x|\n/usr/share/private-ai-proxy/package-manager|-rw-r--r--|",
       );
       assert.match(output("rpm", ["-qp", "--requires", rpm]), /^libwebkit2gtk-4\.1\.so\.0\(\)\(64bit\)$/m);
+      assert.match(output("rpm", ["-qp", "--requires", rpm]), /^test-package >= 1\.0$/m);
       assert.match(output("rpm", ["-qp", "--provides", rpm]), /^private-ai-proxy-cli = 1\.2\.3~beta\.4-1$/m);
       assert.equal(output("rpm", ["-qp", "--conflicts", rpm]), "private-ai-proxy-cli");
       assert.equal(output("rpm", ["-qp", "--obsoletes", rpm]), "");

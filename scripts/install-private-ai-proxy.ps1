@@ -81,6 +81,7 @@ try {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $Zip = [IO.Compression.ZipFile]::OpenRead($ArchivePath)
     try {
+        # This installer runs standalone. CI checks this list against packaging/distribution.json.
         $ExpectedEntries = @(
             "$Base/",
             "$Base/aci.cmd",

@@ -4,7 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { assertWebBundle, binaries, stagePortable } from "./package-cli.mjs";
+import { assertWebBundle, stagePortable } from "./package-cli.mjs";
+import { binaries } from "./distribution.mjs";
 
 test("requires the web renderer before CLI packaging", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "pap-cli-web-"));
@@ -44,7 +45,9 @@ test("stages the three sibling CLI executables and portable aliases", async () =
     for (const name of binaries) {
       await writeFile(path.join(source, `${name}.exe`), name);
     }
-    await stagePortable({ sourceDir: source, targetTriple: "x86_64-pc-windows-msvc", platform: "windows", destination: windows });
+    const windowsOptions = { sourceDir: source, targetTriple: "x86_64-pc-windows-msvc", platform: "windows", destination: windows };
+    await assert.rejects(stagePortable(windowsOptions), /Missing staged CLI binary .*private-ai-proxy-x86_64-pc-windows-msvc\.exe/);
+    await stagePortable({ ...windowsOptions, targetSuffixed: false });
     const shim = await readFile(new URL("../cli/manage/alias.cmd", import.meta.url), "utf8");
     assert.equal(await readFile(path.join(windows, "pap.cmd"), "utf8"), shim);
     assert.equal(await readFile(path.join(windows, "aci.cmd"), "utf8"), shim);

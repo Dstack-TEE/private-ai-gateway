@@ -10,9 +10,8 @@ archives and CLI-only packages are static musl builds and run on glibc and musl
 distributions. Desktop Linux packages include the graphical app and require
 glibc 2.35 or newer.
 
-The steps below install the stable release. `pap curl` and the key-custody
-flags (`--accept-subject` with `--accept-dstack-kms-root-public-key`) need
-0.2.0 or later. If you are upgrading from 0.1 or an early 0.2 prerelease,
+The steps below install the stable release. If you are upgrading from 0.1
+or an early 0.2 prerelease,
 see [configuration upgrade steps](../apps/desktop/docs/configuration.md#upgrading-from-01-or-a-02-prerelease).
 
 ## Native install (recommended)
@@ -369,7 +368,7 @@ verification.
 | --- | --- |
 | macOS or Linux install script | Run `pap update`. If a managed command link is missing from PATH, rerun the [installer](#macos-and-linux) with the original directories. |
 | Linux DEB package | Desktop installs update from Settings > About. For CLI-only installs, run `pap update` or use `pap doctor` to see the APT commands. |
-| Linux RPM package | Desktop installs update from Settings > About. For CLI-only installs, run `pap update` or use `pap doctor` to see the RPM commands. The updater [reuses the registered key, imports the local certificate, or checks the fingerprint of a downloaded certificate](../apps/desktop/docs/distribution.md#linux-release-signing) before `rpm -U`. Older desktop RPMs may need a [manual upgrade](#verify-linux-packages) first. |
+| Linux RPM package | Desktop installs update from Settings > About. For CLI-only installs, run `pap update` or use `pap doctor` to see the RPM commands. Standalone RPM updates [verify the signing certificate](../apps/desktop/docs/distribution.md#linux-release-signing) with GnuPG when the keyring lookup needs it. Older desktop RPMs may need a [manual upgrade](#verify-linux-packages) first. |
 | Linux Arch package | Follow Settings > About for desktop installs or run `pap update` for CLI-only installs. Download the package and detached signature, verify the signature with `gpgv` against the shipped keyring, then install the local file with `pacman -U`. For older packages without a keyring, follow [Verify Linux packages](#verify-linux-packages). |
 | npm, pnpm, Bun, or Yarn Classic | Run `pap update` and follow the command for your package manager. The npm command uses the prefix where this copy is installed. On Windows, stop the backend with the first command before running the package manager to unlock the executable. |
 | Homebrew | For the CLI, run `pap update` to see the formula upgrade command. For the app, run `brew upgrade --cask dstack-tee/private-ai/private-ai-proxy`. |

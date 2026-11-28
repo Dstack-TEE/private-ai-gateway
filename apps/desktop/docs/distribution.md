@@ -440,13 +440,13 @@ just the signing subkey. Keep the primary secret key out of CI. The Linux jobs
 verify the subkey against the public certificate and clean up their temporary
 signing files. Test packages from `desktop-build` remain unsigned.
 
-RPM updaters skip import when the key is already registered and use the
-installed certificate at `/usr/share/keyrings/private-ai-proxy-archive-keyring.asc`
-when available. Older packages may need the
-[public certificate on GitHub `raw/main`](https://github.com/Dstack-TEE/private-ai-gateway/raw/main/apps/desktop/packaging/linux-signing-key.asc).
-The updater verifies its pinned primary fingerprint with GnuPG before
-importing a downloaded certificate. Keep the permanent fallback URL when
-rotating the key.
+RPM updaters first look for the primary fingerprint in the RPM keyring. If
+that lookup fails, GnuPG verifies the pinned fingerprint and reads the
+certificate metadata to check for a legacy RPM key package. The updater uses
+the installed certificate at `/usr/share/keyrings/private-ai-proxy-archive-keyring.asc`
+when available and downloads the [public certificate on GitHub `raw/main`](https://github.com/Dstack-TEE/private-ai-gateway/raw/main/apps/desktop/packaging/linux-signing-key.asc)
+for older packages. The updater skips import when the key is already
+registered. Keep the permanent fallback URL when rotating the key.
 
 The primary key fingerprint is
 `1857 9A14 41C5 278F B2B1 A943 060C 5C65 1FC4 6140`. The install guide and
@@ -553,7 +553,7 @@ before upgrading. Older RPM versions may require removing the stored copy
 before importing the updated certificate. If the primary is compromised,
 publish its revocation and announce and distribute the replacement primary
 fingerprint through an authenticated channel. Update the pinned fingerprint
-and RPM key package identifier in `core/src/updates.rs`, plus the fingerprint
+in `core/src/updates.rs`, plus the fingerprint
 in this guide, the install guide, and `scripts/release-notes.mjs`. Each release
 links to the certificate from its build commit for historical verification.
 

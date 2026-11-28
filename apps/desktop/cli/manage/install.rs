@@ -26,12 +26,11 @@ mod windows_alias {
     /// launcher and symlinks do through `argv[0]`. The Windows archive ships
     /// the same file (`scripts/package-cli.mjs`).
     const SCRIPT: &[u8] = include_bytes!("alias.cmd");
-    const ALIASES: [&str; 2] = ["pap", "aci"];
 
     pub(super) fn install(executable: &Path) -> Result<(), String> {
         reject_alias_collision(executable)?;
         let mut created = Vec::new();
-        for name in ALIASES {
+        for name in desktop_core::distribution::aliases() {
             match install_one(executable, name) {
                 Ok(true) => created.push(name),
                 Ok(false) => {}
@@ -72,7 +71,7 @@ mod windows_alias {
 
     pub(super) fn uninstall(executable: &Path) -> Result<(), String> {
         let mut existing = Vec::new();
-        for name in ALIASES {
+        for name in desktop_core::distribution::aliases() {
             let alias = alias_path(executable, name, "cmd");
             match fs::symlink_metadata(&alias) {
                 Ok(_) if matches(&alias)? => existing.push((name, alias)),
@@ -88,7 +87,7 @@ mod windows_alias {
     }
 
     pub(super) fn reject_alias_collision(executable: &Path) -> Result<(), String> {
-        for name in ALIASES {
+        for name in desktop_core::distribution::aliases() {
             match fs::symlink_metadata(alias_path(executable, name, "exe")) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Ok(_) => return Err(format!("An existing {name}.exe shadows the {name} alias; remove the conflicting executable or choose a clean directory")),
@@ -106,14 +105,13 @@ mod windows_alias {
 
     #[cfg(windows)]
     pub(super) fn all_match(executable: &Path) -> bool {
-        ALIASES
-            .iter()
+        desktop_core::distribution::aliases()
             .all(|name| matches(&alias_path(executable, name, "cmd")).unwrap_or(false))
     }
 
     #[cfg(windows)]
     pub(super) fn names() -> impl Iterator<Item = &'static str> {
-        ALIASES.into_iter()
+        desktop_core::distribution::aliases()
     }
 
     fn alias_path(executable: &Path, name: &str, extension: &str) -> std::path::PathBuf {
@@ -140,14 +138,14 @@ mod windows_alias {
             fs::write(&executable, b"cli").unwrap();
             install(&executable).unwrap();
             install(&executable).unwrap();
-            for name in ALIASES {
+            for name in desktop_core::distribution::aliases() {
                 assert_eq!(
                     fs::read(root.path().join(format!("{name}.cmd"))).unwrap(),
                     SCRIPT
                 );
             }
             uninstall(&executable).unwrap();
-            for name in ALIASES {
+            for name in desktop_core::distribution::aliases() {
                 assert!(!root.path().join(format!("{name}.cmd")).exists());
             }
             assert!(executable.exists());
@@ -257,8 +255,7 @@ mod platform {
         executable: &Path,
         directory: &Path,
     ) -> Result<Vec<(PathBuf, CommandState)>, String> {
-        ["private-ai-proxy", "pap", "aci"]
-            .into_iter()
+        desktop_core::distribution::commands()
             .map(|name| {
                 let path = directory.join(name);
                 command_state(executable, &path).map(|state| (path, state))

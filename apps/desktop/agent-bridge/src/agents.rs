@@ -546,7 +546,7 @@ impl Projector {
         let prior = projector.current_record(agent, store.get(agent.id()));
         let executable = projector.opencode_executable(agent, connect, options, prior)?;
         let connection =
-            projector.connection_catalog(agent, connect, catalog, executable.as_deref());
+            projector.connection_catalog(agent, connect, catalog, executable.as_deref(), None)?;
         let mut restore_problem = path.as_ref().err().cloned();
         let edit = match projector.parse_config(agent, text.as_deref()) {
             _ if !connect && path.is_err() => Edit::default(),
@@ -573,17 +573,10 @@ impl Projector {
             }
             Err(error) => return Err(error),
         };
-        let mut note = restore_problem.map_or_else(
+        let note = restore_problem.map_or_else(
             || agent.note(connect).to_string(),
             |reason| format!("Access will be revoked before restoration is attempted. {reason}"),
         );
-        if agent == Agent::OpenCode
-            && connect
-            && projector.tool_env.enabled()
-            && connection.is_some_and(|connection| connection.opencode_version.is_none())
-        {
-            note.push_str(" PAP could not read the installed OpenCode version and chose the provider shape from the config file.");
-        }
         Ok(AgentPreview {
             agent: projector.status_in_environment(agent, &store, catalog),
             connect,

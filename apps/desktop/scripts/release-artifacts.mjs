@@ -1,15 +1,15 @@
-// Public artifact names and the Tauri updater key each signed desktop package
-// serves. The build matrix is in .github/workflows/desktop-native.yml.
-export const desktopPackages = [
-  { platform: "macos", arch: "arm64", suffix: ".app.tar.gz", target: "darwin-aarch64" },
-  { platform: "macos", arch: "x64", suffix: ".app.tar.gz", target: "darwin-x86_64" },
-  { platform: "windows", arch: "x64", suffix: ".exe", target: "windows-x86_64" },
-  { platform: "windows", arch: "arm64", suffix: ".exe", target: "windows-aarch64" },
-  { platform: "linux", arch: "x64", suffix: ".deb", target: "linux-x86_64-deb" },
-  { platform: "linux", arch: "x64", suffix: ".rpm", target: "linux-x86_64-rpm" },
-  { platform: "linux", arch: "arm64", suffix: ".deb", target: "linux-aarch64-deb" },
-  { platform: "linux", arch: "arm64", suffix: ".rpm", target: "linux-aarch64-rpm" },
-];
+import { cliTargets } from "./distribution.mjs";
+
+// Public artifact names and the updater key each signed desktop package serves.
+export const desktopPackages = cliTargets.flatMap(({ platform, arch }) => {
+  const cpu = arch === "arm64" ? "aarch64" : "x86_64";
+  const artifacts = {
+    macos: [[".app.tar.gz", `darwin-${cpu}`]],
+    windows: [[".exe", `windows-${cpu}`]],
+    linux: [[".deb", `linux-${cpu}-deb`], [".rpm", `linux-${cpu}-rpm`]],
+  };
+  return artifacts[platform].map(([suffix, target]) => ({ platform, arch, suffix, target }));
+});
 
 export const desktopTargets = desktopPackages.map((entry) => entry.target);
 
@@ -40,15 +40,11 @@ export function releaseAssetNames(version) {
     "latest.json",
     ...releaseChecksumAssets,
   ];
-  for (const arch of ["arm64", "x64"]) {
-    names.push(
-      artifactName({ version, platform: "macos", arch, suffix: ".dmg" }),
-      artifactName({ version, platform: "linux", arch, suffix: ".pkg.tar.zst" }),
-      artifactName({ version, platform: "linux", arch, suffix: ".pkg.tar.zst.sig" }),
-      artifactName({ version, platform: "macos", arch, suffix: ".tar.gz", cli: true }),
-      artifactName({ version, platform: "windows", arch, suffix: ".zip", cli: true }),
-      ...[".tar.gz", ".deb", ".rpm", ".pkg.tar.zst", ".pkg.tar.zst.sig"].map((suffix) => artifactName({ version, platform: "linux", arch, suffix, cli: true })),
-    );
+  for (const { platform, arch } of cliTargets) {
+    const installers = { macos: [".dmg"], windows: [], linux: [".pkg.tar.zst", ".pkg.tar.zst.sig"] };
+    const archives = { macos: [".tar.gz"], windows: [".zip"], linux: [".tar.gz", ".deb", ".rpm", ".pkg.tar.zst", ".pkg.tar.zst.sig"] };
+    names.push(...installers[platform].map((suffix) => artifactName({ version, platform, arch, suffix })));
+    names.push(...archives[platform].map((suffix) => artifactName({ version, platform, arch, suffix, cli: true })));
   }
   return names.sort();
 }

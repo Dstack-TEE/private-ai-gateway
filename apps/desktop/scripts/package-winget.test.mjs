@@ -8,7 +8,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { load } from "js-yaml";
 
-import { binaries } from "./package-cli.mjs";
+import { binaries } from "./distribution.mjs";
 import { artifactName, desktopPackages, releaseChecksumAssets } from "./release-artifacts.mjs";
 
 const hasTools = ["zip", "unzip"].every((command) => spawnSync(command, ["-v"]).status === 0)

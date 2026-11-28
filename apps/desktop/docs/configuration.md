@@ -238,9 +238,13 @@ helper's DACL may grant modification rights only to those principals.
   The snapshot excludes inline OpenCode config and the dsh token.
   PAP probes OpenCode on the saved PATH, then on the backend's PATH. It checks
   executable ownership and permissions before probing. OpenCode 2 uses
-  `providers` and OpenCode 1 uses `provider`. If the version is unavailable
-  or PAP runs with a scoped Agent Home, the existing file's `providers` or
-  `policies` keys select the OpenCode 2 shape. Otherwise PAP uses `provider`.
+  `providers` and OpenCode 1 uses `provider`. If the desktop app cannot find
+  OpenCode, run `pap agents connect opencode` from a terminal where
+  `opencode --version` reports version 1 or 2. When updating an existing
+  connection automatically, PAP can use the provider shape it recorded if
+  the probe fails. In a scoped Agent Home, PAP skips executable discovery and
+  uses `providers` when the file has a `providers` or `policies` key. It
+  uses `provider` otherwise.
   Reconnecting moves the PAP entry when the shape changes and preserves
   other providers.
   Oh My Pi keeps its model and settings files in its native configuration tree after [`omp config init-xdg`](https://github.com/can1357/oh-my-pi/blob/49dc75e819b075b9dccdb6bce5e2100195f85a00/packages/coding-agent/src/cli/commands/init-xdg.ts).
