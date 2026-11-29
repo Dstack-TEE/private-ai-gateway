@@ -10,6 +10,13 @@ on:
         description: Increasing CFBundleVersion
         required: true
         type: string
+    outputs:
+      version:
+        description: Uploaded App Store version
+        value: ${{ jobs.package.outputs.version }}
+      build_number:
+        description: Uploaded App Store CFBundleVersion
+        value: ${{ jobs.package.outputs.build_number }}
   pull_request:
     paths:
       - '.github/workflows/desktop-mac-app-store.yml'
@@ -110,6 +117,9 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 120
     environment: mac-app-store
+    outputs:
+      version: ${{ steps.upload.outputs.version }}
+      build_number: ${{ steps.upload.outputs.build_number }}
     env:
       APPLE_APP_STORE_BUILD_NUMBER: ${{ inputs.build_number || format('99999.{0}', github.run_number) }}
       APPLE_APPLICATION_IDENTITY: ${{ vars.MAC_APP_STORE_APPLICATION_IDENTITY }}
@@ -306,24 +316,24 @@ jobs:
           cd "$APPLE_API_KEY_ROOT"
           xcrun altool --validate-app --type macos --file "$APPLE_APP_STORE_PACKAGE" --apiKey "$APPLE_API_KEY" --apiIssuer "$APPLE_API_ISSUER"
       - name: Upload to App Store Connect
+        id: upload
         if: inputs.build_number != ''
         timeout-minutes: 50
         shell: bash
         env: *asc-app-store-connect
         run: |
           set -euo pipefail
-          # asc builds upload has no processing-timeout flag; ASC_TIMEOUT bounds --wait.
           ASC_TIMEOUT=45m ASC_UPLOAD_TIMEOUT=15m asc builds upload \
             --app "$APPLE_APP_STORE_APP_ID" --pkg "$APPLE_APP_STORE_PACKAGE" \
             --version "$APP_VERSION" --build-number "$APPLE_APP_STORE_BUILD_NUMBER" \
-            --wait --output json > "$APPLE_API_KEY_ROOT/upload.json"
-          build_id="$(jq -er '.buildId | select(type == "string" and length > 0)' "$APPLE_API_KEY_ROOT/upload.json")"
-          # The upload receipt includes buildId but not processingState.
-          asc --read-only builds info --build-id "$build_id" --output json > "$APPLE_API_KEY_ROOT/build.json"
+            --output json > "$APPLE_API_KEY_ROOT/upload.json"
           {
-            printf '### App Store Connect build\n\n```json\n'
-            jq '{buildId: .data.id, processingState: .data.attributes.processingState}' "$APPLE_API_KEY_ROOT/build.json"
-            printf '```\n'
+            printf 'version=%s\n' "$APP_VERSION"
+            printf 'build_number=%s\n' "$APPLE_APP_STORE_BUILD_NUMBER"
+          } >> "$GITHUB_OUTPUT"
+          {
+            printf '### App Store Connect upload\n\n'
+            printf 'Uploaded version %s, build %s.\n' "$APP_VERSION" "$APPLE_APP_STORE_BUILD_NUMBER"
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Remove signing material
         if: always()

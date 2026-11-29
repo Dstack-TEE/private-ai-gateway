@@ -1,6 +1,19 @@
 name: Desktop Mac App Store Review
 
 on:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+      build_number:
+        required: true
+        type: string
+      whats_new:
+        type: string
+      dry_run:
+        default: true
+        type: boolean
   workflow_dispatch:
     inputs:
       version:
@@ -8,7 +21,7 @@ on:
         required: true
         type: string
       build_number:
-        description: Valid App Store Connect CFBundleVersion to submit
+        description: Uploaded App Store Connect CFBundleVersion to submit
         required: true
         type: string
       whats_new:
@@ -32,22 +45,14 @@ jobs:
   review:
     runs-on: ubuntu-24.04
     environment: app-store-review
-    timeout-minutes: 30
+    timeout-minutes: 60
     permissions:
       contents: read
     env:
       ASC_REVIEW_DRY_RUN: ${{ inputs.dry_run }}
       ASC_REVIEW_VERSION: ${{ inputs.version }}
+      REVIEW_BUILD_NUMBER: ${{ inputs.build_number }}
     steps:
-      - name: Require the protected main branch
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
-            echo "This workflow may run only from refs/heads/main (got $GITHUB_REF)." >&2
-            exit 1
-          fi
-
       - name: Initialize temporary review workspace
         shell: bash
         run: |
@@ -58,16 +63,33 @@ jobs:
 
       - name: Validate release inputs
         shell: bash
-        env:
-          REVIEW_VERSION: ${{ inputs.version }}
-          REVIEW_BUILD_NUMBER: ${{ inputs.build_number }}
         run: |
           set -euo pipefail
           semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
           build_number='^[0-9]+(\.[0-9]+){0,2}$'
-          [[ "$REVIEW_VERSION" =~ $semver ]] || { echo 'version must be a semantic version' >&2; exit 1; }
+          [[ "$ASC_REVIEW_VERSION" =~ $semver ]] || { echo 'version must be a semantic version' >&2; exit 1; }
           [[ "$REVIEW_BUILD_NUMBER" =~ $build_number ]] || { echo 'build_number must contain one to three integer components' >&2; exit 1; }
           [[ "${#REVIEW_BUILD_NUMBER}" -le 18 ]] || { echo 'build_number must be at most 18 characters' >&2; exit 1; }
+
+      - name: Require main or a stable Desktop release tag on main
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/main ]]; then
+            exit 0
+          fi
+          if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF" != "refs/tags/desktop-v$ASC_REVIEW_VERSION" ||
+                "$GITHUB_WORKFLOW_REF" != "$GITHUB_REPOSITORY/.github/workflows/desktop-release.yml@$GITHUB_REF" ]]; then
+            echo 'Review requires a manual dispatch from main or the matching stable Desktop release tag.' >&2
+            exit 1
+          fi
+          status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...main" --jq .status)"
+          if [[ "$status" != ahead && "$status" != identical ]]; then
+            echo "Release tag $GITHUB_REF is not contained in main." >&2
+            exit 1
+          fi
 
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -90,7 +112,7 @@ jobs:
           mkdir -p "$key_directory"
           printf '%s' "$ASC_REVIEW_PRIVATE_KEY" > "$key_path"
 
-      - name: Resolve app, valid build and previous live version
+      - name: Resolve the App Store app
         shell: bash
         env: &asc-review-auth
           ASC_KEY_ID: ${{ secrets.ASC_REVIEW_KEY_ID }}
@@ -99,15 +121,11 @@ jobs:
           ASC_BYPASS_KEYCHAIN: '1'
           ASC_STRICT_AUTH: '1'
           ASC_TELEMETRY_DISABLED: '1'
-          REVIEW_VERSION: ${{ inputs.version }}
-          REVIEW_BUILD_NUMBER: ${{ inputs.build_number }}
           JQ_BUILD_ID: |
-            if (.data | type) != "array" or (.data | length) != 1
-              or .data[0].attributes.processingState != "VALID"
-              or (.data[0].id | type) != "string"
-              or (.data[0].id | try (test("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$") | not) catch true)
-            then error("Expected exactly one VALID Mac App Store build")
-            else .data[0].id
+            if .processingState != "VALID" or .buildNumber != $build_number
+              or (.buildId | try (test("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$") | not) catch true)
+            then error("Expected a VALID Mac App Store build matching the requested build number")
+            else .buildId
             end
           JQ_PREVIOUS_VERSION: |
             if (.items | type) != "array" or (.items | length) != 1
@@ -119,7 +137,7 @@ jobs:
             if (.data | type) != "array" or (.data | length) != 1
               or (.data[0].id | type) != "string"
               or (.data[0].id | try (test("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$") | not) catch true)
-            then error("Expected exactly one staged Mac App Store version")
+            then error("Expected exactly one App Store version")
             else .data[0].id
             end
           JQ_LOCALIZATIONS: |
@@ -147,18 +165,72 @@ jobs:
           ' "$ASC_REVIEW_ROOT/apps.json")"
           printf 'ASC_REVIEW_APP_ID=%s\n' "$app_id" >> "$GITHUB_ENV"
 
-          asc --read-only builds list --app "$app_id" --platform MAC_OS \
-            --version "$REVIEW_VERSION" --build-number "$REVIEW_BUILD_NUMBER" \
-            --processing-state VALID --paginate --output json > "$ASC_REVIEW_ROOT/builds.json"
-          build_id="$(jq -er "$JQ_BUILD_ID" "$ASC_REVIEW_ROOT/builds.json")"
+      - name: Wait for the uploaded build to become VALID
+        shell: bash
+        env: *asc-review-auth
+        run: |
+          set -euo pipefail
+          if ! asc --read-only builds wait --app "$ASC_REVIEW_APP_ID" --platform MAC_OS \
+            --version "$ASC_REVIEW_VERSION" --build-number "$REVIEW_BUILD_NUMBER" \
+            --timeout 45m --fail-on-invalid --output json > "$ASC_REVIEW_ROOT/build.json"; then
+            message="App Store build $ASC_REVIEW_VERSION ($REVIEW_BUILD_NUMBER) did not reach VALID. Check its processing status in App Store Connect. If still processing, re-run failed jobs once it is VALID. For INVALID or FAILED, inspect Apple's error and upload a corrected build."
+            printf '%s\n' "$message" >&2
+            printf '%s\n' "$message" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          build_id="$(jq -er --arg build_number "$REVIEW_BUILD_NUMBER" "$JQ_BUILD_ID" "$ASC_REVIEW_ROOT/build.json")"
           printf 'ASC_REVIEW_BUILD_ID=%s\n' "$build_id" >> "$GITHUB_ENV"
+          printf '### App Store Connect build\n\nVersion %s, build %s (%s), VALID.\n' \
+            "$ASC_REVIEW_VERSION" "$REVIEW_BUILD_NUMBER" "$build_id" >> "$GITHUB_STEP_SUMMARY"
 
-          asc --read-only versions list --app "$app_id" --platform MAC_OS \
+      - name: Check whether this version was already submitted
+        id: existing
+        shell: bash
+        env: *asc-review-auth
+        run: |
+          set -euo pipefail
+          target="$ASC_REVIEW_ROOT/target-versions.json"
+          asc --read-only versions list --app "$ASC_REVIEW_APP_ID" --platform MAC_OS \
+            --version "$ASC_REVIEW_VERSION" --paginate --output json > "$target"
+          if jq -e '.data == []' "$target" >/dev/null; then
+            exit 0
+          fi
+          version_id="$(jq -er "$JQ_VERSION_ID" "$target")"
+          status="$ASC_REVIEW_ROOT/existing-review.json"
+          asc --read-only review status --app "$ASC_REVIEW_APP_ID" --version-id "$version_id" \
+            --platform MAC_OS --output json > "$status"
+          version_state="$(jq -er '.version.state | select(type == "string")' "$status")"
+          review_state="$(jq -er '.reviewState | select(type == "string")' "$status")"
+          case "$version_state:$review_state" in
+            WAITING_FOR_REVIEW:*|IN_REVIEW:*|ACCEPTED:*|PENDING_APPLE_RELEASE:*|PENDING_DEVELOPER_RELEASE:*|\
+            PROCESSING_FOR_DISTRIBUTION:*|PROCESSING_FOR_APP_STORE:*|READY_FOR_DISTRIBUTION:*|READY_FOR_SALE:*|\
+            REPLACED_WITH_NEW_VERSION:*|*:WAITING_FOR_REVIEW|*:IN_REVIEW)
+              asc --read-only versions view --version-id "$version_id" --include-build \
+                --output json > "$ASC_REVIEW_ROOT/existing-build.json"
+              if ! jq -e --arg build_id "$ASC_REVIEW_BUILD_ID" '.buildId == $build_id' \
+                "$ASC_REVIEW_ROOT/existing-build.json" >/dev/null; then
+                echo "App Store version $ASC_REVIEW_VERSION already reached $version_state ($review_state) with a different build. Check App Store Connect before retrying." >&2
+                exit 1
+              fi
+              printf 'submitted=true\n' >> "$GITHUB_OUTPUT"
+              printf '### Existing App Review\n\nVersion %s is already submitted (%s, %s).\n' \
+                "$ASC_REVIEW_VERSION" "$version_state" "$review_state" >> "$GITHUB_STEP_SUMMARY"
+              ;;
+          esac
+
+      - name: Resolve the previous live version
+        if: steps.existing.outputs.submitted != 'true'
+        shell: bash
+        env: *asc-review-auth
+        run: |
+          set -euo pipefail
+          asc --read-only versions list --app "$ASC_REVIEW_APP_ID" --platform MAC_OS \
             --state READY_FOR_DISTRIBUTION --latest --output json > "$ASC_REVIEW_ROOT/live-versions.json"
           previous_version="$(jq -er "$JQ_PREVIOUS_VERSION" "$ASC_REVIEW_ROOT/live-versions.json")"
           printf 'ASC_REVIEW_PREVIOUS_VERSION=%s\n' "$previous_version" >> "$GITHUB_ENV"
 
       - name: Extract What's New from the desktop changelog
+        if: steps.existing.outputs.submitted != 'true'
         shell: bash
         env:
           REVIEW_VERSION: ${{ inputs.version }}
@@ -222,26 +294,8 @@ jobs:
               raise SystemExit(f"Unable to write What's New: {error}") from error
           PYTHON
 
-      - name: Check review doctor before the dry run
-        if: inputs.dry_run == true
-        shell: bash
-        env: *asc-review-auth
-        run: |
-          set -euo pipefail
-          doctor_output="$ASC_REVIEW_ROOT/pre-stage-doctor.json"
-          if asc --read-only review doctor --app "$ASC_REVIEW_APP_ID" --version "$ASC_REVIEW_VERSION" \
-            --platform MAC_OS --output json > "$doctor_output" 2> "$ASC_REVIEW_ROOT/pre-stage-doctor.err"; then
-            jq -e 'type == "object"' "$doctor_output" >/dev/null
-            {
-              printf '### Pre-stage review doctor\n\n```json\n'
-              jq '.' "$doctor_output"
-              printf '```\n'
-            } >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo 'Pre-stage review doctor skipped because the target version is not staged yet.' >> "$GITHUB_STEP_SUMMARY"
-          fi
-
       - name: Stage the App Store version
+        if: steps.existing.outputs.submitted != 'true'
         shell: bash
         env: *asc-review-auth
         run: |
@@ -268,7 +322,7 @@ jobs:
           fi
 
       - name: Resolve the staged version and localizations
-        if: inputs.dry_run != true
+        if: inputs.dry_run != true && steps.existing.outputs.submitted != 'true'
         shell: bash
         env: *asc-review-auth
         run: |
@@ -282,7 +336,7 @@ jobs:
           jq -e "$JQ_LOCALIZATIONS" "$ASC_REVIEW_ROOT/localizations.json" >/dev/null
 
       - name: Set What's New for every localization
-        if: inputs.dry_run != true
+        if: inputs.dry_run != true && steps.existing.outputs.submitted != 'true'
         shell: bash
         env: *asc-review-auth
         run: |
@@ -295,7 +349,7 @@ jobs:
           done < <(jq -er '.data[].id' "$ASC_REVIEW_ROOT/localizations.json")
 
       - name: Release automatically after approval
-        if: inputs.dry_run != true
+        if: inputs.dry_run != true && steps.existing.outputs.submitted != 'true'
         shell: bash
         env: *asc-review-auth
         run: |
@@ -307,8 +361,42 @@ jobs:
             --version "$ASC_REVIEW_VERSION" --paginate --output json > "$ASC_REVIEW_ROOT/release-type-verify.json"
           jq -e --arg version_id "$ASC_REVIEW_VERSION_ID" "$JQ_RELEASE_TYPE_VERIFY" "$ASC_REVIEW_ROOT/release-type-verify.json" >/dev/null
 
+      - name: Report App Store review doctor findings
+        if: ${{ !cancelled() && steps.existing.outcome == 'success' && (inputs.dry_run || steps.existing.outputs.submitted != 'true') }}
+        shell: bash
+        env: *asc-review-auth
+        run: |
+          set -euo pipefail
+          doctor_output="$ASC_REVIEW_ROOT/doctor.json"
+          doctor_error="$ASC_REVIEW_ROOT/doctor.err"
+          printf '### App Store review doctor\n\n' >> "$GITHUB_STEP_SUMMARY"
+          if ! asc --read-only review doctor --app "$ASC_REVIEW_APP_ID" --version "$ASC_REVIEW_VERSION" \
+            --platform MAC_OS --output json > "$doctor_output" 2> "$doctor_error"; then
+            if [[ "$ASC_REVIEW_DRY_RUN" == true ]] &&
+              jq -e '.data == []' "$ASC_REVIEW_ROOT/target-versions.json" >/dev/null &&
+              grep -Fq "no app store version found for version \"$ASC_REVIEW_VERSION\"" "$doctor_error"; then
+              echo '- **Version staging (info)** No version exists yet. Review doctor can evaluate it after staging.' >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            cat "$doctor_error" >&2
+            echo '- **Review doctor (error)** The command failed. Check the step log for details.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          jq -er '
+            if (.summary | type) != "object" then error("Missing review doctor summary") else
+              "Blocking: \(.summary.blocking). Errors: \(.summary.errors). Warnings: \(.summary.warnings).\n",
+              ((.blockingChecks[]?, .warningChecks[]?, .coverageWarnings[]?) |
+                "- **\(.title // .id) (\(.severity // .status))** \(.message)"),
+              "\n\(.nextAction)"
+            end
+          ' "$doctor_output" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$ASC_REVIEW_DRY_RUN" != true ]] && ! jq -e "$JQ_DOCTOR" "$doctor_output" >/dev/null; then
+            echo 'App Store review doctor reported blockers. See the job summary for details.' >&2
+            exit 1
+          fi
+
       - name: Require strict App Store readiness
-        if: inputs.dry_run != true
+        if: inputs.dry_run != true && steps.existing.outputs.submitted != 'true'
         shell: bash
         env: *asc-review-auth
         run: |
@@ -322,31 +410,8 @@ jobs:
             exit "$validate_status"
           fi
 
-      - name: Require a clean review doctor report
-        if: inputs.dry_run != true
-        shell: bash
-        env: *asc-review-auth
-        run: |
-          set -euo pipefail
-          doctor_status=0
-          asc --read-only review doctor --app "$ASC_REVIEW_APP_ID" --version-id "$ASC_REVIEW_VERSION_ID" \
-            --platform MAC_OS --output json > "$ASC_REVIEW_ROOT/doctor.json" || doctor_status=$?
-          jq -e "$JQ_DOCTOR" "$ASC_REVIEW_ROOT/doctor.json" >/dev/null || {
-            echo 'App Store review doctor reported blockers.' >&2
-            exit 1
-          }
-          if (( doctor_status != 0 )); then
-            echo "App Store review doctor exited with status $doctor_status." >&2
-            exit "$doctor_status"
-          fi
-          {
-            printf '### Review doctor\n\n```json\n'
-            jq '.' "$ASC_REVIEW_ROOT/doctor.json"
-            printf '```\n'
-          } >> "$GITHUB_STEP_SUMMARY"
-
       - name: Submit the version for App Review
-        if: inputs.dry_run != true
+        if: inputs.dry_run != true && steps.existing.outputs.submitted != 'true'
         shell: bash
         env: *asc-review-auth
         run: |
@@ -356,7 +421,7 @@ jobs:
           jq -e 'type == "object"' "$ASC_REVIEW_ROOT/submit.json" >/dev/null
 
       - name: Record App Review status
-        if: inputs.dry_run != true
+        if: inputs.dry_run != true && steps.existing.outputs.submitted != 'true'
         shell: bash
         env: *asc-review-auth
         run: |

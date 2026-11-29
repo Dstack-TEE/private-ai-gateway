@@ -86,9 +86,10 @@ The tag starts `Desktop release` (`desktop-release.yml`), which runs only for
 release tags and calls `Desktop Tauri` (`desktop-native.yml`) at the tagged
 commit. The tag must match the committed version and be contained in `main`.
 The run verifies and builds all six targets. For a stable version it also calls
-`Desktop Mac App Store` in parallel, which signs, validates and uploads the App
-Store build, then waits for App Store processing. Only stable versions reach
-the App Store.
+`Desktop Mac App Store` in parallel to sign, validate and upload the App Store
+build. A successful upload starts `Desktop Mac App Store Review`, which waits
+for that build to become `VALID`, stages the version and submits it for review.
+Apple publishes it after approval. Only stable versions reach the App Store.
 
 The App Store build's CFBundleVersion is `100 + <Desktop release run number>`.
 A Mac app's build number must increase with every upload, across versions, and
@@ -99,7 +100,8 @@ tags use a run number but upload nothing. The offset starts above the hand-numbe
 [next build number](https://developer.apple.com/documentation/xcode/setting-the-next-build-number-for-xcode-cloud-builds)
 does for existing Mac apps.
 
-Once every package and App Store build processing have succeeded, the run:
+Once every package and, for a stable release, the App Store upload have
+succeeded, the Direct release proceeds:
 
 1. attaches the signed packages, the tagged CLI install scripts, `latest.json`,
    `SHA256SUMS` and `SHA256SUMS.asc` to the draft. It downloads the attached
@@ -306,11 +308,13 @@ lists only the commits since the last beta, so curate the notes before merging.
 
 6. If the tag's `Desktop release` run fails, use only **Re-run failed jobs**,
    never **Re-run all jobs**, which would upload the App Store build number
-   again.
+   again. Check the `Desktop Mac App Store Review` summary for processing or
+   submission blockers. See [Submit and rollback](mac-app-store.md#submit-and-rollback)
+   for manual recovery with the uploaded build.
 7. [Confirm the published artifacts](#confirming-published-artifacts).
 8. After the release:
-   - submit the uploaded build in App Store Connect
-     ([Submit and rollback](mac-app-store.md#submit-and-rollback));
+   - verify that the automatic submission reached App Review in App Store
+     Connect and track Apple's approval;
    - run the tap's `update.yml`
      (`gh workflow run update.yml --repo Dstack-TEE/homebrew-private-ai`) or
      wait for its daily schedule, then merge its `private-ai-proxy <version>` pull
@@ -380,7 +384,7 @@ A stable release advances `latest.json` in both update feeds and
    already merged, revert it
    (`gh pr revert <number> --repo Dstack-TEE/homebrew-private-ai`) and merge
    the revert. The tap reads the stable feed, so it then proposes nothing
-   newer. Do not submit the App Store build, or withdraw it
+   newer. Withdraw the App Store submission if it is in review
    ([Submit and rollback](mac-app-store.md#submit-and-rollback)).
 5. Ship the fix as `<next-patch>` with the promotion steps above.
 
