@@ -8,6 +8,12 @@ Each release carries `measurements.json`, `app_compose.json`, and
 values for release notes, documentation, and the live drift monitor. Older
 releases may lack it; the monitor fails clearly when a required asset is missing.
 
+To check receipt-key custody with `pap verify`, pass `kms.k256_public_key` from
+this asset (the "kms.k256_public_key" row of the release notes) to
+`--accept-dstack-kms-root-public-key`. Do not pass `kms.ca_public_key`: it is a
+P-256 key, and `pap` rejects it as an invalid secp256k1 key. See
+[Verify the receipt-key custody](#verify-the-receipt-key-custody).
+
 ## Extract and render
 
 Use the repository's locked Python environment:
@@ -51,19 +57,48 @@ key's identity; key custody remains part of deployment review.
 
 ## Asset schema
 
-`schema` is `gateway-measurements/v1`; `release` identifies the release tag;
+`schema` is `gateway-measurements/v2`; `release` identifies the release tag;
 `domains` lists the public serving hostnames monitored by the workflow. Hashes
 and public keys use hex.
 
 | Object | Fields |
 | --- | --- |
 | `app` | `compose_hash` (SHA-256), `app_id`, `repo_url`, `repo_commit`, `launcher_image` |
-| `kms` | `root_key` (the public `id` in the measured `key-provider` event) |
+| `kms` | `ca_public_key` (the KMS CA public key: the P-256 SPKI in the `id` of the measured `key-provider` event), `k256_public_key` (the KMS secp256k1 root public key, compressed, recovered from the report's receipt-key custody chain) |
 | `os` | `image`, `image_hash` (SHA-256), `mrtd`, `rtmr0`, `rtmr1`, `rtmr2` (SHA-384 measurements), `vcpus`, `memory_bytes` |
 | `tls` | Map of domain to leaf certificate SPKI SHA-256 |
 
 RTMR3 is replayed during extraction but is omitted from the stable schema:
 the asset records its relevant application, OS image, and KMS root identities.
+
+Releases published before the v2 schema carry `gateway-measurements/v1`, whose
+`kms` object has only `root_key`. That value is the same P-256 key that v2 names
+`ca_public_key`; it is not a secp256k1 key and cannot be passed to
+`--accept-dstack-kms-root-public-key`. The tools read both versions, and the
+drift check compares a v1 snapshot on the fields it records.
+
+## Verify the receipt-key custody
+
+`k256_public_key` is the root that `pap verify --accept-dstack-kms-root-public-key`
+expects. `extract` recovers it from every `key_custody.keys[].signature_chain` in
+the report. Each chain holds two 65-byte recoverable secp256k1 signatures over
+Keccak-256 digests: the first signs `{purpose}:{kms_public_key}` and yields the
+app key; the second signs `dstack-kms-issued:` followed by the measured `app-id`
+bytes and the app key, and yields the root. All entries must recover the same
+root. The tool does not check the receipt key against the attested keyset or
+decide whether the root is trustworthy; `pap verify` does the first, and you do
+the second.
+
+Compare the value with an independent source before you trust it: the
+"k256 public key" row for your KMS on the Phala Cloud reference-values page, or
+the first field (`k256Pubkey`) of `kmsInfo()` on the KMS contract. The CA public
+key is the other value on that page.
+
+```sh
+pap verify https://tee.redpill.ai \
+  --accept-subject app-id:0x<app.app_id> \
+  --accept-dstack-kms-root-public-key <kms.k256_public_key>
+```
 
 To prepare a compose change before rollout:
 
