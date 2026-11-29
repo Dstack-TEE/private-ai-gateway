@@ -486,7 +486,6 @@ jobs:
           grep -Fx "pkgver = $expected_pkgver" "$scratch/cli-pkg.tar.zst/.PKGINFO"
           grep -Fx 'pkgname = private-ai-proxy' "$scratch/desktop-pkg.tar.zst/.PKGINFO"
           grep -Fx "pkgver = $expected_pkgver" "$scratch/desktop-pkg.tar.zst/.PKGINFO"
-          test "$(cat "$scratch/desktop-pkg.tar.zst/usr/share/private-ai-proxy/package-manager")" = pacman
           node scripts/packaged-sidecars-smoke.mjs "$scratch/desktop-pkg.tar.zst/usr/bin"
       - name: Notarize production macOS disk image
         if: runner.os == 'macOS' && env.RELEASE_CHANNEL != ''

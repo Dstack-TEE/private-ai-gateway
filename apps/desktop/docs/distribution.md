@@ -273,14 +273,15 @@ release, the feeds and npm are unchanged.
 
 #### Stopping a bad stable release
 
-A stable release advances `latest.json` in both update feeds.
+A stable release advances `latest.json` in both update feeds and
+`latest-version` in the beta feed when it advances.
 
 1. Restore the saved feeds. Installed updates are not rolled back; clients
    never downgrade.
 
    ```sh
    gh release upload desktop-updates-stable feeds/stable/latest.json --clobber
-   gh release upload desktop-updates-beta feeds/beta/latest.json --clobber
+   gh release upload desktop-updates-beta feeds/beta/latest.json feeds/beta/latest-version --clobber
    ```
 
    If the saved copies are unavailable, download `latest.json` from the release
@@ -292,6 +293,10 @@ A stable release advances `latest.json` in both update feeds.
    gh release list --exclude-drafts --json tagName,isPrerelease \
      --jq '[.[] | select(.isPrerelease and (.tagName | startswith("desktop-v")))][0].tagName'
    ```
+
+   If the beta `latest-version` asset is missing from the saved copy, create
+   it from the restored beta manifest's version with
+   `jq -r .version feeds/beta/latest.json > feeds/beta/latest-version`.
 
 2. Make the previous stable release Latest again:
    `gh release edit desktop-v<previous> --latest`.
@@ -362,6 +367,8 @@ Feeds are the GitHub releases `desktop-updates-beta` and `desktop-updates-stable
 `latest.json` lists every platform under Tauri's `<os>-<arch>` and
 `<os>-<arch>-<installer>` keys; its `version` must belong to the feed. Every
 artifact is signed with the updater key and verified before installation.
+The CLI install scripts resolve stable through GitHub's latest release
+redirect and read the beta feed's plain-text `latest-version` asset.
 
 Only a manifest with every desktop target advances a feed.
 
@@ -373,27 +380,25 @@ Only a manifest with every desktop target advances a feed.
 | Windows NSIS (current user) | `windows-<arch>` (the updater falls back from `windows-<arch>-nsis`) | In-app: the signed setup runs with `/P /UPDATE /R` | The owned backend is stopped first; the installer hooks stop any remaining backend under the startup lock, keep the user `PATH` entry, and relaunch the app |
 | Linux packages with an APT, DNF, or Zypper repository | Enabled stable and beta repositories | `pap update` and Settings > About show the package manager’s upgrade command | The next launch starts the new backend |
 | Linux desktop DEB without its repository | `linux-<arch>-deb` | In-app: `pkexec dpkg -i` (then zenity/kdialog with `sudo -S`, then `sudo`) | The owned backend is stopped first. The relaunched app starts the new backend using the packaged systemd user service when enabled |
-| Linux desktop RPM without its repository | `linux-<arch>-rpm` | In-app: [reuse the registered key, import the local certificate, or verify a downloaded certificate's fingerprint](#linux-release-signing), then run `rpm -U`. Privileged operations use `pkexec` with the same fallbacks as DEB | As DEB |
+| Linux desktop RPM without its repository | `linux-<arch>-rpm` | In-app: [reuse the registered key or import the embedded release certificate](#linux-release-signing), then run `rpm -U`. Privileged operations use `pkexec` with the same fallbacks as DEB | As DEB |
 | Arch User Repository desktop and CLI packages | Stable releases | Update with an AUR helper or rebuild with `makepkg`. The app shows the AUR package details | The next launch starts the new backend |
-| Arch desktop package | Version from `latest.json` | Settings > About shows how to stop the service, download the package and signature, verify with `gpgv` against the shipped keyring, and install with `sudo pacman -U ./<file>` | The next launch starts the new backend |
-| CLI-only DEB without its repository | Same | `pap doctor` and the web UI show `private-ai-proxy --yes service stop`, `curl -fLO <URL>`, `sudo apt install ./<file>` | User-driven; the next client start runs the new backend |
-| CLI-only RPM without its repository | Same | `pap update` [uses the same key selection as the desktop updater](#linux-release-signing), then runs `sudo rpm -U <package URL>` | As above |
-| CLI-only Arch | Same | `pap update` downloads the package and signature, verifies with `gpgv` against the shipped keyring, and runs `sudo pacman -U ./<file>` | As above |
+| Arch desktop package | Version from `latest.json` | Settings > About directs users to `pap update`, which verifies the package against the signed `SHA256SUMS` before `sudo pacman -U ./<file>` | `pap update` restarts the backend after installation |
+| CLI-only DEB without its repository | Same | `pap update` verifies the DEB against the release's signed `SHA256SUMS`, then runs `sudo apt install ./<file>` | `pap update` restarts the backend after installation |
+| CLI-only RPM without its repository | Same | `pap update` verifies the RPM against the signed `SHA256SUMS`, then runs `sudo rpm -U ./<file>` with the release key | As above |
+| CLI-only Arch | Same | `pap update` verifies the package against the signed `SHA256SUMS`, then runs `sudo pacman -U ./<file>` | As above |
 | Homebrew formula | Homebrew tap | `pap update` prints `brew upgrade private-ai-proxy` | Close any running processes before upgrading |
 | npm, pnpm, Bun, Yarn Classic | Version from `latest.json` | `pap update` prints the manager’s global command. npm targets the prefix of the installed wrapper | As above |
-| Official Windows install script | Same | `pap update` prints the PowerShell installer command for the installed directory and selected version | The installer stops running processes and replaces the CLI registration |
-| Official install script (macOS and Linux) | Same | `pap update` reruns the official installer for the target version using the existing installation root and command link directory. `pap doctor` prints manual steps | `pap update` stops the backend under the update locks and restarts through the updated command link. Manual installs stop protection before switching links |
+| Official Windows install script | Same | `pap update` verifies the tagged installer and schedules it to run in the recorded install directory once the CLI exits | The installer stops running processes and replaces the CLI registration |
+| Official install script (macOS and Linux) | Same | `pap update` verifies and runs the target release's installer using the recorded install directory and existing command links. `pap doctor` prints manual steps | `pap update` stops the backend under the update locks and restarts through the updated command link. Manual installs stop protection before switching links |
 | Portable archive | Same | As above with the archive URL; extract it into a fresh directory | As above |
 | Mac App Store | App Store | App Store | MAS has no feed checks |
 | AppImage (legacy) | None | Unsupported; migrate to a native package manually | — |
 
-Linux packages record their format in `/usr/share/private-ai-proxy/package-manager`
-(`deb`, `rpm` or `pacman` or `aur`). If the matching APT, DNF, or Zypper source is
-enabled, the repository configuration sets the update channel, `pap update`
-prints the upgrade command, and the desktop app defers to the package manager.
-Direct Arch installs still use the selected feed and verified release package.
-CLI packages from releases up to 0.1.7-beta.1 lack the marker and are reported
-as a system package without commands.
+The CLI reads the installer receipt before querying Linux package ownership
+through dpkg, RPM, or pacman. If the package manager reports an enabled APT,
+DNF, or Zypper repository for Private AI Proxy, the repository sets the update
+channel and the CLI and desktop app show its upgrade command. Direct Arch
+installs still use the selected feed and verified release package.
 
 Native package versions keep prereleases ordered before their stable release:
 DEB and RPM `x.y.z~beta.n` (RPM release `1`, no epoch) and Arch `x.y.zbeta.n`.
@@ -440,13 +445,10 @@ just the signing subkey. Keep the primary secret key out of CI. The Linux jobs
 verify the subkey against the public certificate and clean up their temporary
 signing files. Test packages from `desktop-build` remain unsigned.
 
-RPM updaters first look for the primary fingerprint in the RPM keyring. If
-that lookup fails, GnuPG verifies the pinned fingerprint and reads the
-certificate metadata to check for a legacy RPM key package. The updater uses
-the installed certificate at `/usr/share/keyrings/private-ai-proxy-archive-keyring.asc`
-when available and downloads the [public certificate on GitHub `raw/main`](https://github.com/Dstack-TEE/private-ai-gateway/raw/main/apps/desktop/packaging/linux-signing-key.asc)
-for older packages. The updater skips import when the key is already
-registered. Keep the permanent fallback URL when rotating the key.
+RPM updaters first look for the primary fingerprint in the RPM keyring. On
+older RPM versions, the updater derives the legacy key package name from the
+same embedded OpenPGP certificate used for release verification. If neither
+lookup finds the key, the updater stages the embedded certificate for import.
 
 The primary key fingerprint is
 `1857 9A14 41C5 278F B2B1 A943 060C 5C65 1FC4 6140`. The install guide and
@@ -487,7 +489,8 @@ runs after the desktop release publishes its assets. It can also be dispatched
 from the default branch to rebuild the repositories. It uses the
 `desktop-release` environment's existing OpenPGP signing key,
 `PKG_REPO_R2_ACCESS_KEY_ID`, and `PKG_REPO_R2_SECRET_ACCESS_KEY` along with the
-`PKG_REPO_R2_ENDPOINT`, `PKG_REPO_R2_BUCKET`, and `PKG_REPO_URL` variables.
+`PKG_REPO_R2_ENDPOINT` and `PKG_REPO_R2_BUCKET` variables. The repository URL in
+`packaging/linux-repository-url.txt` is shared with the CLI's APT detection.
 
 The build reconstructs the latest five signed stable and ten signed beta
 versions from public GitHub release assets. It verifies `SHA256SUMS.asc`

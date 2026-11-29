@@ -115,7 +115,10 @@ impl NodeInstallation {
     }
 }
 
-fn wrapper_directory(executable: &Path, launcher_root: Option<&OsStr>) -> Option<PathBuf> {
+pub(super) fn wrapper_directory(
+    executable: &Path,
+    launcher_root: Option<&OsStr>,
+) -> Option<PathBuf> {
     if let Some(wrapper) = launcher_root.and_then(|root| fs::canonicalize(root).ok()) {
         return Some(wrapper);
     }

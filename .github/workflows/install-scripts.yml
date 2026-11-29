@@ -36,67 +36,109 @@ jobs:
           package-manager-cache: false
       - run: node --test apps/desktop/scripts/package-distribution.test.mjs
 
+  releases:
+    runs-on: ubuntu-24.04
+    outputs:
+      latest: ${{ steps.versions.outputs.latest }}
+      previous: ${{ steps.versions.outputs.previous }}
+      beta: ${{ steps.versions.outputs.beta }}
+    steps:
+      - id: versions
+        shell: bash
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)"
+          [[ "$latest" =~ ^desktop-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          previous="$(gh release list --exclude-drafts --exclude-pre-releases --limit 100 \
+            --json tagName --jq '.[].tagName | select(test("^desktop-v[0-9]+\\.[0-9]+\\.[0-9]+$"))' \
+            | sort -V | awk -v latest="$latest" '{ if ($0 == latest) { print previous; exit } previous = $0 }')"
+          test -n "$previous"
+          beta="$(gh release download desktop-updates-beta --pattern latest.json --output - | jq -er '.version')"
+          [[ "$beta" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]*)?$ ]]
+          printf 'latest=%s\nprevious=%s\nbeta=%s\n' "${latest#desktop-v}" "${previous#desktop-v}" "$beta" >> "$GITHUB_OUTPUT"
+
   unix:
+    needs: releases
     strategy:
       fail-fast: false
       matrix:
         os:
           - xcode-27
           - ubuntu-22.04
-        channel: &channels
-          - beta
-          - stable
-        # A published release of each channel.
-        include: &versions
-          - channel: beta
-            version: 0.2.0-beta.2
-          - channel: stable
-            version: 0.1.6
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     env:
-      PAP_INSTALL_TEST_CHANNEL: ${{ matrix.channel }}
-      PAP_INSTALL_TEST_VERSION: ${{ matrix.version }}
+      LATEST: ${{ needs.releases.outputs.latest }}
+      PREVIOUS: ${{ needs.releases.outputs.previous }}
+      BETA: ${{ needs.releases.outputs.beta }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Install and upgrade in an isolated user directory
+      - name: Install the default stable release and upgrade an older stable release
         shell: bash
         run: |
           set -euo pipefail
+          scripts/install-private-ai-proxy.sh --install-dir "$RUNNER_TEMP/fresh" --bin-dir "$RUNNER_TEMP/fresh-bin"
+          test "$("$RUNNER_TEMP/fresh-bin/pap" --version)" = "private-ai-proxy $LATEST"
+
           root="$RUNNER_TEMP/private-ai-proxy"
           bin="$RUNNER_TEMP/bin"
-          scripts/install-private-ai-proxy.sh --channel "$PAP_INSTALL_TEST_CHANNEL" --version "$PAP_INSTALL_TEST_VERSION" --install-dir "$root" --bin-dir "$bin"
-          test "$("$bin/pap" --version)" = "private-ai-proxy $PAP_INSTALL_TEST_VERSION"
-          scripts/install-private-ai-proxy.sh --channel "$PAP_INSTALL_TEST_CHANNEL" --version "$PAP_INSTALL_TEST_VERSION" --install-dir "$root" --bin-dir "$bin"
-          test "$("$bin/private-ai-proxy" --version)" = "private-ai-proxy $PAP_INSTALL_TEST_VERSION"
-          test "$("$bin/aci" --version)" = "private-ai-proxy $PAP_INSTALL_TEST_VERSION"
+          scripts/install-private-ai-proxy.sh --version "$PREVIOUS" --install-dir "$root" --bin-dir "$bin"
+          test "$("$bin/pap" --version)" = "private-ai-proxy $PREVIOUS"
+          scripts/install-private-ai-proxy.sh --install-dir "$root" --bin-dir "$bin"
+          for command in pap private-ai-proxy aci; do
+            test "$("$bin/$command" --version)" = "private-ai-proxy $LATEST"
+          done
+          test ! -d "$root/versions/$PREVIOUS"
+          test "$(cat "$root/versions/$LATEST/.private-ai-proxy-receipt")" = "$(printf 'unix-script\n%s\n%s' "$LATEST" "$root")"
+      - name: Install from the beta feed
+        shell: bash
+        run: |
+          scripts/install-private-ai-proxy.sh --channel beta --install-dir "$RUNNER_TEMP/beta" --bin-dir "$RUNNER_TEMP/beta-bin"
+          test "$("$RUNNER_TEMP/beta-bin/pap" --version)" = "private-ai-proxy $BETA"
 
   windows:
-    strategy:
-      fail-fast: false
-      matrix:
-        channel: *channels
-        include: *versions
+    needs: releases
     runs-on: windows-2025
     timeout-minutes: 10
     env:
-      PAP_INSTALL_TEST_CHANNEL: ${{ matrix.channel }}
-      PAP_INSTALL_TEST_VERSION: ${{ matrix.version }}
+      LATEST: ${{ needs.releases.outputs.latest }}
+      PREVIOUS: ${{ needs.releases.outputs.previous }}
+      BETA: ${{ needs.releases.outputs.beta }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Install and upgrade in an isolated user directory
+      - name: Install the default stable release and upgrade an older stable release
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
+          $fresh = Join-Path $env:RUNNER_TEMP 'Fresh Private AI Proxy CLI'
+          .\scripts\install-private-ai-proxy.ps1 -InstallDir $fresh
+          if ((& "$fresh\pap.cmd" --version).Trim() -ne "private-ai-proxy $env:LATEST") { throw 'Fresh install version mismatch' }
+          & "$fresh\private-ai-proxy.exe" --yes cli uninstall | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'CLI uninstall failed' }
+
           $installDir = Join-Path $env:RUNNER_TEMP 'Private AI Proxy CLI'
-          .\scripts\install-private-ai-proxy.ps1 -Channel $env:PAP_INSTALL_TEST_CHANNEL -Version $env:PAP_INSTALL_TEST_VERSION -InstallDir $installDir
-          if ((& "$installDir\pap.cmd" --version).Trim() -ne "private-ai-proxy $env:PAP_INSTALL_TEST_VERSION") { throw 'pap version mismatch' }
-          .\scripts\install-private-ai-proxy.ps1 -Channel $env:PAP_INSTALL_TEST_CHANNEL -Version $env:PAP_INSTALL_TEST_VERSION -InstallDir $installDir
-          if ((& "$installDir\private-ai-proxy.exe" --version).Trim() -ne "private-ai-proxy $env:PAP_INSTALL_TEST_VERSION") { throw 'CLI version mismatch' }
-          if ((& "$installDir\aci.cmd" --version).Trim() -ne "private-ai-proxy $env:PAP_INSTALL_TEST_VERSION") { throw 'aci version mismatch' }
+          .\scripts\install-private-ai-proxy.ps1 -Version $env:PREVIOUS -InstallDir $installDir
+          if ((& "$installDir\pap.cmd" --version).Trim() -ne "private-ai-proxy $env:PREVIOUS") { throw 'Previous version mismatch' }
+          .\scripts\install-private-ai-proxy.ps1 -InstallDir $installDir
+          foreach ($command in 'pap.cmd', 'private-ai-proxy.exe', 'aci.cmd') {
+              if ((& (Join-Path $installDir $command) --version).Trim() -ne "private-ai-proxy $env:LATEST") { throw "$command version mismatch" }
+          }
+          $receipt = Get-Content -LiteralPath (Join-Path $installDir '.private-ai-proxy-receipt') -Raw
+          if ($receipt -ne "windows-script`n$env:LATEST`n$installDir") { throw 'Install receipt mismatch' }
           & "$installDir\private-ai-proxy.exe" --yes cli uninstall | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'CLI uninstall failed' }
+      - name: Install from the beta feed
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $betaDir = Join-Path $env:RUNNER_TEMP 'Beta Private AI Proxy CLI'
+          .\scripts\install-private-ai-proxy.ps1 -Channel beta -InstallDir $betaDir
+          if ((& "$betaDir\pap.cmd" --version).Trim() -ne "private-ai-proxy $env:BETA") { throw 'Beta install version mismatch' }
+          & "$betaDir\private-ai-proxy.exe" --yes cli uninstall | Out-Null
           if ($LASTEXITCODE -ne 0) { throw 'CLI uninstall failed' }

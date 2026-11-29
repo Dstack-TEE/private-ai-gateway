@@ -131,12 +131,16 @@ pub(super) fn render(action: &Action, value: &Value) -> String {
             WebUiPassword::Rotate => "Web UI password rotated.".into(),
         },
         Action::Diagnostics { .. } => exported(value),
-        Action::Update if matches!(value["installation"].as_str(), Some("winget" | "linuxRepo" | "desktopLinuxRepo" | "homebrew" | "npm" | "pnpm" | "bun" | "yarn" | "windowsInstallScript")) && value["commands"][0].is_string() => {
+        Action::Update if matches!(value["installation"].as_str(), Some("winget" | "linuxRepo" | "desktopLinuxRepo" | "homebrew" | "npm" | "pnpm" | "bun" | "yarn")) && value["commands"][0].is_string() => {
             value["commands"].as_array().into_iter().flatten().map(text).collect::<Vec<_>>().join("\n")
         }
         Action::Update if value["packageUrl"].is_string() => {
             format!("Update with your AUR helper. {}", text(&value["packageUrl"]))
         }
+        Action::Update if value["updateScheduled"] == true => format!(
+            "Verified update to {}. Installation starts after this command exits.",
+            text(&value["version"])
+        ),
         Action::Update => match value["version"].as_str() {
             Some(version) => format!(
                 "Updated {} → {}.{}",

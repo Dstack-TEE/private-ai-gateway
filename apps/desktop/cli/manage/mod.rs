@@ -1317,12 +1317,9 @@ fn settings_diagnostics(
     json!({ "config": config, "credentials": credentials, "error": error, "warnings": notices })
 }
 
-/// `update`: runs the upgrade steps `doctor` shows for this installation.
-/// Like other self-updating CLIs it does not ask first: the command is the
-/// request, and each step is printed as it runs. The steps stop the backend,
-/// so protection that was on is started again by the installed release.
+/// Authenticate direct releases before stopping the backend for replacement.
 fn update(client: &Client) -> Result<Value, CallError> {
-    use desktop_core::updates::{self, Installation};
+    use desktop_core::updates;
 
     let installation = updates::installation();
     if let Some(notice) = updates::linux_repo_update(installation) {
@@ -1341,8 +1338,7 @@ fn update(client: &Client) -> Result<Value, CallError> {
     let Some(version) = &notice.version else {
         return value(notice);
     };
-    // A running Windows executable cannot be replaced.
-    if cfg!(windows) || notice.commands.is_empty() {
+    if !notice.installation.uses_verified_release() || notice.commands.is_empty() {
         let how = match &notice.download_url {
             _ if !notice.commands.is_empty() => {
                 format!("Run:\n  {}", notice.commands.join("\n  "))
@@ -1356,29 +1352,27 @@ fn update(client: &Client) -> Result<Value, CallError> {
         )
         .into());
     }
-    // The manual steps stop the backend for good, which restores connected
-    // agents to their own provider. An update stops it as for a restart
-    // instead: agents stay pointed at the Local API, which nothing answers
-    // meanwhile, the session waits, and no other command starts a backend
-    // during the installation. If it fails, the previous release resumes.
-    let (command, steps) = if notice.installation == Installation::InstallScript {
-        updates::install_script_update(version)?
-    } else {
-        let command = std::env::current_exe()
-            .map_err(|error| format!("Cannot locate this command: {error}"))?;
-        let steps = notice
-            .commands
-            .iter()
-            .filter(|step| *step != updates::STOP_STEP)
-            .cloned()
-            .collect();
-        (command, steps)
-    };
+    let installation = notice.installation;
+    let target = version.clone();
+    let prepared =
+        on_update_thread(
+            async move { updates::prepare_release_update(installation, &target).await },
+        )?;
+    if cfg!(windows) {
+        prepared.apply()?;
+        let mut updated = value(notice)?;
+        updated["updateScheduled"] = json!(true);
+        return Ok(updated);
+    }
+
+    // Keep connected agents pointed at the Local API during the replacement.
+    // A failed installation restarts the previous backend under the same locks.
+    let command = prepared.restart_command().to_owned();
     let command = command.to_str().ok_or("This command's path is not UTF-8")?;
     let running = client.is_running()?;
     let protecting = running && client.state()?.session_active;
     client
-        .install_update(|| updates::run(&steps))
+        .install_update(|| prepared.apply())
         .map_err(|error| format!("The update was not installed: {error}"))?;
     // The installed release takes the session up again.
     if running {
@@ -1398,16 +1392,22 @@ fn update(client: &Client) -> Result<Value, CallError> {
 }
 
 fn update_notice() -> Result<desktop_core::updates::UpdateNotice, String> {
+    on_update_thread(desktop_core::updates::check_installation())
+}
+
+fn on_update_thread<T: Send + 'static>(
+    task: impl std::future::Future<Output = Result<T, String>> + Send + 'static,
+) -> Result<T, String> {
     // The CLI dispatches synchronously inside the async entry point.
     std::thread::spawn(|| {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
-            .map_err(|_| "Could not check for updates".to_string())?
-            .block_on(desktop_core::updates::check_installation())
+            .map_err(|_| "Could not initialize the updater".to_string())?
+            .block_on(task)
     })
     .join()
-    .map_err(|_| "Could not check for updates".to_string())?
+    .map_err(|_| "Could not run the updater".to_string())?
 }
 
 fn doctor_check<T: Serialize>(

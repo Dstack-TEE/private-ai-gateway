@@ -6,12 +6,14 @@ param(
 
     [string]$Version,
 
-    [string]$InstallDir = (Join-Path $env:LOCALAPPDATA "Programs\Private AI Proxy CLI")
+    [string]$InstallDir = (Join-Path $env:LOCALAPPDATA "Programs\Private AI Proxy CLI"),
+
+    [string]$VerifiedChecksums
 )
 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
 $Repository = "Dstack-TEE/private-ai-gateway"
 $RequestTimeoutSeconds = 120
@@ -24,21 +26,33 @@ if ([string]::IsNullOrWhiteSpace($InstallParent)) {
 function Assert-ReleaseVersion {
     param([string]$Value, [string]$ExpectedChannel)
     if ($ExpectedChannel -eq "stable") {
-        if ($Value -notmatch '^\d+\.\d+\.\d+$') {
+        if ($Value -notmatch '\A[0-9]+\.[0-9]+\.[0-9]+\z') {
             throw "Version $Value does not match the stable channel"
         }
-    } elseif ($Value -notmatch '^\d+\.\d+\.\d+-beta\.[1-9]\d*$') {
+    } elseif ($Value -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]*)?\z') {
         throw "Version $Value does not match the beta channel"
     }
 }
 
 if ([string]::IsNullOrWhiteSpace($Version)) {
-    $FeedUrl = "https://github.com/$Repository/releases/download/desktop-updates-$Channel/latest.json"
-    $Feed = Invoke-RestMethod -Uri $FeedUrl -TimeoutSec $RequestTimeoutSeconds
-    if ($Feed.version -isnot [string]) {
-        throw "The $Channel release feed does not contain a version"
+    if ($Channel -eq 'stable') {
+        $Latest = Invoke-WebRequest -UseBasicParsing -Method Head -Uri "https://github.com/$Repository/releases/latest" -TimeoutSec $RequestTimeoutSeconds
+        $ReleaseUri = if ($PSVersionTable.PSVersion.Major -ge 6) {
+            $Latest.BaseResponse.RequestMessage.RequestUri
+        } else {
+            $Latest.BaseResponse.ResponseUri
+        }
+        $TagPrefix = "https://github.com/$Repository/releases/tag/desktop-v"
+        if (!$ReleaseUri.AbsoluteUri.StartsWith($TagPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'Cannot resolve the latest stable Private AI Proxy release'
+        }
+        $Version = $ReleaseUri.AbsoluteUri.Substring($TagPrefix.Length)
+    } else {
+        $FeedUrl = "https://github.com/$Repository/releases/download/desktop-updates-beta/latest-version"
+        $Feed = Invoke-WebRequest -UseBasicParsing -Uri $FeedUrl -TimeoutSec $RequestTimeoutSeconds
+        $Reader = [IO.StreamReader]::new($Feed.RawContentStream)
+        try { $Version = $Reader.ReadToEnd().Trim() } finally { $Reader.Dispose() }
     }
-    $Version = $Feed.version
 }
 Assert-ReleaseVersion -Value $Version -ExpectedChannel $Channel
 
@@ -54,7 +68,6 @@ $Archive = "$Base.zip"
 $ReleaseUrl = "https://github.com/$Repository/releases/download/desktop-v$Version"
 $TempDir = Join-Path ([IO.Path]::GetTempPath()) ("private-ai-proxy-install-" + [guid]::NewGuid().ToString("N"))
 $ArchivePath = Join-Path $TempDir $Archive
-$ChecksumsPath = Join-Path $TempDir "SHA256SUMS"
 $StageDir = "$InstallDir.stage-" + [guid]::NewGuid().ToString("N")
 $BackupDir = "$InstallDir.backup-" + [guid]::NewGuid().ToString("N")
 $MovedStage = $false
@@ -65,9 +78,12 @@ $OldExecutable = Join-Path $InstallDir "private-ai-proxy.exe"
 try {
     New-Item -ItemType Directory -Path $TempDir | Out-Null
     Invoke-WebRequest -UseBasicParsing -Uri "$ReleaseUrl/$Archive" -OutFile $ArchivePath -TimeoutSec $RequestTimeoutSeconds
-    Invoke-WebRequest -UseBasicParsing -Uri "$ReleaseUrl/SHA256SUMS" -OutFile $ChecksumsPath -TimeoutSec $RequestTimeoutSeconds
+    if ([string]::IsNullOrEmpty($VerifiedChecksums)) {
+        $VerifiedChecksums = Join-Path $TempDir 'SHA256SUMS'
+        Invoke-WebRequest -UseBasicParsing -Uri "$ReleaseUrl/SHA256SUMS" -OutFile $VerifiedChecksums -TimeoutSec $RequestTimeoutSeconds
+    }
 
-    $ChecksumLines = @(Get-Content $ChecksumsPath | Where-Object { $_ -match "^([0-9a-fA-F]{64})  $([regex]::Escape($Archive))$" })
+    $ChecksumLines = @(Get-Content -LiteralPath $VerifiedChecksums | Where-Object { $_ -cmatch "^([0-9a-fA-F]{64})  $([regex]::Escape($Archive))$" })
     if ($ChecksumLines.Count -ne 1) {
         throw "SHA256SUMS must contain exactly one entry for $Archive"
     }
@@ -108,6 +124,7 @@ try {
     }
 
     Set-Content -LiteralPath (Join-Path $StageDir ".private-ai-proxy-install") -Value "windows-script" -Encoding Ascii
+    [IO.File]::WriteAllText((Join-Path $StageDir '.private-ai-proxy-receipt'), "windows-script`n$Version`n$InstallDir")
     $StagedExecutable = Join-Path $StageDir "private-ai-proxy.exe"
     $ReportedVersion = (& $StagedExecutable --version).Trim()
     if ($LASTEXITCODE -ne 0 -or $ReportedVersion -ne "private-ai-proxy $Version") {

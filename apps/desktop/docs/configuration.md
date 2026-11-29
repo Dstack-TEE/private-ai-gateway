@@ -168,6 +168,13 @@ On Linux, `system` follows GTK's light or dark preference, which WebKitGTK
 uses and which does not always track the desktop's dark style (for example
 GNOME's Style setting). Choose `light` or `dark` for a fixed appearance.
 
+## Update channel
+
+Set `update-channel` to `stable` or `beta` with `pap settings set`, or choose the
+channel in desktop settings. Direct installations default to the channel of
+the installed build. APT, DNF, and Zypper installations follow the repositories
+enabled in the package manager. See [Updates by installation](distribution.md#updates-by-installation).
+
 ## Syncing between devices
 
 The settings directory contains only settings, so it can be synced as a whole

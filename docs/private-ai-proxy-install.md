@@ -52,6 +52,10 @@ Options:
 The defaults are `${XDG_DATA_HOME:-$HOME/.local/share}/private-ai-proxy` for
 versioned files and `$HOME/.local/bin` for commands.
 
+Running either installer without a version uses the latest stable desktop
+release on GitHub. The beta channel follows the beta feed, which can also
+carry a newer stable version. Use an explicit version to pin an install.
+
 ### Windows
 
 Run the official installer from PowerShell:
@@ -121,7 +125,8 @@ running the installer with the same version.
 gpg --dearmor --output release-keyring.gpg linux-signing-key.asc &&
   gpgv --keyring "$PWD/release-keyring.gpg" SHA256SUMS.asc SHA256SUMS &&
   awk '$2 == "install-private-ai-proxy.sh"' SHA256SUMS | shasum -a 256 -c &&
-  sh ./install-private-ai-proxy.sh --channel "$channel" --version "$version"
+  sh ./install-private-ai-proxy.sh --channel "$channel" --version "$version" \
+    --verified-checksums "$PWD/SHA256SUMS"
 ```
 
 #### Windows release asset
@@ -150,7 +155,7 @@ $entries = @(Get-Content SHA256SUMS | Where-Object { $_ -cmatch '^[0-9a-f]{64}  
 if ($entries.Count -ne 1) { throw 'Expected one installer checksum' }
 $actual = (Get-FileHash -Algorithm SHA256 .\install-private-ai-proxy.ps1).Hash
 if ($actual -ne $entries[0].Substring(0, 64)) { throw 'Installer checksum mismatch' }
-powershell -ExecutionPolicy Bypass -File .\install-private-ai-proxy.ps1 -Channel $channel -Version $version
+powershell -ExecutionPolicy Bypass -File .\install-private-ai-proxy.ps1 -Channel $channel -Version $version -VerifiedChecksums (Join-Path $PWD.Path 'SHA256SUMS')
 ```
 
 You can also verify GitHub build provenance with `gh attestation verify`.
@@ -364,15 +369,26 @@ verification.
 
 ## Update
 
+For direct releases, `pap update` verifies the target release's OpenPGP-signed
+`SHA256SUMS` and the installer or package before stopping the backend. The
+updater has its own verifier. The verified installer checks its archive against
+the same list. The target release must publish signed checksums.
+
+The install scripts automatically write or refresh `.private-ai-proxy-receipt`
+next to the executable on each normal upgrade. Only Unix script installs last
+laid down by an older installer without receipt support need a one-time rerun
+with their original install and bin directories. Linux native packages and the
+Homebrew formula are detected through their package managers.
+
 | Installation | How to update |
 | --- | --- |
 | macOS or Linux install script | Run `pap update`. If a managed command link is missing from PATH, rerun the [installer](#macos-and-linux) with the original directories. |
-| Linux DEB package | Desktop installs update from Settings > About. For CLI-only installs, run `pap update` or use `pap doctor` to see the APT commands. |
-| Linux RPM package | Desktop installs update from Settings > About. For CLI-only installs, run `pap update` or use `pap doctor` to see the RPM commands. Standalone RPM updates [verify the signing certificate](../apps/desktop/docs/distribution.md#linux-release-signing) with GnuPG when the keyring lookup needs it. Older desktop RPMs may need a [manual upgrade](#verify-linux-packages) first. |
-| Linux Arch package | Follow Settings > About for desktop installs or run `pap update` for CLI-only installs. Download the package and detached signature, verify the signature with `gpgv` against the shipped keyring, then install the local file with `pacman -U`. For older packages without a keyring, follow [Verify Linux packages](#verify-linux-packages). |
+| Linux DEB package | Desktop installs update from Settings > About. For CLI-only installs, run `pap update`. If the APT repository is configured, follow the APT command it prints. |
+| Linux RPM package | Desktop installs update from Settings > About. For CLI-only installs, run `pap update` or use `pap doctor` to see the update command. Older desktop RPMs may need a [manual upgrade](#verify-linux-packages) first. |
+| Linux Arch package | Run `pap update` for both desktop and CLI-only installs. For manual installation, follow [Verify Linux packages](#verify-linux-packages). |
 | npm, pnpm, Bun, or Yarn Classic | Run `pap update` and follow the command for your package manager. The npm command uses the prefix where this copy is installed. On Windows, stop the backend with the first command before running the package manager to unlock the executable. |
 | Homebrew | For the CLI, run `pap update` to see the formula upgrade command. For the app, run `brew upgrade --cask dstack-tee/private-ai/private-ai-proxy`. |
-| Windows PowerShell installer | Run `pap update` to get a command that reuses the installation directory. For an older install in a custom directory, rerun the [installer](#windows) once with that `-InstallDir` to record the install method. |
+| Windows PowerShell installer | Run `pap update`. After the CLI exits, the verified installer replaces it in its existing installation directory. |
 | Desktop app | Check for updates in Settings > About. For Mac App Store installs, use the App Store. |
 
 ## Uninstall
