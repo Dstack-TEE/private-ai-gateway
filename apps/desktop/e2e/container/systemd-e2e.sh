@@ -282,4 +282,9 @@ assert_opencode_restored() {
 assert_opencode_restored "$opencode_snapshot" "$opencode_config"
 rm -rf "$snapshot_dir"
 rm -rf /home/tester/.pap-e2e-dotfiles-before
+if [[ -f /work/rpm-upgrade-failure ]]; then
+  echo "[$row] Lifecycle checks passed"
+  printf '::error::%s\n' "$(< /work/rpm-upgrade-failure)" >&2
+  exit 1
+fi
 echo "[$row] PASS"

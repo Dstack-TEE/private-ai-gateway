@@ -150,10 +150,11 @@ supports it. The `desktop-e2e` environment supplies the live key only on
 the harness resolves and reports exact releases before installing them.
 The systemd package, hosted shell script, npm and Windows NSIS rows upgrade
 from the latest older stable release by default. They verify the running
-version, login startup, settings and uninstall restoration. The Fedora 43
-row exercises RPM 6 without pre-importing the release key. The DMG rows
-cover a clean install, and Tauri's in-app download and signature checks
-remain manual.
+version, login startup, settings and uninstall restoration. The Fedora 41
+row covers local-file DNF upgrades. For a signed release tag, the Fedora 43
+row runs the 0.11.1 updater's `rpm -U` command without pre-importing the
+release key. The DMG rows cover a clean install, and Tauri's in-app
+download and signature checks remain manual.
 
 ### Release GitHub App
 
@@ -222,9 +223,12 @@ The nightly and manual no-tag runs report independently failing published
 channels under `published stable <version> channel check`. Read **Release
 gate** for the candidate verdict and the channel jobs for the published
 version's results. Check the upgrade logs for the previous stable version.
-A Fedora 43 missing-key failure reports the one-time import command from
-the release notes. Main runs share one concurrency group, so wait for your
-queued run to start before dispatching another.
+The pre-tag RPM jobs use DNF because same-run packages are unsigned. The
+signed Fedora 43 check runs after tagging. If `rpm -U` rejects the missing
+key, the row reports the failure and documented import command, then
+retries with the imported key to finish the lifecycle checks. Main runs
+share one concurrency group, so wait for your queued run to start before
+dispatching another.
 
 #### Confirming published artifacts
 

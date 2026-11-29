@@ -7,27 +7,45 @@ version="${2#desktop-v}"
 packages="$3"
 as_tester=(runuser -u tester -- env HOME=/home/tester)
 
+upgrade_signed_rpm() {
+  local package="$1" output status=0
+  local release_key=https://raw.githubusercontent.com/Dstack-TEE/private-ai-gateway/main/apps/desktop/packaging/linux-signing-key.asc
+  echo "[$row] rpm -U $package without pre-importing the release key"
+  output="$(LC_ALL=C rpm -U "$package" 2>&1)" || status=$?
+  if [[ -n "$output" ]]; then printf '%s\n' "$output"; fi
+  echo "[$row] rpm -U exit status: $status"
+  if [[ "$status" == 0 ]]; then
+    echo 'rpm -U succeeded without the key. The documented missing-key rejection did not occur.' \
+      > /work/rpm-upgrade-failure
+  elif grep -Eiq 'NOKEY|public key.*(not installed|not available)|no key' <<<"$output"; then
+    echo 'rpm -U failed without the signing key. The documented remedy is:' >&2
+    echo "sudo rpm --import $release_key" >&2
+    echo 'rpm -U rejected the signed upgrade without the key. The lifecycle was checked after importing it.' \
+      > /work/rpm-upgrade-failure
+    rpm --import "$release_key"
+    rpm -U "$package"
+  else
+    return "$status"
+  fi
+}
+
 case "$row" in
   ubuntu-deb-opencode)
     DEBIAN_FRONTEND=noninteractive apt-get install -y "$packages"/private-ai-proxy-cli-*.deb
     ;;
   fedora-rpm-bun|fedora43-rpm-bun)
-    package=("$packages"/private-ai-proxy-cli-*.rpm)
-    if dnf -y "$action" "${package[@]}" > /tmp/pap-dnf.log 2>&1; then
-      cat /tmp/pap-dnf.log
-    else
-      result=$?
-      cat /tmp/pap-dnf.log >&2
-      if [[ "$row" == fedora43-rpm-bun && "$action" == upgrade ]]; then
-        rpmkeys --checksig --verbose "${package[@]}" > /tmp/pap-rpm-signature.log 2>&1 || true
-        cat /tmp/pap-rpm-signature.log >&2
-        if grep -Eiq 'NOKEY|public key.*(not installed|not available)|no key' /tmp/pap-dnf.log /tmp/pap-rpm-signature.log; then
-          echo 'RPM signing key missing. Run the documented one-time import before retrying:' >&2
-          echo 'sudo rpm --import https://raw.githubusercontent.com/Dstack-TEE/private-ai-gateway/main/apps/desktop/packaging/linux-signing-key.asc' >&2
-        fi
+    package="$packages/private-ai-proxy-cli-$version-linux-x64.rpm"
+    if [[ "$row" == fedora43-rpm-bun && "$action" == upgrade && -n "${PAP_E2E_PUBLISHED_TAG:-}" ]]; then
+      # Read the signature metadata without enforcing verification on the query.
+      # The upgrade itself uses RPM's stock verification policy.
+      signature="$(rpm -qp --nosignature --queryformat '%|OPENPGP?{signed}:{unsigned}|' "$package")"
+      if [[ "$signature" == signed ]]; then
+        upgrade_signed_rpm "$package"
+        exit 0
       fi
-      exit "$result"
+      echo "[$row] Published target is unsigned, using the local-file DNF upgrade"
     fi
+    dnf -y "$action" "$package"
     ;;
   arch-pacman-opencode)
     pacman -U --noconfirm "$packages"/private-ai-proxy-cli-*.pkg.tar.zst

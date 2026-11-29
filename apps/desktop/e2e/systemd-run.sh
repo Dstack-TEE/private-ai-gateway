@@ -222,6 +222,7 @@ for selected in "${rows[@]}"; do
     --volume "$work:/work" \
     --env-file "$work/versions.env" --env PAP_E2E_MATRIX="$selected" \
     --env PAP_E2E_RELEASE_TAG="$target_tag" --env PAP_E2E_FROM_TAG="$from_tag" --env PAP_E2E_AGENTS=opencode \
+    --env PAP_E2E_PUBLISHED_TAG="$tag" \
     --env PAP_E2E_SKIP_REQUEST="$skip_request" \
     --env PAP_E2E_OPENCODE_V2=1 --env AGENT_PATH=/home/tester/.local/bin:/home/tester/.npm-global/bin:/home/tester/.opencode/bin:/home/tester/.bun/bin \
     "$image" >/dev/null

@@ -113,11 +113,15 @@ target. Use `--from-tag` locally or `from_tag` in a dispatch to select a
 different older stable release. A run with no eligible release logs the
 reason and exercises clean install and uninstall.
 
-The DEB, RPM and Arch rows install the verified package files with APT, DNF
-and pacman. There is currently no APT repository row. The Fedora 43 row
-checks RPM 6 using the stock DNF settings and no pre-imported Private AI Proxy
-key. If DNF rejects the upgrade for a missing key, the row fails and prints
-the documented one-time import command.
+The DEB and Arch rows install verified package files with APT and pacman.
+There is currently no APT repository row. The Fedora 41 row covers the
+local-file DNF upgrade. Fedora 43 also uses DNF for the unsigned same-run
+packages in the pre-tag gate. On a signed tag run, Fedora 43 runs
+`rpm -U <file>` with stock RPM 6 settings and no pre-imported key, as the
+0.11.1 updater did. The row records the exit status and fails if RPM
+accepts the upgrade despite the documented rejection. If RPM rejects it
+for a missing key, the row reports the failure and documented import
+command, then imports the key and completes the lifecycle checks.
 
 The script row reruns the hosted installer for the target version and checks
 the new install receipt. The npm row installs the exact target version into
