@@ -107,13 +107,28 @@ CI, or `--run` for a completed `desktop-native.yml` package-only workflow run.
 Both paths verify `SHA256SUMS` or the GitHub artifact digest before
 installation. Keep `--tag` for a published release. The install-script and
 nvm/npm rows are tag-only because package-only artifacts do not contain the
-published install script or npm package. Native rows rely on the package
-manager's removal hook for cleanup. The script and npm rows follow the
-manual uninstall sequence, starting with `pap --yes service disable
---for-uninstall`. All rows check that uninstall removes the user service and
-command links and restores the OpenCode configuration. The signed-update step
-is reported as skipped because it requires a release signed for the build
-under test.
+published install script or npm package. Each row upgrades from the most
+recently published stable desktop release with a lower version than the
+target. Use `--from-tag` locally or `from_tag` in a dispatch to select a
+different older stable release. A run with no eligible release logs the
+reason and exercises clean install and uninstall.
+
+The DEB, RPM and Arch rows install the verified package files with APT, DNF
+and pacman. There is currently no APT repository row. The Fedora 43 row
+checks RPM 6 using the stock DNF settings and no pre-imported Private AI Proxy
+key. If DNF rejects the upgrade for a missing key, the row fails and prints
+the documented one-time import command.
+
+The script row reruns the hosted installer for the target version and checks
+the new install receipt. The npm row installs the exact target version into
+the same nvm prefix. All rows check the CLI version, that the enabled login
+service starts the upgraded backend, and that a saved Private AI Proxy
+preference survives. Live runs connect OpenCode and make a request before
+the upgrade, then check the connection and make a request after relogin.
+Keyless runs compare the user's OpenCode configuration. Afterward the
+package removal hook or the documented script/npm uninstall sequence must
+remove the service and command links and strictly restore the user's
+OpenCode configuration.
 
 Desktop live E2E uses the shared desktop packaging workflow to build its
 Linux x64 packages for the native systemd rows. The install-script and nvm/npm
@@ -122,7 +137,8 @@ has no published stable desktop release. When a dispatch supplies `tag`, all
 selected systemd rows use that published release. The shell installer receives
 the exact version and its channel, and the npm row installs
 `private-ai-proxy@<version>` from the registry. A manual dispatch on a branch
-other than `main` runs selected systemd rows with `--skip-request`.
+other than `main` or with `skip_request: true` runs the install rows without
+the live key.
 
 ## macOS and Windows installs
 
@@ -133,7 +149,7 @@ every macOS and Windows row.
 | Row | Package source |
 | --- | --- |
 | `macos-arm64-dmg`, `macos-x64-dmg` | Same-run or tagged release DMG, copied to `/Applications` |
-| `windows-x64-nsis`, `windows-arm64-nsis` | Same-run or tagged release desktop installer, run silently |
+| `windows-x64-nsis`, `windows-arm64-nsis` | Previous stable, then the same-run or tagged installer in silent `/UPDATE` mode |
 | `macos-arm64-homebrew`, `macos-x64-homebrew` | Official Homebrew formula |
 | `windows-x64-script`, `windows-arm64-script` | Official hosted PowerShell installer |
 
@@ -143,6 +159,15 @@ and its channel. Without `tag`, those desktop installers come from the current
 run and the script and Homebrew use the latest stable `desktop-v` tag. The
 matrix annotates the run with Homebrew skips when the requested
 version is a beta or the tap does not carry that version.
+
+The NSIS rows verify both installers when they come from a published release.
+They check that the updated CLI and backend report the target version and
+that Windows Open at Login, the user preference and the OpenCode
+configuration survive. Live NSIS runs also check that the OpenCode connection
+and verified protection resume. The DMG rows cover installation only. The
+macOS in-app upgrade uses a separate app bundle archive, and the product
+exposes Tauri's updater check, download and signature verification through
+the desktop UI.
 
 The macOS rows inspect the backend's LaunchAgent and replay a login with
 `launchctl bootout` and `bootstrap`. The Windows desktop rows replay the

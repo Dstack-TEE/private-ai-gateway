@@ -143,6 +143,12 @@ release and on demand for a given tag. Its `desktop-e2e` environment holds the
 `PAP_E2E_API_KEY` secret and allows only `main`, so the test never runs on
 pull requests. Agent versions default to `latest` in `e2e/versions.env`;
 the harness resolves and reports exact releases before installing them.
+The systemd package, hosted shell script, npm and Windows NSIS rows upgrade
+from the latest older stable release by default. They verify the running
+version, login startup, settings and uninstall restoration. The Fedora 43
+row exercises RPM 6 without pre-importing the release key. The DMG rows
+cover a clean install, and Tauri's in-app download and signature checks
+remain manual.
 
 ### Release GitHub App
 
@@ -200,7 +206,9 @@ lists only the commits since the last beta, so curate the notes before merging.
 
    The agent, systemd, npm, Windows script, DMG and NSIS rows use the
    requested beta. Homebrew is skipped with a notice because its tap serves
-   stable releases. Check the run annotations for any skipped rows.
+   stable releases. Check the upgrade logs for the previous stable tag and
+   the run annotations for skipped rows. A Fedora 43 missing-key failure
+   reports the one-time import command from the release notes.
 
    Runs share one concurrency group, so a second dispatch while a run is
    queued cancels the queued run; wait for the run you started to begin.

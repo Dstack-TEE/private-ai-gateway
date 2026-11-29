@@ -5,19 +5,21 @@ row="${PAP_E2E_MATRIX:?PAP_E2E_MATRIX is required}"
 download=(curl -fsSL --retry 3 --retry-connrefused --connect-timeout 20 --speed-limit 102400 --speed-time 30)
 
 case "$row" in
-  fedora-rpm-bun)
+  fedora-rpm-bun|fedora43-rpm-bun)
     dnf -y -q install ca-certificates curl dbus git jq procps-ng shadow-utils tar gzip xz unzip util-linux >/dev/null
-    dnf -y -q install /pkg/private-ai-proxy-cli-*.rpm >/dev/null
+    if [[ "$row" == fedora43-rpm-bun ]]; then
+      rpm_version="$(rpm --version)"
+      echo "$rpm_version"
+      [[ "$rpm_version" == 'RPM version 6.'* ]]
+    fi
     ;;
   arch-pacman-opencode)
     pacman -Syu --noconfirm --needed ca-certificates curl dbus diffutils git jq procps-ng shadow tar gzip xz unzip util-linux opencode >/dev/null
-    pacman -U --noconfirm /pkg/private-ai-proxy-cli-*.pkg.tar.zst >/dev/null
     ;;
   ubuntu-deb-opencode)
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq
     apt-get install -y -qq --no-install-recommends ca-certificates curl dbus git jq procps unzip xz-utils tar gzip util-linux >/dev/null
-    apt-get install -y -qq /pkg/private-ai-proxy-cli-*.deb >/dev/null
     ;;
   ubuntu-script-npm|ubuntu-npm-nvm)
     export DEBIAN_FRONTEND=noninteractive
@@ -25,10 +27,6 @@ case "$row" in
     apt-get install -y -qq --no-install-recommends ca-certificates curl dbus git jq procps unzip xz-utils tar gzip util-linux build-essential >/dev/null
     ;;
 esac
-
-version="${PAP_E2E_RELEASE_TAG#desktop-v}"
-channel=stable
-case "$version" in *-beta.*) channel=beta ;; esac
 
 node_tarball="node-v${NODE_VERSION}-linux-x64.tar.xz"
 cd /root
@@ -56,28 +54,23 @@ done
 chown -R tester:tester "$dotfile_snapshot"
 loginctl enable-linger tester
 
-case "$row" in
-  ubuntu-script-npm)
-    # The installer runs the extracted CLI to verify its version. /tmp is noexec.
-    runuser -u tester -- env HOME=/home/tester TMPDIR=/var/tmp PATH=/home/tester/.local/bin:/usr/local/bin:/usr/bin:/bin \
-      bash -ec '
-        installer="$(mktemp)"
-        trap '\''rm "$installer"'\'' EXIT
-        curl -fsSL -o "$installer" https://redpill.ai/private-ai-proxy/install.sh
-        sh "$installer" --channel "$1" --version "$2" --install-dir "$HOME/.local/share/private-ai-proxy-custom" --bin-dir "$HOME/.local/bin"
-      ' _ "$channel" "$version"
-    ;;
-  ubuntu-npm-nvm)
-    runuser -u tester -- env HOME=/home/tester PATH=/usr/local/bin:/usr/bin:/bin PROFILE=/dev/null \
-      bash -c 'curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh | bash'
-    runuser -u tester -- env HOME=/home/tester NODE_VERSION="$NODE_VERSION" PAP_VERSION="$version" \
-      bash -ec '
-        . "$HOME/.nvm/nvm.sh"
-        nvm install "$NODE_VERSION"
-        npm install --global "private-ai-proxy@$PAP_VERSION"
-      '
-    ;;
-esac
+if [[ "$row" == ubuntu-npm-nvm ]]; then
+  runuser -u tester -- env HOME=/home/tester PATH=/usr/local/bin:/usr/bin:/bin PROFILE=/dev/null \
+    bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh | bash'
+  runuser -u tester -- env HOME=/home/tester \
+    bash -ec '
+      . "$HOME/.nvm/nvm.sh"
+      nvm install "$1"
+    ' _ "$NODE_VERSION"
+fi
+
+if [[ -n "$PAP_E2E_FROM_TAG" ]]; then
+  echo "[$row] installing $PAP_E2E_FROM_TAG before $PAP_E2E_RELEASE_TAG"
+  bash /e2e/container/install-systemd-package.sh install "$PAP_E2E_FROM_TAG" /from
+else
+  echo "[$row] installing $PAP_E2E_RELEASE_TAG"
+  bash /e2e/container/install-systemd-package.sh install "$PAP_E2E_RELEASE_TAG" /pkg
+fi
 
 install_opencode() {
   export HOME=/home/tester
@@ -87,7 +80,7 @@ install_opencode() {
       npm config set prefix "$HOME/.npm-global"
       PAP_E2E_AGENTS=opencode /e2e/container/install-agents.sh
       ;;
-    fedora-rpm-bun)
+    fedora-rpm-bun|fedora43-rpm-bun)
       curl -fsSL https://bun.sh/install | BUN_INSTALL="$HOME/.bun" bash
       export PATH="$HOME/.bun/bin:$PATH"
       bun add --global "opencode-ai@${OPENCODE_VERSION}"

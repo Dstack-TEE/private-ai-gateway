@@ -20,8 +20,12 @@ on:
         description: Install matrix row, or native for all macOS and Windows rows; empty runs every row
         required: false
         type: string
+      from_tag:
+        description: Published stable desktop release to upgrade from; empty selects the latest older stable release
+        required: false
+        type: string
       skip_request:
-        description: Run the macOS and Windows rows without using the live API key
+        description: Run the installation rows without using the live API key
         type: boolean
         default: false
 
@@ -87,6 +91,7 @@ jobs:
     if: >-
       !cancelled() && (needs.published-release.result == 'success' || needs.published-release.result == 'skipped')
       && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+      && !inputs.skip_request
       && inputs.matrix != 'native' && !startsWith(inputs.matrix, 'macos-') && !startsWith(inputs.matrix, 'windows-')
     environment: desktop-e2e
     runs-on: ubuntu-24.04
@@ -135,7 +140,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        row: ${{ fromJSON(inputs.matrix == '' && '["ubuntu-deb-opencode","fedora-rpm-bun","arch-pacman-opencode"]' || format('[{0}]', toJSON(inputs.matrix))) }}
+        row: ${{ fromJSON(inputs.matrix == '' && '["ubuntu-deb-opencode","fedora-rpm-bun","fedora43-rpm-bun","arch-pacman-opencode"]' || format('[{0}]', toJSON(inputs.matrix))) }}
     steps:
       - &checkout-systemd
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -157,11 +162,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          PAP_E2E_API_KEY: ${{ github.ref == 'refs/heads/main' && secrets.PAP_E2E_API_KEY || '' }}
+          PAP_E2E_API_KEY: ${{ github.ref == 'refs/heads/main' && !inputs.skip_request && secrets.PAP_E2E_API_KEY || '' }}
+          FROM_TAG: ${{ inputs.from_tag }}
+          SKIP_REQUEST: ${{ github.ref != 'refs/heads/main' || inputs.skip_request }}
           MATRIX: ${{ matrix.row }}
         run: |
           args=(--systemd --matrix "$MATRIX")
-          if [[ "$GITHUB_REF" != refs/heads/main ]]; then args+=(--skip-request); fi
+          if [[ "$SKIP_REQUEST" == true ]]; then args+=(--skip-request); fi
+          if [[ -n "$FROM_TAG" ]]; then args+=(--from-tag "$FROM_TAG"); fi
           if [[ -n "$TAG" ]]; then
             args+=(--tag "$TAG")
           else
@@ -237,6 +245,7 @@ jobs:
       runner: ${{ matrix.row.runner }}
       platform: ${{ matrix.row.platform }}
       method: ${{ matrix.row.method }}
+      from_tag: ${{ inputs.from_tag }}
       live: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request }}
     secrets:
       PAP_E2E_API_KEY: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request && secrets.PAP_E2E_API_KEY || '' }}
@@ -255,6 +264,7 @@ jobs:
       platform: ${{ matrix.row.platform }}
       method: ${{ matrix.row.method }}
       tag: ${{ needs.published-release.outputs.tag }}
+      from_tag: ${{ inputs.from_tag }}
       live: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request }}
     secrets:
       PAP_E2E_API_KEY: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request && secrets.PAP_E2E_API_KEY || '' }}

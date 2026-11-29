@@ -5,7 +5,7 @@ usage() {
   cat <<'EOF'
 Usage: apps/desktop/e2e/run.sh [--tag desktop-vX.Y.Z | --deb PATH]
                                [--agents ID,...] [--opencode-v2]
-                               [--systemd [--matrix ROW] [--tag TAG | --run RUN_ID | --packages DIR] [--skip-request]]
+                               [--systemd [--matrix ROW] [--tag TAG | --run RUN_ID | --packages DIR] [--from-tag TAG] [--skip-request]]
 
 Installs the Linux x64 desktop package in a fresh ubuntu:24.04 container,
 connects every supported coding agent to a live RedPill profile, and checks
@@ -38,6 +38,7 @@ systemd_mode=false
 matrix=""
 run_id=""
 packages_dir=""
+from_tag=""
 skip_request=false
 while (($#)); do
   case "$1" in
@@ -49,6 +50,7 @@ while (($#)); do
     --matrix) matrix="${2:?--matrix needs a value}"; shift 2 ;;
     --run) run_id="${2:?--run needs a workflow run id}"; shift 2 ;;
     --packages) packages_dir="${2:?--packages needs a directory}"; shift 2 ;;
+    --from-tag) from_tag="${2:?--from-tag needs a value}"; shift 2 ;;
     --skip-request) skip_request=true; shift ;;
     -h | --help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
@@ -62,11 +64,12 @@ if [[ "$systemd_mode" == true ]]; then
   [[ -n "$matrix" ]] && args+=(--matrix "$matrix")
   [[ -n "${run_id:-}" ]] && args+=(--run "$run_id")
   [[ -n "${packages_dir:-}" ]] && args+=(--packages "$packages_dir")
+  [[ -n "$from_tag" ]] && args+=(--from-tag "$from_tag")
   [[ "${skip_request:-false}" == true ]] && args+=(--skip-request)
   exec "$e2e_dir/systemd-run.sh" "${args[@]}"
 fi
-if [[ -n "$run_id" || -n "$packages_dir" ]]; then
-  echo "--run and --packages require --systemd" >&2
+if [[ -n "$run_id" || -n "$packages_dir" || -n "$from_tag" ]]; then
+  echo "--run, --packages and --from-tag require --systemd" >&2
   exit 2
 fi
 if [[ -n "$tag" && -n "$deb" ]]; then

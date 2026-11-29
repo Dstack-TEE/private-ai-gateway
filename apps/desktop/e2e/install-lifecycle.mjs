@@ -47,7 +47,8 @@ export function assertLoginBackend(status) {
   // Older published CLIs only report the backend. Inspect their native login
   // mechanism directly, just as for current builds.
   const login = status.loginService;
-  assert.ok(login || process.env.PAP_E2E_TAG, "PAP status did not report login supervision for a current build");
+  const previous = process.env.PAP_E2E_FROM_TAG === `desktop-v${status.backend.version}`;
+  assert.ok(login || previous || process.env.PAP_E2E_TAG, "PAP status did not report login supervision for a current build");
   if (process.platform === "darwin") {
     if (login) assert.ok(login.enabled && login.active, `PAP did not report active launchd supervision: ${login.detail}`);
     const job = launchdJob();

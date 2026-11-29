@@ -2,16 +2,16 @@
 set -euo pipefail
 
 row="${PAP_E2E_MATRIX:?PAP_E2E_MATRIX is required}"
-phase="${1:-all}"
-case "$phase" in prepare|resume|all) ;; *) echo "Unknown phase: $phase" >&2; exit 2 ;; esac
+phase="${1:?prepare or resume is required}"
+case "$phase" in prepare|resume) ;; *) echo "Unknown phase: $phase" >&2; exit 2 ;; esac
 api_key=""
 skip_request="${PAP_E2E_SKIP_REQUEST:-false}"
-if [[ "$phase" == prepare || "$phase" == all ]] && [[ "$skip_request" != true ]]; then
+if [[ "$phase" == prepare && "$skip_request" != true ]]; then
   api_key="$(cat)"
 fi
 uid="$(id -u tester)"
 case "$row" in
-  ubuntu-deb-opencode|fedora-rpm-bun|arch-pacman-opencode) pap=/usr/bin/pap ;;
+  ubuntu-deb-opencode|fedora-rpm-bun|fedora43-rpm-bun|arch-pacman-opencode) pap=/usr/bin/pap ;;
   ubuntu-script-npm) pap=/home/tester/.local/bin/pap ;;
   ubuntu-npm-nvm) pap="$(find /home/tester/.nvm/versions/node -path '*/bin/pap' -print -quit)" ;;
 esac
@@ -20,7 +20,7 @@ agent_path=/home/tester/.local/bin:/home/tester/.npm-global/bin:/home/tester/.op
 agent_dir=/home/tester/.opencode/bin
 expected_opencode_version="$OPENCODE_V2_VERSION"
 case "$row" in
-  fedora-rpm-bun|ubuntu-npm-nvm) expected_opencode_version="$OPENCODE_VERSION" ;;
+  fedora-rpm-bun|fedora43-rpm-bun|ubuntu-npm-nvm) expected_opencode_version="$OPENCODE_VERSION" ;;
 esac
 if [[ "$row" == ubuntu-npm-nvm ]]; then
   agent_path="$(dirname "$pap"):$agent_path"
@@ -30,6 +30,8 @@ unit=private-ai-proxy.service
 snapshot_dir=/home/tester/.pap-e2e-config-before
 opencode_config=/home/tester/.config/opencode/opencode.json
 opencode_snapshot="$snapshot_dir/opencode.json"
+updated_version="${PAP_E2E_RELEASE_TAG#desktop-v}"
+from_tag="$PAP_E2E_FROM_TAG"
 
 as_tester() {
   local command
@@ -38,6 +40,21 @@ as_tester() {
 }
 userctl() { systemctl --user --machine="tester@.host" "$@"; }
 check() { as_tester "$@"; }
+assert_version() {
+  local version="$1" actual
+  actual="$(check "$pap" --version)"
+  if [[ "$actual" != "private-ai-proxy $version" ]]; then
+    echo "Expected private-ai-proxy $version, got $actual" >&2
+    return 1
+  fi
+  echo "$actual"
+}
+assert_settings() {
+  check "$pap" --json settings show | jq -e '.settings.notifications.enabled == false' >/dev/null || {
+    echo "The user preference notifications.enabled=false was lost" >&2
+    return 1
+  }
+}
 save_evidence() {
   local name="$1" text="$2"
   printf '%s\n' "$text" >"/work/$name"
@@ -47,35 +64,36 @@ save_evidence() {
   fi
 }
 
-if [[ "$phase" == prepare || "$phase" == all ]]; then
+if [[ "$phase" == prepare ]]; then
   echo "[$row] install"
   for _ in $(seq 1 60); do
     if userctl show-environment >/dev/null 2>&1; then break; fi
     sleep 1
   done
   userctl show-environment >/dev/null
-  check "$pap" --version
-  check "$pap" doctor
-  if [[ "$skip_request" == true ]]; then
-    echo "SKIPPED supervision assertions: a pre-key smoke cannot verify pap start without a real profile key"
-    exit 0
-  fi
-  echo "[$row] profile, connect and real request"
+  initial_tag="${from_tag:-$PAP_E2E_RELEASE_TAG}"
+  assert_version "${initial_tag#desktop-v}"
   as_tester opencode --version | grep -Eq "v?${expected_opencode_version%%.*}\."
-  mkdir -p /home/tester/e2e
-  cp -a /e2e/. /home/tester/e2e/
-  chown -R tester:tester /home/tester/e2e
-  rm -rf "$snapshot_dir"
-  mkdir -p "$snapshot_dir"
-  if [[ -e "$opencode_config" ]]; then
-    cp "$opencode_config" "$opencode_snapshot"
+  mkdir -m 700 "$snapshot_dir"
+  if [[ ! -e "$opencode_config" ]]; then
+    check mkdir -p "${opencode_config%/*}"
+    printf '%s\n' '{"autoupdate":false,"provider":{"user":{"name":"Original user provider"}}}' \
+      | check tee "$opencode_config" >/dev/null
   fi
+  cp "$opencode_config" "$opencode_snapshot"
   if [[ "$skip_request" == true ]]; then
-    echo "SKIPPED request: --skip-request was supplied"
+    echo "[$row] no request: taking a configuration snapshot"
+    check "$pap" service enable
   else
+    echo "[$row] profile, connect and real request"
+    mkdir -p /home/tester/e2e
+    cp -a /e2e/. /home/tester/e2e/
+    chown -R tester:tester /home/tester/e2e
     check npm ci --prefix /home/tester/e2e --ignore-scripts --no-audit --no-fund --silent
-  printf '%s' "$api_key" | runuser -l tester -c "env PAP_E2E_KEEP_SERVICE=1 PAP_E2E_PAP='$pap' PAP_E2E_AGENTS=opencode HOME=/home/tester PATH='$agent_path' XDG_RUNTIME_DIR=/run/user/$uid node --test-reporter=spec /home/tester/e2e/agents.test.mjs"
+    printf '%s' "$api_key" | runuser -l tester -c "env PAP_E2E_KEEP_SERVICE=1 PAP_E2E_PAP='$pap' PAP_E2E_AGENTS=opencode HOME=/home/tester PATH='$agent_path' XDG_RUNTIME_DIR=/run/user/$uid /usr/local/bin/node --test-reporter=spec /home/tester/e2e/agents.test.mjs"
   fi
+  check "$pap" --yes settings set notifications.enabled false
+  assert_settings
   userctl is-enabled "$unit"
   userctl is-active "$unit"
   main_pid="$(userctl show "$unit" --property=MainPID --value)"
@@ -89,10 +107,26 @@ if [[ "$phase" == prepare || "$phase" == all ]]; then
     echo "MainPID $main_pid is not the Private AI Proxy backend" >&2
     exit 1
   fi
+
+  if [[ -n "$from_tag" ]]; then
+    echo "[$row] upgrade $from_tag -> $PAP_E2E_RELEASE_TAG"
+    bash /e2e/container/install-systemd-package.sh upgrade "$PAP_E2E_RELEASE_TAG" /pkg
+    assert_version "$updated_version"
+    if [[ "$row" == ubuntu-script-npm ]]; then
+      receipt="$(dirname "$(readlink -f "$pap")")/.private-ai-proxy-receipt"
+      if [[ "$(cat "$receipt")" != "$(printf 'unix-script\n%s\n%s' "$updated_version" /home/tester/.local/share/private-ai-proxy-custom)" ]]; then
+        echo "The upgraded script install did not record the expected receipt" >&2
+        exit 1
+      fi
+    fi
+    userctl is-enabled "$unit"
+  else
+    echo "::notice::[$row] No published stable desktop release older than $PAP_E2E_RELEASE_TAG"
+  fi
+  exit 0
 fi
 
-[[ "$phase" != prepare ]] || exit 0
-
+userctl is-enabled "$unit"
 for _ in $(seq 1 60); do
   if userctl is-active "$unit" >/dev/null 2>&1; then break; fi
   sleep 1
@@ -102,6 +136,7 @@ userctl is-active "$unit"
 echo "[$row] status and doctor"
 status_json="$(check "$pap" --json status)"
 doctor_json="$(check "$pap" --json doctor)"
+assert_settings
 if [[ "$skip_request" != true ]]; then
   for _ in $(seq 1 90); do
     if jq -e '.gateway.protection.phase == "protected" and .gateway.status == "verified"' <<<"$status_json" >/dev/null 2>&1; then
@@ -114,23 +149,22 @@ fi
 save_evidence status.json "$status_json"
 save_evidence doctor.json "$doctor_json"
 save_evidence backend.log "$(journalctl _UID="$uid" -u "$unit" --no-pager -n 100 2>&1 || true)"
-printf '%s\n' "$status_json" >/tmp/pap-systemd-status.json
-printf '%s\n' "$doctor_json" >/tmp/pap-systemd-doctor.json
-expected_installation=deb
-case "$row" in
-  fedora-rpm-bun) expected_installation=rpm ;;
-  arch-pacman-opencode) expected_installation=pacman ;;
-  ubuntu-script-npm) expected_installation=installScript ;;
-  ubuntu-npm-nvm) expected_installation=npm ;;
-esac
+jq -e --arg expected "$updated_version" '.backend.version == $expected' <<<"$status_json" >/dev/null || {
+  echo "The login service did not start the $updated_version backend" >&2
+  exit 1
+}
 if [[ "$skip_request" == true ]]; then
-  jq -e '.backend.processId > 0 and .loginService.active == true' <<<"$status_json" >/dev/null || { echo "status did not report an active backend" >&2; printf '%s\n' "$status_json" >&2; exit 1; }
+  cmp -s "$opencode_snapshot" "$opencode_config" || { echo "Upgrade changed the user's OpenCode config" >&2; exit 1; }
 else
   if ! jq -e '.gateway.protection.phase == "protected" and .gateway.status == "verified"' <<<"$status_json" >/dev/null; then
     echo "status did not report verified protection within 90 seconds" >&2
     printf '%s\n' "$status_json" >&2
     exit 1
   fi
+  check "$pap" --json agents list | jq -e 'any(.[]; .id == "opencode" and .connected == true)' >/dev/null || {
+    echo "Upgrade lost the OpenCode connection" >&2
+    exit 1
+  }
 fi
 expected_command_path=/usr/bin/private-ai-proxy
 case "$row" in
@@ -157,8 +191,12 @@ for _ in $(seq 1 90); do
   resumed_status="$(check "$pap" --json status 2>&1)"
   status_code=$?
   set -e
-  if [[ "$status_code" -eq 0 ]] && jq -e '.gateway.protection.phase == "protected" and .gateway.status == "verified" and .gateway.sessionActive == true' <<<"$resumed_status" >/dev/null 2>&1; then
-    break
+  if [[ "$status_code" -eq 0 ]]; then
+    if [[ "$skip_request" == true ]] && jq -e '.backend.processId > 0 and .loginService.active == true' <<<"$resumed_status" >/dev/null 2>&1; then
+      break
+    elif jq -e '.gateway.protection.phase == "protected" and .gateway.status == "verified" and .gateway.sessionActive == true' <<<"$resumed_status" >/dev/null 2>&1; then
+      break
+    fi
   fi
   sleep 1
 done
@@ -174,21 +212,18 @@ else
   as_tester opencode run 'Reply with exactly: PAP-OK' | grep -Fq PAP-OK
 fi
 
-echo "[$row] update"
-echo "SKIPPED update: no older package was supplied for this run"
-
 echo "[$row] uninstall"
 case "$row" in
   ubuntu-script-npm|ubuntu-npm-nvm)
     check "$pap" --yes service disable --for-uninstall
     check "$pap" --yes service stop
-    check "$pap" --yes stop --offline
+    check "$pap" --yes stop --offline --for-uninstall
     ;;
 esac
 # The native package managers run the per-user cleanup in the removal hook.
 case "$row" in
   ubuntu-deb-opencode) apt-get remove -y private-ai-proxy-cli >/dev/null ;;
-  fedora-rpm-bun) dnf remove -y private-ai-proxy-cli >/dev/null ;;
+  fedora-rpm-bun|fedora43-rpm-bun) dnf remove -y private-ai-proxy-cli >/dev/null ;;
   arch-pacman-opencode) pacman -R --noconfirm private-ai-proxy-cli >/dev/null ;;
   ubuntu-script-npm) rm -f /home/tester/.local/bin/{pap,aci,private-ai-proxy}; rm -rf /home/tester/.local/share/private-ai-proxy-custom ;;
   ubuntu-npm-nvm) check npm uninstall --global private-ai-proxy >/dev/null ;;
