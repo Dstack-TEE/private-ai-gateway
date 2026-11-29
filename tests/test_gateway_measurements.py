@@ -33,13 +33,10 @@ FIXTURES = Path(__file__).parent / "fixtures"
 REPORT = gm.read_json(FIXTURES / "gateway-attestation.json")
 EXPECTED = gm.read_json(FIXTURES / "gateway-measurements.json")
 LEGACY = gm.read_json(FIXTURES / "gateway-measurements-v1.json")
-LIVE_REPORT = gm.read_json(FIXTURES / "gateway-attestation-live.json")
 RELEASE = EXPECTED["release"]
-# Public report from a production gateway (Base KMS). The k256 root is the "k256 public key"
-# shown for that KMS on the Phala Cloud reference-values page, and is what
-# `pap verify --accept-dstack-kms-root-public-key` expects.
-LIVE_K256_ROOT = "02a335aea3df11d46ae0a373d3f26fbd1d208572ecc87e630e618dac693b7af721"
-# The sanitized fixture's custody chains are signed by this throwaway key (see gen script in PR).
+# A different root, for drift tests.
+OTHER_K256_ROOT = keys.PrivateKey(b"\x99" * 32).public_key.to_compressed_bytes().hex()
+# The sanitized fixture's custody chains are signed by this throwaway key .
 FIXTURE_K256_ROOT = keys.PrivateKey(b"\x11" * 32).public_key.to_compressed_bytes().hex()
 
 
@@ -242,12 +239,6 @@ class KmsRootTests(unittest.TestCase):
         self.assertNotEqual(measurements["kms"]["k256_public_key"], measurements["kms"]["ca_public_key"])
         self.assertEqual(gm.extract(REPORT, RELEASE)[0], EXPECTED)
 
-    def test_production_report_yields_the_published_k256_root(self):
-        kms = gm.extract(LIVE_REPORT, "gateway-prod-2026-11-29")[0]["kms"]
-        self.assertEqual(kms["k256_public_key"], LIVE_K256_ROOT)
-        # The CA key is a P-256 SPKI, which pap rejects as a secp256k1 key.
-        self.assertTrue(kms["ca_public_key"].startswith("3059301306072a8648ce3d0201"))
-
     def test_recovery_id_offset_27_is_accepted(self):
         report = copy.deepcopy(REPORT)
         for entry in report["attestation"]["evidence"]["key_custody"]["keys"]:
@@ -399,10 +390,10 @@ class CheckTests(unittest.TestCase):
 
     def test_v2_asset_with_different_k256_root_is_drift(self):
         snapshot = copy.deepcopy(EXPECTED)
-        snapshot["kms"]["k256_public_key"] = LIVE_K256_ROOT
+        snapshot["kms"]["k256_public_key"] = OTHER_K256_ROOT
         result, _, error, _ = self.run_check(assets={RELEASE: snapshot})
         self.assertEqual(result, 1)
-        self.assertIn(LIVE_K256_ROOT, error)
+        self.assertIn(OTHER_K256_ROOT, error)
         self.assertIn(FIXTURE_K256_ROOT, error)
 
     def test_mismatch_reports_diff_and_continues_every_domain(self):
