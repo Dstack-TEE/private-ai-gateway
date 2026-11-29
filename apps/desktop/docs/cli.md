@@ -12,6 +12,8 @@ run the same executable with the same commands. On an interactive terminal
 outside `--json` and `--json-events`, `aci` prints a one-line note pointing to
 `pap`. Use `pap` or `private-ai-proxy` in new scripts and documentation.
 
+For help with Private AI Proxy, email [support@redpill.ai](mailto:support@redpill.ai).
+
 ## First Run
 
 ```sh
@@ -864,14 +866,16 @@ under the user service manager and configures it to start at login and after
 crashes. On Windows, the desktop app manages **Open at Login**. Notification
 permissions and installer-based app updates are managed by the desktop app or
 the OS installer. `doctor` also reports whether the saved update
-channel (`settings set update-channel beta|stable`) has a newer release and the
-exact upgrade steps for this installation. `pap update` runs those steps, printing each
-one, for the installations a package manager owns
-(CLI-only DEB, RPM and Arch packages, the Arch desktop package, and npm, except
-on Windows). The backend stops as for a restart: connected agents stay pointed
-at the Local API, which does not listen during the installation, and the
-installed release resumes protection that was on. If the installation fails,
-the previous release does. For a desktop app or a portable archive it says where to update
-instead; see
-[Updates by installation](distribution.md#updates-by-installation). Shared notification preferences are available
-through `settings`; they do not grant OS notification permission.
+channel (`settings set update-channel beta|stable`) has a newer release and shows
+upgrade steps for this installation. `pap update` updates installs from the
+official macOS, Linux, and Windows scripts. It verifies the target release's
+OpenPGP-signed `SHA256SUMS` and the installer before stopping the backend or
+handing off to the Windows installer. For supported package installations it
+either performs the update or prints the package manager command. It directs
+desktop app and portable archive users to their update source.
+For updates performed by `pap` on macOS or Linux, connected agents stay
+pointed at the Local API while the backend is stopped. Protection resumes
+after the replacement, or the previous backend restarts if installation fails.
+See [Updates by installation](distribution.md#updates-by-installation).
+Shared notification preferences are available through `settings`. Grant
+notification permission separately in the OS.

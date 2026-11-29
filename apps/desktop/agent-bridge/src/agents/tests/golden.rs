@@ -1339,8 +1339,11 @@ fn native_agent_scenarios_match_their_golden_transcript() {
     g.mkdir(dsh);
     g.connect(Agent::Dsh, Some(&cat), Some("phala/qwen"));
     let stored = g.read(&credentials);
-    let token = g.sandbox.projector.tokens.read("dsh").unwrap().unwrap();
-    g.private(&credentials, &stored.replace(&token, "replaced"));
+    // Write the replacement independently of how YAML quoted the issued token.
+    g.private(
+        &credentials,
+        &format!("version: 1\nrefs:\n  {}: replaced\n", dsh::TOKEN_REF),
+    );
     g.scan(Agent::Dsh, Some(&cat));
     g.private(&credentials, &stored);
     g.scan(Agent::Dsh, Some(&cat));

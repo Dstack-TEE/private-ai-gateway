@@ -181,6 +181,12 @@ jobs:
       - name: Test desktop libraries
         working-directory: apps/desktop
         run: cargo test --locked --package private-ai-proxy-core --package private-ai-proxy-runtime --package private-ai-proxy-agent-bridge --lib
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - name: Test OpenCode command lookup
+        working-directory: apps/desktop
+        run: cargo test --locked --package private-ai-proxy-agent-bridge --lib windows_opencode_resolves_npm_shim_and_native_executable -- --ignored --nocapture
       # The CLI and the desktop shell have Windows-only code too. Checking the
       # shell needs no staged sidecars: TAURI_CONFIG merges an empty
       # externalBin, which only bundling uses.

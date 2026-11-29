@@ -546,7 +546,7 @@ impl Projector {
         let prior = projector.current_record(agent, store.get(agent.id()));
         let executable = projector.opencode_executable(agent, connect, options, prior)?;
         let connection =
-            projector.connection_catalog(agent, connect, catalog, executable.as_deref(), None)?;
+            projector.connection_catalog(agent, connect, catalog, executable.as_deref(), prior);
         let mut restore_problem = path.as_ref().err().cloned();
         let edit = match projector.parse_config(agent, text.as_deref()) {
             _ if !connect && path.is_err() => Edit::default(),

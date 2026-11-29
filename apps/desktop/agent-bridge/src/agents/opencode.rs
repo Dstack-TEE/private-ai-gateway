@@ -2,6 +2,7 @@
 //! 2's `providers` shape.
 
 use super::*;
+#[cfg(unix)]
 use desktop_core::agents::{is_opencode_executable, OPENCODE_EXECUTABLE_NAMES};
 use std::{
     ffi::OsStr,
@@ -21,34 +22,19 @@ pub(super) enum OpenCodeVersion {
 }
 
 impl OpenCodeVersion {
-    fn detect(environment: &ToolEnvironment, recorded: Option<&Path>) -> Result<Self, AgentError> {
+    fn detect(environment: &ToolEnvironment, recorded: Option<&Path>) -> Option<Self> {
         let paths: Vec<_> = environment.search_paths().collect();
-        let executable = recorded.map(Path::to_path_buf).or_else(|| {
-            paths
-                .iter()
-                .flat_map(|dir| {
-                    OPENCODE_EXECUTABLE_NAMES
-                        .iter()
-                        .map(move |name| dir.join(name))
-                })
-                .find_map(|candidate| validate_opencode_executable(&candidate).ok())
-        });
-        let executable = executable.ok_or_else(|| AgentError::ConfigurationConflict(format!(
-            "OpenCode executable not found on PATH (searched {paths:?}). Run `pap agents connect opencode` from a terminal where `opencode --version` succeeds."
-        )))?;
+        let executable = recorded
+            .map(Path::to_path_buf)
+            .or_else(|| find_opencode_on_path(&paths))?;
         let legacy_dir = recorded.and_then(Path::parent).map(Path::to_path_buf);
         let version = env::join_paths(legacy_dir.into_iter().chain(paths))
             .ok()
-            .and_then(|child_path| Self::probe_version(&executable, &child_path))
-            .ok_or_else(|| AgentError::ConfigurationConflict(
-                "The `opencode --version` probe failed or timed out. Run `opencode --version` and fix any errors, then reconnect.".into(),
-            ))?;
+            .and_then(|child_path| Self::probe_version(&executable, &child_path))?;
         match version.major {
-            1 => Ok(Self::V1),
-            2 => Ok(Self::V2),
-            major => Err(AgentError::ConfigurationConflict(format!(
-                "OpenCode major version {major} is unsupported. Install OpenCode 1 or 2, then reconnect."
-            ))),
+            1 => Some(Self::V1),
+            2 => Some(Self::V2),
+            _ => None,
         }
     }
 
@@ -126,21 +112,63 @@ impl OpenCodeVersion {
     }
 }
 
+#[cfg(unix)]
+fn find_opencode_on_path(paths: &[PathBuf]) -> Option<PathBuf> {
+    paths
+        .iter()
+        .flat_map(|dir| {
+            OPENCODE_EXECUTABLE_NAMES
+                .iter()
+                .map(move |name| dir.join(name))
+        })
+        .find_map(|candidate| validate_opencode_executable(&candidate).ok())
+}
+
+#[cfg(windows)]
+fn find_opencode_on_path(paths: &[PathBuf]) -> Option<PathBuf> {
+    let path = env::join_paths(paths).ok()?;
+    which::which_in_global("opencode", Some(path)).ok()?.next()
+}
+
+#[cfg(unix)]
+const EXPLICIT_EXECUTABLE_CONFLICT: &str =
+    "The OpenCode executable must use an absolute path, be owned by you or the system, and be protected from public writes";
+
+#[cfg(windows)]
+const EXPLICIT_EXECUTABLE_CONFLICT: &str =
+    "The OpenCode executable must use an absolute path to an OpenCode command";
+
+#[cfg(unix)]
 fn validate_opencode_executable(path: &Path) -> io::Result<PathBuf> {
     environment::trusted_path(path, true)?;
     if !is_opencode_executable(path) {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     // Keep the command name and adjacent runtime, including npm shims.
-    #[cfg(unix)]
-    return Ok(path
+    Ok(path
         .parent()
         .ok_or(io::ErrorKind::InvalidInput)?
         .canonicalize()?
-        .join(path.file_name().ok_or(io::ErrorKind::InvalidInput)?));
-    #[cfg(windows)]
-    Ok(path.to_path_buf())
+        .join(path.file_name().ok_or(io::ErrorKind::InvalidInput)?))
 }
+
+#[cfg(windows)]
+fn validate_opencode_executable(path: &Path) -> io::Result<PathBuf> {
+    if !path.is_absolute()
+        || !path
+            .file_stem()
+            .is_some_and(|name| name.eq_ignore_ascii_case("opencode"))
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    which::which_in_global(path, None::<&OsStr>)
+        .ok()
+        .and_then(|mut candidates| candidates.next())
+        .ok_or_else(|| io::ErrorKind::NotFound.into())
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests;
 
 #[derive(Clone, Copy)]
 pub(super) struct ConnectionCatalog<'a> {
@@ -155,25 +183,30 @@ impl Projector {
         connect: bool,
         catalog: Option<&'a Catalog>,
         executable: Option<&Path>,
-        reprojecting: Option<&Connection>,
-    ) -> Result<Option<ConnectionCatalog<'a>>, AgentError> {
-        let Some(catalog) = catalog else {
-            return Ok(None);
-        };
-        let opencode_version = if agent == Agent::OpenCode && connect && self.tool_env.enabled() {
-            let version = OpenCodeVersion::detect(&self.tool_env, executable);
-            Some(version.or_else(|error| {
-                reprojecting
-                    .and_then(OpenCodeVersion::journaled)
-                    .ok_or(error)
-            })?)
-        } else {
-            None
-        };
-        Ok(Some(ConnectionCatalog {
+        prior: Option<&Connection>,
+    ) -> Option<ConnectionCatalog<'a>> {
+        let catalog = catalog?;
+        let opencode_version = (agent == Agent::OpenCode && connect && self.tool_env.enabled())
+            .then(|| {
+                // Both majors read the v1 provider shape. V2 migrates it on load,
+                // and v1 ignores the native v2 providers map. Ollama also keeps
+                // its v1 config when the version is unknown.
+                // https://github.com/anomalyco/opencode/blob/v2.4.2/services/site/src/docs/content/migrate-v1.mdx#L75-L80
+                // https://github.com/anomalyco/opencode/blob/v2.4.2/packages/core/src/config/normalize.ts#L180-L189
+                // https://github.com/anomalyco/opencode/blob/v1.19.6/packages/opencode/src/config/v2-compat.ts#L115-L118
+                // https://github.com/ollama/ollama/blob/05414188a752f26d61d5303fce5846fcdd4bc894/cmd/launch/opencode.go#L98-L116
+                OpenCodeVersion::detect(&self.tool_env, executable)
+                    .or_else(|| {
+                        prior
+                            .filter(|record| !record.disconnected())
+                            .and_then(OpenCodeVersion::journaled)
+                    })
+                    .unwrap_or(OpenCodeVersion::V1)
+            });
+        Some(ConnectionCatalog {
             catalog,
             opencode_version,
-        }))
+        })
     }
 
     pub(super) fn opencode_executable(
@@ -194,9 +227,11 @@ impl Projector {
             match validate_opencode_executable(path) {
                 Ok(path) => return Ok(Some(path)),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(_) => return Err(AgentError::ConfigurationConflict(
-                    "The OpenCode executable must use an absolute path, be owned by you or the system, and be protected from public writes".into(),
-                )),
+                Err(_) => {
+                    return Err(AgentError::ConfigurationConflict(
+                        EXPLICIT_EXECUTABLE_CONFLICT.into(),
+                    ))
+                }
             }
         }
         Ok(prior

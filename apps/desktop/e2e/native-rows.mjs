@@ -3,8 +3,10 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 
 import { artifactName } from "../scripts/release-artifacts.mjs";
+import { versionRelease } from "../scripts/release-channel.mjs";
 
-const { GITHUB_OUTPUT, GITHUB_REPOSITORY, ROW, TAG } = process.env;
+const { GITHUB_OUTPUT, GITHUB_REPOSITORY, ROW, TAG, EXPLICIT_TAG, PACKAGE_SOURCE } = process.env;
+assert.ok(PACKAGE_SOURCE === "artifacts" || PACKAGE_SOURCE === "published", "Expected a native package source");
 const rows = [
   ["macos-arm64", "macos-26", "dmg"],
   ["macos-x64", "macos-26-intel", "dmg"],
@@ -18,19 +20,30 @@ const rows = [
 const selected = rows.filter(({ name }) => !ROW || ROW === "native" || name === ROW);
 assert.ok(selected.length, `Unknown macOS or Windows install row ${ROW}`);
 
-const artifacts = selected.filter(({ method }) => method === "dmg" || method === "nsis");
-const published = [];
-const version = TAG?.match(/^desktop-v(\d+\.\d+\.\d+)$/)?.[1];
-const candidates = selected.filter((row) => !artifacts.includes(row));
-if (version && candidates.length) {
+const explicitTag = EXPLICIT_TAG === "true";
+const publishedSource = PACKAGE_SOURCE === "published";
+const desktop = selected.filter(({ method }) => method === "dmg" || method === "nsis");
+const artifacts = publishedSource ? [] : desktop;
+const published = publishedSource && explicitTag ? [...desktop] : [];
+const candidates = publishedSource ? selected.filter((row) => !desktop.includes(row)) : [];
+if (candidates.length) {
+  const { version, prerelease } = versionRelease(TAG.slice("desktop-v".length));
   const release = JSON.parse(execFileSync("gh", ["release", "view", TAG, "--repo", GITHUB_REPOSITORY,
     "--json", "assets"], { encoding: "utf8" }));
   const assets = new Set(release.assets.map(({ name }) => name));
   for (const row of candidates) {
+    if (row.method === "homebrew" && prerelease) {
+      console.log(`::notice::Skipping ${row.name}: Homebrew only carries stable releases; requested ${TAG}`);
+      continue;
+    }
     const [platform, arch] = row.platform.split("-");
     const name = artifactName({ version, platform, arch, cli: true, suffix: platform === "macos" ? ".tar.gz" : ".zip" });
-    if (!assets.has(name)) {
-      console.log(`::notice::Skipping ${row.name}: ${TAG} has no ${name}`);
+    const missingAsset = [name, ...(row.method === "script" ? ["SHA256SUMS"] : [])]
+      .find((asset) => !assets.has(asset));
+    if (missingAsset) {
+      const reason = `${TAG} has no ${missingAsset}`;
+      assert.ok(!explicitTag || row.method === "homebrew", `${row.name}: ${reason}`);
+      console.log(`::notice::Skipping ${row.name}: ${reason}`);
       continue;
     }
     const url = row.method === "homebrew"
@@ -38,6 +51,7 @@ if (version && candidates.length) {
       : "https://redpill.ai/private-ai-proxy/install.ps1";
     const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
     if (response.status === 404 || response.status === 410) {
+      assert.ok(!explicitTag || row.method === "homebrew", `${row.name}: ${url} is unavailable`);
       console.log(`::notice::Skipping ${row.name}: ${url} is unavailable`);
       continue;
     }
@@ -47,15 +61,9 @@ if (version && candidates.length) {
       console.log(`::notice::Skipping ${row.name}: Homebrew tap does not carry ${TAG}`);
       continue;
     }
-    if (row.method === "script" && !assets.has("SHA256SUMS")) {
-      console.log(`::notice::Skipping ${row.name}: ${TAG} has no SHA256SUMS`);
-      continue;
-    }
     if (channel === null) await response.body?.cancel();
     published.push(row);
   }
-} else {
-  for (const { name } of candidates) console.log(`::notice::Skipping ${name}: no stable desktop release exists`);
 }
 
 const platforms = [...new Set(artifacts.map(({ platform }) => platform))];

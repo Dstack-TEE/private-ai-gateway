@@ -14,8 +14,14 @@ on:
         required: true
       tag:
         type: string
+      from_tag:
+        type: string
       live:
         type: boolean
+        required: true
+    secrets:
+      # The caller must pass the name for the job to receive its environment secret.
+      PAP_E2E_API_KEY:
         required: true
 
 permissions:
@@ -23,7 +29,7 @@ permissions:
 
 jobs:
   install:
-    name: Install, restart and uninstall
+    name: Install, restart, upgrade where supported and uninstall
     runs-on: ${{ inputs.runner }}
     environment: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && inputs.live && 'desktop-e2e' || 'desktop-build' }}
     timeout-minutes: 35
@@ -48,6 +54,46 @@ jobs:
         with:
           name: desktop-package-${{ inputs.platform }}
           path: ${{ runner.temp }}/pap-packages
+      - name: Download and verify the published installer
+        if: inputs.tag != '' && (inputs.method == 'dmg' || inputs.method == 'nsis')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          source ./upgrade-release.sh
+          suffix=dmg
+          checksum=(shasum -a 256)
+          if [[ "$PAP_E2E_INSTALL_METHOD" == nsis ]]; then
+            suffix=exe
+            checksum=(sha256sum)
+          fi
+          asset="private-ai-proxy-${PAP_E2E_TAG#desktop-v}-${PAP_E2E_PLATFORM}.${suffix}"
+          download_release_package "$GH_REPO" "$PAP_E2E_TAG" "$asset" "$RUNNER_TEMP/pap-packages" "${checksum[@]}" --check
+      - name: Download and verify the previous stable NSIS installer
+        if: inputs.method == 'nsis'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REQUESTED_FROM_TAG: ${{ inputs.from_tag }}
+        run: |
+          source ./upgrade-release.sh
+          installers=("$RUNNER_TEMP/pap-packages"/private-ai-proxy-*-"$PAP_E2E_PLATFORM".exe)
+          if [[ "${#installers[@]}" != 1 || ! -f "${installers[0]}" ]]; then
+            echo "::error::Expected exactly one $PAP_E2E_PLATFORM NSIS installer"
+            exit 1
+          fi
+          name="${installers[0]##*/private-ai-proxy-}"
+          target="desktop-v${name%-"$PAP_E2E_PLATFORM".exe}"
+          from="$(previous_stable "$GH_REPO" "$target" "$REQUESTED_FROM_TAG")"
+          if [[ -z "$from" ]]; then
+            echo "::notice::No published stable desktop release older than $target"
+            exit 0
+          fi
+          asset="private-ai-proxy-${from#desktop-v}-$PAP_E2E_PLATFORM.exe"
+          download_release_package "$GH_REPO" "$from" "$asset" "$RUNNER_TEMP/pap-from" sha256sum --check
+          printf 'PAP_E2E_FROM_TAG=%s\n' "$from" >> "$GITHUB_ENV"
       - name: Install the E2E harness dependencies
         if: env.PAP_E2E_LIVE == 'true'
         run: npm ci --ignore-scripts --no-audit --no-fund

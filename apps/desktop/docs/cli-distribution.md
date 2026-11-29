@@ -22,20 +22,21 @@ lookup.
 | macOS | Separate arm64 and x64 DMG apps (only the Mac App Store build is Universal) | `Private AI Proxy.app/Contents/MacOS` | The app registers the bundled CLI automatically on startup without elevation. |
 | Linux | DEB, RPM, or Arch package | `/usr/bin` | The package manager owns all three paths; no registration command is required. |
 
-Windows install and upgrade hooks call `private-ai-proxy --yes service stop`
-before replacing files. The uninstall hook calls
+The Windows installer calls `private-ai-proxy --yes service stop` before
+replacing an existing installation in regular install mode. The uninstall hook calls
 `private-ai-proxy --yes service disable --for-uninstall`, then
 `private-ai-proxy --yes service stop`, before removing files. It then calls
 `private-ai-proxy --yes stop --offline --for-uninstall`, which restores agents that a backend
 that was not running left pointed at the Local API and completes uninstall
-provider cleanup. In-app updates run the
-installer with `/UPDATE`, which never runs the uninstaller, so they keep agents
-pointed at the Local API for the updated backend. Running a newer installer by
-hand is different: Tauri's reinstall page defaults to "Uninstall before
-installing", so a manual upgrade runs the uninstall hook and restores the
-agents; they are connected again when protection next starts. The installer holds the
-[`startup.lock` installer gate](client-architecture.md#lifecycle) across stop
-and file replacement, including after the updater UI exits. The hooks never use
+provider cleanup. For an in-app update, the app stops the backend in update
+mode, keeping agents pointed at the Local API for the next backend. Tauri
+runs the installer in place with `/UPDATE`, which checks that the backend
+has exited and holds the instance lock through file replacement.
+Tauri's manual reinstall page defaults to "Uninstall before installing",
+so a manual upgrade restores the agents. They are connected again when
+protection next starts. The installer holds the
+[`startup.lock` installer gate](client-architecture.md#lifecycle) through
+file replacement, including after the updater UI exits. The hooks never use
 `setx`, rewrite an unrelated PATH entry, kill processes by image name, or elevate themselves. A conflicting
 unrelated `private-ai-proxy.exe` aborts installation. The Windows workflow contains native
 install/status/uninstall checks, but successful execution on the Windows CI

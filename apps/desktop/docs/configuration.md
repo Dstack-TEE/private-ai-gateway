@@ -243,13 +243,14 @@ helper's DACL may grant modification rights only to those principals.
   with the connection for reuse when protection resumes. Browser connections
   use the backend's environment, including any previously saved settings.
   The snapshot excludes inline OpenCode config and the dsh token.
-  PAP probes OpenCode on the saved PATH, then on the backend's PATH. It checks
-  executable ownership and permissions before probing. OpenCode 2 uses
-  `providers` and OpenCode 1 uses `provider`. If the desktop app cannot find
-  OpenCode, run `pap agents connect opencode` from a terminal where
-  `opencode --version` reports version 1 or 2. When updating an existing
-  connection automatically, PAP can use the provider shape it recorded if
-  the probe fails. In a scoped Agent Home, PAP skips executable discovery and
+  PAP probes OpenCode on the saved PATH, then on the backend's PATH. On
+  Windows, command lookup uses PATHEXT, including npm's `opencode.cmd` shim.
+  On macOS and Linux, PAP checks executable ownership and permissions before
+  probing. A probe that reports OpenCode 2 selects `providers`. OpenCode 1
+  selects `provider`, which both majors read. If OpenCode is missing, the
+  probe fails, or OpenCode reports another major, a new connection uses
+  `provider` and an existing connection keeps its recorded shape. In a
+  scoped Agent Home, PAP skips executable discovery and
   uses `providers` when the file has a `providers` or `policies` key. It
   uses `provider` otherwise.
   Reconnecting moves the PAP entry when the shape changes and preserves

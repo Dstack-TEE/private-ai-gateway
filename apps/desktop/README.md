@@ -10,6 +10,8 @@ supported coding agents without giving those agents the provider credential.
 It ships as a desktop app and the `pap` CLI, which both manage one per-user
 backend service. This directory holds all of them and their packaging.
 
+For help with Private AI Proxy, email [support@redpill.ai](mailto:support@redpill.ai).
+
 Private AI Proxy and the remote Private AI Gateway are independent projects that
 share only neutral protocol crates; [Architecture](docs/client-architecture.md#project-boundary)
 describes the boundary.
@@ -119,10 +121,20 @@ retryable.
 A backend that is not running restores nothing, so agents it left projected
 (for example after an update installed without relaunching the app) keep
 pointing at the Local API until `pap stop --offline` restores them without a
-backend. The Windows uninstaller runs `pap stop --offline --for-uninstall`; in-app updates never do. Moving the
-macOS app to the Trash and removing a Linux package run nothing, so choose Stop
-All and Quit in the app, or run `pap --yes service disable --for-uninstall`,
-then `pap stop --offline --for-uninstall`, before removing it.
+backend. The Windows uninstaller and Linux package removal hooks attempt
+cleanup automatically. Before moving the macOS app to the Trash, choose
+**Stop All and Quit** and turn off login supervision if enabled, or run these
+commands as the user who ran Private AI Proxy. If login supervision is
+unavailable, continue with the last two commands.
+
+```sh
+pap --yes service disable --for-uninstall
+pap --yes service stop
+pap --yes stop --offline --for-uninstall
+```
+
+See the [uninstall guide](../../docs/private-ai-proxy-install.md#uninstall)
+for other installation methods and recovery steps.
 
 ## Development
 

@@ -3,9 +3,9 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: apps/desktop/e2e/run.sh --systemd [--matrix ROW] [--tag TAG | --run RUN_ID | --packages DIR] [--skip-request]
+Usage: apps/desktop/e2e/run.sh --systemd [--matrix ROW] [--tag TAG | --run RUN_ID | --packages DIR] [--from-tag TAG] [--skip-request]
 
-Rows: ubuntu-deb-opencode, ubuntu-script-npm, fedora-rpm-bun,
+Rows: ubuntu-deb-opencode, ubuntu-script-npm, fedora-rpm-bun, fedora43-rpm-bun,
       arch-pacman-opencode, ubuntu-npm-nvm
 EOF
 }
@@ -13,6 +13,7 @@ EOF
 tag=""
 run_id=""
 packages_dir=""
+requested_from=""
 skip_request=false
 row=""
 while (($#)); do
@@ -20,6 +21,7 @@ while (($#)); do
     --tag) tag="${2:?--tag needs a value}"; shift 2 ;;
     --run) run_id="${2:?--run needs a workflow run id}"; shift 2 ;;
     --packages) packages_dir="${2:?--packages needs a directory}"; shift 2 ;;
+    --from-tag) requested_from="${2:?--from-tag needs a value}"; shift 2 ;;
     --skip-request) skip_request=true; shift ;;
     --matrix) row="${2:?--matrix needs a value}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
@@ -27,7 +29,7 @@ while (($#)); do
   esac
 done
 case "$row" in
-  ""|ubuntu-deb-opencode|ubuntu-script-npm|fedora-rpm-bun|arch-pacman-opencode|ubuntu-npm-nvm) ;;
+  ""|ubuntu-deb-opencode|ubuntu-script-npm|fedora-rpm-bun|fedora43-rpm-bun|arch-pacman-opencode|ubuntu-npm-nvm) ;;
   *) echo "Unknown matrix row: $row" >&2; exit 2 ;;
 esac
 if [[ -n "$run_id" || -n "$packages_dir" ]] && [[ "$row" == ubuntu-script-npm || "$row" == ubuntu-npm-nvm ]]; then
@@ -51,6 +53,8 @@ command -v gh >/dev/null || { echo "gh is required" >&2; exit 2; }
 command -v jq >/dev/null || { echo "jq is required" >&2; exit 2; }
 
 e2e_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source-path=SCRIPTDIR source=upgrade-release.sh
+source "$e2e_dir/upgrade-release.sh"
 work="$(mktemp -d "${TMPDIR:-/tmp}/pap-e2e-systemd.XXXXXX")"
 container="$(basename "$work")"
 network=bridge
@@ -111,6 +115,49 @@ wait_for_systemd() {
   return 1
 }
 
+run_systemd_case() {
+  local selected="$1" image="$2" target_tag="$3" from_tag="$4" target_packages="$5" rpm_policy="$6"
+  local test_status
+  echo "=== systemd matrix row: $selected ($image) ==="
+  docker run --detach --privileged --cap-add=AUDIT_CONTROL --cap-add=AUDIT_WRITE --cgroupns=private \
+    --name "$container" --network "$network" \
+    --tmpfs /run --tmpfs /run/lock --tmpfs /tmp:rw,size=1g \
+    --volume "$e2e_dir:/e2e:ro" --volume "$target_packages:/pkg:ro" --volume "$work/from:/from:ro" \
+    --volume "$work:/work" \
+    --env-file "$work/versions.env" --env PAP_E2E_MATRIX="$selected" \
+    --env PAP_E2E_RELEASE_TAG="$target_tag" --env PAP_E2E_FROM_TAG="$from_tag" --env PAP_E2E_AGENTS=opencode \
+    --env PAP_E2E_PUBLISHED_TAG="$tag" --env PAP_E2E_RPM_POLICY="$rpm_policy" \
+    --env PAP_E2E_SKIP_REQUEST="$skip_request" \
+    --env PAP_E2E_OPENCODE_V2=1 --env AGENT_PATH=/home/tester/.local/bin:/home/tester/.npm-global/bin:/home/tester/.opencode/bin:/home/tester/.bun/bin \
+    "$image" >/dev/null
+  wait_for_systemd
+  docker exec "$container" /e2e/container/prepare-systemd.sh
+  docker exec "$container" bash -euc '
+    for pid in $(pgrep -u tester); do
+      command_line=$(ps -p "$pid" -o args=)
+      case "$command_line" in
+        *"systemd --user"*|*dbus*|*private-ai-proxy-service*) ;;
+        *) kill -KILL "$pid" 2>/dev/null || [[ ! -e "/proc/$pid" ]] ;;
+      esac
+    done
+  '
+  set +e
+  if [[ "$skip_request" == true ]]; then
+    docker exec "$container" /e2e/container/systemd-e2e.sh prepare | handle_markers
+    test_status=${PIPESTATUS[0]}
+  else
+    printf '%s' "$PAP_E2E_API_KEY" | docker exec --interactive "$container" /e2e/container/systemd-e2e.sh prepare | handle_markers
+    test_status=${PIPESTATUS[1]}
+  fi
+  set -e
+  test "$test_status" -eq 0
+  echo "[$selected] restarting the systemd container"
+  docker restart "$container" >/dev/null
+  wait_for_systemd
+  docker exec "$container" /e2e/container/systemd-e2e.sh resume
+  docker rm --force "$container" >/dev/null
+}
+
 env -u PAP_E2E_API_KEY node "$e2e_dir/resolve-versions.mjs" >"$work/versions.env"
 mkdir "$work/pkg"
 repo="${GH_REPO:-Dstack-TEE/private-ai-gateway}"
@@ -163,72 +210,57 @@ else
     tag="$(gh release list --repo "$repo" --exclude-drafts --limit 100 --json tagName --jq '[.[].tagName | select(startswith("desktop-v"))][0] // empty')"
   fi
   [[ -n "$tag" ]] || { echo "No published desktop-v* release; pass --tag" >&2; exit 1; }
-  gh release download "$tag" --repo "$repo" --dir "$work/pkg" \
-    --pattern "private-ai-proxy-cli-${tag#desktop-v}-linux-x64.deb" \
-    --pattern "private-ai-proxy-cli-${tag#desktop-v}-linux-x64.rpm" \
-    --pattern "private-ai-proxy-cli-${tag#desktop-v}-linux-x64.pkg.tar.zst" \
-    --pattern SHA256SUMS \
-    --pattern "private-ai-proxy-cli-${tag#desktop-v}-linux-x64.tar.gz"
-  (cd "$work/pkg" && sha256sum --ignore-missing --strict --check SHA256SUMS)
 fi
 
-rows=(ubuntu-deb-opencode ubuntu-script-npm fedora-rpm-bun arch-pacman-opencode ubuntu-npm-nvm)
-declare -A image_files=(
-  [ubuntu-deb-opencode]=ubuntu-systemd.Dockerfile
-  [ubuntu-script-npm]=ubuntu-systemd.Dockerfile
-  [ubuntu-npm-nvm]=ubuntu-systemd.Dockerfile
-  [fedora-rpm-bun]=fedora-systemd.Dockerfile
-  [arch-pacman-opencode]=arch-systemd.Dockerfile
-)
-declare -A images=()
+rows=(ubuntu-deb-opencode ubuntu-script-npm fedora-rpm-bun fedora43-rpm-bun arch-pacman-opencode ubuntu-npm-nvm)
 for selected in "${rows[@]}"; do
   [[ -z "$row" || "$row" == "$selected" ]] || continue
-  image="pap-e2e-systemd-${selected}"
-  if [[ -z "${images[$image]:-}" ]]; then
-    docker build --tag "$image" --file "$e2e_dir/container/${image_files[$selected]}" "$e2e_dir/container" >/dev/null
-    images[$image]=built
-    built_images+=("$image")
-  fi
-  echo "=== systemd matrix row: $selected ($image) ==="
-  docker run --detach --privileged --cap-add=AUDIT_CONTROL --cap-add=AUDIT_WRITE --cgroupns=private \
-    --name "$container" --network "$network" \
-    --tmpfs /run --tmpfs /run/lock --tmpfs /tmp:rw,size=1g \
-    --volume "$e2e_dir:/e2e:ro" --volume "$work/pkg:/pkg:ro" \
-    --volume "$work:/work" \
-    --env-file "$work/versions.env" --env PAP_E2E_MATRIX="$selected" \
-    --env PAP_E2E_RELEASE_TAG="${tag:-build}" --env PAP_E2E_AGENTS=opencode \
-    --env PAP_E2E_SKIP_REQUEST="$skip_request" \
-    --env PAP_E2E_OPENCODE_V2=1 --env AGENT_PATH=/home/tester/.local/bin:/home/tester/.npm-global/bin:/home/tester/.opencode/bin:/home/tester/.bun/bin \
-    "$image" >/dev/null
-  wait_for_systemd
-  docker exec "$container" /e2e/container/prepare-systemd.sh
-  docker exec "$container" bash -euc '
-    for pid in $(pgrep -u tester); do
-      command_line=$(ps -p "$pid" -o args=)
-      case "$command_line" in
-        *"systemd --user"*|*dbus*|*private-ai-proxy-service*) ;;
-        *) kill -KILL "$pid" 2>/dev/null || [[ ! -e "/proc/$pid" ]] ;;
-      esac
-    done
-  '
-  set +e
-  if [[ "$skip_request" == true ]]; then
-    docker exec "$container" /e2e/container/systemd-e2e.sh prepare | handle_markers
-    test_status=${PIPESTATUS[0]}
-  else
-    printf '%s' "$PAP_E2E_API_KEY" | docker exec --interactive "$container" /e2e/container/systemd-e2e.sh prepare | handle_markers
-    test_status=${PIPESTATUS[1]}
-  fi
-  set -e
-  test "$test_status" -eq 0
-  if [[ "$skip_request" == true ]]; then
-    echo "[$selected] no-request smoke stopped before profile verification"
-    docker rm --force "$container" >/dev/null
+  build_args=()
+  suffix=""
+  case "$selected" in
+    ubuntu-deb-opencode) distro=ubuntu; suffix=deb ;;
+    fedora-rpm-bun|fedora43-rpm-bun) distro=fedora; suffix=rpm ;;
+    arch-pacman-opencode) distro=arch; suffix=pkg.tar.zst ;;
+    ubuntu-script-npm|ubuntu-npm-nvm) distro=ubuntu ;;
+  esac
+  if [[ -z "$suffix" && -z "$tag" ]]; then
+    echo "::notice::[$selected] Skipping published-only row for a local package artifact"
     continue
   fi
-  echo "[$selected] restarting the systemd container"
-  docker restart "$container" >/dev/null
-  wait_for_systemd
-  docker exec "$container" /e2e/container/systemd-e2e.sh resume
-  docker rm --force "$container" >/dev/null
+  if [[ "$selected" == fedora43-rpm-bun ]]; then
+    build_args+=(--build-arg FEDORA_IMAGE=fedora:43@sha256:f01112b9a1f1d0504ad962d9adfa401425033f8ab067e0a821904ebdde5b8ca5)
+  fi
+  target_tag="$tag"
+  if [[ -n "$suffix" && -z "$target_tag" ]]; then
+    packages=("$work/pkg"/private-ai-proxy-cli-*-linux-x64."$suffix")
+    if [[ "${#packages[@]}" != 1 || ! -f "${packages[0]}" ]]; then
+      echo "Expected exactly one Linux x64 CLI .$suffix package" >&2
+      exit 1
+    fi
+    package_name="${packages[0]##*/private-ai-proxy-cli-}"
+    target_tag="desktop-v${package_name%-linux-x64."$suffix"}"
+  fi
+  from_tag="$(previous_stable "$repo" "$target_tag" "$requested_from")"
+  mkdir -p "$work/from" "$work/target"
+  target_packages="$work/pkg"
+  if [[ -n "$suffix" ]]; then
+    if [[ -n "$tag" ]]; then
+      target_packages="$work/target"
+      download_release_package "$repo" "$target_tag" \
+        "private-ai-proxy-cli-${target_tag#desktop-v}-linux-x64.$suffix" "$target_packages" sha256sum --strict --check
+    fi
+    if [[ -n "$from_tag" ]]; then
+      download_release_package "$repo" "$from_tag" \
+        "private-ai-proxy-cli-${from_tag#desktop-v}-linux-x64.$suffix" "$work/from" sha256sum --strict --check
+    fi
+  fi
+  image="pap-e2e-systemd-$selected:$container"
+  docker build "${build_args[@]}" --tag "$image" --file "$e2e_dir/container/$distro-systemd.Dockerfile" "$e2e_dir/container" >/dev/null
+  built_images+=("$image")
+
+  run_systemd_case "$selected" "$image" "$target_tag" "$from_tag" "$target_packages" stock
+  if [[ "$selected" == fedora43-rpm-bun && -f "$work/rpm-stock-verified" ]]; then
+    run_systemd_case "$selected" "$image" "$target_tag" "$from_tag" "$target_packages" signature
+  fi
+  rm -rf "$work/from" "$work/target"
 done

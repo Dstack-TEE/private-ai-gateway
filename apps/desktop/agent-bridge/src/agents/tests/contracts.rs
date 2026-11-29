@@ -571,20 +571,37 @@ fn opencode_installed_major_moves_only_the_journaled_provider() {
             .projector
             .apply(agent, true, revision, Some(&catalog), &options)
     };
-    let probe_conflict = |result: Result<(), AgentError>| match result {
-        Err(AgentError::ConfigurationConflict(message)) => message,
-        result => panic!("Expected an OpenCode probe conflict, got {result:?}"),
+    let disconnect = || {
+        let preview = sandbox
+            .projector
+            .preview(agent, false, None, &options)
+            .unwrap();
+        sandbox
+            .projector
+            .apply(agent, false, &preview.revision, None, &options)
+            .unwrap();
+    };
+    let connect_legacy = || {
+        apply(&preview().unwrap().revision).unwrap();
+        let connected = read();
+        assert!(connected.pointer("/provider/private-ai-proxy").is_some());
+        assert!(connected.pointer("/providers/private-ai-proxy").is_none());
     };
 
-    let missing = probe_conflict(preview().map(|_| ()));
-    assert!(missing.contains("OpenCode executable not found on PATH"));
-    assert!(missing.contains(env_path("PATH").unwrap().to_str().unwrap()));
-    assert!(missing.contains("`pap agents connect opencode` from a terminal"));
-    assert_eq!(read(), original);
+    // A new connection must work without an installation or a recognized version.
+    connect_legacy();
+    disconnect();
+    write_executable(&bin.join("opencode"), "#!/bin/sh\nexit 1\n");
+    connect_legacy();
+    disconnect();
+    for version in ["unknown", "3.0.0"] {
+        install(version);
+        connect_legacy();
+        disconnect();
+    }
 
     install("1.19.6");
-    apply(&preview().unwrap().revision).unwrap();
-    assert!(read().pointer("/provider/private-ai-proxy").is_some());
+    connect_legacy();
     let stale = preview().unwrap();
 
     install("opencode v2.4.2");
@@ -655,35 +672,33 @@ fn opencode_installed_major_moves_only_the_journaled_provider() {
         apply(&preview().unwrap().revision).unwrap();
     }
     fs::remove_file(bin.join("opencode")).unwrap();
+    apply(&preview().unwrap().revision).unwrap();
+    assert!(read()
+        .pointer("/providers/private-ai-proxy/settings/apiKey")
+        .is_some());
+    assert!(read().pointer("/provider/private-ai-proxy").is_none());
     assert!(sandbox.projector.reconcile(None).unwrap().is_empty());
     assert!(read()
         .pointer("/providers/private-ai-proxy/settings/apiKey")
         .is_none());
     assert_eq!(read()["provider"], original["provider"]);
-    let disconnect = sandbox
+    assert!(sandbox
         .projector
-        .preview(agent, false, None, &options)
-        .unwrap();
-    sandbox
-        .projector
-        .apply(agent, false, &disconnect.revision, None, &options)
-        .unwrap();
+        .reconcile(Some(&catalog))
+        .unwrap()
+        .is_empty());
+    assert!(read()
+        .pointer("/providers/private-ai-proxy/settings/apiKey")
+        .is_some());
+    assert!(read().pointer("/provider/private-ai-proxy").is_none());
+    disconnect();
     assert_eq!(read()["provider"], original["provider"]);
     assert!(sandbox.projector.tokens.read(agent.id()).unwrap().is_none());
 
-    let disconnected_config = read();
-    install("1.19.6");
-    let ready = preview().unwrap();
-    for (version, expected) in [
-        ("unknown", "`opencode --version` probe failed or timed out"),
-        ("3.0.0", "OpenCode major version 3 is unsupported"),
-    ] {
-        install(version);
-        assert!(probe_conflict(preview().map(|_| ())).contains(expected));
-        assert!(probe_conflict(apply(&ready.revision).map(|_| ())).contains(expected));
-        assert_eq!(read(), disconnected_config);
-        assert!(sandbox.projector.tokens.read(agent.id()).unwrap().is_none());
-    }
+    // A disconnected v2 entry is still journaled for cleanup, but a fresh
+    // connection with no executable selects v1 and removes the old entry.
+    connect_legacy();
+    disconnect();
 
     if location == "path" {
         let supplied = sandbox.projector.home.join("version-manager/bin/opencode");

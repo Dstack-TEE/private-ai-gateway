@@ -1,5 +1,7 @@
 # Private AI Proxy npm distribution
 
+For help with Private AI Proxy, email [support@redpill.ai](mailto:support@redpill.ai).
+
 The npm release uses a single package name, `private-ai-proxy`, the way
 [`@openai/codex`](https://www.npmjs.com/package/@openai/codex) does. Every
 Private AI Proxy release publishes seven versions of it:
@@ -83,23 +85,25 @@ glibc distributions, so the manifest does not declare a `libc` selector.
 
 ## Build locally
 
-Extract a CLI archive from a `desktop-v*` GitHub release, then run:
+Extract a CLI archive from a `desktop-v*` GitHub release and set `version` to
+its version without the `desktop-v` prefix.
 
 ```sh
+version='X.Y.Z'
 npm --prefix apps/desktop run package:npm -- platform \
   --platform linux \
   --arch x64 \
-  --version 0.1.3 \
-  --source /path/to/private-ai-proxy-cli-0.1.3-linux-x64 \
+  --version "$version" \
+  --source "/path/to/private-ai-proxy-cli-${version}-linux-x64" \
   --output /path/to/npm-packages
 
 npm --prefix apps/desktop run package:npm -- wrapper \
-  --version 0.1.3 \
+  --version "$version" \
   --output /path/to/npm-packages
 ```
 
-The example creates `private-ai-proxy-0.1.3-linux-x64.tgz` and
-`private-ai-proxy-0.1.3.tgz`. The packaging script copies the repository
+With version `X.Y.Z`, this creates `private-ai-proxy-X.Y.Z-linux-x64.tgz` and
+`private-ai-proxy-X.Y.Z.tgz`. The packaging script copies the repository
 license, validates the native files, and invokes `npm pack`. It never downloads
 or builds binaries.
 

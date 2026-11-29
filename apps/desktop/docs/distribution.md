@@ -40,15 +40,17 @@ open. The PR carries the next version in `package.json`,
 `src-tauri/tauri.conf.json`, the workspace `Cargo.toml` (every crate inherits
 its `version`) and `Cargo.lock`, plus the new `CHANGELOG.md` section built from
 Conventional Commit titles.
-Merging the PR tags the merge commit `desktop-v<version>` and creates a draft
-GitHub release with that changelog section as its notes.
+After the [pre-tag live E2E gate](#pre-tag-live-e2e-gate) passes, merging the
+PR tags the merge commit `desktop-v<version>` and creates a draft GitHub
+release with that changelog section as its notes.
 
 - **Beta** is the default: versions go `x.y.z-beta.1`, `-beta.2`, and so on
   (release-please `versioning: prerelease`). After a stable release, a `fix`
   proposes `x.y.(z+1)-beta.1` and a `feat` proposes `x.(y+1).0-beta.1`. A
   `feat` on a patch-level beta moves to the next minor version but keeps the
   beta number: `0.2.1-beta.3` becomes `0.3.0-beta.3`. That is release-please's
-  prerelease strategy, not a skipped release.
+  prerelease strategy, not a skipped release. Follow the
+  [beta release steps](#releasing-a-beta) before merging its release PR.
 - **Stable**: the prerelease strategy only ever proposes another beta, so
   going from `<version>-beta.N` to `<version>` needs a commit on `main` whose
   message has the footer `Release-As: <version>`
@@ -134,17 +136,29 @@ Authenticode remains optional and does not block the release.
 
 ### Live end-to-end test
 
-`Desktop live E2E` (`desktop-e2e.yml`) installs a published Linux x64 desktop
+`Desktop live E2E` (`desktop-e2e.yml`) installs a Linux x64 desktop
 package in a fresh `ubuntu:24.04` container and, for Claude Code, Codex,
 DeepSeek Harness, OpenCode, Pi, Oh My Pi, OpenClaw and Hermes, checks a real reply through the
 live RedPill service, its verified usage record, restoration on disconnect and
 token revocation, then fail-closed behavior and restoration on stop
 ([E2E harness](../e2e/README.md)). A second job repeats the OpenCode checks
-with OpenCode 2. It runs nightly on the newest `desktop-v*`
-release and on demand for a given tag. Its `desktop-e2e` environment holds the
-`PAP_E2E_API_KEY` secret and allows only `main`, so the test never runs on
-pull requests. Agent versions default to `latest` in `e2e/versions.env`;
+with OpenCode 2. Nightly and manual runs on `main` without a tag build
+the current Linux, macOS and Windows packages. The live agent jobs use the
+same-run Linux x64 desktop DEB. The no-tag run also reports Homebrew, hosted
+installer and npm rows as `published stable <version> channel check` jobs.
+A `tag` dispatch pins published rows to that release where the channel
+supports it. The `desktop-e2e` environment supplies the live key only on
+`main`. Agent versions default to `latest` in `e2e/versions.env`;
 the harness resolves and reports exact releases before installing them.
+The systemd package, hosted shell script, npm and Windows NSIS rows upgrade
+from the latest older stable release by default. They verify the running
+version, login startup, settings and uninstall restoration. The Fedora 41
+row covers local-file DNF upgrades. For a signed release tag, the Fedora 43
+row runs the 0.11.1 updater's `rpm -U` command without pre-importing the
+release key. Stock RPM must warn `NOKEY` and succeed. With signature
+enforcement enabled, RPM must reject the upgrade until the key is imported.
+The DMG rows cover a clean install, and Tauri's in-app download and signature
+checks remain manual.
 
 ### Release GitHub App
 
@@ -186,22 +200,78 @@ In these steps, `<version>` is the stable version being released,
 `<previous>` the stable version before it, `<latest-beta>` the newest beta
 version, and `<next-patch>` the patch version after `<version>`.
 
+#### Pre-tag live E2E gate
+
+Run the full [live E2E candidate gate](#live-end-to-end-test) on the current
+`main` HEAD as the first step for every beta and stable release. Leave
+`tag`, `matrix` and `skip_request` at their defaults:
+
+```sh
+gh workflow run desktop-e2e.yml --ref main
+```
+
+Set `run_id` to the dispatch's run ID and check **Release gate**:
+
+```sh
+gh run watch "$run_id"
+gh run view "$run_id" --json jobs --jq '.jobs[] | select(.name == "Release gate") | .conclusion'
+```
+
+Require `success` before creating any `desktop-v*` tag or merging a release
+PR that creates one. The gate requires successful same-run package builds, both live
+agent jobs, Linux systemd package installs, macOS DMG installs and Windows
+NSIS installs. Record the run and its head SHA. Run the gate again if
+`main` advances before the release PR is merged.
+
+The nightly and manual no-tag runs report independently failing published
+channels under `published stable <version> channel check`. Read **Release
+gate** for the candidate verdict and the channel jobs for the published
+version's results. Check the upgrade logs for the previous stable version.
+The pre-tag RPM jobs use DNF because same-run packages are unsigned. The
+signed Fedora 43 check runs after tagging. It verifies that stock `rpm -U`
+warns and upgrades, and that signature enforcement rejects the upgrade
+until the documented one-time key import. Both variants finish the
+upgraded lifecycle. Main runs share one concurrency group, so wait for your
+queued run to start before dispatching another.
+
+#### Confirming published artifacts
+
+Wait for `Desktop release` to succeed and for the exact npm version to be
+published. Compare the tag commit with the pre-tag run's head SHA. The release
+PR should add only the expected version and changelog changes. The release
+workflow builds and signs packages from the tagged source. Verify the
+published files against the signed checksum manifest and check the provenance
+of each file in that manifest against the tag.
+[Package verification instructions](../../../docs/private-ai-proxy-install.md#verify-linux-packages)
+
+Set `tag` to the published desktop tag and `file` to the local path of a
+downloaded artifact:
+
+```sh
+gh attestation verify "$file" --repo Dstack-TEE/private-ai-gateway --source-ref "refs/tags/$tag"
+gh workflow run desktop-e2e.yml --ref main -f tag="$tag" -f skip_request=true
+gh run watch --exit-status   # choose the published-artifact confirmation run
+```
+
+The tagged dispatch confirms that the published installers can be used.
+The pre-tag run supplies the live release evidence. Hosted installer and
+npm rows test the exact tagged version. Homebrew runs for stable tags
+once the tap carries the requested version. Check the annotations for
+Homebrew skips on betas or while the tap update is pending.
+
+#### Releasing a beta
+
+1. Run the [pre-tag live E2E gate](#pre-tag-live-e2e-gate) on `main`.
+2. Review and merge the beta PR from `Desktop release PR`. release-please
+   creates the beta tag and starts `Desktop release`.
+3. [Confirm the published artifacts](#confirming-published-artifacts).
+
 #### Promoting a beta to stable
 
 release-please does not aggregate prereleases: the stable section it writes
 lists only the commits since the last beta, so curate the notes before merging.
 
-1. Run the [live end-to-end test](#live-end-to-end-test) on the beta tag being
-   promoted and wait for it to pass:
-
-   ```sh
-   gh workflow run desktop-e2e.yml --ref main -f tag=desktop-v<latest-beta>
-   gh run watch --exit-status   # choose the Desktop live E2E run
-   ```
-
-   Runs share one concurrency group, so a second dispatch while a run is
-   queued cancels the queued run; wait for the run you started to begin.
-
+1. Run the [pre-tag live E2E gate](#pre-tag-live-e2e-gate) on `main`.
 2. Check the App Store path: `gh workflow run desktop-mac-app-store.yml --ref main`.
    A manual run packages, signs and validates the App Store build without
    uploading it ([Mac App Store](mac-app-store.md#build-and-signing-prerequisites)).
@@ -241,7 +311,8 @@ lists only the commits since the last beta, so curate the notes before merging.
    again. Check the `Desktop Mac App Store Review` summary for processing or
    submission blockers. See [Submit and rollback](mac-app-store.md#submit-and-rollback)
    for manual recovery with the uploaded build.
-7. After the release:
+7. [Confirm the published artifacts](#confirming-published-artifacts).
+8. After the release:
    - verify that the automatic submission reached App Review in App Store
      Connect and track Apple's approval;
    - run the tap's `update.yml`
@@ -423,7 +494,7 @@ Only a manifest with every desktop target advances a feed.
 | macOS DMG app | `darwin-<arch>` (`.app.tar.gz`) | In-app: the Tauri updater replaces the app bundle | The owned backend is stopped first. The relaunched app starts the new backend using the same LaunchAgent when enabled |
 | Windows desktop via WinGet | WinGet or the signed NSIS updater | Upgrade with WinGet or in the desktop app | Close the app for package manager upgrades |
 | Windows CLI via WinGet | WinGet stable package | `pap update` prints the WinGet upgrade command | Existing processes must close before upgrading |
-| Windows NSIS (current user) | `windows-<arch>` (the updater falls back from `windows-<arch>-nsis`) | In-app: the signed setup runs with `/P /UPDATE /R` | The owned backend is stopped first; the installer hooks stop any remaining backend under the startup lock, keep the user `PATH` entry, and relaunch the app |
+| Windows NSIS (current user) | `windows-<arch>` (the updater falls back from `windows-<arch>-nsis`) | In-app: the signed setup runs with `/P /UPDATE /R` | The app stops the owned backend for an update. The installer checks that the backend has exited, preserves connected agents and the user `PATH` entry, and relaunches the app to resume protection |
 | Linux packages with an APT, DNF, or Zypper repository | Enabled stable and beta repositories | `pap update` and Settings > About show the package manager’s upgrade command | The next launch starts the new backend |
 | Linux desktop DEB without its repository | `linux-<arch>-deb` | In-app: `pkexec dpkg -i` (then zenity/kdialog with `sudo -S`, then `sudo`) | The owned backend is stopped first. The relaunched app starts the new backend using the packaged systemd user service when enabled |
 | Linux desktop RPM without its repository | `linux-<arch>-rpm` | In-app: [reuse the registered key or import the embedded release certificate](#linux-release-signing), then run `rpm -U`. Privileged operations use `pkexec` with the same fallbacks as DEB | As DEB |

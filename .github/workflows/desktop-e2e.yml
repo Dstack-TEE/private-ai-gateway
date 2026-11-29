@@ -13,15 +13,19 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Override the release used by live agents and native systemd rows
+        description: Test this published desktop release across the selected rows
         required: false
         type: string
       matrix:
         description: Install matrix row, or native for all macOS and Windows rows; empty runs every row
         required: false
         type: string
+      from_tag:
+        description: Published stable desktop release to upgrade from; empty selects the latest older stable release
+        required: false
+        type: string
       skip_request:
-        description: Run the macOS and Windows rows without using the live API key
+        description: Run the installation rows without using the live API key
         type: boolean
         default: false
 
@@ -42,16 +46,42 @@ jobs:
     uses: ./.github/workflows/desktop-package.yml
     with:
       package_only: true
-      linux_x64_only: true
+      platforms: ${{ inputs.matrix == '' && '["linux-x64","linux-arm64"]' || '["linux-x64"]' }}
 
-  stable-release:
-    name: Resolve the latest stable desktop release
-    if: >-
-      inputs.matrix == '' || inputs.matrix == 'native' || inputs.matrix == 'ubuntu-script-npm' || inputs.matrix == 'ubuntu-npm-nvm'
-      || contains(inputs.matrix, '-homebrew') || contains(inputs.matrix, '-script')
+  published-tag:
+    name: Verify the requested desktop release
+    if: inputs.tag != ''
     runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          if [[ ! "$TAG" =~ ^desktop-v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]*)?$ ]]; then
+            echo '::error::tag must be desktop-vX.Y.Z or desktop-vX.Y.Z-beta.N'
+            exit 1
+          fi
+          if [[ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" != false ]]; then
+            echo "::error::$TAG must be a published desktop release"
+            exit 1
+          fi
+          printf 'tag=%s\nversion=%s\n' "$TAG" "${TAG#desktop-v}" >> "$GITHUB_OUTPUT"
+
+  published-stable:
+    name: Resolve the published stable desktop release
+    if: >-
+      inputs.tag == ''
+      && (inputs.matrix == '' || inputs.matrix == 'native' || inputs.matrix == 'ubuntu-script-npm'
+          || inputs.matrix == 'ubuntu-npm-nvm' || endsWith(inputs.matrix, '-homebrew') || endsWith(inputs.matrix, '-script'))
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
     steps:
       - id: release
         env:
@@ -62,16 +92,22 @@ jobs:
             --json tagName,publishedAt \
             --jq 'map(select(.tagName | startswith("desktop-v"))) | max_by(.publishedAt).tagName // empty')"
           printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+          printf 'version=%s\n' "${tag#desktop-v}" >> "$GITHUB_OUTPUT"
           if [[ -n "$tag" ]]; then
-            echo "Testing stable release $tag"
+            echo "Resolved desktop release $tag"
           else
             echo "No published stable desktop release exists"
           fi
 
   agents:
     name: ${{ matrix.name }}
+    needs: [package, published-tag]
     if: >-
-      github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+      !cancelled()
+      && ((inputs.tag == '' && needs.package.result == 'success')
+          || (inputs.tag != '' && needs.published-tag.result == 'success'))
+      && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+      && !inputs.skip_request
       && inputs.matrix != 'native' && !startsWith(inputs.matrix, 'macos-') && !startsWith(inputs.matrix, 'windows-')
     environment: desktop-e2e
     runs-on: ubuntu-24.04
@@ -93,34 +129,51 @@ jobs:
         run: |
           docker run --rm --volume "$GITHUB_WORKSPACE:/repo:ro" --workdir /repo node:24 \
             node --test apps/desktop/e2e/resolve-versions.test.mjs apps/desktop/e2e/reply.test.mjs
+      - name: Download current Linux package artifact
+        if: needs.package.result == 'success'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: desktop-package-linux-x64
+          path: ${{ runner.temp }}/pap-packages
       - name: Run the live end-to-end test
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           PAP_E2E_API_KEY: ${{ secrets.PAP_E2E_API_KEY }}
-          TAG: ${{ inputs.tag }}
+          TAG: ${{ needs.published-tag.outputs.tag }}
           ARGS: ${{ matrix.args }}
         run: |
           read -ra args <<<"$ARGS"
-          apps/desktop/e2e/run.sh ${TAG:+--tag "$TAG"} "${args[@]}"
+          if [[ -n "$TAG" ]]; then
+            args+=(--tag "$TAG")
+          else
+            packages=("$RUNNER_TEMP/pap-packages"/private-ai-proxy-[0-9]*-linux-x64.deb)
+            if [[ "${#packages[@]}" != 1 || ! -f "${packages[0]}" ]]; then
+              echo "::error::Expected exactly one Linux x64 desktop DEB"
+              exit 1
+            fi
+            args+=(--deb "${packages[0]}")
+          fi
+          apps/desktop/e2e/run.sh "${args[@]}"
 
   systemd:
     name: Systemd ${{ matrix.row }}
-    needs: package
+    needs: [package, published-tag]
     if: >-
       !cancelled() && github.event_name != 'pull_request' && inputs.matrix != 'native'
       && !startsWith(inputs.matrix, 'macos-') && !startsWith(inputs.matrix, 'windows-')
       && inputs.matrix != 'ubuntu-script-npm' && inputs.matrix != 'ubuntu-npm-nvm'
-      && (needs.package.result == 'success' || (needs.package.result == 'skipped' && inputs.tag != ''))
+      && ((inputs.tag == '' && needs.package.result == 'success')
+          || (inputs.tag != '' && needs.published-tag.result == 'success'))
     environment: ${{ github.ref == 'refs/heads/main' && 'desktop-e2e' || 'desktop-build' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      TAG: ${{ inputs.tag }}
+      TAG: ${{ needs.published-tag.outputs.tag }}
     strategy:
       fail-fast: false
       matrix:
-        row: ${{ fromJSON(inputs.matrix == '' && '["ubuntu-deb-opencode","fedora-rpm-bun","arch-pacman-opencode"]' || format('[{0}]', toJSON(inputs.matrix))) }}
+        row: ${{ fromJSON(inputs.matrix == '' && '["ubuntu-deb-opencode","fedora-rpm-bun","fedora43-rpm-bun","arch-pacman-opencode"]' || format('[{0}]', toJSON(inputs.matrix))) }}
     steps:
       - &checkout-systemd
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -142,11 +195,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          PAP_E2E_API_KEY: ${{ github.ref == 'refs/heads/main' && secrets.PAP_E2E_API_KEY || '' }}
+          PAP_E2E_API_KEY: ${{ github.ref == 'refs/heads/main' && !inputs.skip_request && secrets.PAP_E2E_API_KEY || '' }}
+          FROM_TAG: ${{ inputs.from_tag }}
+          SKIP_REQUEST: ${{ github.ref != 'refs/heads/main' || inputs.skip_request }}
           MATRIX: ${{ matrix.row }}
         run: |
           args=(--systemd --matrix "$MATRIX")
-          if [[ "$GITHUB_REF" != refs/heads/main ]]; then args+=(--skip-request); fi
+          if [[ "$SKIP_REQUEST" == true ]]; then args+=(--skip-request); fi
+          if [[ -n "$FROM_TAG" ]]; then args+=(--from-tag "$FROM_TAG"); fi
           if [[ -n "$TAG" ]]; then
             args+=(--tag "$TAG")
           else
@@ -155,16 +211,19 @@ jobs:
           apps/desktop/e2e/run.sh "${args[@]}"
 
   systemd-published:
-    name: Systemd ${{ matrix.row }}
-    needs: stable-release
+    name: >-
+      Systemd ${{ matrix.row }}
+      (${{ inputs.tag == '' && format('published stable {0} channel check', needs.published-stable.outputs.version) || format('published {0}', needs.published-tag.outputs.version) }})
+    needs: [published-tag, published-stable]
     if: >-
-      github.event_name != 'pull_request' && needs.stable-release.outputs.tag != ''
+      !cancelled() && github.event_name != 'pull_request'
+      && (needs.published-tag.outputs.tag != '' || needs.published-stable.outputs.tag != '')
       && (inputs.matrix == '' || inputs.matrix == 'ubuntu-script-npm' || inputs.matrix == 'ubuntu-npm-nvm')
     environment: ${{ github.ref == 'refs/heads/main' && 'desktop-e2e' || 'desktop-build' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      TAG: ${{ needs.stable-release.outputs.tag }}
+      TAG: ${{ needs.published-tag.outputs.tag || needs.published-stable.outputs.tag }}
     strategy:
       fail-fast: false
       matrix:
@@ -175,28 +234,27 @@ jobs:
       - *run-systemd
 
   native-rows:
-    name: Resolve macOS and Windows install rows
-    needs: stable-release
+    name: Resolve same-run macOS and Windows install rows
     if: >-
-      !cancelled() && (needs.stable-release.result == 'success' || needs.stable-release.result == 'skipped')
+      inputs.tag == ''
       && (inputs.matrix == '' || inputs.matrix == 'native' || startsWith(inputs.matrix, 'macos-') || startsWith(inputs.matrix, 'windows-'))
     runs-on: ubuntu-24.04
     outputs:
       artifacts: ${{ steps.rows.outputs.artifacts }}
       platforms: ${{ steps.rows.outputs.platforms }}
-      published: ${{ steps.rows.outputs.published }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - &checkout-native
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: ./.github/actions/desktop-node
+      - &setup-native-node
+        uses: ./.github/actions/desktop-node
         with:
           ignore-scripts: true
       - id: rows
         env:
-          GH_TOKEN: ${{ github.token }}
           ROW: ${{ inputs.matrix }}
-          TAG: ${{ needs.stable-release.outputs.tag }}
+          PACKAGE_SOURCE: artifacts
         run: node apps/desktop/e2e/native-rows.mjs
 
   native-package:
@@ -221,20 +279,83 @@ jobs:
       runner: ${{ matrix.row.runner }}
       platform: ${{ matrix.row.platform }}
       method: ${{ matrix.row.method }}
+      from_tag: ${{ inputs.from_tag }}
       live: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request }}
+    secrets:
+      PAP_E2E_API_KEY: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request && secrets.PAP_E2E_API_KEY || '' }}
+
+  native-published-rows:
+    name: Resolve published macOS and Windows install rows
+    needs: [published-tag, published-stable]
+    if: >-
+      !cancelled() && (needs.published-tag.outputs.tag != '' || needs.published-stable.outputs.tag != '')
+      && (inputs.matrix == '' || inputs.matrix == 'native' || startsWith(inputs.matrix, 'macos-') || startsWith(inputs.matrix, 'windows-'))
+    runs-on: ubuntu-24.04
+    outputs:
+      published: ${{ steps.rows.outputs.published }}
+      tag: ${{ needs.published-tag.outputs.tag || needs.published-stable.outputs.tag }}
+      version: ${{ needs.published-tag.outputs.version || needs.published-stable.outputs.version }}
+    steps:
+      - *checkout-native
+      - *setup-native-node
+      - id: rows
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROW: ${{ inputs.matrix }}
+          TAG: ${{ needs.published-tag.outputs.tag || needs.published-stable.outputs.tag }}
+          EXPLICIT_TAG: ${{ inputs.tag != '' }}
+          PACKAGE_SOURCE: published
+        run: node apps/desktop/e2e/native-rows.mjs
 
   native-published:
-    name: ${{ matrix.row.name }} (${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request && 'live request' || 'no request' }})
-    needs: [stable-release, native-rows]
-    if: needs.native-rows.outputs.published != '[]'
+    name: >-
+      ${{ matrix.row.name }}
+      (${{ inputs.tag == '' && format('published stable {0} channel check', needs.native-published-rows.outputs.version) || format('published {0}', needs.native-published-rows.outputs.version) }},
+      ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request && 'live request' || 'no request' }})
+    needs: native-published-rows
+    if: >-
+      !cancelled() && needs.native-published-rows.result == 'success'
+      && needs.native-published-rows.outputs.published != '[]'
     strategy:
       fail-fast: false
       matrix:
-        row: ${{ fromJSON(needs.native-rows.outputs.published) }}
+        row: ${{ fromJSON(needs.native-published-rows.outputs.published) }}
     uses: ./.github/workflows/desktop-e2e-native.yml
     with:
       runner: ${{ matrix.row.runner }}
       platform: ${{ matrix.row.platform }}
       method: ${{ matrix.row.method }}
-      tag: ${{ needs.stable-release.outputs.tag }}
+      tag: ${{ needs.native-published-rows.outputs.tag }}
+      from_tag: ${{ inputs.from_tag }}
       live: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request }}
+    secrets:
+      PAP_E2E_API_KEY: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request && secrets.PAP_E2E_API_KEY || '' }}
+
+  release-gate:
+    name: Release gate
+    needs: [package, agents, systemd, native-package, native-artifacts]
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+      && inputs.tag == '' && inputs.matrix == '' && !inputs.skip_request
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every release candidate job to pass
+        env:
+          LINUX_PACKAGES: ${{ needs.package.result }}
+          LIVE_AGENTS: ${{ needs.agents.result }}
+          LINUX_INSTALLS: ${{ needs.systemd.result }}
+          NATIVE_PACKAGES: ${{ needs.native-package.result }}
+          NATIVE_INSTALLS: ${{ needs.native-artifacts.result }}
+        run: |
+          printf '%s: %s\n' \
+            'Linux packages' "$LINUX_PACKAGES" \
+            'Live agents' "$LIVE_AGENTS" \
+            'Linux systemd installs' "$LINUX_INSTALLS" \
+            'macOS and Windows packages' "$NATIVE_PACKAGES" \
+            'macOS and Windows installs' "$NATIVE_INSTALLS"
+          if [[ "$LINUX_PACKAGES" != success || "$LIVE_AGENTS" != success || "$LINUX_INSTALLS" != success
+             || "$NATIVE_PACKAGES" != success || "$NATIVE_INSTALLS" != success ]]; then
+            echo '::error::Every candidate build and test job must pass before tagging'
+            exit 1
+          fi

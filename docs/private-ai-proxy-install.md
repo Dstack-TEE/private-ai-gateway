@@ -1,18 +1,22 @@
 # Install Private AI Proxy
 
-Private AI Proxy ships as the `pap` CLI and a desktop app. Every installation
-method below installs the CLI; Homebrew and GitHub Releases also offer the
-desktop app. [The CLI reference](../apps/desktop/docs/cli.md) describes `pap`
-and its aliases.
+Private AI Proxy ships as the `pap` CLI and a desktop app. Install the CLI with
+the native script, Homebrew, npm, GitHub Releases, or the signed APT and RPM
+repositories. Install the desktop app from the [Mac App Store](https://apps.apple.com/app/private-ai-proxy/id6814051406),
+the Homebrew cask, GitHub Releases, or the signed APT and RPM repositories.
+[The CLI reference](../apps/desktop/docs/cli.md) describes `pap` and its aliases.
 
-The CLI runs on macOS, Windows, and Linux, on arm64 and x64. Linux CLI
-archives and CLI-only packages are static musl builds and run on glibc and musl
-distributions. Desktop Linux packages include the graphical app and require
-glibc 2.35 or newer.
+Private AI Proxy supports macOS 13 or later, Windows, and Linux on arm64 and
+x64. Linux CLI archives and CLI-only packages are static musl builds and run
+on glibc and musl distributions. Desktop Linux packages include the graphical
+app and require glibc 2.35 or newer.
 
-The steps below install the stable release. If you are upgrading from 0.1
-or an early 0.2 prerelease,
+Install commands default to the stable release. The update and uninstall
+instructions apply to 0.12.0 and later. If you are upgrading from 0.1 or an
+early 0.2 prerelease,
 see [configuration upgrade steps](../apps/desktop/docs/configuration.md#upgrading-from-01-or-a-02-prerelease).
+
+For help with Private AI Proxy, email [support@redpill.ai](mailto:support@redpill.ai).
 
 ## Native install (recommended)
 
@@ -162,21 +166,6 @@ You can also verify GitHub build provenance with `gh attestation verify`.
 Pass the local installer path, `--repo Dstack-TEE/private-ai-gateway`, and
 `--source-ref refs/tags/desktop-vX.Y.Z` with your exact release tag.
 
-## Windows with WinGet
-
-Use WinGet to install the desktop app or the standalone CLI. Both packages
-track stable releases.
-
-```powershell
-winget install --id DstackTEE.PrivateAIProxy --exact
-# For the CLI without the desktop app:
-winget install --id DstackTEE.PrivateAIProxy.CLI --exact
-```
-
-The desktop app can update from Settings > About. For the standalone CLI,
-close any running proxy processes before running the upgrade command that
-`pap update` prints.
-
 ## Homebrew
 
 Install the CLI Formula, or the Cask with the desktop app for macOS, directly
@@ -205,10 +194,9 @@ fully qualified one-line commands still work there.
 The Formula exposes `pap`, `private-ai-proxy`, and `aci`. Homebrew owns upgrades
 and removal for both the Formula and Cask installations.
 
-The tap carries stable releases only. It is updated by pull requests that the
-tap's own workflow opens after a stable release and a maintainer merges, so it
-can trail the latest GitHub release. Use the native install script or npm for beta
-versions or when you need a release the tap does not have yet.
+The tap carries stable releases only and can trail GitHub Releases while a
+tap update is pending. Use the native install script or npm for beta releases
+or when you need a release the tap does not have yet.
 
 ## npm
 
@@ -222,17 +210,19 @@ architecture as an optional dependency. Do not install with `--omit=optional`
 or `--no-optional`: without that dependency, `pap` only prints the reinstall
 command.
 
-Install `private-ai-proxy` (the stable release), `private-ai-proxy@beta`, or an
-exact version such as `private-ai-proxy@0.2.0`. Do not use a prerelease range
-such as `private-ai-proxy@^0.2.0-beta.1`: it can resolve to a platform-specific
-version (for example `0.2.0-beta.2-linux-x64`) instead of the installable
-package.
+Install `private-ai-proxy` for the stable release, `private-ai-proxy@beta` for
+the beta channel, or `private-ai-proxy@<version>` to pin an exact published
+version. Prerelease ranges can resolve to a platform-specific version such as
+`<version>-linux-x64`.
 
 npm installs the same static Linux CLI on glibc and musl distributions. If
 `pap` reports that the native package is missing, upgrade npm and reinstall
 without `--omit=optional` or `--no-optional`.
 
 ## APT on Debian and Ubuntu
+
+The signed APT and RPM repositories are available starting with the 0.12.0
+stable release.
 
 Bootstrap the repository key and verify its primary fingerprint before installing
 it. The fingerprint must be `1857 9A14 41C5 278F B2B1 A943 060C 5C65 1FC4 6140`.
@@ -298,30 +288,14 @@ betas, enable both repositories by repeating the repository setup with
 command. Remove or disable the beta repository to return to stable. Your
 package manager will upgrade when a newer stable version is available.
 
-## Arch User Repository
-
-Install [private-ai-proxy-bin](https://aur.archlinux.org/packages/private-ai-proxy-bin)
-for the desktop app or [private-ai-proxy-cli-bin](https://aur.archlinux.org/packages/private-ai-proxy-cli-bin)
-for the CLI. The AUR tracks stable releases. Before installing, import the
-upstream OpenPGP certificate into your user's GnuPG keyring. Verify its
-primary fingerprint against the value in [Verify Linux packages](#verify-linux-packages).
-
-```sh
-curl -fsSLo linux-signing-key.asc https://github.com/Dstack-TEE/private-ai-gateway/raw/main/apps/desktop/packaging/linux-signing-key.asc
-gpg --show-keys --with-fingerprint linux-signing-key.asc
-gpg --import linux-signing-key.asc
-```
-
-Install and upgrade the package with your usual AUR helper. You can also
-follow [Arch’s manual AUR build instructions](https://wiki.archlinux.org/title/Arch_User_Repository#Installing_and_upgrading_packages)
-to build the package with `makepkg`.
-
 ## Desktop app and native packages
 
-Signed desktop app installers, portable CLI archives, and Linux DEB, RPM, and
-Arch packages are published on the
-[GitHub Releases](https://github.com/Dstack-TEE/private-ai-gateway/releases)
-page. Native package managers own upgrades and removal for their installations.
+On macOS, install the desktop app from the
+[Mac App Store](https://apps.apple.com/app/private-ai-proxy/id6814051406) or
+download the signed DMG from
+[GitHub Releases](https://github.com/Dstack-TEE/private-ai-gateway/releases).
+GitHub Releases also provides signed Windows NSIS installers, Linux DEB, RPM,
+and Arch packages for the desktop app and CLI, and portable CLI archives.
 
 ### Verify Linux packages
 
@@ -383,8 +357,8 @@ Homebrew formula are detected through their package managers.
 | Installation | How to update |
 | --- | --- |
 | macOS or Linux install script | Run `pap update`. If a managed command link is missing from PATH, rerun the [installer](#macos-and-linux) with the original directories. |
-| Linux DEB package | Desktop installs update from Settings > About. For CLI-only installs, run `pap update`. If the APT repository is configured, follow the APT command it prints. |
-| Linux RPM package | Desktop installs update from Settings > About. For CLI-only installs, run `pap update` or use `pap doctor` to see the update command. Older desktop RPMs may need a [manual upgrade](#verify-linux-packages) first. |
+| Linux DEB package | Use Settings > About for the desktop app or `pap update` for the CLI. If the APT repository is configured, follow the APT command shown there. |
+| Linux RPM package | Use Settings > About for the desktop app or `pap update` for the CLI. If the RPM repository is configured, follow the package manager command shown there. Older desktop RPMs may need a [manual upgrade](#verify-linux-packages) first. |
 | Linux Arch package | Run `pap update` for both desktop and CLI-only installs. For manual installation, follow [Verify Linux packages](#verify-linux-packages). |
 | npm, pnpm, Bun, or Yarn Classic | Run `pap update` and follow the command for your package manager. The npm command uses the prefix where this copy is installed. On Windows, stop the backend with the first command before running the package manager to unlock the executable. |
 | Homebrew | For the CLI, run `pap update` to see the formula upgrade command. For the app, run `brew upgrade --cask dstack-tee/private-ai/private-ai-proxy`. |
