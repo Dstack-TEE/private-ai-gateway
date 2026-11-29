@@ -1,21 +1,58 @@
 # Changelog
 
-## [0.12.0](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.12.0-beta.2...desktop-v0.12.0) (2026-11-29)
+## [0.12.0](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.11.1...desktop-v0.12.0) (2026-11-29)
 
+This release covers every change since 0.11.1, including 0.12.0-beta.1 and 0.12.0-beta.2.
+
+### ⚠ BREAKING CHANGES
+
+* **desktop:** removed `pap send --api-key`. Use `--api-key-stdin` or `ACI_API_KEY`.
+* **desktop:** removed the no-op `--require-production-os` and `--allow-development-os` flags. Remove them from command lines.
+* **desktop:** `pap settings set` accepts only dotted keys, such as `web-ui.enabled` and `notifications.enabled`. The old flat keys and the JSON `notifications` option were removed.
+* **desktop:** the 0.1 and early 0.2 prerelease settings, keychain and socket migrations were removed. Upgrade through 0.11 first, or follow the [0.2.0 migration step](https://github.com/Dstack-TEE/private-ai-gateway/blob/main/apps/desktop/docs/configuration.md#upgrading-from-01-or-a-02-prerelease).
+
+### Upgrade notes
+
+* RPM packages are now OpenPGP-signed. Updating from 0.11.1 or earlier with `pap update`, the in-app updater or `rpm -U` warns NOKEY until you import the release key once (`sudo rpm --import https://raw.githubusercontent.com/Dstack-TEE/private-ai-gateway/main/apps/desktop/packaging/linux-signing-key.asc`); systems that enforce RPM signatures reject the update until then. Later updates import the key automatically.
+* Script installs record an install receipt on their next install or update; `pap update` then verifies the signed `SHA256SUMS` before running the installer.
 
 ### Features
 
+* **desktop:** publish signed APT and RPM package repositories ([c755477](https://github.com/Dstack-TEE/private-ai-gateway/commit/c7554773d029d8bb8aea601bf9cbab10ce10a4d8))
+* **desktop:** publish stable Arch User Repository packages ([2e9d32a](https://github.com/Dstack-TEE/private-ai-gateway/commit/2e9d32a8ef8d86cbac0d13e208897f9ee5d17d87))
+* **desktop:** publish stable WinGet manifests ([1596a0b](https://github.com/Dstack-TEE/private-ai-gateway/commit/1596a0b07ee3cf955bad5afc7870ef0a587dc35b))
 * **desktop:** submit stable Mac App Store releases automatically ([dd6469d](https://github.com/Dstack-TEE/private-ai-gateway/commit/dd6469d885dcf5268d244ac8b74089b5db1465e6))
-
+* **desktop:** smooth pap first-run setup ([2fd56f9](https://github.com/Dstack-TEE/private-ai-gateway/commit/2fd56f9e1c09e87c84056389a03ee640e9a40c41))
 
 ### Bug Fixes
 
+* **desktop:** verify CLI updates and record installer ownership ([f1f72ce](https://github.com/Dstack-TEE/private-ai-gateway/commit/f1f72ce725a951a8a2791b35e6d006287d5f9d1a))
+* **desktop:** authenticate release updates in Rust before shutdown ([b3f4b82](https://github.com/Dstack-TEE/private-ai-gateway/commit/b3f4b822612e681169158b43cf11459ef4654386))
+* **desktop:** verify Linux updates with installed release keys ([ecf0357](https://github.com/Dstack-TEE/private-ai-gateway/commit/ecf0357c0348f5de9e1cc73ebc291c2dc69669a6))
+* **desktop:** import the signing key before RPM and in-app RPM updates ([c4c4f41](https://github.com/Dstack-TEE/private-ai-gateway/commit/c4c4f4134893fb8b9482ecbb5e64dc9d8acc4f52), [7f3b60a](https://github.com/Dstack-TEE/private-ai-gateway/commit/7f3b60ae5e93d7f153110c2c6e98976898affdc5))
+* **desktop:** keep APT trust independent of installed packages ([e772364](https://github.com/Dstack-TEE/private-ai-gateway/commit/e77236407d7ec2ed3ad27871307865076f6e7891))
+* **desktop:** detect the package manager that owns CLI installs ([f13e98d](https://github.com/Dstack-TEE/private-ai-gateway/commit/f13e98d803993d83db1e12a18d1c228e3ef2ff3e))
+* **desktop:** honor the Homebrew formula cellar ([aadd4df](https://github.com/Dstack-TEE/private-ai-gateway/commit/aadd4df2724b3efbe82f6af592bd4d679af816b2))
+* **desktop:** preserve script installations across updates ([c83bcfd](https://github.com/Dstack-TEE/private-ai-gateway/commit/c83bcfd994dfae9e8a9aadc38d7ae5a6776ab6ea))
+* **desktop:** update script installs and clean Linux removal ([7c39714](https://github.com/Dstack-TEE/private-ai-gateway/commit/7c39714924aad56b43228d76e6faa382f02a892f))
+* **desktop:** preserve login preference on package removal ([eab622d](https://github.com/Dstack-TEE/private-ai-gateway/commit/eab622daf7902fa6890c341b5ba157dce8bf7ecb))
+* **desktop:** purge PAP providers and harden fallback cleanup during uninstall ([9064b3b](https://github.com/Dstack-TEE/private-ai-gateway/commit/9064b3b52d010f1ef03d5a989f672eddb92826a0), [1f04f1c](https://github.com/Dstack-TEE/private-ai-gateway/commit/1f04f1cf167478a84727cbf7af217986740d590f))
+* **desktop:** preserve agent sessions during Windows updates ([e70d425](https://github.com/Dstack-TEE/private-ai-gateway/commit/e70d425e4e49d94d15db501c585e04e78068bb7c))
 * **desktop:** exit unattended NSIS failures promptly ([1c71b5a](https://github.com/Dstack-TEE/private-ai-gateway/commit/1c71b5acae1c998dd309054ae4b87027e8e2bc03))
-
-
-### Miscellaneous Chores
-
-* **desktop:** release 0.12.0 ([#697](https://github.com/Dstack-TEE/private-ai-gateway/issues/697)) ([0b3f40d](https://github.com/Dstack-TEE/private-ai-gateway/commit/0b3f40d5121b47eb5408b69c97cefa2a7365c0ea))
+* **desktop:** finish NSIS install when CLI registration fails, and bound silent registration ([d76d7c0](https://github.com/Dstack-TEE/private-ai-gateway/commit/d76d7c03704491cb1e4321d1a9ee7e8152557211), [8faad71](https://github.com/Dstack-TEE/private-ai-gateway/commit/8faad71ae706a0035c97993de08b126d710e5890))
+* **desktop:** link the Windows CRT statically ([10c064f](https://github.com/Dstack-TEE/private-ai-gateway/commit/10c064f2e1e6c882a648054d9e36f5ba722b40fc))
+* **desktop:** require a trusted Windows OpenClaw helper owner ([18f682c](https://github.com/Dstack-TEE/private-ai-gateway/commit/18f682cdfc83bba33edb3b9e2779b354f8587633))
+* **desktop:** use the installed OpenCode config shape, falling back to the v1 provider shape ([971aacb](https://github.com/Dstack-TEE/private-ai-gateway/commit/971aacbfd2e0248698f006f094afd69cdc7ae818), [df298d9](https://github.com/Dstack-TEE/private-ai-gateway/commit/df298d94c904c134c425b6c3ca43113ecc25cd20))
+* **desktop:** preserve OpenCode connections when version probing fails ([fa30588](https://github.com/Dstack-TEE/private-ai-gateway/commit/fa30588f4109d88c91fbfe934276d89d5968a5ea))
+* **desktop:** find OpenCode outside the service PATH, and resolve it on Windows with PATH and PATHEXT ([d9f2aaf](https://github.com/Dstack-TEE/private-ai-gateway/commit/d9f2aaffae8c4e5d2c39b70774618741e828fd80), [1729bd2](https://github.com/Dstack-TEE/private-ai-gateway/commit/1729bd291315b6d0bad99a2afe9f843a1f6c1e71))
+* **desktop:** persist the OpenCode path from the client ([597a7dd](https://github.com/Dstack-TEE/private-ai-gateway/commit/597a7dd9b1de3bd0577be63bd49eee85495cb7d8))
+* **desktop:** use the client's agent environment without delaying startup ([3224de8](https://github.com/Dstack-TEE/private-ai-gateway/commit/3224de8fc1219ea3662e13814d7f91aa9bf45886), [7ea3670](https://github.com/Dstack-TEE/private-ai-gateway/commit/7ea3670157b12fede19c950126961b6e4eceb854))
+* **desktop:** reject mismatched CLI agent config paths ([f2961b6](https://github.com/Dstack-TEE/private-ai-gateway/commit/f2961b632513b83d8f1df80635ed53e03ce506ac))
+* **desktop:** check agent validation overrides across environments ([b9e5f8f](https://github.com/Dstack-TEE/private-ai-gateway/commit/b9e5f8fe3a2e4ac20c7e4da0156c124d5d6895af))
+* **desktop:** resolve the account shell when SHELL is unset ([8e1fa43](https://github.com/Dstack-TEE/private-ai-gateway/commit/8e1fa437bbb3cca770f73730acceb8fe9ea23deb))
+* **desktop:** separate login service state, clarify start hints and stabilize diagnostics ([945bae8](https://github.com/Dstack-TEE/private-ai-gateway/commit/945bae8684411baa2be00f617e81eb52d6cf5b49), [4847a7d](https://github.com/Dstack-TEE/private-ai-gateway/commit/4847a7de64c05e39cf877470b45484a0a5e15a16))
+* **desktop:** adapt the settings watcher to notify-debouncer-mini 0.8 ([2bf1c95](https://github.com/Dstack-TEE/private-ai-gateway/commit/2bf1c955d81de97a4af56dbc91a934971a898682))
+* **desktop:** link to the AUR package from update settings ([f01e927](https://github.com/Dstack-TEE/private-ai-gateway/commit/f01e92732105898b638eca16b5373d6f9d5536f6))
 
 ## [0.12.0-beta.2](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.12.0-beta.1...desktop-v0.12.0-beta.2) (2026-11-29)
 
