@@ -11,8 +11,8 @@ the agent credential helper.
 npm install --global private-ai-proxy
 ```
 
-It runs on macOS, Windows, and Linux on arm64 and x64. Linux uses a static
-build that supports both musl and glibc distributions. Do not install with
+It runs on macOS 13 or later, Windows, and Linux on arm64 and x64. Linux uses
+a static build that supports both musl and glibc distributions. Do not install with
 `--omit=optional`, and install a tag or
 an exact version rather than a prerelease range. The
 [install guide](https://github.com/Dstack-TEE/private-ai-gateway/blob/main/docs/private-ai-proxy-install.md#npm)
@@ -44,5 +44,7 @@ pap app open --web
 covers the password, access from another machine, and the security model.
 [The CLI reference](https://github.com/Dstack-TEE/private-ai-gateway/blob/main/apps/desktop/docs/cli.md)
 documents every command.
+
+For help with Private AI Proxy, email [support@redpill.ai](mailto:support@redpill.ai).
 
 Source and release notes: https://github.com/Dstack-TEE/private-ai-gateway
