@@ -132,7 +132,7 @@ fi
 (cd "$work/pkg" && sha256sum --check --ignore-missing --strict SHA256SUMS)
 
 # AGENT_PATH holds the installer-writable directories the agents run from.
-# Only install-agents.sh and the agents themselves search them; processes
+# Agent installs, agent commands and pap agent connects use it. Processes
 # that see the key run from absolute paths with the system PATH.
 docker run --detach --init --name "$container" --network "$network" "${versions[@]}" \
   --env PAP_E2E_AGENTS="$agents" --env DISABLE_AUTOUPDATER=1 --env OPENCODE_DISABLE_AUTOUPDATE=1 \

@@ -2,6 +2,7 @@
 //! 2's `providers` shape.
 
 use super::*;
+#[cfg(unix)]
 use desktop_core::agents::{is_opencode_executable, OPENCODE_EXECUTABLE_NAMES};
 use std::{
     ffi::OsStr,
@@ -23,16 +24,9 @@ pub(super) enum OpenCodeVersion {
 impl OpenCodeVersion {
     fn detect(environment: &ToolEnvironment, recorded: Option<&Path>) -> Result<Self, AgentError> {
         let paths: Vec<_> = environment.search_paths().collect();
-        let executable = recorded.map(Path::to_path_buf).or_else(|| {
-            paths
-                .iter()
-                .flat_map(|dir| {
-                    OPENCODE_EXECUTABLE_NAMES
-                        .iter()
-                        .map(move |name| dir.join(name))
-                })
-                .find_map(|candidate| validate_opencode_executable(&candidate).ok())
-        });
+        let executable = recorded
+            .map(Path::to_path_buf)
+            .or_else(|| find_opencode_on_path(&paths));
         let executable = executable.ok_or_else(|| AgentError::ConfigurationConflict(format!(
             "OpenCode executable not found on PATH (searched {paths:?}). Run `pap agents connect opencode` from a terminal where `opencode --version` succeeds."
         )))?;
@@ -126,21 +120,63 @@ impl OpenCodeVersion {
     }
 }
 
+#[cfg(unix)]
+fn find_opencode_on_path(paths: &[PathBuf]) -> Option<PathBuf> {
+    paths
+        .iter()
+        .flat_map(|dir| {
+            OPENCODE_EXECUTABLE_NAMES
+                .iter()
+                .map(move |name| dir.join(name))
+        })
+        .find_map(|candidate| validate_opencode_executable(&candidate).ok())
+}
+
+#[cfg(windows)]
+fn find_opencode_on_path(paths: &[PathBuf]) -> Option<PathBuf> {
+    let path = env::join_paths(paths).ok()?;
+    which::which_in_global("opencode", Some(path)).ok()?.next()
+}
+
+#[cfg(unix)]
+const EXPLICIT_EXECUTABLE_CONFLICT: &str =
+    "The OpenCode executable must use an absolute path, be owned by you or the system, and be protected from public writes";
+
+#[cfg(windows)]
+const EXPLICIT_EXECUTABLE_CONFLICT: &str =
+    "The OpenCode executable must use an absolute path to an OpenCode command";
+
+#[cfg(unix)]
 fn validate_opencode_executable(path: &Path) -> io::Result<PathBuf> {
     environment::trusted_path(path, true)?;
     if !is_opencode_executable(path) {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     // Keep the command name and adjacent runtime, including npm shims.
-    #[cfg(unix)]
-    return Ok(path
+    Ok(path
         .parent()
         .ok_or(io::ErrorKind::InvalidInput)?
         .canonicalize()?
-        .join(path.file_name().ok_or(io::ErrorKind::InvalidInput)?));
-    #[cfg(windows)]
-    Ok(path.to_path_buf())
+        .join(path.file_name().ok_or(io::ErrorKind::InvalidInput)?))
 }
+
+#[cfg(windows)]
+fn validate_opencode_executable(path: &Path) -> io::Result<PathBuf> {
+    if !path.is_absolute()
+        || !path
+            .file_stem()
+            .is_some_and(|name| name.eq_ignore_ascii_case("opencode"))
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    which::which_in_global(path, None::<&OsStr>)
+        .ok()
+        .and_then(|mut candidates| candidates.next())
+        .ok_or_else(|| io::ErrorKind::NotFound.into())
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests;
 
 #[derive(Clone, Copy)]
 pub(super) struct ConnectionCatalog<'a> {
@@ -194,9 +230,11 @@ impl Projector {
             match validate_opencode_executable(path) {
                 Ok(path) => return Ok(Some(path)),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(_) => return Err(AgentError::ConfigurationConflict(
-                    "The OpenCode executable must use an absolute path, be owned by you or the system, and be protected from public writes".into(),
-                )),
+                Err(_) => {
+                    return Err(AgentError::ConfigurationConflict(
+                        EXPLICIT_EXECUTABLE_CONFLICT.into(),
+                    ))
+                }
             }
         }
         Ok(prior

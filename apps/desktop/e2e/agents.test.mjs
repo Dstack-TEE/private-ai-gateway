@@ -27,8 +27,8 @@ const SERVICE_URL = "https://tee.redpill.ai";
 const OUTAGE_PHASES = ["reconnecting", "interrupted"];
 const HOME = os.homedir();
 const NATIVE_INSTALL = process.env.PAP_E2E_NATIVE_INSTALL === "1";
-// The key reaches pap, so pap and node run from root-owned paths. Only agents
-// search the installer-writable directories in AGENT_PATH.
+// The key reaches pap, so pap and node run from root-owned paths. Agent
+// commands and connect use the agent shell's PATH after profile setup.
 const PAP = process.env.PAP_E2E_PAP || "/usr/bin/pap";
 const AGENT_ENV = { ...process.env };
 if (process.env.AGENT_PATH) AGENT_ENV.PATH = [process.env.AGENT_PATH, process.env.PATH].join(path.delimiter);
@@ -213,7 +213,7 @@ async function step(row, name, check) {
   }
 }
 
-const connect = (agent) => pap(["agents", "connect", agent.id, "--model", MODEL, "--yes"]);
+const connect = (agent) => pap(["agents", "connect", agent.id, "--model", MODEL, "--yes"], { env: AGENT_ENV });
 const readText = (file) => {
   const absolute = path.join(HOME, file);
   return existsSync(absolute) ? readFileSync(absolute, "utf8") : null;
