@@ -201,19 +201,12 @@ function checkUserSetting() {
 
 async function stopBackendForUpdate({ instanceId, processId }) {
   // Use the installed app's update shutdown mode over its Windows management pipe.
-  const { identifier } = JSON.parse(readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
-  const appData = env.PRIVATE_AI_PROXY_DATA_DIR || (env.PRIVATE_AI_PROXY_HOME
-    ? path.join(env.PRIVATE_AI_PROXY_HOME, ".private-ai-proxy")
-    : path.join(env.APPDATA, identifier));
-  // core/src/transport/windows.rs hashes the app-data path as UTF-16LE with FNV-1a.
-  let hash = 0xcbf29ce484222325n;
-  for (const byte of Buffer.from(appData, "utf16le")) {
-    hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
-  }
+  const { endpoint } = JSON.parse(pap(["--json", "doctor"]));
+  assert.ok(typeof endpoint === "string" && endpoint.startsWith("\\\\.\\pipe\\"), "Doctor did not report a Windows management pipe");
   const body = JSON.stringify({ instanceId, mode: "updateRestart" });
   const response = await new Promise((resolve, reject) => {
     const rpc = request({
-      socketPath: `\\\\.\\pipe\\${identifier}-${hash.toString(16).padStart(16, "0")}-api`,
+      socketPath: endpoint,
       path: "/api/rpc/shutdown",
       method: "POST",
       headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) },
