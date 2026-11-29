@@ -131,14 +131,28 @@ remove the service and command links and strictly restore the user's
 OpenCode configuration.
 
 The full no-tag workflow builds the current Linux x64 and arm64 packages.
-The live agent and systemd package rows use the Linux x64 artifacts. The
-install-script and nvm/npm rows use the latest published stable desktop
-release and are skipped if GitHub has none. When a dispatch supplies `tag`,
-all selected systemd rows use that published release. The shell installer receives
-the exact version and its channel, and the npm row installs
+The live agent and systemd package rows use the Linux x64 artifacts.
+Nightly and manual no-tag runs check the hosted shell installer and nvm/npm
+against the latest published stable desktop release if one exists. When
+a dispatch supplies `tag`, all selected systemd rows use that published
+release. The shell installer receives the exact version and its channel,
+and the npm row installs
 `private-ai-proxy@<version>` from the registry. A manual dispatch on a branch
 other than `main` or with `skip_request: true` runs the install rows without
 the live key.
+
+## Release gate
+
+The **Release gate** job runs on `main` for a full live run without a tag.
+It requires all same-run package builds, both live agent jobs, the Linux
+systemd package rows, macOS DMG and Windows NSIS to pass. Use its result
+when releasing. [Pre-tag runbook](../docs/distribution.md#pre-tag-live-e2e-gate)
+
+Published-stable jobs appear as `published stable <version> channel check`
+and report the health of the published channels independently of the gate.
+A channel check failure can make the overall workflow red while **Release
+gate** passes. Tagged dispatches test the requested version wherever the
+channel can install it.
 
 ## macOS and Windows installs
 
@@ -157,9 +171,8 @@ With a `tag` input, the DMG and NSIS rows verify the tagged release's
 installers against `SHA256SUMS`, and the Windows script uses the exact version
 and its channel. Without `tag`, those desktop installers come from the current
 run and the script and Homebrew use the latest stable `desktop-v` tag. The
-matrix annotates the run with Homebrew skips when the requested
-version is a beta or the tap does not carry that version. Published rows in
-a no-tag run show `published stable <version>` in the job name.
+matrix annotates the run with Homebrew skips when the requested version is
+a beta or the tap has yet to update to the requested stable version.
 
 The NSIS rows verify both installers when they come from a published release.
 They check that the updated CLI and backend report the target version and

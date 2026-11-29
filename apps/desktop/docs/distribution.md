@@ -142,9 +142,10 @@ token revocation, then fail-closed behavior and restoration on stop
 ([E2E harness](../e2e/README.md)). A second job repeats the OpenCode checks
 with OpenCode 2. Nightly and manual runs on `main` without a tag build
 the current Linux, macOS and Windows packages. The live agent jobs use the
-same-run Linux x64 desktop DEB. Homebrew, hosted installer and npm rows use
-the latest published stable release. A `tag` dispatch uses published
-packages. The `desktop-e2e` environment supplies the live key only on
+same-run Linux x64 desktop DEB. The no-tag run also reports Homebrew, hosted
+installer and npm rows as `published stable <version> channel check` jobs.
+A `tag` dispatch pins published rows to that release where the channel
+supports it. The `desktop-e2e` environment supplies the live key only on
 `main`. Agent versions default to `latest` in `e2e/versions.env`;
 the harness resolves and reports exact releases before installing them.
 The systemd package, hosted shell script, npm and Windows NSIS rows upgrade
@@ -196,23 +197,34 @@ version, and `<next-patch>` the patch version after `<version>`.
 
 #### Pre-tag live E2E gate
 
-Run the full [live end-to-end test](#live-end-to-end-test) on the current
+Run the full [live E2E candidate gate](#live-end-to-end-test) on the current
 `main` HEAD as the first step for every beta and stable release. Leave
 `tag`, `matrix` and `skip_request` at their defaults:
 
 ```sh
 gh workflow run desktop-e2e.yml --ref main
-gh run watch --exit-status   # choose the Desktop live E2E run you dispatched
 ```
 
-Record the successful run and its head SHA. Every selected row, including
-the rows labeled with the published stable version, must pass before
-creating any `desktop-v*` tag or merging a release PR that creates one.
-Run the gate again if `main` advances before the release PR is merged.
-Check the upgrade logs for the previous stable version. A Fedora 43
-missing-key failure reports the one-time import command from the release
-notes. Main runs share one concurrency group, so wait for your queued run
-to start before dispatching another.
+Set `run_id` to the dispatch's run ID and check **Release gate**:
+
+```sh
+gh run watch "$run_id"
+gh run view "$run_id" --json jobs --jq '.jobs[] | select(.name == "Release gate") | .conclusion'
+```
+
+Require `success` before creating any `desktop-v*` tag or merging a release
+PR that creates one. The gate requires successful same-run package builds, both live
+agent jobs, Linux systemd package installs, macOS DMG installs and Windows
+NSIS installs. Record the run and its head SHA. Run the gate again if
+`main` advances before the release PR is merged.
+
+The nightly and manual no-tag runs report independently failing published
+channels under `published stable <version> channel check`. Read **Release
+gate** for the candidate verdict and the channel jobs for the published
+version's results. Check the upgrade logs for the previous stable version.
+A Fedora 43 missing-key failure reports the one-time import command from
+the release notes. Main runs share one concurrency group, so wait for your
+queued run to start before dispatching another.
 
 #### Confirming published artifacts
 
@@ -234,9 +246,10 @@ gh run watch --exit-status   # choose the published-artifact confirmation run
 ```
 
 The tagged dispatch confirms that the published installers can be used.
-The pre-tag run supplies the live release evidence. Check the annotations
-for Homebrew skips if the tap has yet to publish the version or the tag is
-a beta.
+The pre-tag run supplies the live release evidence. Hosted installer and
+npm rows test the exact tagged version. Homebrew runs for stable tags
+once the tap carries the requested version. Check the annotations for
+Homebrew skips on betas or while the tap update is pending.
 
 #### Releasing a beta
 
