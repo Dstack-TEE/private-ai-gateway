@@ -1,0 +1,51 @@
+name: Desktop package submission checks
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/desktop-package-submit-check.yml'
+      - '.github/workflows/desktop-winget.yml'
+      - '.github/workflows/desktop-aur.yml'
+      - 'apps/desktop/package-lock.json'
+      - 'apps/desktop/packaging/**'
+      - 'apps/desktop/scripts/package-aur.mjs'
+      - 'apps/desktop/scripts/package-winget.mjs'
+      - 'apps/desktop/scripts/publish-aur.sh'
+      - 'apps/desktop/scripts/release-*.mjs'
+      - 'apps/desktop/scripts/submit-*.sh'
+      - 'apps/desktop/scripts/verify-aur.sh'
+
+permissions:
+  attestations: read
+  contents: read
+
+jobs:
+  submission:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Lint submission scripts
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck
+          shellcheck apps/desktop/scripts/{submit-release,submit-winget,publish-aur,verify-aur}.sh
+      - name: Validate both WinGet manifests for desktop-v0.11.1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          preview="$(bash apps/desktop/scripts/submit-release.sh winget desktop-v0.11.1)"
+          printf '%s\n' "$preview"
+          grep -F 'redpill-ai/winget-pkgs:DstackTEE.PrivateAIProxy-0.11.1' <<< "$preview"
+          grep -F 'redpill-ai/winget-pkgs:DstackTEE.PrivateAIProxy.CLI-0.11.1' <<< "$preview"
+      - name: Reject a prerelease tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if output="$(bash apps/desktop/scripts/submit-release.sh winget desktop-v0.11.1-beta.1 --dry-run 2>&1)"; then
+            echo 'The submission accepted a prerelease tag.' >&2
+            exit 1
+          fi
+          printf '%s\n' "$output"
+          grep -F 'Stable versions must use x.y.z' <<< "$output"

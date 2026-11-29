@@ -8,7 +8,7 @@ import { dump } from "js-yaml";
 
 import { aliases, binaries } from "./distribution.mjs";
 import { artifactName, desktopPackages, releaseChecksumAssets } from "./release-artifacts.mjs";
-import { downloadSignedRelease } from "./release-download.mjs";
+import { downloadReleaseFiles, downloadSignedRelease, verifyReleaseFiles } from "./release-download.mjs";
 import { publishedRelease } from "./release-channel.mjs";
 
 const [output, repository, tag] = process.argv.slice(2);
@@ -35,15 +35,32 @@ const installers = desktopPackages.filter(({ platform }) => platform === "window
 const pairs = installers.flatMap((entry) => [
   { ...entry, cli: false }, { ...entry, suffix: ".zip", cli: true },
 ].map((variant) => ({ ...variant, name: artifactName({ version, ...variant }) })));
-if (!releaseChecksumAssets.every((name) => release.assets.some((asset) => asset.name === name))) {
+// This release predates OpenPGP checksums and links the Windows CRT dynamically.
+const legacyRelease = tag === "desktop-v0.11.1";
+const [checksumFile, signatureFile] = releaseChecksumAssets;
+const assetNames = new Set(release.assets.map(({ name }) => name));
+const useProvenance = legacyRelease && !assetNames.has(signatureFile);
+if (!assetNames.has(checksumFile) || (!useProvenance && !assetNames.has(signatureFile))) {
   throw new Error("Missing signed release checksums");
 }
 const scratch = await mkdtemp(path.join(os.tmpdir(), "pap-winget-"));
 try {
-  const key = fileURLToPath(new URL("../packaging/linux-signing-key.asc", import.meta.url));
-  const keyring = path.join(scratch, "release-keyring.gpg");
-  execFileSync("gpg", ["--batch", "--dearmor", "--output", keyring, key], { stdio: "inherit" });
-  const sums = await downloadSignedRelease(repository, tag, scratch, pairs.map(({ name }) => name), keyring);
+  const names = pairs.map(({ name }) => name);
+  let sums;
+  if (useProvenance) {
+    downloadReleaseFiles(repository, tag, scratch, [checksumFile, ...names]);
+    sums = await verifyReleaseFiles(scratch, names);
+    for (const name of names) {
+      execFileSync("gh", ["attestation", "verify", path.join(scratch, name), "--repo", repository,
+        "--signer-workflow", `${repository}/.github/workflows/desktop-native.yml`,
+        "--source-ref", `refs/tags/${tag}`], { stdio: "inherit" });
+    }
+  } else {
+    const key = fileURLToPath(new URL("../packaging/linux-signing-key.asc", import.meta.url));
+    const keyring = path.join(scratch, "release-keyring.gpg");
+    execFileSync("gpg", ["--batch", "--dearmor", "--output", keyring, key], { stdio: "inherit" });
+    sums = await downloadSignedRelease(repository, tag, scratch, names, keyring);
+  }
   const entries = [];
   for (const { arch, cli, name } of pairs) {
     const asset = release.assets.find((asset) => asset.name === name);
@@ -52,6 +69,7 @@ try {
     }
     const installer = {
       Architecture: arch, InstallerUrl: asset.browser_download_url, InstallerSha256: sums[name].toUpperCase(),
+      ...(legacyRelease ? { Dependencies: { PackageDependencies: [{ PackageIdentifier: `Microsoft.VCRedist.2015+.${arch}` }] } } : {}),
     };
     if (cli) {
       const directory = path.basename(name, ".zip");

@@ -1,0 +1,16 @@
+**
+!package.json
+!package-lock.json
+!scripts/
+!scripts/*.mjs
+!scripts/*.sh
+!packaging/
+!packaging/distribution.json
+!packaging/linux-signing-key.asc
+!packaging/aur/
+!packaging/aur/LICENSE
+!packaging/aur/known_hosts
+!src-tauri/
+!src-tauri/tauri.conf.json
+!src-tauri/installer/
+!src-tauri/installer/linux-preremove.sh

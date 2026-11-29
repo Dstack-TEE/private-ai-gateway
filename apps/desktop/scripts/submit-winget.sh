@@ -3,18 +3,13 @@ set -euo pipefail
 
 manifests="$(realpath "$1")"
 owner="$2"
+mode="$3"
 upstream=microsoft/winget-pkgs
 repository="${upstream#*/}"
 fork="$owner/$repository"
 [[ "$owner" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,37}[A-Za-z0-9])?$ ]]
-expected=$'Organization\t'"$upstream"
-if [[ "$(gh api "repos/$fork" --jq '[.owner.type, .parent.full_name] | @tsv')" != "$expected" ]]; then
-  echo "$fork must be an organization-owned fork of $upstream" >&2
-  exit 1
-fi
+[[ "$mode" == --dry-run || "$mode" == --submit ]]
 
-scratch="$(mktemp -d)"
-trap 'rm -rf -- "$scratch"' EXIT
 shopt -s globstar nullglob
 installers=("$manifests"/manifests/**/*.installer.yaml)
 if (( ${#installers[@]} == 0 )); then
@@ -22,15 +17,25 @@ if (( ${#installers[@]} == 0 )); then
   exit 1
 fi
 
-base="$(gh api "repos/$upstream" --jq .default_branch)"
-git clone --quiet --depth 1 --filter=blob:none --no-checkout --single-branch --branch "$base" \
-  "https://github.com/$upstream.git" "$scratch/checkout"
-git_command=(git -C "$scratch/checkout" -c credential.helper= -c 'credential.helper=!gh auth git-credential')
-"${git_command[@]}" remote add fork "https://github.com/$fork.git"
-upstream_tip="$("${git_command[@]}" rev-parse "origin/$base")"
-read -r author author_id < <(gh api user --jq '[.login, .id] | @tsv')
-author_email="$author_id+$author@users.noreply.github.com"
-fork_synced=false
+if [[ "$mode" == --submit ]]; then
+  expected=$'Organization\t'"$upstream"
+  if [[ "$(gh api "repos/$fork" --jq '[.owner.type, .parent.full_name] | @tsv')" != "$expected" ]]; then
+    echo "$fork must be an organization-owned fork of $upstream" >&2
+    exit 1
+  fi
+
+  scratch="$(mktemp -d)"
+  trap 'rm -rf -- "$scratch"' EXIT
+  base="$(gh api "repos/$upstream" --jq .default_branch)"
+  git clone --quiet --depth 1 --filter=blob:none --no-checkout --single-branch --branch "$base" \
+    "https://github.com/$upstream.git" "$scratch/checkout"
+  git_command=(git -C "$scratch/checkout" -c credential.helper= -c 'credential.helper=!gh auth git-credential')
+  "${git_command[@]}" remote add fork "https://github.com/$fork.git"
+  upstream_tip="$("${git_command[@]}" rev-parse "origin/$base")"
+  read -r author author_id < <(gh api user --jq '[.login, .id] | @tsv')
+  author_email="$author_id+$author@users.noreply.github.com"
+  fork_synced=false
+fi
 
 for installer in "${installers[@]}"; do
   directory="$(dirname -- "$installer")"
@@ -40,6 +45,17 @@ for installer in "${installers[@]}"; do
   [[ "$id" =~ ^[A-Za-z0-9.]+$ && "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
   branch="$id-$version"
   ref="refs/heads/$branch"
+  if [[ "$mode" == --dry-run ]]; then
+    validation="$(komac submit --dry-run --yes "$directory")"
+    # Komac exits successfully even if it cannot read a complete manifest set.
+    if [[ "$validation" == *"No valid packages to submit were found"* ]]; then
+      printf '%s\n' "$validation" >&2
+      exit 1
+    fi
+    printf 'Validated %s in Komac. Would push %s:%s and open a PR against %s.\n' \
+      "$relative" "$fork" "$branch" "$upstream"
+    continue
+  fi
   if "${git_command[@]}" cat-file -e "$upstream_tip:$relative" 2>/dev/null; then
     echo "$id $version is already in $upstream"
     continue

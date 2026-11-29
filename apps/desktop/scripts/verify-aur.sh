@@ -2,12 +2,14 @@
 set -euo pipefail
 
 # Runs inside archlinux:base-devel. makepkg must run as an unprivileged user.
+packages="$1"
 pacman -Syu --needed --noconfirm
-useradd --create-home --uid "$1" builder
+useradd --create-home builder
+chown -R builder "$packages"
 printf '%s\n' 'builder ALL=(root) NOPASSWD: /usr/bin/pacman' > /etc/sudoers.d/builder
 chmod 0440 /etc/sudoers.d/builder
-runuser -u builder -- gpg --batch --import /repo/apps/desktop/packaging/linux-signing-key.asc
-for directory in /packages/*/; do
+runuser -u builder -- gpg --batch --import packaging/linux-signing-key.asc
+for directory in "$packages"/*/; do
   (
     cd "$directory"
     runuser -u builder -- makepkg --printsrcinfo > .SRCINFO
