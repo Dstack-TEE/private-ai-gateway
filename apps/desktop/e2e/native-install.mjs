@@ -3,6 +3,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { request } from "node:http";
 import { once } from "node:events";
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { finished } from "node:stream/promises";
@@ -98,6 +99,7 @@ let binary;
 let commands;
 let desktop;
 let app;
+let webviewPort;
 let windowsPathBefore;
 let installed = false;
 
@@ -163,13 +165,58 @@ async function install() {
 const pap = (args) => run(binary, args, { stdio: serviceStdio(args) });
 const status = () => JSON.parse(pap(["--json", "status"]));
 
-function launchApp(executable, args = []) {
-  app = spawn(executable, args, { stdio: "ignore", windowsHide: true });
+async function launchApp(executable, args = []) {
+  const options = { stdio: "ignore", windowsHide: true };
+  if (windows) {
+    const server = createServer();
+    const listening = once(server, "listening");
+    server.listen(0, "127.0.0.1");
+    await listening;
+    webviewPort = server.address().port;
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    // Enable CDP only for the disposable WebView2 instance used by this test.
+    // https://playwright.dev/docs/webview2
+    options.env = { ...env,
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${webviewPort}`,
+      WEBVIEW2_USER_DATA_FOLDER: mkdtempSync(path.join(scratch, "webview-")),
+    };
+  }
+  app = spawn(executable, args, options);
   return once(app, "spawn");
+}
+
+async function quitWindowsApp() {
+  const url = await waitFor("the installed app's WebView2 debug target", async () => {
+    assert.equal(app.exitCode, null, "The app exited before the harness could request Quit");
+    const response = await fetch(`http://127.0.0.1:${webviewPort}/json/list`, {
+      signal: AbortSignal.timeout(3_000),
+    }).catch((error) => {
+      if (error.cause?.code !== "ECONNREFUSED") throw error;
+    });
+    if (!response) return;
+    assert.equal(response.status, 200, "Could not list WebView2 debug targets");
+    const tabs = await response.json();
+    return tabs.find(({ type, url }) => type === "page" && /^https?:\/\/tauri\.localhost\//.test(url))?.webSocketDebuggerUrl;
+  });
+  const socket = new WebSocket(url);
+  try {
+    await once(socket, "open", { signal: AbortSignal.timeout(5_000) });
+    const exited = once(app, "exit", { signal: AbortSignal.timeout(15_000) });
+    socket.send(JSON.stringify({
+      id: 1,
+      method: "Runtime.evaluate",
+      params: { expression: 'void window.__TAURI_INTERNALS__.invoke("quit_app")' },
+    }));
+    const [code] = await exited;
+    assert.equal(code, 0, "The app did not exit cleanly");
+  } finally {
+    socket.close();
+  }
 }
 
 async function stopApp() {
   if (!app || app.exitCode !== null || app.signalCode !== null) return;
+  if (windows) return quitWindowsApp();
   const exited = once(app, "exit");
   app.kill();
   await exited;
@@ -231,6 +278,7 @@ async function upgradeNsis() {
   assertPath(previous.executable, path.join(directory, "private-ai-proxy-service.exe"), "Upgrade targeted a different backend");
   if (!tag) {
     // The new installer must refuse to replace files while the backend owns them.
+    nsis(installer.file, "/P /UPDATE", 1);
     nsis(installer.file, "/S /UPDATE", 1);
     checkAliases();
     assert.equal(status().backend?.instanceId, previous.instanceId, "The installer stopped the running backend");
@@ -238,8 +286,9 @@ async function upgradeNsis() {
   await stopBackendForUpdate(previous);
   await stopApp();
   console.log(`Upgrading ${fromTag} -> desktop-v${installer.version} with NSIS /UPDATE`);
-  // /UPDATE selects Tauri's in-place installer path. Replay the captured
-  // login registration to start the new app without rewriting the entry.
+  // Tauri launches NSIS with /UPDATE and uses /R to relaunch. Run silently
+  // here and replay the captured login registration to inspect it separately.
+  // https://docs.rs/crate/tauri-plugin-updater/2.13.2/source/src/updater.rs#946
   nsis(installer.file, "/S /UPDATE");
   version = installer.version;
   checkAliases();

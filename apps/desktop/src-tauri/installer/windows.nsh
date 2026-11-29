@@ -30,11 +30,14 @@ Var PapLockPath
 !macro PAP_FAIL MESSAGE
   !insertmacro PAP_RELEASE_LOCKS
   DetailPrint "${MESSAGE}"
-  ${IfNot} ${Silent}
-  ${AndIf} $PassiveMode != 1
-    MessageBox MB_ICONSTOP|MB_OK "${MESSAGE}"
-  ${EndIf}
   SetErrorLevel 1
+  ${If} ${Silent}
+  ${OrIf} $PassiveMode == 1
+    ; Quit closes the installer immediately, as in Tauri's WebView2 failure path.
+    ; https://github.com/tauri-apps/tauri/blob/tauri-cli-v2.12.1/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi#L625-L631
+    Quit
+  ${EndIf}
+  MessageBox MB_ICONSTOP|MB_OK "${MESSAGE}"
   Abort
 !macroend
 
@@ -141,6 +144,9 @@ Var PapLockPath
     !insertmacro PAP_FAIL "An aci.exe executable shadows the aci shortcut in the install directory. Remove the conflicting executable or choose another directory."
   ${EndIf}
   !insertmacro PAP_CHECK_CLI "aci.cmd"
+  ; Tauri sets $UpdateMode from /UPDATE and runs this hook before copying files.
+  ; https://github.com/tauri-apps/tauri/blob/tauri-cli-v2.12.1/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi#L489-L492
+  ; https://github.com/tauri-apps/tauri/blob/tauri-cli-v2.12.1/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi#L639-L649
   ${If} $UpdateMode == 1
     ; The desktop updater already requested UpdateRestart. service stop would
     ; restore agents and end the saved session even after the backend exits.
