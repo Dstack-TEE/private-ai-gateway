@@ -313,7 +313,9 @@ jobs:
       (${{ inputs.tag == '' && format('published stable {0} channel check', needs.native-published-rows.outputs.version) || format('published {0}', needs.native-published-rows.outputs.version) }},
       ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request && 'live request' || 'no request' }})
     needs: native-published-rows
-    if: needs.native-published-rows.outputs.published != '[]'
+    if: >-
+      !cancelled() && needs.native-published-rows.result == 'success'
+      && needs.native-published-rows.outputs.published != '[]'
     strategy:
       fail-fast: false
       matrix:
