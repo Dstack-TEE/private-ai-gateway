@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.12.0-beta.2](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.12.0-beta.1...desktop-v0.12.0-beta.2) (2026-11-29)
+
+
+### Bug Fixes
+
+* **desktop:** fall back to the OpenCode v1 provider shape ([df298d9](https://github.com/Dstack-TEE/private-ai-gateway/commit/df298d94c904c134c425b6c3ca43113ecc25cd20))
+* **desktop:** preserve agent sessions during Windows updates ([3e5695d](https://github.com/Dstack-TEE/private-ai-gateway/commit/3e5695d2c8f8e83625a027d9adac0f6f287f85f1))
+* **desktop:** preserve agent sessions during Windows updates ([e70d425](https://github.com/Dstack-TEE/private-ai-gateway/commit/e70d425e4e49d94d15db501c585e04e78068bb7c))
+* **desktop:** resolve Windows OpenCode with PATH and PATHEXT ([1729bd2](https://github.com/Dstack-TEE/private-ai-gateway/commit/1729bd291315b6d0bad99a2afe9f843a1f6c1e71))
+* **e2e:** make OpenCode discoverable during agent connect ([34ba706](https://github.com/Dstack-TEE/private-ai-gateway/commit/34ba706e51f47562a3ff48c91760852605a03749))
+
 ## [0.12.0-beta.1](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.11.1...desktop-v0.12.0-beta.1) (2026-11-29)
 
 ### ⚠ BREAKING CHANGES
