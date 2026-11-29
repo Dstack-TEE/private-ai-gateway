@@ -167,13 +167,6 @@ else
     tag="$(gh release list --repo "$repo" --exclude-drafts --limit 100 --json tagName --jq '[.[].tagName | select(startswith("desktop-v"))][0] // empty')"
   fi
   [[ -n "$tag" ]] || { echo "No published desktop-v* release; pass --tag" >&2; exit 1; }
-  gh release download "$tag" --repo "$repo" --dir "$work/pkg" \
-    --pattern "private-ai-proxy-cli-${tag#desktop-v}-linux-x64.deb" \
-    --pattern "private-ai-proxy-cli-${tag#desktop-v}-linux-x64.rpm" \
-    --pattern "private-ai-proxy-cli-${tag#desktop-v}-linux-x64.pkg.tar.zst" \
-    --pattern SHA256SUMS \
-    --pattern "private-ai-proxy-cli-${tag#desktop-v}-linux-x64.tar.gz"
-  (cd "$work/pkg" && sha256sum --ignore-missing --strict --check SHA256SUMS)
 fi
 
 rows=(ubuntu-deb-opencode ubuntu-script-npm fedora-rpm-bun fedora43-rpm-bun arch-pacman-opencode ubuntu-npm-nvm)
@@ -195,7 +188,7 @@ for selected in "${rows[@]}"; do
     build_args+=(--build-arg FEDORA_IMAGE=fedora:43@sha256:f01112b9a1f1d0504ad962d9adfa401425033f8ab067e0a821904ebdde5b8ca5)
   fi
   target_tag="$tag"
-  if [[ -n "$suffix" ]]; then
+  if [[ -n "$suffix" && -z "$target_tag" ]]; then
     packages=("$work/pkg"/private-ai-proxy-cli-*-linux-x64."$suffix")
     if [[ "${#packages[@]}" != 1 || ! -f "${packages[0]}" ]]; then
       echo "Expected exactly one Linux x64 CLI .$suffix package" >&2
@@ -205,19 +198,27 @@ for selected in "${rows[@]}"; do
     target_tag="desktop-v${package_name%-linux-x64."$suffix"}"
   fi
   from_tag="$(previous_stable "$repo" "$target_tag" "$requested_from")"
-  mkdir -p "$work/from"
-  if [[ -n "$from_tag" && -n "$suffix" ]]; then
-    download_release_package "$repo" "$from_tag" \
-      "private-ai-proxy-cli-${from_tag#desktop-v}-linux-x64.$suffix" "$work/from" sha256sum --strict --check
+  mkdir -p "$work/from" "$work/target"
+  target_packages="$work/pkg"
+  if [[ -n "$suffix" ]]; then
+    if [[ -n "$tag" ]]; then
+      target_packages="$work/target"
+      download_release_package "$repo" "$target_tag" \
+        "private-ai-proxy-cli-${target_tag#desktop-v}-linux-x64.$suffix" "$target_packages" sha256sum --strict --check
+    fi
+    if [[ -n "$from_tag" ]]; then
+      download_release_package "$repo" "$from_tag" \
+        "private-ai-proxy-cli-${from_tag#desktop-v}-linux-x64.$suffix" "$work/from" sha256sum --strict --check
+    fi
   fi
-  image="$container-$selected"
+  image="pap-e2e-systemd-$selected:$container"
   docker build "${build_args[@]}" --tag "$image" --file "$e2e_dir/container/$distro-systemd.Dockerfile" "$e2e_dir/container" >/dev/null
   built_images+=("$image")
   echo "=== systemd matrix row: $selected ($image) ==="
   docker run --detach --privileged --cap-add=AUDIT_CONTROL --cap-add=AUDIT_WRITE --cgroupns=private \
     --name "$container" --network "$network" \
     --tmpfs /run --tmpfs /run/lock --tmpfs /tmp:rw,size=1g \
-    --volume "$e2e_dir:/e2e:ro" --volume "$work/pkg:/pkg:ro" --volume "$work/from:/from:ro" \
+    --volume "$e2e_dir:/e2e:ro" --volume "$target_packages:/pkg:ro" --volume "$work/from:/from:ro" \
     --volume "$work:/work" \
     --env-file "$work/versions.env" --env PAP_E2E_MATRIX="$selected" \
     --env PAP_E2E_RELEASE_TAG="$target_tag" --env PAP_E2E_FROM_TAG="$from_tag" --env PAP_E2E_AGENTS=opencode \
@@ -250,5 +251,5 @@ for selected in "${rows[@]}"; do
   wait_for_systemd
   docker exec "$container" /e2e/container/systemd-e2e.sh resume
   docker rm --force "$container" >/dev/null
-  rm -rf "$work/from"
+  rm -rf "$work/from" "$work/target"
 done
