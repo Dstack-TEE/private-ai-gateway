@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { request } from "node:http";
 import { once } from "node:events";
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { finished } from "node:stream/promises";
 import { isDeepStrictEqual } from "node:util";
 
 import { assertLoginBackend, launchdJob, launchdLabel, processExists, restartInstalledBackend, serviceStdio, waitFor } from "./install-lifecycle.mjs";
@@ -36,10 +38,10 @@ const originalConfig = {
   provider: { user: { name: "Original user provider" } },
 };
 
-function run(executable, args, options = {}) {
+function run(executable, args, { expectedExitCode = 0, ...options } = {}) {
   const result = spawnSync(executable, args, { encoding: "utf8", timeout: 120_000, ...options });
   if (result.error) throw new Error(`${executable} did not finish: ${result.error.message}`, { cause: result.error });
-  assert.equal(result.status, 0, `${executable} ${args.join(" ")} failed: ${result.stderr?.trim() || result.stdout?.trim() || result.signal}`);
+  assert.equal(result.status, expectedExitCode, `${executable} ${args.join(" ")} exited unexpectedly: ${result.stderr?.trim() || result.stdout?.trim() || result.signal}`);
   return result.stdout?.trim();
 }
 
@@ -71,14 +73,14 @@ function assertPath(actual, expected, description) {
   assert.equal(canonical(actual), canonical(expected), description);
 }
 
-function nsis(executable, argumentsText) {
+function nsis(executable, argumentsText, expectedExitCode = 0) {
   // NSIS /D and _?= take the remaining raw command line, including spaces.
   run("pwsh.exe", ["-NoProfile", "-Command", [
     "$ErrorActionPreference = 'Stop'",
     "$p = Start-Process -FilePath $env:PAP_NSIS_EXE -ArgumentList $env:PAP_NSIS_ARGS -PassThru",
     "if (!$p.WaitForExit(90000)) { throw 'NSIS did not finish within 90 seconds' }",
     "exit $p.ExitCode",
-  ].join("; ")], { env: { ...env, PAP_NSIS_EXE: executable, PAP_NSIS_ARGS: argumentsText } });
+  ].join("; ")], { expectedExitCode, env: { ...env, PAP_NSIS_EXE: executable, PAP_NSIS_ARGS: argumentsText } });
 }
 
 function artifact(suffix, expectedTag = tag, packageDir = "pap-packages") {
@@ -197,12 +199,50 @@ function checkUserSetting() {
   assert.equal(settings.settings.notifications.enabled, false, "The user preference notifications.enabled=false was lost");
 }
 
+async function stopBackendForUpdate({ instanceId, processId }) {
+  // Use the installed app's update shutdown mode over its Windows management pipe.
+  const { identifier } = JSON.parse(readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
+  const appData = env.PRIVATE_AI_PROXY_DATA_DIR || (env.PRIVATE_AI_PROXY_HOME
+    ? path.join(env.PRIVATE_AI_PROXY_HOME, ".private-ai-proxy")
+    : path.join(env.APPDATA, identifier));
+  // core/src/transport/windows.rs hashes the app-data path as UTF-16LE with FNV-1a.
+  let hash = 0xcbf29ce484222325n;
+  for (const byte of Buffer.from(appData, "utf16le")) {
+    hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
+  }
+  const body = JSON.stringify({ instanceId, mode: "updateRestart" });
+  const response = await new Promise((resolve, reject) => {
+    const rpc = request({
+      socketPath: `\\\\.\\pipe\\${identifier}-${hash.toString(16).padStart(16, "0")}-api`,
+      path: "/api/rpc/shutdown",
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) },
+      signal: AbortSignal.timeout(45_000),
+    }, resolve);
+    rpc.once("error", reject);
+    rpc.end(body);
+  });
+  await finished(response.resume(), { cleanup: true });
+  assert.equal(response.statusCode, 200, "The installed backend refused to shut down for the update");
+  await waitFor("the previous Windows backend to exit", () => !processExists(processId) && !status().backend);
+}
+
 async function upgradeNsis() {
   const installer = artifact("exe");
   const entry = registryValue(runKey, product);
   const expectedAgentConfig = JSON.parse(readFileSync(opencodeConfig, "utf8"));
   pap(["--yes", "settings", "set", "notifications.enabled", "false"]);
   checkUserSetting();
+  const previous = status().backend;
+  assert.ok(previous?.instanceId && previous.processId > 0, "Expected an installed backend before the upgrade");
+  assertPath(previous.executable, path.join(directory, "private-ai-proxy-service.exe"), "Upgrade targeted a different backend");
+  if (!tag) {
+    // The new installer must refuse to replace files while the backend owns them.
+    nsis(installer.file, "/S /UPDATE", 1);
+    checkAliases();
+    assert.equal(status().backend?.instanceId, previous.instanceId, "The installer stopped the running backend");
+  }
+  await stopBackendForUpdate(previous);
   await stopApp();
   console.log(`Upgrading ${fromTag} -> desktop-v${installer.version} with NSIS /UPDATE`);
   // /UPDATE selects Tauri's in-place installer path. Replay the captured
@@ -211,6 +251,8 @@ async function upgradeNsis() {
   version = installer.version;
   checkAliases();
   assert.equal(registryValue(runKey, product), entry, "Upgrade changed the Windows Open at Login entry");
+  assert.ok(isDeepStrictEqual(JSON.parse(readFileSync(opencodeConfig, "utf8")), expectedAgentConfig),
+    "The installer changed the OpenCode configuration before relaunch");
   await replayDesktopLogin(entry);
   const current = status();
   assert.equal(current.backend.version, version, "The login entry did not start the upgraded backend");

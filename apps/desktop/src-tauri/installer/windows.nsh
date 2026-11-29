@@ -1,26 +1,34 @@
 Var PapStartupLockHandle
 Var PapStartupLockOverlapped
 Var PapStartupLockHeld
-Var PapStartupLockPath
+Var PapInstanceLockHandle
+Var PapInstanceLockOverlapped
+Var PapInstanceLockHeld
+Var PapLockPath
 
-!macro PAP_RELEASE_STARTUP_LOCK
-  ${If} $PapStartupLockHeld == 1
-    System::Call 'kernel32::UnlockFileEx(p $PapStartupLockHandle, i 0, i 1, i 0, p $PapStartupLockOverlapped)'
+!macro PAP_RELEASE_LOCK KIND
+  ${If} $Pap${KIND}LockHeld == 1
+    System::Call 'kernel32::UnlockFileEx(p $Pap${KIND}LockHandle, i 0, i 1, i 0, p $Pap${KIND}LockOverlapped)'
   ${EndIf}
-  ${If} $PapStartupLockHandle != ""
-  ${AndIf} $PapStartupLockHandle != -1
-    System::Call 'kernel32::CloseHandle(p $PapStartupLockHandle)'
+  ${If} $Pap${KIND}LockHandle != ""
+  ${AndIf} $Pap${KIND}LockHandle != -1
+    System::Call 'kernel32::CloseHandle(p $Pap${KIND}LockHandle)'
   ${EndIf}
-  ${If} $PapStartupLockOverlapped != ""
-    System::Free $PapStartupLockOverlapped
+  ${If} $Pap${KIND}LockOverlapped != ""
+    System::Free $Pap${KIND}LockOverlapped
   ${EndIf}
-  StrCpy $PapStartupLockHandle ""
-  StrCpy $PapStartupLockOverlapped ""
-  StrCpy $PapStartupLockHeld 0
+  StrCpy $Pap${KIND}LockHandle ""
+  StrCpy $Pap${KIND}LockOverlapped ""
+  StrCpy $Pap${KIND}LockHeld 0
+!macroend
+
+!macro PAP_RELEASE_LOCKS
+  !insertmacro PAP_RELEASE_LOCK Instance
+  !insertmacro PAP_RELEASE_LOCK Startup
 !macroend
 
 !macro PAP_FAIL MESSAGE
-  !insertmacro PAP_RELEASE_STARTUP_LOCK
+  !insertmacro PAP_RELEASE_LOCKS
   DetailPrint "${MESSAGE}"
   ${IfNot} ${Silent}
   ${AndIf} $PassiveMode != 1
@@ -30,64 +38,69 @@ Var PapStartupLockPath
   Abort
 !macroend
 
-!macro PAP_ACQUIRE_STARTUP_LOCK
-  ${If} $PapStartupLockHeld != 1
-    StrCpy $PapStartupLockHandle ""
-    StrCpy $PapStartupLockOverlapped ""
-    StrCpy $PapStartupLockHeld 0
-
-    ReadEnvStr $PapStartupLockPath "PRIVATE_AI_PROXY_HOME"
-    ${If} $PapStartupLockPath == ""
-      ReadEnvStr $PapStartupLockPath "APPDATA"
-      ${If} $PapStartupLockPath == ""
-        !insertmacro PAP_FAIL "APPDATA is not set, so the backend startup lock cannot be located."
+!macro PAP_ACQUIRE_LOCK KIND FILE ATTEMPTS BUSY_MESSAGE
+  ${If} $Pap${KIND}LockHeld != 1
+    ReadEnvStr $PapLockPath "PRIVATE_AI_PROXY_DATA_DIR"
+    ${If} $PapLockPath == ""
+      ReadEnvStr $PapLockPath "PRIVATE_AI_PROXY_HOME"
+      ${If} $PapLockPath == ""
+        ReadEnvStr $PapLockPath "APPDATA"
+        ${If} $PapLockPath == ""
+          !insertmacro PAP_FAIL "APPDATA is not set, so the backend lock cannot be located."
+        ${EndIf}
+        StrCpy $PapLockPath "$PapLockPath\${BUNDLEID}"
+      ${Else}
+        StrCpy $PapLockPath "$PapLockPath\.private-ai-proxy"
       ${EndIf}
-      StrCpy $PapStartupLockPath "$PapStartupLockPath\${BUNDLEID}"
-    ${Else}
-      StrCpy $PapStartupLockPath "$PapStartupLockPath\.private-ai-proxy"
     ${EndIf}
     ClearErrors
-    CreateDirectory "$PapStartupLockPath"
+    CreateDirectory "$PapLockPath"
     ${If} ${Errors}
-      !insertmacro PAP_FAIL "Cannot create the Private AI Proxy data directory at $PapStartupLockPath."
+      !insertmacro PAP_FAIL "Cannot create the Private AI Proxy data directory at $PapLockPath."
     ${EndIf}
-    StrCpy $PapStartupLockPath "$PapStartupLockPath\startup.lock"
+    StrCpy $PapLockPath "$PapLockPath\${FILE}"
 
-    System::Call 'kernel32::CreateFileW(w "$PapStartupLockPath", i 0xC0000000, i 7, p 0, i 4, i 0x80, p 0) p.R0 ?e'
+    System::Call 'kernel32::CreateFileW(w "$PapLockPath", i 0xC0000000, i 7, p 0, i 4, i 0x80, p 0) p.R0 ?e'
     Pop $R2
-    StrCpy $PapStartupLockHandle $R0
-    ${If} $PapStartupLockHandle == -1
-      StrCpy $PapStartupLockHandle ""
-      !insertmacro PAP_FAIL "Cannot open the backend startup lock at $PapStartupLockPath (Windows error $R2)."
+    StrCpy $Pap${KIND}LockHandle $R0
+    ${If} $R0 == -1
+      !insertmacro PAP_FAIL "Cannot open the backend lock at $PapLockPath (Windows error $R2)."
     ${EndIf}
 
     System::Call '*(p 0, p 0, i 0, i 0, p 0) p.R0'
-    StrCpy $PapStartupLockOverlapped $R0
-    ${If} $PapStartupLockOverlapped == 0
-      StrCpy $PapStartupLockOverlapped ""
-      !insertmacro PAP_FAIL "Cannot allocate the backend startup lock state."
+    ${If} $R0 == 0
+      !insertmacro PAP_FAIL "Cannot allocate the backend lock state."
     ${EndIf}
+    StrCpy $Pap${KIND}LockOverlapped $R0
 
-    StrCpy $R3 200
+    StrCpy $R3 ${ATTEMPTS}
     ${Do}
       ; Byte zero overlaps Rust File::try_lock's whole-file lock. Never delete the lock file.
-      System::Call 'kernel32::LockFileEx(p $PapStartupLockHandle, i 3, i 0, i 1, i 0, p $PapStartupLockOverlapped) i.R0 ?e'
+      System::Call 'kernel32::LockFileEx(p $Pap${KIND}LockHandle, i 3, i 0, i 1, i 0, p $Pap${KIND}LockOverlapped) i.R0 ?e'
       Pop $R2
       ${If} $R0 != 0
-        StrCpy $PapStartupLockHeld 1
+        StrCpy $Pap${KIND}LockHeld 1
         ${ExitDo}
       ${EndIf}
       ${If} $R2 != 33
-        !insertmacro PAP_FAIL "Cannot acquire the backend startup lock (Windows error $R2)."
+        !insertmacro PAP_FAIL "Cannot acquire the backend lock at $PapLockPath (Windows error $R2)."
       ${EndIf}
       IntOp $R3 $R3 - 1
       ${If} $R3 == 0
-        !insertmacro PAP_FAIL "Another backend startup or update is still in progress. Close Private AI Proxy and retry."
+        !insertmacro PAP_FAIL "${BUSY_MESSAGE}"
       ${EndIf}
       Sleep 100
     ${Loop}
-    DetailPrint "Acquired the Private AI Proxy backend startup lock."
+    DetailPrint "Acquired the Private AI Proxy backend lock at $PapLockPath."
   ${EndIf}
+!macroend
+
+!macro PAP_ACQUIRE_STARTUP_LOCK
+  !insertmacro PAP_ACQUIRE_LOCK Startup startup.lock 200 "Another backend startup or update is still in progress. Close Private AI Proxy and retry."
+!macroend
+
+!macro PAP_ACQUIRE_INSTANCE_LOCK
+  !insertmacro PAP_ACQUIRE_LOCK Instance instance.lock 21 "The Private AI Proxy backend is still running. Install this update from Settings > About."
 !macroend
 
 !macro PAP_CHECK_CLI NAME
@@ -128,8 +141,12 @@ Var PapStartupLockPath
     !insertmacro PAP_FAIL "An aci.exe executable shadows the aci shortcut in the install directory. Remove the conflicting executable or choose another directory."
   ${EndIf}
   !insertmacro PAP_CHECK_CLI "aci.cmd"
-  StrCpy $R4 "$INSTDIR\private-ai-proxy.exe"
-  ${If} ${FileExists} "$R4"
+  ${If} $UpdateMode == 1
+    ; The desktop updater already requested UpdateRestart. service stop would
+    ; restore agents and end the saved session even after the backend exits.
+    !insertmacro PAP_ACQUIRE_INSTANCE_LOCK
+  ${ElseIf} ${FileExists} "$INSTDIR\private-ai-proxy.exe"
+    StrCpy $R4 "$INSTDIR\private-ai-proxy.exe"
     ExecWait '"$R4" --yes service stop' $R0
     ${If} $R0 != 0
       !insertmacro PAP_FAIL "The existing Private AI Proxy backend could not be stopped. The installation was not replaced."
@@ -217,7 +234,7 @@ FunctionEnd
       StrCpy $R0 "the aci shortcut is missing"
     ${EndIf}
   ${EndIf}
-  !insertmacro PAP_RELEASE_STARTUP_LOCK
+  !insertmacro PAP_RELEASE_LOCKS
 
   ; Tauri has already installed the app. A CLI warning must allow it to finish and relaunch.
   ${If} $R0 != 0
@@ -233,6 +250,9 @@ FunctionEnd
 
 !macro NSIS_HOOK_PREUNINSTALL
   !insertmacro PAP_ACQUIRE_STARTUP_LOCK
+  ${If} $UpdateMode == 1
+    !insertmacro PAP_ACQUIRE_INSTANCE_LOCK
+  ${EndIf}
 
   StrCpy $R4 "$INSTDIR\private-ai-proxy.exe"
   ${If} ${FileExists} "$R4"
@@ -241,18 +261,11 @@ FunctionEnd
       ${If} $R0 != 0
         !insertmacro PAP_FAIL "The Private AI Proxy login service could not be disabled. Uninstall was cancelled."
       ${EndIf}
-    ${EndIf}
-    ExecWait '"$R4" --yes service stop' $R0
-    ${If} $R0 != 0
-      !insertmacro PAP_FAIL "The Private AI Proxy backend could not be stopped. Uninstall was cancelled."
-    ${EndIf}
-    ; A backend that was not running (an update never relaunched, a crash, a
-    ; sign-out) left agents pointed at the Local API; restore them as stopping
-    ; it would have. In-app updates (/UPDATE) keep agents on the Local API:
-    ; Tauri's installer skips the uninstaller for them, and this guard keeps
-    ; that true if it ever runs it. A manual reinstall that uninstalls first
-    ; restores them, as the service stop above does.
-    ${If} $UpdateMode <> 1
+      ExecWait '"$R4" --yes service stop' $R0
+      ${If} $R0 != 0
+        !insertmacro PAP_FAIL "The Private AI Proxy backend could not be stopped. Uninstall was cancelled."
+      ${EndIf}
+      ; Complete uninstall cleanup when agents still point at the Local API.
       ; The reason goes to the uninstall details.
       nsExec::ExecToLog '"$R4" --yes stop --offline --for-uninstall'
       Pop $R0
@@ -290,5 +303,5 @@ FunctionEnd
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
-  !insertmacro PAP_RELEASE_STARTUP_LOCK
+  !insertmacro PAP_RELEASE_LOCKS
 !macroend

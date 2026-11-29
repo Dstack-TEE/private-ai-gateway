@@ -181,9 +181,11 @@ matrix annotates the run with Homebrew skips when the requested version is
 a beta or the tap has yet to update to the requested stable version.
 
 The NSIS rows verify both installers when they come from a published release.
-They check that the updated CLI and backend report the target version and
-that Windows Open at Login, the user preference and the OpenCode
-configuration survive. Live NSIS runs also check that the OpenCode connection
+They request the same backend shutdown mode as the in-app updater, then run
+the installer and replay the login entry. Same-run installers must also refuse
+`/UPDATE` while the old backend is running. The tests check the updated CLI
+and backend versions, Windows Open at Login, the user preference and the
+OpenCode configuration. Live NSIS runs also check that the OpenCode connection
 and verified protection resume. The DMG rows cover installation only. The
 macOS in-app upgrade uses a separate app bundle archive, and the product
 exposes Tauri's updater check, download and signature verification through

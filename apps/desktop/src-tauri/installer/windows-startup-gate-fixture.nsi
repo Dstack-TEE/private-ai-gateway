@@ -50,6 +50,6 @@ pap_gate_wait:
 pap_gate_timeout:
   !insertmacro PAP_FAIL "Startup gate fixture release timed out."
 pap_gate_release:
-  !insertmacro PAP_RELEASE_STARTUP_LOCK
+  !insertmacro PAP_RELEASE_LOCKS
 SectionEnd
 !endif
