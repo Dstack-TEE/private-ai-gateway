@@ -15,6 +15,9 @@ on:
       linux_x64_only:
         description: Build only the Linux x64 package.
         type: boolean
+      platforms:
+        description: Optional JSON array of platforms to build.
+        type: string
     secrets:
       APPLE_API_ISSUER:
         required: false
@@ -61,9 +64,10 @@ jobs:
         shell: bash
         env:
           LINUX_X64_ONLY: ${{ inputs.linux_x64_only }}
+          PLATFORMS: ${{ inputs.platforms || '[]' }}
         run: |
           manifest=apps/desktop/packaging/distribution.json
-          jq -cr --arg linuxOnly "$LINUX_X64_ONLY" '
+          jq -cr --arg linuxOnly "$LINUX_X64_ONLY" --argjson platforms "$PLATFORMS" '
             "binaries=\(.binaries | keys_unsorted | join(" "))",
             "aliases=\(.aliases | join(" "))",
             "include=\(.targets | map(
@@ -77,8 +81,9 @@ jobs:
                 bundles: {macos: "app,dmg", windows: "nsis", linux: "deb,rpm"}[.platform],
                 cli_platform: .platform,
                 cli_arch: .arch
-              }
-            ) | tojson)"
+              } |
+              select(.platform as $platform | $platforms == [] or ($platforms | index($platform)))
+            ) | if length > 0 then tojson else error("No selected package platforms") end)"
           ' "$manifest" >> "$GITHUB_OUTPUT"
       - if: inputs.version == ''
         uses: ./.github/actions/desktop-node

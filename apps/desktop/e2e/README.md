@@ -121,6 +121,54 @@ rows use the latest published stable desktop release and are skipped if GitHub
 has no published stable desktop release. A manual dispatch on a branch other
 than `main` runs selected systemd rows with `--skip-request`.
 
+## macOS and Windows installs
+
+Desktop live E2E runs the following rows on GitHub-hosted runners. Select a
+single row with `matrix` on a manual dispatch, or set it to `native` to run
+every macOS and Windows row.
+
+| Row | Package source |
+| --- | --- |
+| `macos-arm64-dmg`, `macos-x64-dmg` | Same-run DMG, copied to `/Applications` |
+| `windows-x64-nsis`, `windows-arm64-nsis` | Same-run desktop installer, run silently |
+| `macos-arm64-homebrew`, `macos-x64-homebrew` | Official Homebrew formula |
+| `windows-x64-script`, `windows-arm64-script` | Official hosted PowerShell installer |
+
+The published rows require the latest stable `desktop-v` tag and the
+corresponding architecture's release archive. Homebrew is skipped if the tap
+has yet to publish that tag. Missing published channels are logged as skips
+before creating the job matrix.
+
+The macOS rows inspect the backend's LaunchAgent and replay a login with
+`launchctl bootout` and `bootstrap`. The Windows desktop rows replay the
+quoted HKCU `Run` command and check that it starts the installed backend. The
+Windows standalone CLI has no login registration. Windows rows exercise the
+backend's session-preserving `pap service restart`.
+
+Pull requests and dispatches off `main` run without a key. They check the
+installed aliases, backend start and restart, `pap doctor`, uninstall, and
+that cleanup preserves an existing OpenCode configuration. Schedule and
+dispatch on `main` also use `PAP_E2E_API_KEY` from `desktop-e2e` to verify a
+profile and exercise OpenCode before and after restart. These runs leave
+OpenCode connected and check that uninstall restores the original config and
+removes the PAP-created provider. Pass `skip_request: true` to dispatch just
+the native smoke on `main` with `matrix: native`.
+
+For older published releases, cleanup uses the flags available in that CLI.
+The strict restore comparison still runs against the original configuration.
+
+WinGet's local-manifest install put an Internet-zone mark (`ZoneId=3`) on the
+unsigned same-run NSIS installer. On both [x64][winget-x64] and
+[arm64][winget-arm64], WinGet logged the launch command and opened a modal
+dialog while the installer process had yet to start. The unattended run
+stalled at the Windows security prompt even with the NSIS `/S` switch. The
+matrix uses direct NSIS. WinGet installation validation for the fixed stable
+release runs through the [winget-pkgs submission process][winget-release].
+
+[winget-x64]: https://github.com/Dstack-TEE/private-ai-gateway/actions/runs/46200908852/artifacts/15286868794
+[winget-arm64]: https://github.com/Dstack-TEE/private-ai-gateway/actions/runs/46200908866/artifacts/15286973521
+[winget-release]: https://github.com/Dstack-TEE/private-ai-gateway/blob/main/apps/desktop/docs/distribution.md#winget
+
 ## Versions
 
 `versions.env` defaults Node.js, Bun and every agent to `latest`, one line

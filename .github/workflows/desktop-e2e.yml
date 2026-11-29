@@ -1,9 +1,13 @@
 name: Desktop live E2E
 
-# Exercises live agent connections and systemd installs (apps/desktop/e2e).
-# It uses the desktop-e2e environment's API key only on main. A manual run on
-# another branch can exercise systemd installation without a key.
+# Exercises live agent connections and native installs (apps/desktop/e2e).
+# The desktop-e2e environment supplies the API key only to main.
 on:
+  pull_request:
+    paths:
+      - '.github/workflows/desktop-e2e*.yml'
+      - '.github/workflows/desktop-package.yml'
+      - 'apps/desktop/e2e/**'
   schedule:
     - cron: "17 11 * * *" # nightly, 4:17 AM PDT
   workflow_dispatch:
@@ -13,22 +17,28 @@ on:
         required: false
         type: string
       matrix:
-        description: Systemd matrix row to run; empty runs every row
+        description: Install matrix row, or native for all macOS and Windows rows; empty runs every row
         required: false
         type: string
+      skip_request:
+        description: Run the macOS and Windows rows without using the live API key
+        type: boolean
+        default: false
 
 permissions:
   actions: read
   contents: read
 
 concurrency:
-  group: ${{ github.ref == 'refs/heads/main' && 'desktop-e2e' || format('desktop-e2e-{0}', github.ref) }}
+  group: ${{ github.ref == 'refs/heads/main' && 'desktop-e2e' || format('desktop-e2e-{0}-{1}', github.ref, inputs.matrix) }}
   cancel-in-progress: false
 
 jobs:
   package:
     name: Build current Linux packages
-    if: inputs.matrix != 'ubuntu-script-npm' && inputs.matrix != 'ubuntu-npm-nvm' && inputs.tag == ''
+    if: >-
+      github.event_name != 'pull_request' && inputs.matrix != 'native' && !startsWith(inputs.matrix, 'macos-') && !startsWith(inputs.matrix, 'windows-')
+      && inputs.matrix != 'ubuntu-script-npm' && inputs.matrix != 'ubuntu-npm-nvm' && inputs.tag == ''
     uses: ./.github/workflows/desktop-package.yml
     with:
       package_only: true
@@ -36,7 +46,9 @@ jobs:
 
   stable-release:
     name: Resolve the latest stable desktop release
-    if: inputs.matrix == '' || inputs.matrix == 'ubuntu-script-npm' || inputs.matrix == 'ubuntu-npm-nvm'
+    if: >-
+      inputs.matrix == '' || inputs.matrix == 'native' || inputs.matrix == 'ubuntu-script-npm' || inputs.matrix == 'ubuntu-npm-nvm'
+      || contains(inputs.matrix, '-homebrew') || contains(inputs.matrix, '-script')
     runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.release.outputs.tag }}
@@ -58,7 +70,9 @@ jobs:
 
   agents:
     name: ${{ matrix.name }}
-    if: github.ref == 'refs/heads/main'
+    if: >-
+      github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+      && inputs.matrix != 'native' && !startsWith(inputs.matrix, 'macos-') && !startsWith(inputs.matrix, 'windows-')
     environment: desktop-e2e
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -94,7 +108,9 @@ jobs:
     name: Systemd ${{ matrix.row }}
     needs: package
     if: >-
-      !cancelled() && inputs.matrix != 'ubuntu-script-npm' && inputs.matrix != 'ubuntu-npm-nvm'
+      !cancelled() && github.event_name != 'pull_request' && inputs.matrix != 'native'
+      && !startsWith(inputs.matrix, 'macos-') && !startsWith(inputs.matrix, 'windows-')
+      && inputs.matrix != 'ubuntu-script-npm' && inputs.matrix != 'ubuntu-npm-nvm'
       && (needs.package.result == 'success' || (needs.package.result == 'skipped' && inputs.tag != ''))
     environment: ${{ github.ref == 'refs/heads/main' && 'desktop-e2e' || 'desktop-build' }}
     runs-on: ubuntu-24.04
@@ -141,7 +157,9 @@ jobs:
   systemd-published:
     name: Systemd ${{ matrix.row }}
     needs: stable-release
-    if: needs.stable-release.outputs.tag != ''
+    if: >-
+      github.event_name != 'pull_request' && needs.stable-release.outputs.tag != ''
+      && (inputs.matrix == '' || inputs.matrix == 'ubuntu-script-npm' || inputs.matrix == 'ubuntu-npm-nvm')
     environment: ${{ github.ref == 'refs/heads/main' && 'desktop-e2e' || 'desktop-build' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -155,3 +173,68 @@ jobs:
       - *checkout-systemd
       - *check-systemd-versions
       - *run-systemd
+
+  native-rows:
+    name: Resolve macOS and Windows install rows
+    needs: stable-release
+    if: >-
+      !cancelled() && (needs.stable-release.result == 'success' || needs.stable-release.result == 'skipped')
+      && (inputs.matrix == '' || inputs.matrix == 'native' || startsWith(inputs.matrix, 'macos-') || startsWith(inputs.matrix, 'windows-'))
+    runs-on: ubuntu-24.04
+    outputs:
+      artifacts: ${{ steps.rows.outputs.artifacts }}
+      platforms: ${{ steps.rows.outputs.platforms }}
+      published: ${{ steps.rows.outputs.published }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/desktop-node
+        with:
+          ignore-scripts: true
+      - id: rows
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROW: ${{ inputs.matrix }}
+          TAG: ${{ needs.stable-release.outputs.tag }}
+        run: node apps/desktop/e2e/native-rows.mjs
+
+  native-package:
+    name: Build current macOS and Windows packages
+    needs: native-rows
+    if: ${{ !cancelled() && needs.native-rows.result == 'success' && needs.native-rows.outputs.artifacts != '[]' }}
+    uses: ./.github/workflows/desktop-package.yml
+    with:
+      package_only: true
+      platforms: ${{ needs.native-rows.outputs.platforms }}
+
+  native-artifacts:
+    name: ${{ matrix.row.name }} (${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request && 'live request' || 'no request' }})
+    needs: [native-rows, native-package]
+    if: ${{ !cancelled() && needs.native-package.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        row: ${{ fromJSON(needs.native-rows.outputs.artifacts) }}
+    uses: ./.github/workflows/desktop-e2e-native.yml
+    with:
+      runner: ${{ matrix.row.runner }}
+      platform: ${{ matrix.row.platform }}
+      method: ${{ matrix.row.method }}
+      live: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request }}
+
+  native-published:
+    name: ${{ matrix.row.name }} (${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request && 'live request' || 'no request' }})
+    needs: [stable-release, native-rows]
+    if: needs.native-rows.outputs.published != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        row: ${{ fromJSON(needs.native-rows.outputs.published) }}
+    uses: ./.github/workflows/desktop-e2e-native.yml
+    with:
+      runner: ${{ matrix.row.runner }}
+      platform: ${{ matrix.row.platform }}
+      method: ${{ matrix.row.method }}
+      tag: ${{ needs.stable-release.outputs.tag }}
+      live: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request }}
