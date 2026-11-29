@@ -4,11 +4,12 @@ import { once } from "node:events";
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 import { assertLoginBackend, launchdJob, launchdLabel, processExists, restartInstalledBackend, serviceStdio, waitFor } from "./install-lifecycle.mjs";
 
 const env = process.env;
-const { PAP_E2E_INSTALL_METHOD: method, PAP_E2E_PLATFORM: platform, PAP_E2E_TAG: tag, RUNNER_TEMP } = env;
+const { PAP_E2E_INSTALL_METHOD: method, PAP_E2E_PLATFORM: platform, PAP_E2E_TAG: tag, PAP_E2E_FROM_TAG: fromTag, RUNNER_TEMP } = env;
 const live = env.PAP_E2E_LIVE === "true";
 const apiKey = env.PAP_E2E_API_KEY;
 delete env.PAP_E2E_API_KEY;
@@ -80,12 +81,12 @@ function nsis(executable, argumentsText) {
   ].join("; ")], { env: { ...env, PAP_NSIS_EXE: executable, PAP_NSIS_ARGS: argumentsText } });
 }
 
-function artifact(suffix) {
-  const packages = path.join(RUNNER_TEMP, "pap-packages");
+function artifact(suffix, expectedTag = tag, packageDir = "pap-packages") {
+  const packages = path.join(RUNNER_TEMP, packageDir);
   const pattern = new RegExp(`^private-ai-proxy-(\\d+\\.\\d+\\.\\d+(?:-beta\\.\\d+)?)-${platform}\\.${suffix}$`);
   const files = readdirSync(packages).filter((file) => pattern.test(file));
   assert.equal(files.length, 1, `Expected exactly one ${platform} ${suffix} installer`);
-  if (tag) assert.equal(files[0], `private-ai-proxy-${version}-${platform}.${suffix}`);
+  if (expectedTag) assert.equal(files[0], `private-ai-proxy-${expectedTag.slice("desktop-v".length)}-${platform}.${suffix}`);
   return { file: path.join(packages, files[0]), version: files[0].match(pattern)[1] };
 }
 
@@ -141,7 +142,7 @@ async function install() {
       break;
     }
     case "nsis": {
-      const installer = artifact("exe");
+      const installer = fromTag ? artifact("exe", fromTag, "pap-from") : artifact("exe");
       version = installer.version;
       directory = path.join(scratch, product);
       commands = directory;
@@ -181,10 +182,52 @@ async function checkDesktopLogin() {
   await stopApp();
   pap(["--yes", "service", "stop"]);
   assert.equal(status().status, "not_running", "The backend must be stopped before replaying the Windows login command");
+  await replayDesktopLogin(entry);
+}
+
+async function replayDesktopLogin(entry) {
   const [, executable, argument] = entry.match(/^"([^"]+)" (\S+)$/);
   await launchApp(executable, [argument]);
   await waitFor("the backend started by the Windows login entry", () => status().backend);
   assert.equal(registryValue(runKey, product), entry, "Replaying the login command changed the Windows Open at Login entry");
+}
+
+function checkUserSetting() {
+  const settings = JSON.parse(pap(["--json", "settings", "show"]));
+  assert.equal(settings.settings.notifications.enabled, false, "The user preference notifications.enabled=false was lost");
+}
+
+async function upgradeNsis() {
+  const installer = artifact("exe");
+  const entry = registryValue(runKey, product);
+  const expectedAgentConfig = JSON.parse(readFileSync(opencodeConfig, "utf8"));
+  pap(["--yes", "settings", "set", "notifications.enabled", "false"]);
+  checkUserSetting();
+  await stopApp();
+  console.log(`Upgrading ${fromTag} -> desktop-v${installer.version} with NSIS /UPDATE`);
+  // /UPDATE selects Tauri's in-place installer path. Replay the captured
+  // login registration to start the new app without rewriting the entry.
+  nsis(installer.file, "/S /UPDATE");
+  version = installer.version;
+  checkAliases();
+  assert.equal(registryValue(runKey, product), entry, "Upgrade changed the Windows Open at Login entry");
+  await replayDesktopLogin(entry);
+  const current = status();
+  assert.equal(current.backend.version, version, "The login entry did not start the upgraded backend");
+  checkUserSetting();
+  const agentConfig = JSON.parse(readFileSync(opencodeConfig, "utf8"));
+  if (live) {
+    const agents = JSON.parse(pap(["--json", "agents", "list"]));
+    assert.ok(agents.some(({ id, connected }) => id === "opencode" && connected), "Upgrade lost the OpenCode connection");
+    assert.ok(isDeepStrictEqual(agentConfig.provider?.user, expectedAgentConfig.provider?.user),
+      "Upgrade changed the user's OpenCode provider");
+    await waitFor("verified protection to resume after the upgrade", () => {
+      const gateway = status().gateway;
+      return gateway?.protection.phase === "protected" && gateway.status === "verified" && gateway.sessionActive === true;
+    }, 90_000);
+  } else {
+    assert.ok(isDeepStrictEqual(agentConfig, expectedAgentConfig), "Upgrade changed the user's OpenCode config");
+  }
 }
 
 function checkDoctor() {
@@ -293,7 +336,8 @@ try {
   mkdirSync(path.dirname(opencodeConfig), { recursive: true });
   writeFileSync(opencodeConfig, JSON.stringify(originalConfig), { flag: "wx" });
   fixtureWritten = true;
-  console.log(`Installing ${platform} ${method}${tag ? ` from ${tag}` : " from this run's artifacts"}`);
+  const initialTag = fromTag || tag;
+  console.log(`Installing ${platform} ${method}${initialTag ? ` from ${initialTag}` : " from this run's artifacts"}`);
   await install();
   if (method === "dmg") {
     await launchApp(desktop);
@@ -313,6 +357,7 @@ try {
     await waitFor("the installed backend to start", () => status().backend);
     await restartInstalledBackend(pap, status, launchdPlist);
   }
+  if (fromTag) await upgradeNsis();
   assertLoginBackend(status());
   checkDoctor();
 } catch (error) {

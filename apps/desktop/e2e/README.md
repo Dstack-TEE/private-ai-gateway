@@ -1,9 +1,9 @@
 # Live end-to-end test
 
-Tests a published Linux x64 desktop package against the live RedPill service
+Tests a Linux x64 desktop package against the live RedPill service
 with every supported coding agent: Claude Code, Codex, DeepSeek Harness,
 OpenCode, Pi, Oh My Pi, OpenClaw and Hermes. `Desktop live E2E` (`.github/workflows/desktop-e2e.yml`)
-runs it nightly and before a stable release
+runs it nightly and before tagging any beta or stable release
 ([Live end-to-end test](../docs/distribution.md#live-end-to-end-test)).
 
 `run.sh` verifies the package against the release's `SHA256SUMS` and starts a
@@ -107,22 +107,58 @@ CI, or `--run` for a completed `desktop-native.yml` package-only workflow run.
 Both paths verify `SHA256SUMS` or the GitHub artifact digest before
 installation. Keep `--tag` for a published release. The install-script and
 nvm/npm rows are tag-only because package-only artifacts do not contain the
-published install script or npm package. Native rows rely on the package
-manager's removal hook for cleanup. The script and npm rows follow the
-manual uninstall sequence, starting with `pap --yes service disable
---for-uninstall`. All rows check that uninstall removes the user service and
-command links and restores the OpenCode configuration. The signed-update step
-is reported as skipped because it requires a release signed for the build
-under test.
+published install script or npm package. Each row upgrades from the most
+recently published stable desktop release with a lower version than the
+target. Use `--from-tag` locally or `from_tag` in a dispatch to select a
+different older stable release. A run with no eligible release logs the
+reason and exercises clean install and uninstall.
 
-Desktop live E2E uses the shared desktop packaging workflow to build its
-Linux x64 packages for the native systemd rows. The install-script and nvm/npm
-rows use the latest published stable desktop release and are skipped if GitHub
-has no published stable desktop release. When a dispatch supplies `tag`, all
-selected systemd rows use that published release. The shell installer receives
-the exact version and its channel, and the npm row installs
+The DEB and Arch rows install verified package files with APT and pacman.
+There is currently no APT repository row. The Fedora 41 row covers the
+local-file DNF upgrade. Fedora 43 also uses DNF for the unsigned same-run
+packages in the pre-tag gate. On a signed tag run, Fedora 43 runs
+`rpm -U <file>` with stock RPM 6 settings and no pre-imported key, as the
+0.11.1 updater did. The row requires exit code 0 and a `NOKEY` warning for
+key `e90a5ec37b792504`. A fresh container repeats the upgrade with
+`%_pkgverify_level signature`. When RPM rejects the package with `NOKEY`,
+the harness prints the documented import command, imports the key and
+retries the upgrade. Both variants check the upgraded lifecycle through
+uninstall.
+
+The script row reruns the hosted installer for the target version and checks
+the new install receipt. The npm row installs the exact target version into
+the same nvm prefix. All rows check the CLI version, that the enabled login
+service starts the upgraded backend, and that a saved Private AI Proxy
+preference survives. Live runs connect OpenCode and make a request before
+the upgrade, then check the connection and make a request after relogin.
+Keyless runs compare the user's OpenCode configuration. Afterward the
+package removal hook or the documented script/npm uninstall sequence must
+remove the service and command links and strictly restore the user's
+OpenCode configuration.
+
+The full no-tag workflow builds the current Linux x64 and arm64 packages.
+The live agent and systemd package rows use the Linux x64 artifacts.
+Nightly and manual no-tag runs check the hosted shell installer and nvm/npm
+against the latest published stable desktop release if one exists. When
+a dispatch supplies `tag`, all selected systemd rows use that published
+release. The shell installer receives the exact version and its channel,
+and the npm row installs
 `private-ai-proxy@<version>` from the registry. A manual dispatch on a branch
-other than `main` runs selected systemd rows with `--skip-request`.
+other than `main` or with `skip_request: true` runs the install rows without
+the live key.
+
+## Release gate
+
+The **Release gate** job runs on `main` for a full live run without a tag.
+It requires all same-run package builds, both live agent jobs, the Linux
+systemd package rows, macOS DMG and Windows NSIS to pass. Use its result
+when releasing. [Pre-tag runbook](../docs/distribution.md#pre-tag-live-e2e-gate)
+
+Published-stable jobs appear as `published stable <version> channel check`
+and report the health of the published channels independently of the gate.
+A channel check failure can make the overall workflow red while **Release
+gate** passes. Tagged dispatches test the requested version wherever the
+channel can install it.
 
 ## macOS and Windows installs
 
@@ -133,7 +169,7 @@ every macOS and Windows row.
 | Row | Package source |
 | --- | --- |
 | `macos-arm64-dmg`, `macos-x64-dmg` | Same-run or tagged release DMG, copied to `/Applications` |
-| `windows-x64-nsis`, `windows-arm64-nsis` | Same-run or tagged release desktop installer, run silently |
+| `windows-x64-nsis`, `windows-arm64-nsis` | Previous stable, then the same-run or tagged installer in silent `/UPDATE` mode |
 | `macos-arm64-homebrew`, `macos-x64-homebrew` | Official Homebrew formula |
 | `windows-x64-script`, `windows-arm64-script` | Official hosted PowerShell installer |
 
@@ -141,8 +177,17 @@ With a `tag` input, the DMG and NSIS rows verify the tagged release's
 installers against `SHA256SUMS`, and the Windows script uses the exact version
 and its channel. Without `tag`, those desktop installers come from the current
 run and the script and Homebrew use the latest stable `desktop-v` tag. The
-matrix annotates the run with Homebrew skips when the requested
-version is a beta or the tap does not carry that version.
+matrix annotates the run with Homebrew skips when the requested version is
+a beta or the tap has yet to update to the requested stable version.
+
+The NSIS rows verify both installers when they come from a published release.
+They check that the updated CLI and backend report the target version and
+that Windows Open at Login, the user preference and the OpenCode
+configuration survive. Live NSIS runs also check that the OpenCode connection
+and verified protection resume. The DMG rows cover installation only. The
+macOS in-app upgrade uses a separate app bundle archive, and the product
+exposes Tauri's updater check, download and signature verification through
+the desktop UI.
 
 The macOS rows inspect the backend's LaunchAgent and replay a login with
 `launchctl bootout` and `bootstrap`. The Windows desktop rows replay the
@@ -162,7 +207,10 @@ the native smoke on `main` with `matrix: native`.
 Manual cleanup uses `pap --yes service disable --for-uninstall`,
 `pap --yes service stop`, and `pap --yes stop --offline --for-uninstall`.
 A row fails if its published CLI lacks a required flag. Uninstall must restore
-the original OpenCode configuration.
+the original OpenCode configuration. While the latest stable release is
+0.11.1, the no-tag Homebrew and hosted PowerShell installer rows are expected
+to fail on pull requests because 0.11.1 rejects `--for-uninstall`. These
+checks keep the same cleanup requirements while awaiting 0.12.0 stable.
 
 WinGet's local-manifest install put an Internet-zone mark (`ZoneId=3`) on the
 unsigned same-run NSIS installer. On both [x64][winget-x64] and

@@ -5,7 +5,8 @@ import { appendFileSync } from "node:fs";
 import { artifactName } from "../scripts/release-artifacts.mjs";
 import { versionRelease } from "../scripts/release-channel.mjs";
 
-const { GITHUB_OUTPUT, GITHUB_REPOSITORY, ROW, TAG, EXPLICIT_TAG } = process.env;
+const { GITHUB_OUTPUT, GITHUB_REPOSITORY, ROW, TAG, EXPLICIT_TAG, PACKAGE_SOURCE } = process.env;
+assert.ok(PACKAGE_SOURCE === "artifacts" || PACKAGE_SOURCE === "published", "Expected a native package source");
 const rows = [
   ["macos-arm64", "macos-26", "dmg"],
   ["macos-x64", "macos-26-intel", "dmg"],
@@ -20,11 +21,12 @@ const selected = rows.filter(({ name }) => !ROW || ROW === "native" || name === 
 assert.ok(selected.length, `Unknown macOS or Windows install row ${ROW}`);
 
 const explicitTag = EXPLICIT_TAG === "true";
+const publishedSource = PACKAGE_SOURCE === "published";
 const desktop = selected.filter(({ method }) => method === "dmg" || method === "nsis");
-const artifacts = explicitTag ? [] : desktop;
-const published = explicitTag ? [...desktop] : [];
-const candidates = selected.filter((row) => !desktop.includes(row));
-if (TAG && candidates.length) {
+const artifacts = publishedSource ? [] : desktop;
+const published = publishedSource && explicitTag ? [...desktop] : [];
+const candidates = publishedSource ? selected.filter((row) => !desktop.includes(row)) : [];
+if (candidates.length) {
   const { version, prerelease } = versionRelease(TAG.slice("desktop-v".length));
   const release = JSON.parse(execFileSync("gh", ["release", "view", TAG, "--repo", GITHUB_REPOSITORY,
     "--json", "assets"], { encoding: "utf8" }));
@@ -62,8 +64,6 @@ if (TAG && candidates.length) {
     if (channel === null) await response.body?.cancel();
     published.push(row);
   }
-} else {
-  for (const { name } of candidates) console.log(`::notice::Skipping ${name}: no stable desktop release exists`);
 }
 
 const platforms = [...new Set(artifacts.map(({ platform }) => platform))];
