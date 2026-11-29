@@ -16,10 +16,14 @@ export ACI_URL=https://tee.redpill.ai
 
 If `pap` is not found, add `$HOME/.local/bin` to `PATH`. `pap curl` and the
 custody flags need 0.2.0 or later.
-`private-ai-proxy` is the full name of the same command. For Windows, Homebrew, npm,
-and the desktop app, see the [install guide](private-ai-proxy-install.md).
+`private-ai-proxy` is the full name of the same command. The
+[install guide](private-ai-proxy-install.md) covers the Windows installer,
+Homebrew, npm, GitHub Releases, signed APT and RPM repositories, and the Mac
+App Store.
 From a source checkout, replace each `pap` command below with
 `cargo run --manifest-path apps/desktop/Cargo.toml --bin private-ai-proxy --`.
+
+For help with Private AI Proxy, email [support@redpill.ai](mailto:support@redpill.ai).
 
 ## 1. Verify the service with one command
 

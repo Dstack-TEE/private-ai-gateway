@@ -5,7 +5,7 @@
   "description": "Private AI Proxy desktop app, web UI and release tooling",
   "license": "Apache-2.0",
   "bugs": {
-    "email": "support@phala.com"
+    "email": "support@redpill.ai"
   },
   "type": "module",
   "scripts": {
