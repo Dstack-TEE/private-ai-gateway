@@ -10,17 +10,15 @@ const rows = [
   ["macos-x64", "macos-26-intel", "dmg"],
   ["windows-x64", "windows-2025", "nsis"],
   ["windows-arm64", "windows-11-arm", "nsis"],
-  ["windows-x64", "windows-2025", "winget"],
-  ["windows-arm64", "windows-11-arm", "winget"],
   ["macos-arm64", "macos-26", "homebrew"],
   ["macos-x64", "macos-26-intel", "homebrew"],
   ["windows-x64", "windows-2025", "script"],
   ["windows-arm64", "windows-11-arm", "script"],
 ].map(([platform, runner, method]) => ({ platform, runner, method, name: `${platform}-${method}` }));
-const selected = rows.filter(({ name, method }) => name === ROW || (method !== "winget" && (!ROW || ROW === "native")));
+const selected = rows.filter(({ name }) => !ROW || ROW === "native" || name === ROW);
 assert.ok(selected.length, `Unknown macOS or Windows install row ${ROW}`);
 
-const artifacts = selected.filter(({ method }) => ["dmg", "nsis", "winget"].includes(method));
+const artifacts = selected.filter(({ method }) => method === "dmg" || method === "nsis");
 const published = [];
 const version = TAG?.match(/^desktop-v(\d+\.\d+\.\d+)$/)?.[1];
 const candidates = selected.filter((row) => !artifacts.includes(row));

@@ -157,9 +157,17 @@ the native smoke on `main` with `matrix: native`.
 For older published releases, cleanup uses the flags available in that CLI.
 The strict restore comparison still runs against the original configuration.
 
-WinGet's local-manifest install timed out after downloading and verifying the
-same-run unsigned NSIS installer on both Windows runner images. The matrix
-uses the direct NSIS installer for Windows desktop coverage.
+WinGet's local-manifest install put an Internet-zone mark (`ZoneId=3`) on the
+unsigned same-run NSIS installer. On both [x64][winget-x64] and
+[arm64][winget-arm64], WinGet logged the launch command and opened a modal
+dialog while the installer process had yet to start. The unattended run
+stalled at the Windows security prompt even with the NSIS `/S` switch. The
+matrix uses direct NSIS. WinGet installation validation for the fixed stable
+release runs through the [winget-pkgs submission process][winget-release].
+
+[winget-x64]: https://github.com/Dstack-TEE/private-ai-gateway/actions/runs/46200908852/artifacts/15286868794
+[winget-arm64]: https://github.com/Dstack-TEE/private-ai-gateway/actions/runs/46200908866/artifacts/15286973521
+[winget-release]: https://github.com/Dstack-TEE/private-ai-gateway/blob/main/apps/desktop/docs/distribution.md#winget
 
 ## Versions
 
