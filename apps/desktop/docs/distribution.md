@@ -189,13 +189,18 @@ version, and `<next-patch>` the patch version after `<version>`.
 release-please does not aggregate prereleases: the stable section it writes
 lists only the commits since the last beta, so curate the notes before merging.
 
-1. Run the [live end-to-end test](#live-end-to-end-test) on the beta tag being
-   promoted and wait for it to pass:
+1. Wait for the beta's GitHub release and exact npm version to be published.
+   Run the [live end-to-end test](#live-end-to-end-test) against that tag and
+   wait for it to pass:
 
    ```sh
    gh workflow run desktop-e2e.yml --ref main -f tag=desktop-v<latest-beta>
    gh run watch --exit-status   # choose the Desktop live E2E run
    ```
+
+   The agent, systemd, npm, Windows script, DMG and NSIS rows use the
+   requested beta. Homebrew is skipped with a notice because its tap serves
+   stable releases. Check the run annotations for any skipped rows.
 
    Runs share one concurrency group, so a second dispatch while a run is
    queued cancels the queued run; wait for the run you started to begin.

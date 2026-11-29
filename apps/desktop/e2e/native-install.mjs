@@ -84,7 +84,8 @@ function artifact(suffix) {
   const packages = path.join(RUNNER_TEMP, "pap-packages");
   const pattern = new RegExp(`^private-ai-proxy-(\\d+\\.\\d+\\.\\d+(?:-beta\\.\\d+)?)-${platform}\\.${suffix}$`);
   const files = readdirSync(packages).filter((file) => pattern.test(file));
-  assert.equal(files.length, 1, `Expected exactly one same-run ${platform} ${suffix} installer`);
+  assert.equal(files.length, 1, `Expected exactly one ${platform} ${suffix} installer`);
+  if (tag) assert.equal(files[0], `private-ai-proxy-${version}-${platform}.${suffix}`);
   return { file: path.join(packages, files[0]), version: files[0].match(pattern)[1] };
 }
 
@@ -135,7 +136,8 @@ async function install() {
       assert.ok(response.ok, `Could not download the official Windows installer: HTTP ${response.status}`);
       const script = path.join(scratch, "install.ps1");
       writeFileSync(script, Buffer.from(await response.arrayBuffer()));
-      run("pwsh.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Version", version]);
+      const channel = version.includes("-beta.") ? "beta" : "stable";
+      run("pwsh.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Channel", channel, "-Version", version]);
       break;
     }
     case "nsis": {
@@ -256,10 +258,9 @@ async function uninstall() {
     const uninstaller = path.join(directory, "uninstall.exe");
     nsis(uninstaller, `/S _?=${directory}`);
   } else {
-    const uninstallFlag = !tag || pap(["service", "disable", "--help"]).includes("--for-uninstall") ? ["--for-uninstall"] : [];
-    if (uninstallFlag.length || !windows) pap(["--yes", "service", "disable", ...uninstallFlag]);
+    pap(["--yes", "service", "disable", "--for-uninstall"]);
     pap(["--yes", "service", "stop"]);
-    pap(["--yes", "stop", "--offline", ...uninstallFlag]);
+    pap(["--yes", "stop", "--offline", "--for-uninstall"]);
     if (method === "homebrew") {
       run("brew", ["uninstall", "--formula", formula]);
     } else {
