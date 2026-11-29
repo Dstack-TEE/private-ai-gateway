@@ -46,7 +46,7 @@ jobs:
     uses: ./.github/workflows/desktop-package.yml
     with:
       package_only: true
-      linux_x64_only: true
+      platforms: ${{ inputs.matrix == '' && '["linux-x64","linux-arm64"]' || '["linux-x64"]' }}
 
   published-release:
     name: Resolve the published desktop release
@@ -56,6 +56,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
     steps:
       - id: release
         env:
@@ -79,6 +80,7 @@ jobs:
               --jq 'map(select(.tagName | startswith("desktop-v"))) | max_by(.publishedAt).tagName // empty')"
           fi
           printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+          printf 'version=%s\n' "${tag#desktop-v}" >> "$GITHUB_OUTPUT"
           if [[ -n "$tag" ]]; then
             echo "Resolved desktop release $tag"
           else
@@ -87,9 +89,10 @@ jobs:
 
   agents:
     name: ${{ matrix.name }}
-    needs: published-release
+    needs: [package, published-release]
     if: >-
       !cancelled() && (needs.published-release.result == 'success' || needs.published-release.result == 'skipped')
+      && (needs.package.result == 'success' || needs.package.result == 'skipped')
       && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
       && !inputs.skip_request
       && inputs.matrix != 'native' && !startsWith(inputs.matrix, 'macos-') && !startsWith(inputs.matrix, 'windows-')
@@ -113,16 +116,33 @@ jobs:
         run: |
           docker run --rm --volume "$GITHUB_WORKSPACE:/repo:ro" --workdir /repo node:24 \
             node --test apps/desktop/e2e/resolve-versions.test.mjs apps/desktop/e2e/reply.test.mjs
+      - name: Download current Linux package artifact
+        if: needs.package.result == 'success'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: desktop-package-linux-x64
+          path: ${{ runner.temp }}/pap-packages
       - name: Run the live end-to-end test
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           PAP_E2E_API_KEY: ${{ secrets.PAP_E2E_API_KEY }}
           TAG: ${{ inputs.tag != '' && needs.published-release.outputs.tag || '' }}
+          CURRENT_PACKAGE: ${{ needs.package.result == 'success' }}
           ARGS: ${{ matrix.args }}
         run: |
           read -ra args <<<"$ARGS"
-          apps/desktop/e2e/run.sh ${TAG:+--tag "$TAG"} "${args[@]}"
+          if [[ -n "$TAG" ]]; then
+            args+=(--tag "$TAG")
+          elif [[ "$CURRENT_PACKAGE" == true ]]; then
+            packages=("$RUNNER_TEMP/pap-packages"/private-ai-proxy-[0-9]*-linux-x64.deb)
+            if [[ "${#packages[@]}" != 1 || ! -f "${packages[0]}" ]]; then
+              echo "::error::Expected exactly one Linux x64 desktop DEB"
+              exit 1
+            fi
+            args+=(--deb "${packages[0]}")
+          fi
+          apps/desktop/e2e/run.sh "${args[@]}"
 
   systemd:
     name: Systemd ${{ matrix.row }}
@@ -178,7 +198,9 @@ jobs:
           apps/desktop/e2e/run.sh "${args[@]}"
 
   systemd-published:
-    name: Systemd ${{ matrix.row }}
+    name: >-
+      Systemd ${{ matrix.row }}
+      (${{ inputs.tag == '' && format('published stable {0}', needs.published-release.outputs.version) || format('published {0}', needs.published-release.outputs.version) }})
     needs: published-release
     if: >-
       github.event_name != 'pull_request' && needs.published-release.outputs.tag != ''
@@ -251,7 +273,10 @@ jobs:
       PAP_E2E_API_KEY: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request && secrets.PAP_E2E_API_KEY || '' }}
 
   native-published:
-    name: ${{ matrix.row.name }} (${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request && 'live request' || 'no request' }})
+    name: >-
+      ${{ matrix.row.name }}
+      (${{ inputs.tag == '' && format('published stable {0}', needs.published-release.outputs.version) || format('published {0}', needs.published-release.outputs.version) }},
+      ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request && 'live request' || 'no request' }})
     needs: [published-release, native-rows]
     if: needs.native-rows.outputs.published != '[]'
     strategy:

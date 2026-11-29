@@ -40,15 +40,17 @@ open. The PR carries the next version in `package.json`,
 `src-tauri/tauri.conf.json`, the workspace `Cargo.toml` (every crate inherits
 its `version`) and `Cargo.lock`, plus the new `CHANGELOG.md` section built from
 Conventional Commit titles.
-Merging the PR tags the merge commit `desktop-v<version>` and creates a draft
-GitHub release with that changelog section as its notes.
+After the [pre-tag live E2E gate](#pre-tag-live-e2e-gate) passes, merging the
+PR tags the merge commit `desktop-v<version>` and creates a draft GitHub
+release with that changelog section as its notes.
 
 - **Beta** is the default: versions go `x.y.z-beta.1`, `-beta.2`, and so on
   (release-please `versioning: prerelease`). After a stable release, a `fix`
   proposes `x.y.(z+1)-beta.1` and a `feat` proposes `x.(y+1).0-beta.1`. A
   `feat` on a patch-level beta moves to the next minor version but keeps the
   beta number: `0.2.1-beta.3` becomes `0.3.0-beta.3`. That is release-please's
-  prerelease strategy, not a skipped release.
+  prerelease strategy, not a skipped release. Follow the
+  [beta release steps](#releasing-a-beta) before merging its release PR.
 - **Stable**: the prerelease strategy only ever proposes another beta, so
   going from `<version>-beta.N` to `<version>` needs a commit on `main` whose
   message has the footer `Release-As: <version>`
@@ -132,16 +134,18 @@ Authenticode remains optional and does not block the release.
 
 ### Live end-to-end test
 
-`Desktop live E2E` (`desktop-e2e.yml`) installs a published Linux x64 desktop
+`Desktop live E2E` (`desktop-e2e.yml`) installs a Linux x64 desktop
 package in a fresh `ubuntu:24.04` container and, for Claude Code, Codex,
 DeepSeek Harness, OpenCode, Pi, Oh My Pi, OpenClaw and Hermes, checks a real reply through the
 live RedPill service, its verified usage record, restoration on disconnect and
 token revocation, then fail-closed behavior and restoration on stop
 ([E2E harness](../e2e/README.md)). A second job repeats the OpenCode checks
-with OpenCode 2. It runs nightly on the newest `desktop-v*`
-release and on demand for a given tag. Its `desktop-e2e` environment holds the
-`PAP_E2E_API_KEY` secret and allows only `main`, so the test never runs on
-pull requests. Agent versions default to `latest` in `e2e/versions.env`;
+with OpenCode 2. Nightly and manual runs on `main` without a tag build
+the current Linux, macOS and Windows packages. The live agent jobs use the
+same-run Linux x64 desktop DEB. Homebrew, hosted installer and npm rows use
+the latest published stable release. A `tag` dispatch uses published
+packages. The `desktop-e2e` environment supplies the live key only on
+`main`. Agent versions default to `latest` in `e2e/versions.env`;
 the harness resolves and reports exact releases before installing them.
 The systemd package, hosted shell script, npm and Windows NSIS rows upgrade
 from the latest older stable release by default. They verify the running
@@ -190,29 +194,63 @@ In these steps, `<version>` is the stable version being released,
 `<previous>` the stable version before it, `<latest-beta>` the newest beta
 version, and `<next-patch>` the patch version after `<version>`.
 
+#### Pre-tag live E2E gate
+
+Run the full [live end-to-end test](#live-end-to-end-test) on the current
+`main` HEAD as the first step for every beta and stable release. Leave
+`tag`, `matrix` and `skip_request` at their defaults:
+
+```sh
+gh workflow run desktop-e2e.yml --ref main
+gh run watch --exit-status   # choose the Desktop live E2E run you dispatched
+```
+
+Record the successful run and its head SHA. Every selected row, including
+the rows labeled with the published stable version, must pass before
+creating any `desktop-v*` tag or merging a release PR that creates one.
+Run the gate again if `main` advances before the release PR is merged.
+Check the upgrade logs for the previous stable version. A Fedora 43
+missing-key failure reports the one-time import command from the release
+notes. Main runs share one concurrency group, so wait for your queued run
+to start before dispatching another.
+
+#### Confirming published artifacts
+
+Wait for `Desktop release` to succeed and for the exact npm version to be
+published. Compare the tag commit with the pre-tag run's head SHA. The release
+PR should add only the expected version and changelog changes. The release
+workflow builds and signs packages from the tagged source. Verify the
+published files against the signed checksum manifest and check the provenance
+of each file in that manifest against the tag.
+[Package verification instructions](../../../docs/private-ai-proxy-install.md#verify-linux-packages)
+
+Set `tag` to the published desktop tag and `file` to the local path of a
+downloaded artifact:
+
+```sh
+gh attestation verify "$file" --repo Dstack-TEE/private-ai-gateway --source-ref "refs/tags/$tag"
+gh workflow run desktop-e2e.yml --ref main -f tag="$tag" -f skip_request=true
+gh run watch --exit-status   # choose the published-artifact confirmation run
+```
+
+The tagged dispatch confirms that the published installers can be used.
+The pre-tag run supplies the live release evidence. Check the annotations
+for Homebrew skips if the tap has yet to publish the version or the tag is
+a beta.
+
+#### Releasing a beta
+
+1. Run the [pre-tag live E2E gate](#pre-tag-live-e2e-gate) on `main`.
+2. Review and merge the beta PR from `Desktop release PR`. release-please
+   creates the beta tag and starts `Desktop release`.
+3. [Confirm the published artifacts](#confirming-published-artifacts).
+
 #### Promoting a beta to stable
 
 release-please does not aggregate prereleases: the stable section it writes
 lists only the commits since the last beta, so curate the notes before merging.
 
-1. Wait for the beta's GitHub release and exact npm version to be published.
-   Run the [live end-to-end test](#live-end-to-end-test) against that tag and
-   wait for it to pass:
-
-   ```sh
-   gh workflow run desktop-e2e.yml --ref main -f tag=desktop-v<latest-beta>
-   gh run watch --exit-status   # choose the Desktop live E2E run
-   ```
-
-   The agent, systemd, npm, Windows script, DMG and NSIS rows use the
-   requested beta. Homebrew is skipped with a notice because its tap serves
-   stable releases. Check the upgrade logs for the previous stable tag and
-   the run annotations for skipped rows. A Fedora 43 missing-key failure
-   reports the one-time import command from the release notes.
-
-   Runs share one concurrency group, so a second dispatch while a run is
-   queued cancels the queued run; wait for the run you started to begin.
-
+1. Run the [pre-tag live E2E gate](#pre-tag-live-e2e-gate) on `main`.
 2. Check the App Store path: `gh workflow run desktop-mac-app-store.yml --ref main`.
    A manual run packages, signs and validates the App Store build without
    uploading it ([Mac App Store](mac-app-store.md#build-and-signing-prerequisites)).
@@ -250,7 +288,8 @@ lists only the commits since the last beta, so curate the notes before merging.
 6. If the tag's `Desktop release` run fails, use only **Re-run failed jobs**,
    never **Re-run all jobs**, which would upload the App Store build number
    again.
-7. After the release:
+7. [Confirm the published artifacts](#confirming-published-artifacts).
+8. After the release:
    - submit the uploaded build in App Store Connect
      ([Submit and rollback](mac-app-store.md#submit-and-rollback));
    - run the tap's `update.yml`

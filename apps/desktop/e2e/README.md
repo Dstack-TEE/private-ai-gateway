@@ -1,9 +1,9 @@
 # Live end-to-end test
 
-Tests a published Linux x64 desktop package against the live RedPill service
+Tests a Linux x64 desktop package against the live RedPill service
 with every supported coding agent: Claude Code, Codex, DeepSeek Harness,
 OpenCode, Pi, Oh My Pi, OpenClaw and Hermes. `Desktop live E2E` (`.github/workflows/desktop-e2e.yml`)
-runs it nightly and before a stable release
+runs it nightly and before tagging any beta or stable release
 ([Live end-to-end test](../docs/distribution.md#live-end-to-end-test)).
 
 `run.sh` verifies the package against the release's `SHA256SUMS` and starts a
@@ -130,11 +130,11 @@ package removal hook or the documented script/npm uninstall sequence must
 remove the service and command links and strictly restore the user's
 OpenCode configuration.
 
-Desktop live E2E uses the shared desktop packaging workflow to build its
-Linux x64 packages for the native systemd rows. The install-script and nvm/npm
-rows use the latest published stable desktop release and are skipped if GitHub
-has no published stable desktop release. When a dispatch supplies `tag`, all
-selected systemd rows use that published release. The shell installer receives
+The full no-tag workflow builds the current Linux x64 and arm64 packages.
+The live agent and systemd package rows use the Linux x64 artifacts. The
+install-script and nvm/npm rows use the latest published stable desktop
+release and are skipped if GitHub has none. When a dispatch supplies `tag`,
+all selected systemd rows use that published release. The shell installer receives
 the exact version and its channel, and the npm row installs
 `private-ai-proxy@<version>` from the registry. A manual dispatch on a branch
 other than `main` or with `skip_request: true` runs the install rows without
@@ -158,7 +158,8 @@ installers against `SHA256SUMS`, and the Windows script uses the exact version
 and its channel. Without `tag`, those desktop installers come from the current
 run and the script and Homebrew use the latest stable `desktop-v` tag. The
 matrix annotates the run with Homebrew skips when the requested
-version is a beta or the tap does not carry that version.
+version is a beta or the tap does not carry that version. Published rows in
+a no-tag run show `published stable <version>` in the job name.
 
 The NSIS rows verify both installers when they come from a published release.
 They check that the updated CLI and backend report the target version and
@@ -187,7 +188,10 @@ the native smoke on `main` with `matrix: native`.
 Manual cleanup uses `pap --yes service disable --for-uninstall`,
 `pap --yes service stop`, and `pap --yes stop --offline --for-uninstall`.
 A row fails if its published CLI lacks a required flag. Uninstall must restore
-the original OpenCode configuration.
+the original OpenCode configuration. While the latest stable release is
+0.11.1, the no-tag Homebrew and hosted PowerShell installer rows are expected
+to fail on pull requests because 0.11.1 rejects `--for-uninstall`. These
+checks keep the same cleanup requirements while awaiting 0.12.0 stable.
 
 WinGet's local-manifest install put an Internet-zone mark (`ZoneId=3`) on the
 unsigned same-run NSIS installer. On both [x64][winget-x64] and
