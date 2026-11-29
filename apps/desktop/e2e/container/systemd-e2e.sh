@@ -168,13 +168,28 @@ else
     exit 1
   }
 fi
-expected_command_path=/usr/bin/private-ai-proxy
-case "$row" in
-  ubuntu-script-npm) expected_command_path=/home/tester/.local/bin/private-ai-proxy ;;
-  ubuntu-npm-nvm) expected_command_path="$(dirname "$pap")/private-ai-proxy" ;;
-esac
-jq -e --arg expected "$expected_command_path" '.cli.installed == true and .cli.commandPath == $expected' <<<"$doctor_json" >/dev/null || { echo "doctor did not identify the expected command installation path $expected_command_path" >&2; printf '%s\n' "$doctor_json" >&2; exit 1; }
-echo "Doctor does not expose a package-manager installation-kind field; verified cli.commandPath instead."
+if [[ "$row" == ubuntu-npm-nvm ]]; then
+  # The registration fields describe PAP's own link. npm manages its own
+  # command shim, so check the shell path and the native executable it runs.
+  expected_command_path="${pap%/*}/private-ai-proxy"
+  actual_command_path="$(check command -v private-ai-proxy)"
+  if [[ "$actual_command_path" != "$expected_command_path" ]]; then
+    echo "Expected npm command at $expected_command_path, got $actual_command_path" >&2
+    exit 1
+  fi
+  npm_root="$(check npm root --global)"
+  jq -e --arg package "$npm_root/private-ai-proxy/" '.cli.executable | startswith($package)' <<<"$doctor_json" >/dev/null || {
+    echo "Doctor did not find the CLI executable in the installed npm package" >&2
+    exit 1
+  }
+else
+  expected_command_path=/usr/bin/private-ai-proxy
+  if [[ "$row" == ubuntu-script-npm ]]; then expected_command_path=/home/tester/.local/bin/private-ai-proxy; fi
+  jq -e --arg expected "$expected_command_path" '.cli.installed == true and .cli.commandPath == $expected' <<<"$doctor_json" >/dev/null || {
+    echo "Doctor did not identify the expected command installation path $expected_command_path" >&2
+    exit 1
+  }
+fi
 if jq -e '.settings.warnings | tostring | test("environment mismatch|path"; "i")' <<<"$doctor_json" >/dev/null; then
   echo "doctor reported an environment mismatch" >&2
   exit 1
