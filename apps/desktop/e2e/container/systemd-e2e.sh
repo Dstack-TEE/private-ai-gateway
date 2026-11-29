@@ -64,6 +64,26 @@ save_evidence() {
   fi
 }
 
+wait_for_upgraded_backend() {
+  local evidence="$1" status_json=""
+  for _ in $(seq 1 90); do
+    if status_json="$(check "$pap" --json status)" &&
+      jq -e --arg version "$updated_version" --argjson skip "$skip_request" '
+        .backend.version == $version and
+        (if $skip then .loginService.active == true
+         else .gateway.protection.phase == "protected" and .gateway.status == "verified" and .gateway.sessionActive == true
+         end)
+      ' <<<"$status_json" >/dev/null; then
+      save_evidence "$evidence" "$status_json"
+      return 0
+    fi
+    sleep 1
+  done
+  save_evidence "$evidence" "$status_json"
+  echo "The $updated_version backend did not reach the expected state within 90 seconds" >&2
+  return 1
+}
+
 if [[ "$phase" == prepare ]]; then
   echo "[$row] install"
   for _ in $(seq 1 60); do
@@ -84,6 +104,7 @@ if [[ "$phase" == prepare ]]; then
   if [[ "$skip_request" == true ]]; then
     echo "[$row] no request: taking a configuration snapshot"
     check "$pap" service enable
+    check "$pap" service start
   else
     echo "[$row] profile, connect and real request"
     mkdir -p /home/tester/e2e
@@ -134,33 +155,14 @@ done
 userctl is-active "$unit"
 
 echo "[$row] status and doctor"
-status_json="$(check "$pap" --json status)"
+wait_for_upgraded_backend status.json
 doctor_json="$(check "$pap" --json doctor)"
 assert_settings
-if [[ "$skip_request" != true ]]; then
-  for _ in $(seq 1 90); do
-    if jq -e '.gateway.protection.phase == "protected" and .gateway.status == "verified"' <<<"$status_json" >/dev/null 2>&1; then
-      break
-    fi
-    sleep 1
-    status_json="$(check "$pap" --json status)"
-  done
-fi
-save_evidence status.json "$status_json"
 save_evidence doctor.json "$doctor_json"
 save_evidence backend.log "$(journalctl _UID="$uid" -u "$unit" --no-pager -n 100 2>&1 || true)"
-jq -e --arg expected "$updated_version" '.backend.version == $expected' <<<"$status_json" >/dev/null || {
-  echo "The login service did not start the $updated_version backend" >&2
-  exit 1
-}
 if [[ "$skip_request" == true ]]; then
   cmp -s "$opencode_snapshot" "$opencode_config" || { echo "Upgrade changed the user's OpenCode config" >&2; exit 1; }
 else
-  if ! jq -e '.gateway.protection.phase == "protected" and .gateway.status == "verified"' <<<"$status_json" >/dev/null; then
-    echo "status did not report verified protection within 90 seconds" >&2
-    printf '%s\n' "$status_json" >&2
-    exit 1
-  fi
   check "$pap" --json agents list | jq -e 'any(.[]; .id == "opencode" and .connected == true)' >/dev/null || {
     echo "Upgrade lost the OpenCode connection" >&2
     exit 1
@@ -185,30 +187,8 @@ for _ in $(seq 1 60); do
   sleep 1
 done
 userctl is-active "$unit"
-resumed_status=""
-for _ in $(seq 1 90); do
-  set +e
-  resumed_status="$(check "$pap" --json status 2>&1)"
-  status_code=$?
-  set -e
-  if [[ "$status_code" -eq 0 ]]; then
-    if [[ "$skip_request" == true ]] && jq -e '.backend.processId > 0 and .loginService.active == true' <<<"$resumed_status" >/dev/null 2>&1; then
-      break
-    elif jq -e '.gateway.protection.phase == "protected" and .gateway.status == "verified" and .gateway.sessionActive == true' <<<"$resumed_status" >/dev/null 2>&1; then
-      break
-    fi
-  fi
-  sleep 1
-done
-save_evidence resumed-status.json "$resumed_status"
-if [[ "$skip_request" == true ]]; then
-  jq -e '.backend.processId > 0 and .loginService.active == true' <<<"$resumed_status" >/dev/null
-else
-  if ! jq -e '.gateway.protection.phase == "protected" and .gateway.status == "verified" and .gateway.sessionActive == true' <<<"$resumed_status" >/dev/null; then
-    echo "protection did not resume within 90 seconds after restart" >&2
-    printf '%s\n' "$resumed_status" >&2
-    exit 1
-  fi
+wait_for_upgraded_backend resumed-status.json
+if [[ "$skip_request" != true ]]; then
   as_tester opencode run 'Reply with exactly: PAP-OK' | grep -Fq PAP-OK
 fi
 
