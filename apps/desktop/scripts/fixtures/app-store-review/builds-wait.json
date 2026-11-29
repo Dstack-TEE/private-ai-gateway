@@ -1,0 +1,16 @@
+{
+  "data": {
+    "type": "builds",
+    "id": "168c235e-f446-46fb-93ce-756dc6385675",
+    "attributes": {
+      "version": "120",
+      "processingState": "VALID"
+    }
+  },
+  "links": {},
+  "buildId": "168c235e-f446-46fb-93ce-756dc6385675",
+  "buildNumber": "120",
+  "processingState": "VALID",
+  "elapsed": "30s",
+  "version": "0.5.0"
+}

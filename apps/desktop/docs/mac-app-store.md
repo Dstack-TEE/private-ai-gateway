@@ -41,12 +41,11 @@ on a reader-app entitlement.
 ## Build and signing prerequisites
 
 A stable release tag runs `Desktop release`, which calls `Desktop Mac App Store`
-through `Desktop Tauri` and publishes the Direct release only after the upload
-and App Store processing succeed (see
-[Release orchestration](distribution.md#release-orchestration)). The reusable
-workflow resolves at the tagged commit, so the MAS and Direct artifacts cannot
-drift to different source revisions. The marketing version is the committed
-app version.
+through `Desktop Tauri` to upload the Mac App Store build. A successful upload
+starts `Desktop Mac App Store Review` with the exact uploaded version and build
+number. The Direct release can publish once its packages and the App Store upload
+succeed. Both workflows resolve at the tagged commit and use the committed app
+version. See [Release orchestration](distribution.md#release-orchestration).
 
 The `Desktop Mac App Store` worker pins the GitHub-hosted **xcode-27** image
 (macOS 27, Apple Silicon) for verification and production packaging, retaining
@@ -116,14 +115,13 @@ passes App Store validation before delivery. The workflow downloads asc
 [5.14.3](https://github.com/rorkai/App-Store-Connect-CLI/releases/tag/5.14.3) for the
 runner's architecture and verifies a hardcoded SHA-256 from that release's
 official checksums. asc uses the same API key file with keychain bypass and
-strict authentication, without storing a profile. `asc builds upload --wait`
-fails on processing rejection or timeout: upload requests are bounded at 15
-minutes. The 45-minute `ASC_TIMEOUT` deadline is measured from command start;
-upload time counts against it, leaving the remaining time for discovery and
-processing. The upload step has a 50-minute timeout within the 120-minute
-package job. After success, the workflow
-reads the build's processing state and records it with the build ID in the job
-summary. The signed pkg is also kept as a workflow artifact for review.
+strict authentication, without storing a profile. Upload requests are bounded
+at 15 minutes. The upload job records the accepted version and build number in
+its summary and retains the signed pkg as a workflow artifact. The review job
+waits up to 45 minutes with `asc builds wait` for that build to become `VALID`.
+After a processing timeout, use **Re-run failed jobs** once the build is
+`VALID`. If Apple reports `INVALID` or `FAILED`, inspect the processing error
+in App Store Connect and prepare a corrected build with a higher build number.
 
 A manual run (`gh workflow run desktop-mac-app-store.yml --ref main`) also
 takes the release path up to that validation: Universal build, smoke test,
@@ -225,13 +223,22 @@ Complete screenshots, support/privacy URLs, age rating, content rights, pricing
 (free), United States-only storefront availability, privacy answers, export
 compliance, and reviewer notes in ASC.
 
-After the signed Mac and TestFlight gates above pass, an approved operator can
-run the manual `Desktop Mac App Store Review` workflow from `main`. Enter the
-marketing version and the already-uploaded CFBundleVersion, and leave **dry
-run** enabled for the first invocation. The workflow resolves the app and
-requires the build to be `VALID`, copies metadata from the previous live Mac
-version, prepares What's New from the desktop changelog, and shows
-the complete staging plan without mutating ASC.
+Complete the signed Mac and TestFlight gates above before promoting a stable
+release. The stable `Desktop release` run then uploads the build and calls
+`Desktop Mac App Store Review` automatically. The review workflow verifies the
+tag is on `main`, waits for `VALID`, copies metadata from the previous live Mac
+version, sets What's New for every localization, and selects `AFTER_APPROVAL`.
+It records `asc review doctor` findings in the job summary, requires strict
+validation, and submits for App Review. Apple publishes the version after
+approval. A retry recognizes an already submitted version with the same build
+and records its status.
+
+For manual recovery, dispatch `Desktop Mac App Store Review` from `main` with
+the marketing version and already-uploaded CFBundleVersion. Leave **dry run**
+enabled to preview staging and read the doctor findings in the job summary.
+When the version has yet to be staged, the summary explains when doctor can
+evaluate it. Once the plan and blockers have been reviewed, dispatch again with
+**dry run** disabled to stage and submit the existing build.
 
 Leave the optional `whats_new` input empty to collect desktop-scoped and unscoped
 Features and Bug Fixes from the target release and all intervening prerelease
@@ -244,20 +251,13 @@ changes (for example, `First change\nSecond change`); both become newlines.
 Actual multiline input is also accepted. Both paths require non-empty text of
 at most 4000 characters.
 
-The protected `app-store-review` environment must contain the separate App
-Store Connect App Manager key as `ASC_REVIEW_KEY_ID`, `ASC_REVIEW_ISSUER_ID`,
-and `ASC_REVIEW_PRIVATE_KEY`. Do not reuse the upload workflow's Developer key.
-The required environment reviewer must approve the non-dry run. That run sets
-What's New for every version localization, sets the release type to release
-automatically after approval, checks `asc review doctor`, and submits the
-prepared version for App Review. Apple publishes the version as soon as it
-approves it; to hold an approved build, change the release type in ASC before
-review completes.
-
-If the dry-run plan is correct, rerun with dry run disabled. Keep the workflow
-summary and ASC review status with the release audit. The workflow refuses
-dispatches from branches other than `main` and never builds or uploads an
-artifact.
+The automated release policy removes the required reviewer from the
+`app-store-review` environment. When enabling the automation, remove that
+reviewer and add a `desktop-v*` tag deployment policy alongside the `main`
+branch policy. Keep the environment to scope the separate App Store Connect
+App Manager key as `ASC_REVIEW_KEY_ID`, `ASC_REVIEW_ISSUER_ID`, and
+`ASC_REVIEW_PRIVATE_KEY`. The upload workflow uses its own Developer key.
+Keep the workflow summary and ASC review status with the release audit.
 
 Release only after the signed/TestFlight gates pass. Keep the prior release and
 its source/version provenance. Stop phased release or remove availability in ASC

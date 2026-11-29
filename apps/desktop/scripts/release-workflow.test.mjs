@@ -120,14 +120,41 @@ test("only a release tag's call uploads to App Store Connect", async () => {
   // Only desktop-native.yml passes a build number; a manual run has none, so
   // it validates the package but never uploads it.
   assert.equal(uploads.length, 1);
-  assert.equal(steps[uploads[0]].if, "inputs.build_number != ''");
+  const upload = steps[uploads[0]];
+  assert.equal(upload.if, "inputs.build_number != ''");
+  assert.equal(upload.id, "upload");
+  assert.doesNotMatch(upload.run, /--wait/);
+  assert.match(upload.run, /--version "\$APP_VERSION" --build-number "\$APPLE_APP_STORE_BUILD_NUMBER"/);
+  assert.match(upload.run, /printf 'version=%s\\n' "\$APP_VERSION"/);
+  assert.match(upload.run, /printf 'build_number=%s\\n' "\$APPLE_APP_STORE_BUILD_NUMBER"/);
+  for (const name of ["version", "build_number"]) {
+    assert.equal(appStore.jobs.package.outputs[name], `\${{ steps.upload.outputs.${name} }}`);
+    assert.equal(appStore.on.workflow_call.outputs[name].value, `\${{ jobs.package.outputs.${name} }}`);
+  }
   assert.equal(appStore.on.workflow_dispatch.inputs?.build_number, undefined);
   assert.ok(validate < uploads[0]);
 });
 
-test("App Store review workflow is protected and manual", async () => {
-  const review = await readWorkflow("desktop-mac-app-store-review.yml");
-  assert.deepEqual(Object.keys(review.on), ["workflow_dispatch"]);
+test("successful stable uploads call App Store review with the uploaded version and build", async () => {
+  const [direct, review] = await Promise.all([
+    readWorkflow("desktop-native.yml"),
+    readWorkflow("desktop-mac-app-store-review.yml"),
+  ]);
+  const caller = direct.jobs["mac-app-store-review"];
+  assert.deepEqual(caller.needs, ["version", "mac-app-store"]);
+  assert.match(caller.if, /needs\.version\.outputs\.channel == 'stable' && needs\.mac-app-store\.result == 'success'/);
+  assert.equal(caller.uses, "./.github/workflows/desktop-mac-app-store-review.yml");
+  assert.deepEqual(caller.with, {
+    version: "${{ needs.mac-app-store.outputs.version }}",
+    build_number: "${{ needs.mac-app-store.outputs.build_number }}",
+    dry_run: false,
+  });
+  assert.deepEqual(Object.keys(review.on).sort(), ["workflow_call", "workflow_dispatch"]);
+  for (const name of ["version", "build_number"]) {
+    assert.deepEqual(review.on.workflow_call.inputs[name], { required: true, type: "string" });
+  }
+  assert.equal(review.on.workflow_call.inputs.dry_run.default, true);
+  assert.equal(review.on.workflow_dispatch.inputs.dry_run.default, true);
   assert.deepEqual(Object.keys(review.on.workflow_dispatch.inputs).sort(), ["build_number", "dry_run", "version", "whats_new"]);
   assert.equal(review.on.workflow_dispatch.inputs.whats_new.required, false);
   assert.equal(review.on.workflow_dispatch.inputs.whats_new.type, "string");
@@ -136,10 +163,92 @@ test("App Store review workflow is protected and manual", async () => {
   assert.deepEqual(job.permissions, { contents: "read" });
   assert.match(JSON.stringify(review.concurrency), /cancel-in-progress/);
   assert.equal(review.concurrency.group, "desktop-mac-app-store-review-${{ inputs.version }}");
-  assert.equal(job["timeout-minutes"], 30);
+  assert.ok(job["timeout-minutes"] > 45);
+  const guard = job.steps.find((step) => step.name === "Require main or a stable Desktop release tag on main");
+  assert.match(guard.run, /workflow_dispatch && "\$GITHUB_REF" == refs\/heads\/main/);
+  assert.match(guard.run, /refs\/tags\/desktop-v\$ASC_REVIEW_VERSION/);
+  assert.match(guard.run, /\.github\/workflows\/desktop-release\.yml@\$GITHUB_REF/);
+  assert.match(guard.run, /compare\/\$GITHUB_SHA\.\.\.main/);
+  const wait = job.steps.find((step) => step.name === "Wait for the uploaded build to become VALID");
+  assert.match(wait.run, /asc --read-only builds wait/);
+  assert.match(wait.run, /--version "\$ASC_REVIEW_VERSION" --build-number "\$REVIEW_BUILD_NUMBER"/);
+  assert.match(wait.run, /--timeout 45m --fail-on-invalid/);
   const workflowText = JSON.stringify(review);
-  assert.match(workflowText, /refs\/heads\/main/);
   assert.doesNotMatch(workflowText, /APPLE_API_/);
+});
+
+test("App Store review retries skip already submitted builds before staging", async () => {
+  const review = await readWorkflow("desktop-mac-app-store-review.yml");
+  const steps = review.jobs.review.steps;
+  const existing = steps.findIndex((step) => step.id === "existing");
+  assert.notEqual(existing, -1);
+  for (const name of [
+    "Stage the App Store version",
+    "Set What's New for every localization",
+    "Release automatically after approval",
+    "Submit the version for App Review",
+  ]) {
+    const index = steps.findIndex((step) => step.name === name);
+    assert.ok(index > existing, name);
+    assert.match(steps[index].if, /steps\.existing\.outputs\.submitted != 'true'/);
+  }
+  const doctor = steps.find((step) => step.name === "Report App Store review doctor findings");
+  assert.match(doctor.if, /inputs\.dry_run \|\| steps\.existing\.outputs\.submitted != 'true'/);
+  assert.match(doctor.run, /asc --read-only review doctor/);
+  assert.match(doctor.run, /\.blockingChecks\[\]\?/);
+  assert.match(doctor.run, /GITHUB_STEP_SUMMARY/);
+
+  const directory = await mkdtemp(path.join(tmpdir(), "app-store-review-"));
+  const env = {
+    ...process.env,
+    PATH: `${directory}${path.delimiter}${process.env.PATH}`,
+    ASC_REVIEW_ROOT: directory,
+    ASC_REVIEW_APP_ID: "1234567890",
+    ASC_REVIEW_VERSION: "0.5.0",
+    ASC_REVIEW_BUILD_ID: "168c235e-f446-46fb-93ce-756dc6385675",
+    GITHUB_OUTPUT: path.join(directory, "output"),
+    GITHUB_STEP_SUMMARY: path.join(directory, "summary"),
+    JQ_VERSION_ID: steps[existing].env.JQ_VERSION_ID,
+    JQ_DOCTOR: doctor.env.JQ_DOCTOR,
+    REVIEW_FIXTURES: reviewFixtureRoot,
+  };
+  const run = (step, overrides = {}) => execFileSync("bash", ["-c", step.run], {
+    env: { ...env, ...overrides }, stdio: "pipe",
+  });
+  try {
+    await writeFile(path.join(directory, "asc"), `#!/usr/bin/env bash
+set -euo pipefail
+[[ "$1" == --read-only ]]
+case "$2 $3" in
+  'versions list') cat "$REVIEW_FIXTURES/target-version.json" ;;
+  'review status') printf '{"version":{"state":"%s"},"reviewState":"%s"}\\n' "$VERSION_STATE" "$REVIEW_STATE" ;;
+  'versions view') printf '{"buildId":"%s"}\\n' "$ATTACHED_BUILD_ID" ;;
+  'review doctor') printf '%s\\n' '{"summary":{"blocking":1,"errors":1,"warnings":0},"blockingChecks":[{"id":"review.details.required","severity":"error","message":"Add review contact details."}]}' ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+
+    for (const [versionState, reviewState, submitted] of [
+      ["PREPARE_FOR_SUBMISSION", "READY_FOR_REVIEW", false],
+      ["PREPARE_FOR_SUBMISSION", "WAITING_FOR_REVIEW", true],
+      ["IN_REVIEW", "IN_REVIEW", true],
+      ["READY_FOR_DISTRIBUTION", "COMPLETE", true],
+    ]) {
+      await writeFile(env.GITHUB_OUTPUT, "");
+      run(steps[existing], { VERSION_STATE: versionState, REVIEW_STATE: reviewState, ATTACHED_BUILD_ID: env.ASC_REVIEW_BUILD_ID });
+      assert.equal(await readFile(env.GITHUB_OUTPUT, "utf8"), submitted ? "submitted=true\n" : "");
+    }
+    assert.throws(() => run(steps[existing], { VERSION_STATE: "IN_REVIEW", REVIEW_STATE: "IN_REVIEW", ATTACHED_BUILD_ID: "other" }), /with a different build/);
+
+    for (const dryRun of ["true", "false"]) {
+      await writeFile(env.GITHUB_STEP_SUMMARY, "");
+      if (dryRun === "true") run(doctor, { ASC_REVIEW_DRY_RUN: dryRun });
+      else assert.throws(() => run(doctor, { ASC_REVIEW_DRY_RUN: dryRun }), /reported blockers/);
+      assert.match(await readFile(env.GITHUB_STEP_SUMMARY, "utf8"), /\*\*review\.details\.required \(error\)\*\* Add review contact details\./);
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test("App Store What's New includes 0.5.0 desktop changes from every beta", async () => {
@@ -214,7 +323,7 @@ test("App Store What's New rejects missing or empty notes and enforces the chara
 
 test("App Store review jq selectors match captured asc response shapes", async () => {
   const review = await readWorkflow("desktop-mac-app-store-review.yml");
-  const resolveStep = review.jobs.review.steps.find((step) => step.name === "Resolve app, valid build and previous live version");
+  const resolveStep = review.jobs.review.steps.find((step) => step.name === "Resolve the App Store app");
   assert.ok(resolveStep, "missing review resolution step");
   const fixture = (name) => path.join(reviewFixtureRoot, name);
   const jq = (variable, name, { raw = false, args = [] } = {}) => execFileSync(
@@ -223,7 +332,7 @@ test("App Store review jq selectors match captured asc response shapes", async (
     { encoding: "utf8" },
   ).trim();
 
-  const buildId = jq("JQ_BUILD_ID", "builds-list.json", { raw: true });
+  const buildId = jq("JQ_BUILD_ID", "builds-wait.json", { raw: true, args: ["--arg", "build_number", "120"] });
   assert.equal(buildId, "168c235e-f446-46fb-93ce-756dc6385675");
 
   const previousVersion = jq("JQ_PREVIOUS_VERSION", "live-versions.json", { raw: true });

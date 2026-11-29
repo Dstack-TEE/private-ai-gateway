@@ -16,6 +16,7 @@ on:
       - '.github/workflows/desktop-package.yml'
       - '.github/workflows/desktop-release.yml'
       - '.github/workflows/desktop-mac-app-store.yml'
+      - '.github/workflows/desktop-mac-app-store-review.yml'
       - '.github/workflows/desktop-update-feed.yml'
       - '.github/workflows/private-ai-proxy-npm.yml'
       - '.github/actions/desktop-node/**'
@@ -226,6 +227,17 @@ jobs:
     with:
       build_number: ${{ needs.version.outputs.app_store_build_number }}
     secrets: inherit
+
+  mac-app-store-review:
+    needs: [version, mac-app-store]
+    if: ${{ !cancelled() && needs.version.outputs.channel == 'stable' && needs.mac-app-store.result == 'success' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/desktop-mac-app-store-review.yml
+    with:
+      version: ${{ needs.mac-app-store.outputs.version }}
+      build_number: ${{ needs.mac-app-store.outputs.build_number }}
+      dry_run: false
 
   package:
     name: Build desktop packages
