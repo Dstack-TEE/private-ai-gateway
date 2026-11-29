@@ -322,9 +322,18 @@ try {
   } catch (error) {
     errors.push(error);
   } finally {
-    if (fixtureWritten) rmSync(opencodeConfig, { force: true });
     env.PATH = originalPath;
-    rmSync(scratch, { recursive: true, force: true });
+    try {
+      if (fixtureWritten) rmSync(opencodeConfig, { force: true });
+    } catch (error) {
+      errors.push(error);
+    }
+    try {
+      // Windows can briefly hold the just-exited NSIS uninstaller open.
+      rmSync(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 });
+    } catch (error) {
+      errors.push(error);
+    }
   }
 }
 if (errors.length === 1) throw errors[0];
