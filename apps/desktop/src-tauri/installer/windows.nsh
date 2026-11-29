@@ -30,11 +30,14 @@ Var PapLockPath
 !macro PAP_FAIL MESSAGE
   !insertmacro PAP_RELEASE_LOCKS
   DetailPrint "${MESSAGE}"
-  ${IfNot} ${Silent}
-  ${AndIf} $PassiveMode != 1
-    MessageBox MB_ICONSTOP|MB_OK "${MESSAGE}"
-  ${EndIf}
   SetErrorLevel 1
+  ${If} ${Silent}
+  ${OrIf} $PassiveMode == 1
+    ; Tauri uses Quit for an immediate exit from its failed WebView2 update.
+    ; https://github.com/tauri-apps/tauri/blob/tauri-cli-v2.12.1/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi#L625-L631
+    Quit
+  ${EndIf}
+  MessageBox MB_ICONSTOP|MB_OK "${MESSAGE}"
   Abort
 !macroend
 
