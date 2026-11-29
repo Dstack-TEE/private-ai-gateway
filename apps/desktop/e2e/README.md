@@ -118,10 +118,12 @@ There is currently no APT repository row. The Fedora 41 row covers the
 local-file DNF upgrade. Fedora 43 also uses DNF for the unsigned same-run
 packages in the pre-tag gate. On a signed tag run, Fedora 43 runs
 `rpm -U <file>` with stock RPM 6 settings and no pre-imported key, as the
-0.11.1 updater did. The row records the exit status and fails if RPM
-accepts the upgrade despite the documented rejection. If RPM rejects it
-for a missing key, the row reports the failure and documented import
-command, then imports the key and completes the lifecycle checks.
+0.11.1 updater did. The row requires exit code 0 and a `NOKEY` warning for
+key `e90a5ec37b792504`. A fresh container repeats the upgrade with
+`%_pkgverify_level signature`. When RPM rejects the package with `NOKEY`,
+the harness prints the documented import command, imports the key and
+retries the upgrade. Both variants check the upgraded lifecycle through
+uninstall.
 
 The script row reruns the hosted installer for the target version and checks
 the new install receipt. The npm row installs the exact target version into

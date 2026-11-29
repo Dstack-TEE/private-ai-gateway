@@ -153,8 +153,10 @@ from the latest older stable release by default. They verify the running
 version, login startup, settings and uninstall restoration. The Fedora 41
 row covers local-file DNF upgrades. For a signed release tag, the Fedora 43
 row runs the 0.11.1 updater's `rpm -U` command without pre-importing the
-release key. The DMG rows cover a clean install, and Tauri's in-app
-download and signature checks remain manual.
+release key. Stock RPM must warn `NOKEY` and succeed. With signature
+enforcement enabled, RPM must reject the upgrade until the key is imported.
+The DMG rows cover a clean install, and Tauri's in-app download and signature
+checks remain manual.
 
 ### Release GitHub App
 
@@ -224,11 +226,11 @@ channels under `published stable <version> channel check`. Read **Release
 gate** for the candidate verdict and the channel jobs for the published
 version's results. Check the upgrade logs for the previous stable version.
 The pre-tag RPM jobs use DNF because same-run packages are unsigned. The
-signed Fedora 43 check runs after tagging. If `rpm -U` rejects the missing
-key, the row reports the failure and documented import command, then
-retries with the imported key to finish the lifecycle checks. Main runs
-share one concurrency group, so wait for your queued run to start before
-dispatching another.
+signed Fedora 43 check runs after tagging. It verifies that stock `rpm -U`
+warns and upgrades, and that signature enforcement rejects the upgrade
+until the documented one-time key import. Both variants finish the
+upgraded lifecycle. Main runs share one concurrency group, so wait for your
+queued run to start before dispatching another.
 
 #### Confirming published artifacts
 

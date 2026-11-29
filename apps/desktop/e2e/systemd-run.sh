@@ -115,6 +115,49 @@ wait_for_systemd() {
   return 1
 }
 
+run_systemd_case() {
+  local selected="$1" image="$2" target_tag="$3" from_tag="$4" target_packages="$5" rpm_policy="$6"
+  local test_status
+  echo "=== systemd matrix row: $selected ($image) ==="
+  docker run --detach --privileged --cap-add=AUDIT_CONTROL --cap-add=AUDIT_WRITE --cgroupns=private \
+    --name "$container" --network "$network" \
+    --tmpfs /run --tmpfs /run/lock --tmpfs /tmp:rw,size=1g \
+    --volume "$e2e_dir:/e2e:ro" --volume "$target_packages:/pkg:ro" --volume "$work/from:/from:ro" \
+    --volume "$work:/work" \
+    --env-file "$work/versions.env" --env PAP_E2E_MATRIX="$selected" \
+    --env PAP_E2E_RELEASE_TAG="$target_tag" --env PAP_E2E_FROM_TAG="$from_tag" --env PAP_E2E_AGENTS=opencode \
+    --env PAP_E2E_PUBLISHED_TAG="$tag" --env PAP_E2E_RPM_POLICY="$rpm_policy" \
+    --env PAP_E2E_SKIP_REQUEST="$skip_request" \
+    --env PAP_E2E_OPENCODE_V2=1 --env AGENT_PATH=/home/tester/.local/bin:/home/tester/.npm-global/bin:/home/tester/.opencode/bin:/home/tester/.bun/bin \
+    "$image" >/dev/null
+  wait_for_systemd
+  docker exec "$container" /e2e/container/prepare-systemd.sh
+  docker exec "$container" bash -euc '
+    for pid in $(pgrep -u tester); do
+      command_line=$(ps -p "$pid" -o args=)
+      case "$command_line" in
+        *"systemd --user"*|*dbus*|*private-ai-proxy-service*) ;;
+        *) kill -KILL "$pid" 2>/dev/null || [[ ! -e "/proc/$pid" ]] ;;
+      esac
+    done
+  '
+  set +e
+  if [[ "$skip_request" == true ]]; then
+    docker exec "$container" /e2e/container/systemd-e2e.sh prepare | handle_markers
+    test_status=${PIPESTATUS[0]}
+  else
+    printf '%s' "$PAP_E2E_API_KEY" | docker exec --interactive "$container" /e2e/container/systemd-e2e.sh prepare | handle_markers
+    test_status=${PIPESTATUS[1]}
+  fi
+  set -e
+  test "$test_status" -eq 0
+  echo "[$selected] restarting the systemd container"
+  docker restart "$container" >/dev/null
+  wait_for_systemd
+  docker exec "$container" /e2e/container/systemd-e2e.sh resume
+  docker rm --force "$container" >/dev/null
+}
+
 env -u PAP_E2E_API_KEY node "$e2e_dir/resolve-versions.mjs" >"$work/versions.env"
 mkdir "$work/pkg"
 repo="${GH_REPO:-Dstack-TEE/private-ai-gateway}"
@@ -214,43 +257,10 @@ for selected in "${rows[@]}"; do
   image="pap-e2e-systemd-$selected:$container"
   docker build "${build_args[@]}" --tag "$image" --file "$e2e_dir/container/$distro-systemd.Dockerfile" "$e2e_dir/container" >/dev/null
   built_images+=("$image")
-  echo "=== systemd matrix row: $selected ($image) ==="
-  docker run --detach --privileged --cap-add=AUDIT_CONTROL --cap-add=AUDIT_WRITE --cgroupns=private \
-    --name "$container" --network "$network" \
-    --tmpfs /run --tmpfs /run/lock --tmpfs /tmp:rw,size=1g \
-    --volume "$e2e_dir:/e2e:ro" --volume "$target_packages:/pkg:ro" --volume "$work/from:/from:ro" \
-    --volume "$work:/work" \
-    --env-file "$work/versions.env" --env PAP_E2E_MATRIX="$selected" \
-    --env PAP_E2E_RELEASE_TAG="$target_tag" --env PAP_E2E_FROM_TAG="$from_tag" --env PAP_E2E_AGENTS=opencode \
-    --env PAP_E2E_PUBLISHED_TAG="$tag" \
-    --env PAP_E2E_SKIP_REQUEST="$skip_request" \
-    --env PAP_E2E_OPENCODE_V2=1 --env AGENT_PATH=/home/tester/.local/bin:/home/tester/.npm-global/bin:/home/tester/.opencode/bin:/home/tester/.bun/bin \
-    "$image" >/dev/null
-  wait_for_systemd
-  docker exec "$container" /e2e/container/prepare-systemd.sh
-  docker exec "$container" bash -euc '
-    for pid in $(pgrep -u tester); do
-      command_line=$(ps -p "$pid" -o args=)
-      case "$command_line" in
-        *"systemd --user"*|*dbus*|*private-ai-proxy-service*) ;;
-        *) kill -KILL "$pid" 2>/dev/null || [[ ! -e "/proc/$pid" ]] ;;
-      esac
-    done
-  '
-  set +e
-  if [[ "$skip_request" == true ]]; then
-    docker exec "$container" /e2e/container/systemd-e2e.sh prepare | handle_markers
-    test_status=${PIPESTATUS[0]}
-  else
-    printf '%s' "$PAP_E2E_API_KEY" | docker exec --interactive "$container" /e2e/container/systemd-e2e.sh prepare | handle_markers
-    test_status=${PIPESTATUS[1]}
+
+  run_systemd_case "$selected" "$image" "$target_tag" "$from_tag" "$target_packages" stock
+  if [[ "$selected" == fedora43-rpm-bun && -f "$work/rpm-stock-verified" ]]; then
+    run_systemd_case "$selected" "$image" "$target_tag" "$from_tag" "$target_packages" signature
   fi
-  set -e
-  test "$test_status" -eq 0
-  echo "[$selected] restarting the systemd container"
-  docker restart "$container" >/dev/null
-  wait_for_systemd
-  docker exec "$container" /e2e/container/systemd-e2e.sh resume
-  docker rm --force "$container" >/dev/null
   rm -rf "$work/from" "$work/target"
 done
