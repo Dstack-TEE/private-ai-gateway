@@ -329,7 +329,9 @@ suppresses Windows loader dialogs and releases the startup lock before finishing
 the installation. If registration fails, the installer details show how to
 retry with `private-ai-proxy cli install` from the installed executable.
 
-WinGet packaging verifies installer checksums against the signed release manifest.
+WinGet packaging requires the release assets `SHA256SUMS` and
+`SHA256SUMS.asc`. It verifies the OpenPGP signature before checking the
+Windows installers and CLI ZIPs.
 
 The maintainer creates an organization-owned fork of
 [`microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs). Set
@@ -343,12 +345,52 @@ server at the upstream commit before the workflow pushes the new manifest.
 Commits use the authenticated maintainer's GitHub identity. Microsoft
 maintainers review each submission.
 
-Use the same script for the first submission, with GitHub CLI authenticated
-as a maintainer of the organization fork. For the selected `redpill-ai` fork:
+### Run WinGet or AUR submission manually
+
+From the repository root, use Docker with Linux x86-64 container support and
+an authenticated GitHub CLI. The operator command runs the same generation,
+validation and publication steps as the release workflows. It accepts
+published stable tags of the form `desktop-vX.Y.Z`. The default is a dry run
+that verifies the packages and prints the destination branches. A read-only
+GitHub token is sufficient for previewing a release.
+
+Run the first WinGet dry run after `desktop-v0.12.0` is published with
+signed checksums.
 
 ```sh
-bash apps/desktop/scripts/submit-winget.sh /tmp/pap-winget-manifests/desktop-v0.11.1 redpill-ai
+GH_TOKEN="$(gh auth token)" bash apps/desktop/scripts/submit-release.sh winget desktop-v0.12.0
 ```
+
+After reviewing the preview, append `--submit` to publish. For WinGet, use a
+token with `public_repo` and write access to the organization fork.
+`WINGET_FORK_OWNER` overrides the built-in organization used for manual runs.
+To read the release with a separate token, set `GH_TOKEN` for read access and
+`WINGET_TOKEN` for submission, as CI does.
+
+For AUR, set `AUR_SSH_KEY_FILE` to a readable, unencrypted SSH private key
+authorized to publish both packages. Docker receives the key on standard
+input and stores it on an in-memory filesystem. Set `tag` to a published
+stable release with signed Arch packages. Preview the release first.
+The example uses the key at `~/.ssh/aur`.
+
+```sh
+GH_TOKEN="$(gh auth token)" bash apps/desktop/scripts/submit-release.sh aur "$tag"
+GH_TOKEN="$(gh auth token)" AUR_SSH_KEY_FILE="$HOME/.ssh/aur" \
+  bash apps/desktop/scripts/submit-release.sh aur "$tag" --submit
+```
+
+AUR starts at package release `1`. For a packaging revision of the same
+desktop version, pass `--pkgrel N` with the next release number. In CI,
+the `desktop-release` environment supplies the key via `AUR_SSH_PRIVATE_KEY`.
+
+If the original WinGet submissions [desktop #491757](https://github.com/microsoft/winget-pkgs/pull/491757)
+and [CLI #491758](https://github.com/microsoft/winget-pkgs/pull/491758) are
+still awaiting their first merge when `desktop-v0.12.0` ships, use the same
+command to open each replacement as a new-package PR. Once each replacement
+PR is open, close its superseded, unmerged PR with a comment linking to it.
+If the earlier PR merged, the command will title the newer PR as an update.
+Keep each PR to one package version and check for any open submission of that
+version. [WinGet first-time contributor checklist](https://github.com/microsoft/winget-pkgs/blob/master/doc/FirstContribution.md)
 
 ## Updates by installation
 
