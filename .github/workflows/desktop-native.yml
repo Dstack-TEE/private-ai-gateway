@@ -238,6 +238,7 @@ jobs:
       version: ${{ needs.mac-app-store.outputs.version }}
       build_number: ${{ needs.mac-app-store.outputs.build_number }}
       dry_run: false
+    secrets: inherit
 
   package:
     name: Build desktop packages

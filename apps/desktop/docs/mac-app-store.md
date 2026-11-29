@@ -251,12 +251,21 @@ changes (for example, `First change\nSecond change`); both become newlines.
 Actual multiline input is also accepted. Both paths require non-empty text of
 at most 4000 characters.
 
-The automated release policy removes the required reviewer from the
-`app-store-review` environment. When enabling the automation, remove that
-reviewer and add a `desktop-v*` tag deployment policy alongside the `main`
-branch policy. Keep the environment to scope the separate App Store Connect
-App Manager key as `ASC_REVIEW_KEY_ID`, `ASC_REVIEW_ISSUER_ID`, and
-`ASC_REVIEW_PRIVATE_KEY`. The upload workflow uses its own Developer key.
+Enable automatic submission in this order.
+
+1. Create an active GitHub tag ruleset for `refs/tags/desktop-v*` that
+   restricts creation, updates, and deletion to the release-please GitHub App
+   and repository administrators. GitHub runs a tag's workflow from the
+   tagged commit, so the ruleset protects who can trigger a run with review
+   credentials. The workflow still checks that the stable tag is on `main`.
+2. Add a `desktop-v*` tag deployment policy to `app-store-review` alongside
+   the existing `main` branch policy.
+3. Remove the required reviewer from `app-store-review` so stable releases
+   can submit automatically.
+
+The environment scopes the separate App Store Connect App Manager key as
+`ASC_REVIEW_KEY_ID`, `ASC_REVIEW_ISSUER_ID`, and `ASC_REVIEW_PRIVATE_KEY`.
+The upload workflow uses its own Developer key.
 Keep the workflow summary and ASC review status with the release audit.
 
 Release only after the signed/TestFlight gates pass. Keep the prior release and

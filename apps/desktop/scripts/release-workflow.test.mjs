@@ -144,6 +144,7 @@ test("successful stable uploads call App Store review with the uploaded version 
   assert.deepEqual(caller.needs, ["version", "mac-app-store"]);
   assert.match(caller.if, /needs\.version\.outputs\.channel == 'stable' && needs\.mac-app-store\.result == 'success'/);
   assert.equal(caller.uses, "./.github/workflows/desktop-mac-app-store-review.yml");
+  assert.equal(caller.secrets, "inherit");
   assert.deepEqual(caller.with, {
     version: "${{ needs.mac-app-store.outputs.version }}",
     build_number: "${{ needs.mac-app-store.outputs.build_number }}",
