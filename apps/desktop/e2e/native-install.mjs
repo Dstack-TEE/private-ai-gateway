@@ -258,10 +258,9 @@ async function uninstall() {
     const uninstaller = path.join(directory, "uninstall.exe");
     nsis(uninstaller, `/S _?=${directory}`);
   } else {
-    const uninstallFlag = !tag || pap(["service", "disable", "--help"]).includes("--for-uninstall") ? ["--for-uninstall"] : [];
-    if (uninstallFlag.length || !windows) pap(["--yes", "service", "disable", ...uninstallFlag]);
+    pap(["--yes", "service", "disable", "--for-uninstall"]);
     pap(["--yes", "service", "stop"]);
-    pap(["--yes", "stop", "--offline", ...uninstallFlag]);
+    pap(["--yes", "stop", "--offline", "--for-uninstall"]);
     if (method === "homebrew") {
       run("brew", ["uninstall", "--formula", formula]);
     } else {

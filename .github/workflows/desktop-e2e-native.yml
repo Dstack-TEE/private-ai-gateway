@@ -69,7 +69,11 @@ jobs:
           packages="$RUNNER_TEMP/pap-packages"
           gh release download "$PAP_E2E_TAG" --dir "$packages" --pattern "$asset" --pattern SHA256SUMS
           cd "$packages"
-          awk -v filename="$asset" '$2 == filename { print }' SHA256SUMS | "${checksum[@]}" --check
+          if ! entry="$(awk -v filename="$asset" '$2 == filename { print; count++ } END { exit(count != 1) }' SHA256SUMS)"; then
+            echo "::error::SHA256SUMS must contain exactly one entry for $asset"
+            exit 1
+          fi
+          printf '%s\n' "$entry" | "${checksum[@]}" --check
       - name: Install the E2E harness dependencies
         if: env.PAP_E2E_LIVE == 'true'
         run: npm ci --ignore-scripts --no-audit --no-fund

@@ -159,8 +159,10 @@ OpenCode connected and check that uninstall restores the original config and
 removes the PAP-created provider. Pass `skip_request: true` to dispatch just
 the native smoke on `main` with `matrix: native`.
 
-For older published releases, cleanup uses the flags available in that CLI.
-The strict restore comparison still runs against the original configuration.
+Manual cleanup uses `pap --yes service disable --for-uninstall`,
+`pap --yes service stop`, and `pap --yes stop --offline --for-uninstall`.
+A row fails if its published CLI lacks a required flag. Uninstall must restore
+the original OpenCode configuration.
 
 WinGet's local-manifest install put an Internet-zone mark (`ZoneId=3`) on the
 unsigned same-run NSIS installer. On both [x64][winget-x64] and
