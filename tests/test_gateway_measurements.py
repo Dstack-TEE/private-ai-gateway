@@ -24,13 +24,23 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from cryptography.x509.oid import NameOID
+from eth_keys import keys
+from eth_utils import keccak
 
 from scripts import gateway_measurements as gm
 
 FIXTURES = Path(__file__).parent / "fixtures"
 REPORT = gm.read_json(FIXTURES / "gateway-attestation.json")
 EXPECTED = gm.read_json(FIXTURES / "gateway-measurements.json")
+LEGACY = gm.read_json(FIXTURES / "gateway-measurements-v1.json")
+LIVE_REPORT = gm.read_json(FIXTURES / "gateway-attestation-live.json")
 RELEASE = EXPECTED["release"]
+# Public report from a production gateway (Base KMS). The k256 root is the "k256 public key"
+# shown for that KMS on the Phala Cloud reference-values page, and is what
+# `pap verify --accept-dstack-kms-root-public-key` expects.
+LIVE_K256_ROOT = "02a335aea3df11d46ae0a373d3f26fbd1d208572ecc87e630e618dac693b7af721"
+# The sanitized fixture's custody chains are signed by this throwaway key (see gen script in PR).
+FIXTURE_K256_ROOT = keys.PrivateKey(b"\x11" * 32).public_key.to_compressed_bytes().hex()
 
 
 def release(snapshot=EXPECTED, *, prerelease=False, published_at=None):
@@ -225,6 +235,98 @@ class MeasurementsTests(unittest.TestCase):
             self.assertNotIn("Traceback", error.getvalue())
 
 
+class KmsRootTests(unittest.TestCase):
+    def test_k256_root_is_recovered_from_custody_chain_not_the_ca_key(self):
+        measurements = gm.extract(REPORT, RELEASE)[0]
+        self.assertEqual(measurements["kms"]["k256_public_key"], FIXTURE_K256_ROOT)
+        self.assertNotEqual(measurements["kms"]["k256_public_key"], measurements["kms"]["ca_public_key"])
+        self.assertEqual(gm.extract(REPORT, RELEASE)[0], EXPECTED)
+
+    def test_production_report_yields_the_published_k256_root(self):
+        kms = gm.extract(LIVE_REPORT, "gateway-prod-2026-11-29")[0]["kms"]
+        self.assertEqual(kms["k256_public_key"], LIVE_K256_ROOT)
+        # The CA key is a P-256 SPKI, which pap rejects as a secp256k1 key.
+        self.assertTrue(kms["ca_public_key"].startswith("3059301306072a8648ce3d0201"))
+
+    def test_recovery_id_offset_27_is_accepted(self):
+        report = copy.deepcopy(REPORT)
+        for entry in report["attestation"]["evidence"]["key_custody"]["keys"]:
+            for index, signature in enumerate(entry["signature_chain"]):
+                raw = bytearray.fromhex(signature)
+                raw[64] += 27
+                entry["signature_chain"][index] = raw.hex()
+        self.assertEqual(gm.extract(report, RELEASE)[0], EXPECTED)
+
+    def test_wrong_app_id_does_not_recover_the_root(self):
+        evidence = REPORT["attestation"]["evidence"]
+        app_id = bytes.fromhex(EXPECTED["app"]["app_id"])
+        self.assertEqual(gm.kms_k256_root(evidence, app_id), FIXTURE_K256_ROOT)
+        self.assertNotEqual(gm.kms_k256_root(evidence, bytes(20)), FIXTURE_K256_ROOT)
+
+    def test_rejects_entries_that_recover_different_roots(self):
+        report = copy.deepcopy(REPORT)
+        entries = report["attestation"]["evidence"]["key_custody"]["keys"]
+        app_id = bytes.fromhex(EXPECTED["app"]["app_id"])
+        other_root = keys.PrivateKey(b"\x99" * 32)
+        app_key = gm.recover_k256(
+            f"{entries[1]['purpose']}:{entries[1]['kms_public_key']}".encode(), entries[1]["signature_chain"][0])
+        entries[1]["signature_chain"][1] = other_root.sign_msg_hash(
+            keccak(b"dstack-kms-issued:" + app_id + app_key)).to_bytes().hex()
+        with self.assertRaisesRegex(ValueError, "different KMS roots"):
+            gm.extract(report, RELEASE)
+
+    def test_rejects_missing_or_malformed_custody(self):
+        mutations = {
+            "missing": lambda evidence: evidence.pop("key_custody"),
+            "provider": lambda evidence: evidence["key_custody"].update(provider="other"),
+            "no receipt": lambda evidence: evidence["key_custody"].update(keys=evidence["key_custody"]["keys"][1:]),
+            "short chain": lambda evidence: evidence["key_custody"]["keys"][0]["signature_chain"].pop(),
+            "bad recovery id": lambda evidence: evidence["key_custody"]["keys"][0]["signature_chain"].__setitem__(
+                1, evidence["key_custody"]["keys"][0]["signature_chain"][1][:128] + "07"),
+        }
+        for name, mutate in mutations.items():
+            report = copy.deepcopy(REPORT)
+            mutate(report["attestation"]["evidence"])
+            with self.subTest(name), self.assertRaises(ValueError):
+                gm.extract(report, RELEASE)
+
+    def test_cli_error_is_clean_without_custody(self):
+        report = copy.deepcopy(REPORT)
+        del report["attestation"]["evidence"]["key_custody"]
+        with tempfile.TemporaryDirectory() as out:
+            path = Path(out) / "no-custody.json"
+            path.write_text(json.dumps(report))
+            error = io.StringIO()
+            with redirect_stderr(error):
+                self.assertEqual(gm.main(["extract", "--attestation", str(path), "--release", RELEASE, "--out", out]), 1)
+        self.assertIn("key custody", error.getvalue())
+
+    def test_render_labels_both_kms_keys(self):
+        rendered = gm.render(EXPECTED)
+        self.assertIn(f"| kms.k256_public_key | `{FIXTURE_K256_ROOT}` |", rendered)
+        self.assertIn(f"| kms.ca_public_key | `{EXPECTED['kms']['ca_public_key']}` |", rendered)
+        self.assertNotIn("root_key", rendered)
+
+    def test_schema_versions_do_not_mix_kms_fields(self):
+        self.assertEqual(gm.validate(LEGACY), None)
+        self.assertEqual(gm.validate(EXPECTED), None)
+        legacy_with_new = copy.deepcopy(LEGACY)
+        legacy_with_new["kms"]["k256_public_key"] = FIXTURE_K256_ROOT
+        current_with_old = copy.deepcopy(EXPECTED)
+        current_with_old["kms"]["root_key"] = current_with_old["kms"].pop("ca_public_key")
+        for snapshot in (legacy_with_new, current_with_old):
+            with self.assertRaisesRegex(ValueError, "invalid kms fields"):
+                gm.validate(snapshot)
+        for value in ("zz", "02" * 20, EXPECTED["kms"]["ca_public_key"]):
+            bad = copy.deepcopy(EXPECTED)
+            bad["kms"]["k256_public_key"] = value
+            with self.assertRaises(ValueError):
+                gm.validate(bad)
+
+    def test_legacy_render_keeps_root_key_label(self):
+        self.assertIn(f"| kms.root_key | `{LEGACY['kms']['root_key']}` |", gm.render(LEGACY))
+
+
 class CheckTests(unittest.TestCase):
     def run_check(self, releases=None, assets=None, reports=None, *, paginated=False, served_spkis=None,
                   attestation_failures=None, summary=False):
@@ -282,6 +384,26 @@ class CheckTests(unittest.TestCase):
         for hostname in EXPECTED["domains"]:
             self.assertIn(f"{hostname}: matches {RELEASE}", output)
             self.assertIn(f"https://{hostname}/v1/aci/attestation", calls)
+
+    def test_published_v1_asset_still_matches_live_v2_measurements(self):
+        result, output, error, _ = self.run_check(assets={RELEASE: LEGACY})
+        self.assertEqual((result, error), (0, ""))
+        self.assertIn(f"tee.redpill.ai: matches {RELEASE}", output)
+
+    def test_v1_asset_with_different_ca_key_is_drift(self):
+        snapshot = copy.deepcopy(LEGACY)
+        snapshot["kms"]["root_key"] = "aa" * 91
+        result, _, error, _ = self.run_check(assets={RELEASE: snapshot})
+        self.assertEqual(result, 1)
+        self.assertIn("-    \"root_key\"", error)
+
+    def test_v2_asset_with_different_k256_root_is_drift(self):
+        snapshot = copy.deepcopy(EXPECTED)
+        snapshot["kms"]["k256_public_key"] = LIVE_K256_ROOT
+        result, _, error, _ = self.run_check(assets={RELEASE: snapshot})
+        self.assertEqual(result, 1)
+        self.assertIn(LIVE_K256_ROOT, error)
+        self.assertIn(FIXTURE_K256_ROOT, error)
 
     def test_mismatch_reports_diff_and_continues_every_domain(self):
         snapshot = copy.deepcopy(EXPECTED)
