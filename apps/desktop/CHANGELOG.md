@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.12.0](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.12.0-beta.2...desktop-v0.12.0) (2026-11-29)
+
+
+### Features
+
+* **desktop:** submit stable Mac App Store releases automatically ([dd6469d](https://github.com/Dstack-TEE/private-ai-gateway/commit/dd6469d885dcf5268d244ac8b74089b5db1465e6))
+
+
+### Bug Fixes
+
+* **desktop:** exit unattended NSIS failures promptly ([1c71b5a](https://github.com/Dstack-TEE/private-ai-gateway/commit/1c71b5acae1c998dd309054ae4b87027e8e2bc03))
+
+
+### Miscellaneous Chores
+
+* **desktop:** release 0.12.0 ([#697](https://github.com/Dstack-TEE/private-ai-gateway/issues/697)) ([0b3f40d](https://github.com/Dstack-TEE/private-ai-gateway/commit/0b3f40d5121b47eb5408b69c97cefa2a7365c0ea))
+
 ## [0.12.0-beta.2](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.12.0-beta.1...desktop-v0.12.0-beta.2) (2026-11-29)
 
 
