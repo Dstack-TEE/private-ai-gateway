@@ -70,7 +70,12 @@ case "$row" in
   ubuntu-npm-nvm)
     runuser -u tester -- env HOME=/home/tester PATH=/usr/local/bin:/usr/bin:/bin PROFILE=/dev/null \
       bash -c 'curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh | bash'
-    runuser -l tester -c "export NODE_VERSION='$NODE_VERSION' PAP_E2E_RELEASE_TAG='$PAP_E2E_RELEASE_TAG'; . \"\$HOME/.nvm/nvm.sh\" && nvm install \"\$NODE_VERSION\" && npm install --global \"private-ai-proxy@\${PAP_E2E_RELEASE_TAG#desktop-v}\""
+    runuser -u tester -- env HOME=/home/tester NODE_VERSION="$NODE_VERSION" PAP_VERSION="$version" \
+      bash -ec '
+        . "$HOME/.nvm/nvm.sh"
+        nvm install "$NODE_VERSION"
+        npm install --global "private-ai-proxy@$PAP_VERSION"
+      '
     ;;
 esac
 

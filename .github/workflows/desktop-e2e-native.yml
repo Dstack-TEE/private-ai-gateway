@@ -17,6 +17,10 @@ on:
       live:
         type: boolean
         required: true
+    secrets:
+      # The caller must pass the name for the job to receive its environment secret.
+      PAP_E2E_API_KEY:
+        required: true
 
 permissions:
   contents: read
@@ -48,6 +52,24 @@ jobs:
         with:
           name: desktop-package-${{ inputs.platform }}
           path: ${{ runner.temp }}/pap-packages
+      - name: Download and verify the published installer
+        if: inputs.tag != '' && (inputs.method == 'dmg' || inputs.method == 'nsis')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          suffix=dmg
+          checksum=(shasum -a 256)
+          if [[ "$PAP_E2E_INSTALL_METHOD" == nsis ]]; then
+            suffix=exe
+            checksum=(sha256sum)
+          fi
+          asset="private-ai-proxy-${PAP_E2E_TAG#desktop-v}-${PAP_E2E_PLATFORM}.${suffix}"
+          packages="$RUNNER_TEMP/pap-packages"
+          gh release download "$PAP_E2E_TAG" --dir "$packages" --pattern "$asset" --pattern SHA256SUMS
+          cd "$packages"
+          awk -v filename="$asset" '$2 == filename { print }' SHA256SUMS | "${checksum[@]}" --check
       - name: Install the E2E harness dependencies
         if: env.PAP_E2E_LIVE == 'true'
         run: npm ci --ignore-scripts --no-audit --no-fund

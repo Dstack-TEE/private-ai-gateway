@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Override the release used by live agents and native systemd rows
+        description: Test this published desktop release across the selected rows
         required: false
         type: string
       matrix:
@@ -44,11 +44,11 @@ jobs:
       package_only: true
       linux_x64_only: true
 
-  stable-release:
-    name: Resolve the latest stable desktop release
+  published-release:
+    name: Resolve the published desktop release
     if: >-
-      inputs.matrix == '' || inputs.matrix == 'native' || inputs.matrix == 'ubuntu-script-npm' || inputs.matrix == 'ubuntu-npm-nvm'
-      || contains(inputs.matrix, '-homebrew') || contains(inputs.matrix, '-script')
+      inputs.tag != '' || inputs.matrix == '' || inputs.matrix == 'native' || inputs.matrix == 'ubuntu-script-npm'
+      || inputs.matrix == 'ubuntu-npm-nvm' || endsWith(inputs.matrix, '-homebrew') || endsWith(inputs.matrix, '-script')
     runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.release.outputs.tag }}
@@ -57,21 +57,36 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          REQUESTED_TAG: ${{ inputs.tag }}
         run: |
-          tag="$(gh release list --exclude-drafts --exclude-pre-releases --limit 100 \
-            --json tagName,publishedAt \
-            --jq 'map(select(.tagName | startswith("desktop-v"))) | max_by(.publishedAt).tagName // empty')"
+          if [[ -n "$REQUESTED_TAG" ]]; then
+            if [[ ! "$REQUESTED_TAG" =~ ^desktop-v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]*)?$ ]]; then
+              echo '::error::tag must be desktop-vX.Y.Z or desktop-vX.Y.Z-beta.N'
+              exit 1
+            fi
+            tag="$REQUESTED_TAG"
+            if [[ "$(gh release view "$tag" --json isDraft --jq .isDraft)" != false ]]; then
+              echo "::error::$tag must be a published desktop release"
+              exit 1
+            fi
+          else
+            tag="$(gh release list --exclude-drafts --exclude-pre-releases --limit 100 \
+              --json tagName,publishedAt \
+              --jq 'map(select(.tagName | startswith("desktop-v"))) | max_by(.publishedAt).tagName // empty')"
+          fi
           printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
           if [[ -n "$tag" ]]; then
-            echo "Testing stable release $tag"
+            echo "Resolved desktop release $tag"
           else
             echo "No published stable desktop release exists"
           fi
 
   agents:
     name: ${{ matrix.name }}
+    needs: published-release
     if: >-
-      github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+      !cancelled() && (needs.published-release.result == 'success' || needs.published-release.result == 'skipped')
+      && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
       && inputs.matrix != 'native' && !startsWith(inputs.matrix, 'macos-') && !startsWith(inputs.matrix, 'windows-')
     environment: desktop-e2e
     runs-on: ubuntu-24.04
@@ -98,7 +113,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           PAP_E2E_API_KEY: ${{ secrets.PAP_E2E_API_KEY }}
-          TAG: ${{ inputs.tag }}
+          TAG: ${{ inputs.tag != '' && needs.published-release.outputs.tag || '' }}
           ARGS: ${{ matrix.args }}
         run: |
           read -ra args <<<"$ARGS"
@@ -106,17 +121,17 @@ jobs:
 
   systemd:
     name: Systemd ${{ matrix.row }}
-    needs: package
+    needs: [package, published-release]
     if: >-
       !cancelled() && github.event_name != 'pull_request' && inputs.matrix != 'native'
       && !startsWith(inputs.matrix, 'macos-') && !startsWith(inputs.matrix, 'windows-')
       && inputs.matrix != 'ubuntu-script-npm' && inputs.matrix != 'ubuntu-npm-nvm'
-      && (needs.package.result == 'success' || (needs.package.result == 'skipped' && inputs.tag != ''))
+      && (needs.package.result == 'success' || (needs.package.result == 'skipped' && needs.published-release.outputs.tag != ''))
     environment: ${{ github.ref == 'refs/heads/main' && 'desktop-e2e' || 'desktop-build' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      TAG: ${{ inputs.tag }}
+      TAG: ${{ inputs.tag != '' && needs.published-release.outputs.tag || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -156,15 +171,15 @@ jobs:
 
   systemd-published:
     name: Systemd ${{ matrix.row }}
-    needs: stable-release
+    needs: published-release
     if: >-
-      github.event_name != 'pull_request' && needs.stable-release.outputs.tag != ''
+      github.event_name != 'pull_request' && needs.published-release.outputs.tag != ''
       && (inputs.matrix == '' || inputs.matrix == 'ubuntu-script-npm' || inputs.matrix == 'ubuntu-npm-nvm')
     environment: ${{ github.ref == 'refs/heads/main' && 'desktop-e2e' || 'desktop-build' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      TAG: ${{ needs.stable-release.outputs.tag }}
+      TAG: ${{ needs.published-release.outputs.tag }}
     strategy:
       fail-fast: false
       matrix:
@@ -176,9 +191,9 @@ jobs:
 
   native-rows:
     name: Resolve macOS and Windows install rows
-    needs: stable-release
+    needs: published-release
     if: >-
-      !cancelled() && (needs.stable-release.result == 'success' || needs.stable-release.result == 'skipped')
+      !cancelled() && (needs.published-release.result == 'success' || needs.published-release.result == 'skipped')
       && (inputs.matrix == '' || inputs.matrix == 'native' || startsWith(inputs.matrix, 'macos-') || startsWith(inputs.matrix, 'windows-'))
     runs-on: ubuntu-24.04
     outputs:
@@ -196,7 +211,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ROW: ${{ inputs.matrix }}
-          TAG: ${{ needs.stable-release.outputs.tag }}
+          TAG: ${{ needs.published-release.outputs.tag }}
+          EXPLICIT_TAG: ${{ inputs.tag != '' }}
         run: node apps/desktop/e2e/native-rows.mjs
 
   native-package:
@@ -222,10 +238,12 @@ jobs:
       platform: ${{ matrix.row.platform }}
       method: ${{ matrix.row.method }}
       live: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request }}
+    secrets:
+      PAP_E2E_API_KEY: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request && secrets.PAP_E2E_API_KEY || '' }}
 
   native-published:
     name: ${{ matrix.row.name }} (${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request && 'live request' || 'no request' }})
-    needs: [stable-release, native-rows]
+    needs: [published-release, native-rows]
     if: needs.native-rows.outputs.published != '[]'
     strategy:
       fail-fast: false
@@ -236,5 +254,7 @@ jobs:
       runner: ${{ matrix.row.runner }}
       platform: ${{ matrix.row.platform }}
       method: ${{ matrix.row.method }}
-      tag: ${{ needs.stable-release.outputs.tag }}
+      tag: ${{ needs.published-release.outputs.tag }}
       live: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request }}
+    secrets:
+      PAP_E2E_API_KEY: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request && secrets.PAP_E2E_API_KEY || '' }}

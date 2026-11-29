@@ -118,8 +118,11 @@ under test.
 Desktop live E2E uses the shared desktop packaging workflow to build its
 Linux x64 packages for the native systemd rows. The install-script and nvm/npm
 rows use the latest published stable desktop release and are skipped if GitHub
-has no published stable desktop release. A manual dispatch on a branch other
-than `main` runs selected systemd rows with `--skip-request`.
+has no published stable desktop release. When a dispatch supplies `tag`, all
+selected systemd rows use that published release. The shell installer receives
+the exact version and its channel, and the npm row installs
+`private-ai-proxy@<version>` from the registry. A manual dispatch on a branch
+other than `main` runs selected systemd rows with `--skip-request`.
 
 ## macOS and Windows installs
 
@@ -129,15 +132,17 @@ every macOS and Windows row.
 
 | Row | Package source |
 | --- | --- |
-| `macos-arm64-dmg`, `macos-x64-dmg` | Same-run DMG, copied to `/Applications` |
-| `windows-x64-nsis`, `windows-arm64-nsis` | Same-run desktop installer, run silently |
+| `macos-arm64-dmg`, `macos-x64-dmg` | Same-run or tagged release DMG, copied to `/Applications` |
+| `windows-x64-nsis`, `windows-arm64-nsis` | Same-run or tagged release desktop installer, run silently |
 | `macos-arm64-homebrew`, `macos-x64-homebrew` | Official Homebrew formula |
 | `windows-x64-script`, `windows-arm64-script` | Official hosted PowerShell installer |
 
-The published rows require the latest stable `desktop-v` tag and the
-corresponding architecture's release archive. Homebrew is skipped if the tap
-has yet to publish that tag. Missing published channels are logged as skips
-before creating the job matrix.
+With a `tag` input, the DMG and NSIS rows verify the tagged release's
+installers against `SHA256SUMS`, and the Windows script uses the exact version
+and its channel. Without `tag`, those desktop installers come from the current
+run and the script and Homebrew use the latest stable `desktop-v` tag. The
+matrix annotates the run with Homebrew skips when the requested
+version is a beta or the tap does not carry that version.
 
 The macOS rows inspect the backend's LaunchAgent and replay a login with
 `launchctl bootout` and `bootstrap`. The Windows desktop rows replay the

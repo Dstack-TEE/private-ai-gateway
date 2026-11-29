@@ -84,7 +84,8 @@ function artifact(suffix) {
   const packages = path.join(RUNNER_TEMP, "pap-packages");
   const pattern = new RegExp(`^private-ai-proxy-(\\d+\\.\\d+\\.\\d+(?:-beta\\.\\d+)?)-${platform}\\.${suffix}$`);
   const files = readdirSync(packages).filter((file) => pattern.test(file));
-  assert.equal(files.length, 1, `Expected exactly one same-run ${platform} ${suffix} installer`);
+  assert.equal(files.length, 1, `Expected exactly one ${platform} ${suffix} installer`);
+  if (tag) assert.equal(files[0], `private-ai-proxy-${version}-${platform}.${suffix}`);
   return { file: path.join(packages, files[0]), version: files[0].match(pattern)[1] };
 }
 
@@ -135,7 +136,8 @@ async function install() {
       assert.ok(response.ok, `Could not download the official Windows installer: HTTP ${response.status}`);
       const script = path.join(scratch, "install.ps1");
       writeFileSync(script, Buffer.from(await response.arrayBuffer()));
-      run("pwsh.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Version", version]);
+      const channel = version.includes("-beta.") ? "beta" : "stable";
+      run("pwsh.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Channel", channel, "-Version", version]);
       break;
     }
     case "nsis": {
