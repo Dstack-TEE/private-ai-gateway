@@ -1,19 +1,8 @@
 FROM node:24-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS release
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates curl git gnupg gpgv jq openssh-client unzip \
+    ca-certificates curl gh git gnupg gpgv jq openssh-client unzip \
     && rm -rf /var/lib/apt/lists/*
-
-# Bookworm's GitHub CLI predates artifact attestation verification.
-RUN set -eu; \
-    version=2.106.0; \
-    asset="gh_${version}_linux_amd64.tar.gz"; \
-    curl --fail --silent --show-error --location --retry 3 --output "/tmp/$asset" \
-        "https://github.com/cli/cli/releases/download/v$version/$asset"; \
-    printf '%s  %s\n' a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033 "/tmp/$asset" \
-        | sha256sum --check; \
-    tar -xzf "/tmp/$asset" --strip-components=2 -C /usr/local/bin "gh_${version}_linux_amd64/bin/gh"; \
-    rm "/tmp/$asset"
 
 WORKDIR /opt/desktop
 COPY package.json package-lock.json ./

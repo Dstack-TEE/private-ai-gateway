@@ -329,9 +329,9 @@ suppresses Windows loader dialogs and releases the startup lock before finishing
 the installation. If registration fails, the installer details show how to
 retry with `private-ai-proxy cli install` from the installed executable.
 
-WinGet packaging verifies installer checksums against the signed release manifest.
-For `desktop-v0.11.1`, which predates OpenPGP-signed checksums, it verifies
-each installer’s GitHub build provenance against the tagged release workflow.
+WinGet packaging requires the release assets `SHA256SUMS` and
+`SHA256SUMS.asc`. It verifies the OpenPGP signature before checking the
+Windows installers and CLI ZIPs.
 
 The maintainer creates an organization-owned fork of
 [`microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs). Set
@@ -354,8 +354,11 @@ published stable tags of the form `desktop-vX.Y.Z`. The default is a dry run
 that verifies the packages and prints the destination branches. A read-only
 GitHub token is sufficient for previewing a release.
 
+Run the first WinGet dry run after `desktop-v0.12.0` is published with
+signed checksums.
+
 ```sh
-GH_TOKEN="$(gh auth token)" bash apps/desktop/scripts/submit-release.sh winget desktop-v0.11.1
+GH_TOKEN="$(gh auth token)" bash apps/desktop/scripts/submit-release.sh winget desktop-v0.12.0
 ```
 
 After reviewing the preview, append `--submit` to publish. For WinGet, use a
@@ -366,8 +369,9 @@ To read the release with a separate token, set `GH_TOKEN` for read access and
 
 For AUR, set `AUR_SSH_KEY_FILE` to a readable, unencrypted SSH private key
 authorized to publish both packages. Docker receives the key on standard
-input. Set `tag` to a published stable release with signed Arch packages.
-Run the preview first, then publish with the key at `~/.ssh/aur`:
+input and stores it on an in-memory filesystem. Set `tag` to a published
+stable release with signed Arch packages. Preview the release first.
+The example uses the key at `~/.ssh/aur`.
 
 ```sh
 GH_TOKEN="$(gh auth token)" bash apps/desktop/scripts/submit-release.sh aur "$tag"
@@ -381,9 +385,9 @@ the `desktop-release` environment supplies the key via `AUR_SSH_PRIVATE_KEY`.
 
 If the original WinGet submissions [desktop #491757](https://github.com/microsoft/winget-pkgs/pull/491757)
 and [CLI #491758](https://github.com/microsoft/winget-pkgs/pull/491758) are
-still awaiting their first merge when a newer stable version ships, submit the
-newer version through the same command. Once each replacement PR is open,
-close its superseded, unmerged PR with a comment linking to the replacement.
+still awaiting their first merge when `desktop-v0.12.0` ships, use the same
+command to open each replacement as a new-package PR. Once each replacement
+PR is open, close its superseded, unmerged PR with a comment linking to it.
 If the earlier PR merged, the command will title the newer PR as an update.
 Keep each PR to one package version and check for any open submission of that
 version. [WinGet first-time contributor checklist](https://github.com/microsoft/winget-pkgs/blob/master/doc/FirstContribution.md)

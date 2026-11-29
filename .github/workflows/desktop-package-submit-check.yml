@@ -10,13 +10,13 @@ on:
       - 'apps/desktop/packaging/**'
       - 'apps/desktop/scripts/package-aur.mjs'
       - 'apps/desktop/scripts/package-winget.mjs'
+      - 'apps/desktop/scripts/package-winget.test.mjs'
       - 'apps/desktop/scripts/publish-aur.sh'
       - 'apps/desktop/scripts/release-*.mjs'
       - 'apps/desktop/scripts/submit-*.sh'
       - 'apps/desktop/scripts/verify-aur.sh'
 
 permissions:
-  attestations: read
   contents: read
 
 jobs:
@@ -31,21 +31,26 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck
           shellcheck apps/desktop/scripts/{submit-release,submit-winget,publish-aur,verify-aur}.sh
-      - name: Validate both WinGet manifests for desktop-v0.11.1
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Run the WinGet manifest fixture
         run: |
-          preview="$(bash apps/desktop/scripts/submit-release.sh winget desktop-v0.11.1)"
-          printf '%s\n' "$preview"
-          grep -F 'redpill-ai/winget-pkgs:DstackTEE.PrivateAIProxy-0.11.1' <<< "$preview"
-          grep -F 'redpill-ai/winget-pkgs:DstackTEE.PrivateAIProxy.CLI-0.11.1' <<< "$preview"
+          image="$(docker build --quiet --platform linux/amd64 --target winget \
+            --file apps/desktop/packaging/release-submit.Dockerfile apps/desktop)"
+          docker run --rm "$image" bash -ec '
+            apt-get update -qq
+            apt-get install -y --no-install-recommends zip
+            node --test scripts/package-winget.test.mjs
+          '
       - name: Reject a prerelease tag
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if output="$(bash apps/desktop/scripts/submit-release.sh winget desktop-v0.11.1-beta.1 --dry-run 2>&1)"; then
+          if output="$(bash apps/desktop/scripts/submit-release.sh winget desktop-v1.2.3-beta.1 --dry-run 2>&1)"; then
             echo 'The submission accepted a prerelease tag.' >&2
             exit 1
           fi
           printf '%s\n' "$output"
-          grep -F 'Stable versions must use x.y.z' <<< "$output"
+          grep -Fxq 'Error: Stable versions must use x.y.z' <<< "$output"
+      - name: Build the AUR verification image
+        run: |
+          docker build --platform linux/amd64 --target aur-verify \
+            --file apps/desktop/packaging/release-submit.Dockerfile apps/desktop

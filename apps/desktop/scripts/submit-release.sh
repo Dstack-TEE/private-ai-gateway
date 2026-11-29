@@ -66,7 +66,8 @@ else
   "${run[@]}" --env GH_TOKEN "$image" node scripts/package-aur.mjs /work/aur "$repository" "$tag" "${pkgrel:-1}"
   arch="$("${build[@]}" --target aur-verify "$desktop")"
   "${run[@]}" "$arch" bash scripts/verify-aur.sh /work/aur
-  publish=("${run[@]}" --interactive "$image" bash scripts/publish-aur.sh /work/aur packaging/aur/known_hosts "$mode")
+  publish=("${run[@]}" --interactive --tmpfs /tmp "$image"
+    bash scripts/publish-aur.sh /work/aur packaging/aur/known_hosts "$mode")
   if [[ "$mode" == --dry-run ]]; then
     "${publish[@]}" </dev/null
   elif [[ -n "${AUR_SSH_KEY_FILE:-}" ]]; then
