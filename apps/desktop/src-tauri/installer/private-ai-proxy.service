@@ -4,7 +4,7 @@
 # session across a shutdown signal. `pap service disable` stops protection
 # and turns off supervision.
 [Unit]
-Description=Private AI Proxy backend
+Description=Private AI Proxy background service
 Documentation=https://github.com/Dstack-TEE/private-ai-gateway/blob/main/apps/desktop/docs/cli-distribution.md
 StartLimitIntervalSec=60
 StartLimitBurst=4

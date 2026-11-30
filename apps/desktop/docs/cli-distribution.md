@@ -4,12 +4,12 @@ Private AI Proxy has one CLI, `pap`; [CLI](cli.md) lists its commands and
 aliases. The desktop app packages and the standalone CLI packages contain the
 same three executables, and none ships a separate `aci` executable:
 
-- `private-ai-proxy`: canonical CLI executable, backend client and integrated ACI
+- `private-ai-proxy`: canonical CLI executable, background service client and integrated ACI
   verifier (normally invoked as `pap serve`).
-- `private-ai-proxy-service`: persistent per-user backend.
+- `private-ai-proxy-service`: persistent per-user background service.
 - `private-ai-proxy-helper`: local agent credential helper.
 
-The backend resolves `private-ai-proxy` and the helper next to the canonical
+The background service resolves `private-ai-proxy` and the helper next to the canonical
 `private-ai-proxy-service` executable. The CLI resolves `private-ai-proxy-service` next to the canonical
 `private-ai-proxy` executable. These sibling paths are a packaging contract, not a PATH
 lookup.
@@ -26,11 +26,11 @@ The Windows installer calls `private-ai-proxy --yes service stop` before
 replacing an existing installation in regular install mode. The uninstall hook calls
 `private-ai-proxy --yes service disable --for-uninstall`, then
 `private-ai-proxy --yes service stop`, before removing files. It then calls
-`private-ai-proxy --yes stop --offline --for-uninstall`, which restores agents that a backend
+`private-ai-proxy --yes stop --offline --for-uninstall`, which restores agents that a background service
 that was not running left pointed at the Local API and completes uninstall
-provider cleanup. For an in-app update, the app stops the backend in update
-mode, keeping agents pointed at the Local API for the next backend. Tauri
-runs the installer in place with `/UPDATE`, which checks that the backend
+provider cleanup. For an in-app update, the app stops the background service in update
+mode, keeping agents pointed at the Local API for the next background service. Tauri
+runs the installer in place with `/UPDATE`, which checks that the background service
 has exited and holds the instance lock through file replacement.
 Tauri's manual reinstall page defaults to "Uninstall before installing",
 so a manual upgrade restores the agents. They are connected again when
@@ -49,7 +49,7 @@ window or gateway. Settings > Command Line retains startup errors and supports
 retrying after the app is moved. Removing the command there disables automatic
 registration until the user installs it again.
 
-With the backend running, CLI-only users can disable the same preference with
+With the background service running, CLI-only users can disable the same preference with
 `pap --yes settings set auto-cli-registration false` before `pap cli uninstall`.
 
 The registration is idempotent and never replaces an unrelated command. To
@@ -99,8 +99,8 @@ DEBs also declare `Replaces` so dpkg swaps one for the other (Debian Policy
 7.6.2). RPM and Arch packages declare no `Obsoletes` or `replaces`, which would
 swap them on every system upgrade. The packages do not check for running
 processes; [Updates by installation](distribution.md#updates-by-installation)
-explains why and what happens to a running backend. The in-app updater
-pauses the user-owned backend before invoking the native installer and preserves an
+explains why and what happens to a running background service. The in-app updater
+pauses the user-owned background service before invoking the native installer and preserves an
 active session so protection can resume after fresh verification when the app
 restarts.
 
@@ -113,11 +113,11 @@ available. If the home directory cannot be determined, commands fail with
 `Cannot determine the home directory`.
 
 Installed Linux desktop packages and direct macOS app bundles automatically
-register the backend with the user's service manager. On supported CLI installations the first
-successful `pap start` registers it. The backend starts at login and after a
+register the background service with the user's service manager. On supported CLI installations the first
+successful `pap start` registers it. The background service starts at login and after a
 crash. A shutdown signal while supervised preserves its protection session
 and agent routing, and protection resumes after verification on the next start.
-`pap service disable` stops the backend, ends protection, restores agents, and
+`pap service disable` stops the background service, ends protection, restores agents, and
 turns off supervision. Before uninstalling a supervised desktop app or CLI,
 run `pap service disable --for-uninstall`. The uninstall form removes provider
 entries PAP created while preserving pre-existing provider settings.
@@ -168,34 +168,34 @@ is loaded, delete that plist, and turn the setting on from the new location.
 PAP leaves a mask, per-service drop-in, or foreign registration alone. Global
 policies such as Fedora's shutdown timeout can coexist with supervision.
 Effective overrides to execution or to the restart policy prevent adoption.
-Where no user manager is reachable, commands launch the backend directly.
+Where no user manager is reachable, commands launch the background service directly.
 Once the manager is available, `pap start` or `pap service enable` can hand
-that backend over to the already enabled service. If the manager rejects the
+that background service over to the already enabled service. If the manager rejects the
 start or the replacement misses the readiness deadline, PAP restarts the
-detached backend when no replacement is running. It preserves the session and
+detached background service when no replacement is running. It preserves the session and
 still reports the manager error. Without systemd lingering,
 the manager starts at login. PAP leaves the lingering setting alone.
 
-`pap stop` ends protection and leaves the backend running. `pap service stop`
-stops the backend and ends protection. After a supervised shutdown, it can
+`pap stop` ends protection and leaves the background service running. `pap service stop`
+stops the background service and ends protection. After a supervised shutdown, it can
 also restore agents and clear the saved session offline. The service manager
-treats an IPC stop as a clean exit. The backend starts again the next time the user manager
-starts or when you run `pap service start`. If port 4180 is busy, the backend
+treats an IPC stop as a clean exit. The background service starts again the next time the user manager
+starts or when you run `pap service start`. If port 4180 is busy, the background service
 remains available for status and configuration so you can free the port or
 choose another. Rerunning the install script for a release that supports
 installer restarts keeps the protection session and agent routing, as
 `pap update` does on macOS and Linux. The Unix script switches the command
-links before restarting the backend. If the restart fails, the new version
-is already installed. Run `pap start` if protection is down. If the old backend
+links before restarting the background service. If the restart fails, the new version
+is already installed. Run `pap start` if protection is down. If the old background service
 is still running, rerun the installer with the same options.
 
-The PowerShell script stops the backend in update mode before replacing its
-directory and starts the new backend afterward. An idle installation stays idle.
+The PowerShell script stops the background service in update mode before replacing its
+directory and starts the new background service afterward. An idle installation stays idle.
 Earlier target releases, including 0.12.0, still use `pap service stop`.
 Run `pap start` after installing one of those targets to turn protection back on.
 
-A plain `systemctl --user restart` would find that backend holding the instance
-lock: the unit's backend exits with status 75 (already running), and
+A plain `systemctl --user restart` would find that background service holding the instance
+lock: the unit's background service exits with status 75 (already running), and
 `RestartPreventExitStatus=75` keeps systemd from retrying it. Both the desktop
 app and its CLI use the same registration.
 
@@ -268,7 +268,7 @@ release order and key rotation procedure.
 how every installation updates.
 
 AppImage is intentionally unsupported. Its temporary mount cannot provide a
-stable executable lifetime for a backend that survives the UI process. Existing
+stable executable lifetime for a background service that survives the UI process. Existing
 AppImage installations cannot automatically change bundle type and require a
 manual migration to a native package.
 
