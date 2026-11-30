@@ -115,7 +115,7 @@ Commands:
   start        Start protection and wait for a verified connection
   stop         Stop protection and restore managed agent configurations. The background service keeps running; with --offline, no background service is needed
   service      Manage the background service. Starting it may start protection when Protect on launch (`connect-on-launch`) is on
-  profiles     Sign in, list, inspect, verify, import, export, select, or delete service profiles
+  profiles     Sign in, list, inspect, verify, import, export, select, or delete provider profiles
   agents       Inspect or change supported coding-agent configurations
   models       Inspect models from the last verified catalog
   usage        Query or export local usage records
@@ -602,7 +602,7 @@ error: Confirmation required. Pass --yes for noninteractive changes.
 
 "#]]);
     fails(1, &["profiles", "add", "--id", "t", "--name", "T", "--provider", "custom"]).stderr_eq(str![[r#"
-error: A custom provider needs --url. RedPill and Phala profiles use their service URL: pass --provider redpill or --provider phala.
+error: A custom provider needs --url. RedPill and Phala profiles use their preset endpoint URL: pass --provider redpill or --provider phala.
 
 "#]]);
     fails(2, &["profiles", "add", "--id", "test"]).stderr_eq(str![[r#"
