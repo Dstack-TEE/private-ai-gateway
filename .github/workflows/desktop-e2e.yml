@@ -361,6 +361,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'WinGet is unavailable' }
           winget settings --enable LocalManifestFiles
           if ($LASTEXITCODE -ne 0) { throw 'Could not enable local manifests' }
+          if (!$env:PACKAGE_ID.EndsWith('.CLI')) {
+            # Match winget-pkgs Tools/SandboxTest.ps1 for the unsigned EXE on this disposable runner.
+            $associations = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Associations'
+            New-Item -Path $associations -Force | Out-Null
+            New-ItemProperty -Path $associations -Name ModRiskFileTypes -PropertyType String -Value '.exe' -Force | Out-Null
+          }
           [Environment]::GetEnvironmentVariable('Path', 'User') | Set-Content (Join-Path $env:RUNNER_TEMP user-path.txt)
           $manifest = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP winget-manifest)
           foreach ($suffix in '.yaml', '.installer.yaml', '.locale.en-US.yaml') {
@@ -452,6 +458,8 @@ jobs:
             throw 'The 0.12.0 desktop installation was not found'
           }
           Write-Host "Installed $($app.DisplayName) $($app.DisplayVersion) to $directory"
+          Write-Host "UninstallString: $($app.UninstallString)"
+          Write-Host "QuietUninstallString: $($app.QuietUninstallString)"
           "PAP_INSTALL_ROOT=$directory" >> $env:GITHUB_ENV
           "PAP_UNINSTALL_KEY=$($app.PSPath)" >> $env:GITHUB_ENV
       - name: Uninstall silently from the local manifest
@@ -478,7 +486,17 @@ jobs:
           pap --yes service stop
           if ($LASTEXITCODE -ne 0) { throw "pap service stop exited with $LASTEXITCODE" }
           winget uninstall --manifest $env:WINGET_MANIFEST --silent --disable-interactivity --accept-source-agreements
+      - name: Verify the NSIS quiet uninstall registration on the runner
+        if: ${{ !cancelled() && steps.uninstall.outcome == 'failure' && env.PAP_UNINSTALL_KEY != '' }}
+        run: |
+          $app = Get-ItemProperty -LiteralPath $env:PAP_UNINSTALL_KEY
+          if ($app.QuietUninstallString -or !$app.UninstallString) { throw 'Unexpected NSIS uninstall registration' }
+          $quiet = "$($app.UninstallString) /S"
+          New-ItemProperty -LiteralPath $env:PAP_UNINSTALL_KEY -Name QuietUninstallString -PropertyType String -Value $quiet | Out-Null
+          Write-Host "Registered QuietUninstallString: $quiet"
+          winget uninstall --manifest $env:WINGET_MANIFEST --silent --disable-interactivity --accept-source-agreements
       - name: Inspect uninstall residue
+        id: residue
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
           $remaining = @()
@@ -504,6 +522,30 @@ jobs:
           Write-Host "App data exists after uninstall: $(Test-Path $state) ($state)"
           Write-Host "Config exists after uninstall: $(Test-Path $config) ($config)"
           if ($remaining) { throw "Uninstall left: $($remaining -join ', ')" }
+      - name: Check the Google PlatformTools PATH manifest setting
+        if: ${{ !cancelled() && steps.residue.outcome == 'success' && endsWith(matrix.id, '.CLI') }}
+        run: |
+          # Diagnostic only. This uses the archive's own pap.cmd and aci.cmd shims.
+          Add-Content (Join-Path $env:WINGET_MANIFEST "$env:PACKAGE_ID.installer.yaml") 'ArchiveBinariesDependOnPath: true'
+          winget install --manifest $env:WINGET_MANIFEST --scope user --silent --disable-interactivity --accept-package-agreements --accept-source-agreements
+          if ($LASTEXITCODE -ne 0) { throw 'Archive PATH variant did not install' }
+          try {
+            $env:Path += ";$([Environment]::GetEnvironmentVariable('Path', 'User'))"
+            foreach ($name in 'private-ai-proxy.exe', 'pap.cmd', 'aci.cmd') {
+              $command = Get-Command $name -CommandType Application
+              $version = & $command.Source --version
+              Write-Host "$($command.Source): $version"
+              if ($LASTEXITCODE -ne 0 -or $version -ne 'private-ai-proxy 0.12.0') { throw "Unexpected $name version" }
+            }
+            $json = pap --json doctor
+            $exitCode = $LASTEXITCODE
+            $json | Write-Host
+            $registration = ($json | ConvertFrom-Json).cli
+            if ($exitCode -ne 0 -or !$registration.installed -or !$registration.onPath) { throw 'Doctor did not recognize the archive PATH registration' }
+          } finally {
+            winget uninstall --manifest $env:WINGET_MANIFEST --silent --disable-interactivity --accept-source-agreements
+            if ($LASTEXITCODE -ne 0) { throw 'Archive PATH variant did not uninstall' }
+          }
 
   release-gate:
     name: Release gate
