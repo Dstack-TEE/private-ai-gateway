@@ -55,6 +55,48 @@ pub fn open_notification_settings(app: AppHandle) -> Result<(), CallError> {
         .map_err(|_| "Could not open system notification settings".into())
 }
 
+/// Announces that `version` is ready to install, as the other alerts are:
+/// while the app is in the background and notifications are on. Returns
+/// whether it was shown. A desktop notification cannot start the
+/// installation, so it names the tray's Restart to Update.
+pub fn show_update_ready(app: &AppHandle, version: &str) -> bool {
+    let enabled = app
+        .state::<Mutex<NotificationPreferences>>()
+        .lock()
+        .is_ok_and(|preferences| preferences.enabled);
+    if !enabled || !in_background(app) {
+        return false;
+    }
+    let menu = if cfg!(target_os = "macos") {
+        "menu bar"
+    } else {
+        "tray"
+    };
+    let body = format!(
+        "Version {version} is ready to install. Choose Restart to Update in the {menu} menu or in Settings."
+    );
+    match app
+        .notification()
+        .builder()
+        .title("Update ready")
+        .body(body)
+        .show()
+    {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::warn!("Cannot submit the update notification: {error}");
+            false
+        }
+    }
+}
+
+/// Whether no window of the app has focus.
+fn in_background(app: &AppHandle) -> bool {
+    !app.webview_windows()
+        .values()
+        .any(|window| window.is_focused().unwrap_or(true))
+}
+
 #[derive(Default)]
 pub struct Observer {
     faults: [bool; 2],
@@ -115,10 +157,7 @@ impl Observer {
         result
     }
     pub fn update(&mut self, app: &AppHandle, state: &AppState) {
-        let background = !app
-            .webview_windows()
-            .values()
-            .any(|window| window.is_focused().unwrap_or(true));
+        let background = in_background(app);
         let preferences = app.state::<Mutex<NotificationPreferences>>();
         let Ok(config) = preferences.lock().map(|config| *config) else {
             return;

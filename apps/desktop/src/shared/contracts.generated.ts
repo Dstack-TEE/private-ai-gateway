@@ -304,7 +304,11 @@ upgradeCommands: Array<string>,
 /**
  * Portable archive to extract into a fresh directory.
  */
-downloadUrl?: string | null, };
+downloadUrl?: string | null,
+/**
+ * The release page of the update the app prepared.
+ */
+releaseUrl?: string | null, };
 /**
  * The progress of the desktop app's update download, sent over a Tauri
  * channel as the updater plugin's own `DownloadEvent` is.

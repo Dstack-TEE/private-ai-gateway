@@ -84,6 +84,7 @@ pub fn run() {
         )
         .plugin(tauri_plugin_notification::init())
         .manage(updates::PreparedUpdate::default())
+        .manage(updates::QuitInstall::default())
         .manage(cli_registration::CliStartup::default())
         .manage(Mutex::new(window::WindowState::default()))
         .invoke_handler(desktop_core::renderer_methods!(invoke_handler))
@@ -99,14 +100,19 @@ pub fn run() {
     builder
         .build(tauri::generate_context!())
         .expect("error while building Tauri application")
-        .run(|_app, event| match event {
+        .run(|app, event| match event {
+            // Every quit, from the tray, the menu bar or Stop All and Quit,
+            // asks to exit first.
+            tauri::RunEvent::ExitRequested { code, api, .. } => {
+                updates::install_at_exit(app, code, &api)
+            }
             tauri::RunEvent::Exit => {
                 clipboard::release();
                 #[cfg(feature = "mac-app-store")]
-                stop_app_store_backend(_app);
+                stop_app_store_backend(app);
             }
             #[cfg(target_os = "macos")]
-            tauri::RunEvent::Reopen { .. } => window::show(_app),
+            tauri::RunEvent::Reopen { .. } => window::show(app),
             _ => {}
         });
 }
