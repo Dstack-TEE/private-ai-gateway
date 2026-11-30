@@ -25,7 +25,7 @@ use desktop_core::{
     ui_api::{LaunchPreference, LAUNCH_PREFERENCES_EVENT},
 };
 
-use crate::{clipboard, notifications::show_failure, window};
+use crate::{clipboard, window};
 
 pub(crate) const TRAY_ID: &str = "gateway";
 
@@ -281,7 +281,7 @@ fn in_background(app: &AppHandle, task: Task) {
         let client = app.state::<Arc<Client>>().inner().clone();
         let failure = task.failure();
         if let Err(error) = task.run(&app, &client) {
-            show_failure(&app, failure, &error);
+            window::report_failure(&app, failure, &error);
         }
         sync(
             &app,
@@ -344,7 +344,7 @@ fn toggle_or_set_up(app: &AppHandle) {
                 .map_err(|error| ("Could not start protection", error)),
         };
         if let Err((title, error)) = result {
-            show_failure(&app, title, &error.to_string());
+            window::report_failure(&app, title, &error.to_string());
         }
         sync(
             &app,
@@ -370,7 +370,7 @@ fn sync_autostart(app: &AppHandle) {
         if let Err(error) = result {
             let menu = app.state::<TrayMenu>();
             let _ = menu.autostart.set_checked(!checked);
-            show_failure(&app, "Could not change Open at Login", &error.to_string());
+            window::report_failure(&app, "Could not change Open at Login", &error.to_string());
             // Keep open windows in sync with the preference that actually applies.
             if let Ok(preferences) = desktop_core::ui_api::launch_preferences(&client, &host).await
             {

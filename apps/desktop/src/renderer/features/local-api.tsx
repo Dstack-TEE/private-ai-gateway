@@ -39,7 +39,7 @@ export function LocalApiPanel(): React.JSX.Element {
         copied={isCopied(clientKey)}
         onCopy={(label, value) => copy(label, value, true)}
       >
-        <IconButton className="relative z-2 ml-auto" label={clientKeyVisible ? "Hide Local API key" : "Show Local API key"} disabled={!clientKey} onClick={toggleClientKey}>{clientKeyVisible ? <EyeOff size={16} /> : <Eye size={16} />}</IconButton>
+        <IconButton className="relative z-2 col-start-2 row-start-1 mr-3" label={clientKeyVisible ? "Hide Local API key" : "Show Local API key"} disabled={!clientKey} onClick={toggleClientKey}>{clientKeyVisible ? <EyeOff size={16} /> : <Eye size={16} />}</IconButton>
       </CopyRow>
       {status}
     </div>
@@ -64,17 +64,20 @@ function CopyRow({
   copied: boolean;
   onCopy(label: string, value: string): void;
 }>): React.JSX.Element {
+  // The row is one button that wraps its value, so a long endpoint stays
+  // readable at narrow widths (WCAG 1.4.10); a control sits over its end, as
+  // in the profile list.
   return (
-    <Item variant="muted" size="xs" className="relative h-14 min-w-0 overflow-hidden">
+    <Item variant="muted" size="xs" className="relative grid min-h-14 min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-0 overflow-hidden p-0">
       <Button
         variant="ghost"
-        className="absolute inset-0 flex size-full min-h-0 min-w-0 flex-col items-start justify-center gap-0.5 rounded-none border-0 bg-transparent py-2.25 pr-[min(100px,40%)] pl-3 text-left hover:bg-muted"
+        className="col-span-full row-start-1 flex h-auto min-h-14 min-w-0 flex-col items-start justify-center gap-0.5 rounded-none border-0 bg-transparent py-2.25 pr-[min(100px,40%)] pl-3 text-left whitespace-normal hover:bg-muted"
         disabled={!value}
         aria-label={`${copyLabel}: ${ariaValue ?? "Unavailable"}. Copy`}
         onClick={() => { if (value) onCopy(copyLabel, value); }}
       >
         <span className="text-xs font-normal text-muted-foreground">{title}</span>
-        <code className="block w-full flex-none overflow-hidden text-ellipsis whitespace-nowrap text-sm text-foreground">{displayValue ?? "Unavailable"}</code>
+        <code className="block w-full flex-none text-sm text-foreground wrap-anywhere">{displayValue ?? "Unavailable"}</code>
         <span className={cn("absolute top-1/2 right-13.5 -translate-y-1/2 text-xs font-semibold text-muted-foreground opacity-0 transition-opacity duration-150 group-[:hover]/button:opacity-100 group-focus-visible/button:opacity-100", copied && "text-success opacity-100")}>{copied ? "Copied" : "Copy"}</span>
       </Button>
       {children}

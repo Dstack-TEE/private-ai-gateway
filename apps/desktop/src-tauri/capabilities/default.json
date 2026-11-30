@@ -73,6 +73,7 @@
     "allow-quit-app",
     "allow-stop-all-and-quit",
     "allow-take-supervision-notice",
-    "allow-take-navigation"
+    "allow-take-navigation",
+    "allow-take-action-failures"
   ]
 }

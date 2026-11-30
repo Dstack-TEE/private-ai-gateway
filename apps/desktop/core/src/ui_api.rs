@@ -154,6 +154,9 @@ pub const AGENTS_CHANGED_EVENT: &str = "pap://agents-changed";
 /// A tray or menu item left a `NavigationTarget` for the window, which takes
 /// it with the shell's `take_navigation` command.
 pub const NAVIGATE_EVENT: &str = "pap://navigate";
+/// A tray or menu action failed; the window takes its `ActionFailure`s with
+/// the shell's `take_action_failures` command and reports them.
+pub const ACTION_FAILURE_EVENT: &str = "pap://action-failure";
 /// The menu bar's Check for Updates…: the window checks again now.
 pub const CHECK_FOR_UPDATES_EVENT: &str = "pap://check-for-updates";
 

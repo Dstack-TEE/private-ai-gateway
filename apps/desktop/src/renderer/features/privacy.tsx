@@ -21,11 +21,13 @@ const CHECK_PRESENTATION: Record<VerificationCheck["status"], { iconClass: strin
 
 export function PrivacyDialog(control: DialogControl): React.JSX.Element {
   const { state } = useShell();
-  // Why protection failed; the window shows only the title.
+  // Why protection failed; the window shows only the title. A stopped
+  // background service is the problem, and its error the cause.
   const failure = state.protection.tone === "danger" ? state.endpointError ?? state.error : undefined;
+  const cause = state.backendConnected === false && state.error !== failure ? state.error : undefined;
   return <AppDialog {...control} title="Privacy verification" className="sm:max-w-2xl">
-    {failure && <Alert variant="destructive"><AlertTitle>{state.protection.title}</AlertTitle><AlertDescription className="wrap-anywhere">{failure}</AlertDescription></Alert>}
-    <AppDialogBody><PrivacyVerification state={state} /></AppDialogBody>
+    {failure && <Alert variant="destructive"><AlertTitle>{state.protection.title}</AlertTitle><AlertDescription className="wrap-anywhere"><p>{failure}</p>{cause && <p>Details: {cause}</p>}</AlertDescription></Alert>}
+    <AppDialogBody label="Privacy verification details"><PrivacyVerification state={state} /></AppDialogBody>
     <DoneFooter />
   </AppDialog>;
 }

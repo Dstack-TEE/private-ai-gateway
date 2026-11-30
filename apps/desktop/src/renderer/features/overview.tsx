@@ -39,6 +39,7 @@ export function OverviewPage(): React.JSX.Element {
   const { state, agents } = shell;
   const protectedNow = state.protection.phase === "protected";
   const localAvailable = protectedNow && Boolean(state.proxyUrl);
+  const backendDown = state.backendConnected === false;
   const sessionShown = protectedNow || state.sessionActive || state.reconnecting;
   const recent = sessionShown ? state.activity.slice(0, 10) : [];
   const previewAgents = agents.accessStatus === "authorized"
@@ -84,7 +85,7 @@ export function OverviewPage(): React.JSX.Element {
         >
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain" role="region" tabIndex={0} aria-label="Recent requests">
             {recent.length === 0 && (
-              <EmptyState text={state.protection.action.operation === "stop" || state.sessionActive ? "No requests in this session yet." : "Start protection to begin a new session."} />
+              <EmptyState text={backendDown ? "Requests appear here once the background service is running." : state.protection.action.operation === "stop" || state.sessionActive ? "No requests in this session yet." : "Start protection to begin a new session."} />
             )}
             {recent.map((item) => (
               <React.Fragment key={item.id}><UsageRow activity={item} onOpen={() => shell.openDialog({ kind: "usage-proof", activity: item })} /><Separator className="last:hidden" /></React.Fragment>
@@ -104,6 +105,7 @@ function StatusSurface(): React.JSX.Element {
   const profile = activeProfile(state);
   // The card names the failed check and the start of its reason; the privacy dialog has the full reason.
   const failedCheck = protection.phase === "verificationFailed" ? state.checks.find((check) => check.status === "fail") : undefined;
+  const backendDown = state.backendConnected === false;
   return (
     <Card size="sm" role="region" className={cn(
       "relative isolate min-h-36 min-w-0 transition-colors duration-200 ease-out motion-reduce:transition-none",
@@ -114,9 +116,15 @@ function StatusSurface(): React.JSX.Element {
         <div className={cn("col-start-1 row-start-1 min-w-0 transition-colors duration-200 ease-out motion-reduce:transition-none", toneTextClass[protection.tone])}>
           <ProtectionStatus state={state} variant="card" />
           {failedCheck && <p className="mt-1 truncate text-xs text-muted-foreground">Failed check: {checkTitle(failedCheck)} — {failedCheck.detail}</p>}
+          {/* The problem is the title; the cause and the way out follow it (Windows' error message guidelines). */}
+          {backendDown && state.error && <div className="mt-1 grid gap-0.5 text-xs text-muted-foreground wrap-anywhere">
+            {state.endpointError && <p className="font-medium text-foreground">{state.endpointError}</p>}
+            <p>Details: {state.error}</p>
+            <p>Start the background service to continue. If it keeps stopping, export diagnostics from Settings and report the problem.</p>
+          </div>}
         </div>
         <div className="col-span-full row-start-2 flex min-w-0 items-center gap-2 self-end">
-        {state.backendConnected === false ? <Button variant="outline" size="sm" disabled={shell.startingBackend} onClick={shell.startBackend}><RefreshCw className={shell.startingBackend ? "animate-control-spin" : undefined} aria-hidden="true" />{shell.startingBackend ? "Starting…" : "Start Background Service"}</Button> : <>
+        {backendDown ? <Button variant="outline" size="sm" disabled={shell.startingBackend} onClick={shell.startBackend}><RefreshCw className={shell.startingBackend ? "animate-control-spin" : undefined} aria-hidden="true" />{shell.startingBackend ? "Starting…" : "Start Background Service"}</Button> : <>
         {/* On the card's surface in both themes, without the outline button's light hover fill. */}
         <Button id="overview-profile" variant="outline" size="sm" className="w-[min(140px,100%)] min-w-0 bg-card hover:bg-card dark:bg-card" aria-label={profile ? `Profiles: ${profile.name}` : "Set Up Profile"} aria-haspopup="dialog" onClick={shell.openProfiles}>
           {profile ? <ServiceLogo provider={profile.provider} className="size-5" /> : <Plus aria-hidden="true" />}

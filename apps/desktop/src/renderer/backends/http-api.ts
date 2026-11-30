@@ -77,6 +77,7 @@ const platform: UiPlatform = {
   stopAllAndQuit: async () => undefined,
   // Only the desktop app has a tray and a menu bar.
   onNavigate: () => () => undefined,
+  onActionFailure: () => () => undefined,
   onCheckForUpdates: () => () => undefined,
   closeWindow: undefined,
   quit: undefined,
