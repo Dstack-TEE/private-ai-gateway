@@ -1,6 +1,6 @@
 //! The macOS menu bar, laid out like Tauri's default menu so every standard
 //! item keeps its system role and shortcut, with Check for Updates… (in builds
-//! that update themselves), Settings…, Stop All and Quit…, the pages in View
+//! that update themselves), Settings…, Stop Background Service and Quit…, the pages in View
 //! with ⌘1–⌘4 in sidebar order, a Protection menu with the tray's commands,
 //! and a Help menu (documentation, then the source link). Every command the
 //! window or the tray offers is reachable from it (HIG: The menu bar). Other
@@ -47,7 +47,7 @@ pub fn menu_bar(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>>
         .hide_others()
         .show_all()
         .separator()
-        .text("stop-all-quit", "Stop All and Quit…")
+        .text("stop-all-quit", "Stop Background Service and Quit…")
         .quit()
         .build()?;
     let edit = SubmenuBuilder::new(app, "Edit")

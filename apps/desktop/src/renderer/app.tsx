@@ -181,7 +181,7 @@ function Window(): React.JSX.Element {
         message: agents.accessStatus === "authorized"
           ? "This stops protection, restores managed agent configurations, shuts down the background service, and quits the app. In-flight requests may be interrupted."
           : "This stops protection, shuts down the background service, and quits the app. In-flight requests may be interrupted.",
-        confirmLabel: "Stop and Quit",
+        confirmLabel: "Stop Background Service and Quit",
       });
       if (confirmed) await desktopApi.stopAllAndQuit();
     } catch (error) {
