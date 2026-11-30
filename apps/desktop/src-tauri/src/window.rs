@@ -8,7 +8,11 @@ use std::{
     time::Duration,
 };
 
-use desktop_core::{config::Appearance, contracts::NavigationTarget, ui_api::NAVIGATE_EVENT};
+use desktop_core::{
+    config::Appearance,
+    contracts::{ActionFailure, NavigationTarget},
+    ui_api::{ACTION_FAILURE_EVENT, NAVIGATE_EVENT},
+};
 use tauri::{
     utils::config::WindowConfig,
     webview::{NewWindowResponse, PageLoadEvent, WebviewWindowBuilder},
@@ -197,8 +201,8 @@ pub fn native_theme(appearance: Appearance) -> Option<tauri::Theme> {
 }
 
 /// The main window's page has loaded, it was asked to show (it shows once
-/// both hold), and the page it was last asked for that the renderer has not
-/// taken yet.
+/// both hold), and the page it was last asked for and the failures to report
+/// that the renderer has not taken yet.
 #[derive(Default)]
 pub struct WindowState {
     loaded: bool,
@@ -208,6 +212,7 @@ pub struct WindowState {
     /// How many shows were requested, so a close they overtook is dropped.
     presented: u64,
     navigation: Option<NavigationTarget>,
+    failures: Vec<ActionFailure>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -321,6 +326,35 @@ pub(crate) fn take_navigation(state: State<'_, Mutex<WindowState>>) -> Option<Na
         .unwrap_or_else(PoisonError::into_inner)
         .navigation
         .take()
+}
+
+/// Shows the window with the failure of an action the tray or the menu bar
+/// started, which it reports in an alert. Windows' error message guidelines
+/// keep notifications for problems unrelated to what the user is doing; this
+/// one is the result of their action, and a notification may not show at all
+/// (permission denied or never asked). Like a navigation, the failure waits
+/// until the renderer takes it.
+pub fn report_failure(app: &AppHandle, title: &str, message: &str) {
+    tracing::warn!("{title}: {message}");
+    show(app);
+    state(app).failures.push(ActionFailure {
+        title: title.into(),
+        message: message.into(),
+    });
+    let _ = app.emit(ACTION_FAILURE_EVENT, ());
+}
+
+/// Takes the failures waiting for the window, so each is reported once; the
+/// renderer asks once it listens for `ACTION_FAILURE_EVENT` and again on each
+/// event.
+#[tauri::command]
+pub(crate) fn take_action_failures(state: State<'_, Mutex<WindowState>>) -> Vec<ActionFailure> {
+    std::mem::take(
+        &mut state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .failures,
+    )
 }
 
 #[cfg(test)]

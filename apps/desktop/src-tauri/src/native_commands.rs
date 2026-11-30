@@ -50,6 +50,7 @@ macro_rules! native_commands {
             commands::desktop::quit_app,
             commands::desktop::stop_all_and_quit,
             window::take_navigation,
+            window::take_action_failures,
         }
     };
 }

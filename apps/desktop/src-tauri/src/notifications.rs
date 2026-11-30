@@ -55,14 +55,6 @@ pub fn open_notification_settings(app: AppHandle) -> Result<(), CallError> {
         .map_err(|_| "Could not open system notification settings".into())
 }
 
-/// Reports an action the tray or the menu bar started, which has no window
-/// to show its failure in.
-pub fn show_failure(app: &AppHandle, title: &str, error: &str) {
-    if let Err(notification) = app.notification().builder().title(title).body(error).show() {
-        tracing::warn!("{title}: {error}; the notification failed too: {notification}");
-    }
-}
-
 #[derive(Default)]
 pub struct Observer {
     faults: [bool; 2],

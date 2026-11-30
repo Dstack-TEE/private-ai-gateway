@@ -3,7 +3,7 @@ import { invoke as tauriInvoke, type InvokeArgs } from "@tauri-apps/api/core";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 
-import { CHECK_FOR_UPDATES_EVENT, NAVIGATE_EVENT, type DesktopApi, type DistributionCapabilities, type NavigationTarget, type UiEvent, type UiEventPayloads } from "../../shared/contracts";
+import { ACTION_FAILURE_EVENT, CHECK_FOR_UPDATES_EVENT, NAVIGATE_EVENT, type ActionFailure, type DesktopApi, type DistributionCapabilities, type NavigationTarget, type UiEvent, type UiEventPayloads } from "../../shared/contracts";
 import { createDesktopApi, type Backend, type UiPlatform, type UiTransport } from "./create-api";
 import { AuthoredError } from "../lib/error-message";
 
@@ -45,6 +45,7 @@ const platform: UiPlatform = {
   takeSupervisionNotice: () => invoke("take_supervision_notice"),
   stopAllAndQuit: () => invoke("stop_all_and_quit"),
   onNavigate,
+  onActionFailure,
   onCheckForUpdates: (listener) => subscribe(CHECK_FOR_UPDATES_EVENT, listener),
   // Goes through the window's close request, which hides it to the tray.
   closeWindow: () => getCurrentWebviewWindow().close(),
@@ -87,6 +88,21 @@ function onNavigate(listener: Parameters<DesktopApi["onNavigate"]>[0]): () => vo
       }, reportError);
     };
     const unlisten = await appWindow.listen(NAVIGATE_EVENT, take);
+    take();
+    return unlisten;
+  });
+}
+
+/** Failures of tray and menu actions wait in the shell, as navigation requests do. */
+function onActionFailure(listener: Parameters<DesktopApi["onActionFailure"]>[0]): () => void {
+  return listening(async (active) => {
+    const take = () => {
+      if (!active()) return;
+      invoke<ActionFailure[]>("take_action_failures").then((failures) => {
+        if (active()) failures.forEach(listener);
+      }, reportError);
+    };
+    const unlisten = await appWindow.listen(ACTION_FAILURE_EVENT, take);
     take();
     return unlisten;
   });

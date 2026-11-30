@@ -4,7 +4,7 @@ import { Outlet, useMatches, useNavigate } from "@tanstack/react-router";
 import { SERVICE_AGENT, useAgents } from "./hooks/use-agents";
 import { appStateKey, useAppState } from "./lib/use-app-state";
 import { useUpdates } from "./updates";
-import { INITIAL_STATE, type NavigationTarget } from "../shared/contracts";
+import { LOADING_STATE, type NavigationTarget } from "../shared/contracts";
 import { PageHeader, Sidebar } from "./components/navigation";
 import { desktopApi, distributionCapabilities } from "./lib/environment";
 import { activeProfile, unavailableState } from "./lib/protection";
@@ -50,7 +50,9 @@ function Window(): React.JSX.Element {
   const navigate = useNavigate();
   const updates = useUpdates();
   const appState = useAppState(desktopApi);
-  const state = appState.error ? unavailableState(appState.error) : appState.data ?? INITIAL_STATE;
+  // Until the first state arrives the window shows the backend starting, with
+  // no action to take, rather than a first run's Set Up Profile.
+  const state = appState.error ? unavailableState(appState.error) : appState.data ?? LOADING_STATE;
   const setState = appState.setState;
   const backendReady = Boolean(appState.data) && state.backendConnected !== false;
   const agents = useAgents(state, backendReady);
@@ -69,6 +71,8 @@ function Window(): React.JSX.Element {
     alert("Background service at login", supervisionNotice);
   }, [alert, supervisionNotice]);
   const reportFailure = useReportFailure();
+  // A tray or menu action that failed shows the window, which reports it here.
+  useEffect(() => desktopApi.onActionFailure((failure) => reportFailure(failure.title, new AuthoredError(failure.message))), [reportFailure]);
   const confirming = useConfirmOpen();
   const dialog = useDialog<AppDialog>();
   const { payload: shownDialog, key: dialogKey, show: openDialog } = dialog;
