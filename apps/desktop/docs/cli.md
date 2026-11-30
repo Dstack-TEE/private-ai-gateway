@@ -81,7 +81,9 @@ See [Standalone CLI](cli-distribution.md#standalone-cli).
 
 ## Discover Commands
 
-Start with `pap --help` and `<command> --help`.
+Run `pap` without arguments to print the command summary to standard output
+and exit with status `0`. Use `pap --help` for detailed help and
+`pap <command> --help` for help with a specific command.
 
 `pap completions bash` prints shell completion code without installing it or
 changing shell configuration. It registers the name you run. Use

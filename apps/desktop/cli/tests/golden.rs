@@ -100,7 +100,12 @@ fn aci_output_stops_quietly_when_stdout_is_closed() {
 
 #[test]
 fn help() {
-    pap().assert().code(2).stdout_eq("").stderr_eq(str![[r#"
+    pap()
+        .env_remove(desktop_core::launch::ALIAS_ENV)
+        .assert()
+        .success()
+        .stderr_eq("")
+        .stdout_eq(str![[r#"
 Private AI Proxy: manage local protection and verify confidential AI services
 
 Usage: private-ai-proxy [OPTIONS] <COMMAND>
@@ -141,6 +146,18 @@ Global Options:
       --yes              Approve a command's documented mutation without prompting
 
 "#]]);
+    let alias_help = pap()
+        .env(desktop_core::launch::ALIAS_ENV, "pap")
+        .assert()
+        .success()
+        .stderr_eq("");
+    let stdout = std::str::from_utf8(&alias_help.get_output().stdout).unwrap();
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line == "Usage: pap [OPTIONS] <COMMAND>"),
+        "{stdout}"
+    );
     pap()
         .args(["help", "verify"])
         .assert()
