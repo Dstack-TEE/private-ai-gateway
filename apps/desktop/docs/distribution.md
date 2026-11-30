@@ -491,6 +491,16 @@ Feeds are the GitHub releases `desktop-updates-beta` and `desktop-updates-stable
 `latest.json` lists every platform under Tauri's `<os>-<arch>` and
 `<os>-<arch>-<installer>` keys; its `version` must belong to the feed. Every
 artifact is signed with the updater key and verified before installation.
+
+The desktop app checks every six hours, after a failed check with backoff from
+one minute, and when **Check for Updates** in Settings > About (or the macOS
+menu bar) is chosen. A check downloads and verifies a newer release in the
+background, showing its progress; the download has no fixed deadline, as only
+the feed request does. The verified release stays prepared until it installs,
+a newer release replaces it, or the feed stops offering it: a failed check, a
+failed download and a failed or cancelled installation keep it. **Restart to
+Update** installs the prepared release without checking the feed first, as
+Squirrel's `quitAndInstall` does.
 The CLI install scripts resolve stable through GitHub's latest release
 redirect and read the beta feed's plain-text `latest-version` asset.
 

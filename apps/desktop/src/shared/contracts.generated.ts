@@ -301,6 +301,11 @@ upgradeCommands: Array<string>,
  */
 downloadUrl?: string | null, };
 /**
+ * The progress of the desktop app's update download, sent over a Tauri
+ * channel as the updater plugin's own `DownloadEvent` is.
+ */
+export type DownloadEvent = { "event": "Started", "data": { contentLength: number | null, } } | { "event": "Progress", "data": { chunkLength: number, } } | { "event": "Finished" };
+/**
  * A `pap cli status|install|uninstall` result; the desktop shell reads it
  * from the CLI's JSON output.
  */

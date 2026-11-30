@@ -1,7 +1,7 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { queryOptions, useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { RotateCw } from "lucide-react";
-import type { UpdateChannel } from "../shared/contracts";
+import type { UpdateChannel, UpdateInfo } from "../shared/contracts";
 import { Button } from "./components/ui/button";
 import { ToggleGroup, ToggleGroupItem } from "./components/ui/toggle-group";
 import { FieldLabel } from "./components/ui/field";
@@ -9,6 +9,8 @@ import { ItemContent, ItemTitle, ItemDescription, ItemActions } from "./componen
 import { SettingsItem } from "./components/settings";
 import { useConfirm } from "./components/confirm";
 import { desktopApi, distributionCapabilities } from "./lib/environment";
+import { errorMessage } from "./lib/error-message";
+import { trackDownload } from "./lib/download-progress";
 
 const CHECK_INTERVAL = 6 * 60 * 60_000;
 
@@ -18,7 +20,8 @@ const CHANNEL_CHANGE = [...UPDATE_OPERATION, "channel"];
 const UPDATE_SCOPE = { id: "app-update" };
 /** The App Store owns updates of its build; every other build checks. */
 const checks = distributionCapabilities.nativeUpdates || distributionCapabilities.channel === "web";
-const updateQuery = queryOptions({ queryKey: ["app-update"], queryFn: () => desktopApi.prepareUpdate() });
+/** The check, which `useUpdates` runs to follow the download it starts. */
+const updateQuery = queryOptions<UpdateInfo>({ queryKey: ["app-update"] });
 
 export function useUpdates() {
   const client = useQueryClient();
@@ -27,8 +30,17 @@ export function useUpdates() {
   const changing = useIsMutating({ mutationKey: CHANNEL_CHANGE }) > 0;
   // The query counts every failed check; these came before the last success.
   const earlierFailures = useRef(0);
-  const { data: snapshot, error: checkError, isFetching: checking, refetch } = useQuery({
+  /** The percent of a download under way; `null` when its size is unknown. */
+  const [downloaded, setDownloaded] = useState<number | null>();
+  const { data: info, error: checkError, isFetching: checking, refetch } = useQuery({
     ...updateQuery, enabled: checks && !operating,
+    queryFn: async () => {
+      try {
+        return await desktopApi.prepareUpdate(trackDownload(setDownloaded));
+      } finally {
+        setDownloaded(undefined);
+      }
+    },
     // A failed check runs again after 1 minute, then backs off up to the
     // interval. Unlike retries, which wait for the window to be focused, the
     // interval keeps running while it is hidden: a tray app prepares updates
@@ -48,24 +60,26 @@ export function useUpdates() {
     await client.cancelQueries({ queryKey: updateQuery.queryKey });
     void refetch();
   };
-  // The menu bar's Check for Updates… checks now, joining a check under way:
-  // the shell runs one update operation at a time, so a second would fail.
-  useEffect(() => desktopApi.onCheckForUpdates(() => {
-    void client.refetchQueries({ queryKey: updateQuery.queryKey, exact: true }, { cancelRefetch: false });
-  }), [client]);
+  // Check for Updates, in Settings or the menu bar, checks now and joins a
+  // check under way: the shell runs one update operation at a time, so a
+  // second would fail. A failure of a check the user asked for is reported.
+  const check = useMutation({
+    mutationFn: () => client.refetchQueries({ queryKey: updateQuery.queryKey, exact: true }, { cancelRefetch: false, throwOnError: true }),
+    meta: { errorTitle: "Could not check for updates" },
+  });
+  const { mutate: checkNow } = check;
+  useEffect(() => desktopApi.onCheckForUpdates(() => checkNow()), [checkNow]);
   const restart = useMutation({
     mutationKey: UPDATE_OPERATION,
     scope: UPDATE_SCOPE,
-    mutationFn: async () => {
-      // The latest release, checked once (or the check under way, for the same
-      // reason): a failure ends the restart.
-      const latest = await client.fetchQuery({ ...updateQuery, staleTime: 0 });
-      if (!latest.version) return;
-      if (!await confirm({ title: "Restart to update?", message: `Version ${latest.version} is ready. Protection will pause during the restart and resume only after fresh verification. In-flight requests may be interrupted.`, confirmLabel: "Restart to Update" })) return;
+    // Installs the release the last check prepared, without checking again
+    // first, as Squirrel's quitAndInstall does.
+    mutationFn: async (version: string) => {
+      if (!await confirm({ title: "Restart to update?", message: `Version ${version} is ready. Protection will pause during the restart and resume only after fresh verification. In-flight requests may be interrupted.`, confirmLabel: "Restart to Update" })) return;
       try {
         await desktopApi.restartToUpdate();
       } catch (error) {
-        // A failed install used the prepared update; prepare it again.
+        // The prepared release stays for a retry; look for a newer one.
         void recheck();
         throw error;
       }
@@ -73,17 +87,21 @@ export function useUpdates() {
     meta: { errorTitle: "Could not install the update" },
   });
 
-  const info = checkError && snapshot ? { ...snapshot, version: null } : snapshot;
-  // Only in-app installs restart to update; other installations show their upgrade steps.
+  // Only in-app installs restart to update; other installations show their
+  // upgrade steps. A failed check keeps the release prepared before it.
   const ready = Boolean(info?.enabled && info.version);
   const busy = changing ? "changing" : restart.isPending ? "restarting" : checking ? "checking" : undefined;
   return {
     info, ready, busy, checks, recheck,
     currentVersion: installedVersion ?? info?.currentVersion,
-    checkFailed: Boolean(checkError),
+    checkError,
+    downloaded,
     channel: info?.channel,
+    check: () => {
+      if (!busy) checkNow();
+    },
     restart: () => {
-      if (!busy && ready) restart.mutate();
+      if (!busy && ready && info?.version) restart.mutate(info.version);
     },
   };
 }
@@ -120,10 +138,12 @@ export function UpdateChannelControl({ updates }: { updates: ReturnType<typeof u
 }
 
 export function UpdateControl({ updates, productName, desktop }: { updates: ReturnType<typeof useUpdates>; productName: string; desktop: boolean }): React.JSX.Element {
-  const { info, ready, currentVersion, busy, checkFailed } = updates;
-  const label = busy === "changing" ? "Saving update channel…" : busy === "restarting" ? "Restarting to update…" : busy === "checking" ? "Checking for updates…"
+  const { info, ready, currentVersion, busy, checkError, downloaded } = updates;
+  const label = busy === "changing" ? "Saving update channel…" : busy === "restarting" ? "Restarting to update…"
+    : busy === "checking" ? downloaded === undefined ? "Checking for updates…" : downloaded === null ? "Downloading…" : `Downloading… ${downloaded}%`
     : !updates.checks ? "Updates are provided by the App Store"
-    : checkFailed || !info ? "Update status unavailable"
+    : checkError ? errorMessage(checkError)
+    : !info ? "Update status unavailable"
     : !info.enabled && !info.systemManaged ? "Automatic updates unavailable in this build"
     : info.version ? `Version ${info.version} is available`
     : "You’re up to date";
@@ -140,7 +160,10 @@ export function UpdateControl({ updates, productName, desktop }: { updates: Retu
     </ItemContent>
     <ItemActions className="ml-auto max-w-full flex-wrap justify-end text-right">
       <span className="text-sm font-medium tabular-nums">{currentVersion ? `v${currentVersion}` : "Version unavailable"}</span>
-      {ready ? <Button disabled={Boolean(busy)} onClick={updates.restart}><RotateCw aria-hidden="true" />Restart to Update</Button> : <ItemDescription className="max-w-sm text-right" role="status">{label}</ItemDescription>}
+      {ready ? <Button disabled={Boolean(busy)} onClick={updates.restart}><RotateCw aria-hidden="true" />Restart to Update</Button> : <>
+        <ItemDescription className="max-w-sm text-right" role="status">{label}</ItemDescription>
+        {updates.checks && <Button variant="outline" size="sm" disabled={Boolean(busy)} onClick={updates.check}>Check for Updates</Button>}
+      </>}
       {ready && <span role="status" className="sr-only">{label}</span>}
     </ItemActions>
   </SettingsItem>;
