@@ -260,8 +260,11 @@ for command_name in $COMMANDS; do
 done
 
 if [ "$restart_backend" = true ]; then
+  # A failed restart may leave the old backend running from its version directory.
   PATH="$BIN_DIR:$PATH" "$BIN_DIR/private-ai-proxy" service installer-restart ||
-    fail "cannot restart the existing Private AI Proxy service"
+    fail "cannot restart the existing Private AI Proxy service. Version $VERSION is installed." \
+      "Run 'pap start' if protection is down." \
+      "If the old backend is still running, rerun this installer with the same options."
 fi
 
 if [ -n "$old_executable" ]; then
