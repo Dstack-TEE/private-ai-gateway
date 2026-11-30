@@ -27,12 +27,43 @@ Var PapLockPath
   !insertmacro PAP_RELEASE_LOCK Startup
 !macroend
 
+; The in-app updater stops the backend (UpdateRestart) and exits before it
+; runs this installer with /UPDATE /R. Tauri relaunches the app only from
+; .onInstSuccess, so an update that fails here would leave the app and the
+; backend stopped, and agents pointed at a stopped Local API. Relaunch the
+; installed app, which is unchanged before PREINSTALL succeeds, the same way:
+; https://github.com/tauri-apps/tauri/blob/tauri-cli-v2.12.1/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi#L744-L754
+; Squirrel.Mac's ShipIt likewise launches the app "regardless of whether
+; installation succeeds or fails":
+; https://github.com/Squirrel/Squirrel.Mac/blob/4ad097499fab49c34755981aefaa66ffcd608d71/Squirrel/ShipIt-main.m#L177-L178
+; Without /R, as when the app installs at Stop All and Quit, it stays closed.
+; Only Tauri's template defines MAINBINARYNAME, $UpdateMode and the
+; nsis_tauri_utils plugin path; the startup-gate fixture compiles these hooks
+; without them.
+!macro PAP_RELAUNCH_AFTER_FAILED_UPDATE
+  !ifdef MAINBINARYNAME
+  ${If} $UpdateMode == 1
+  ${AndIf} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+    ClearErrors
+    ${GetOptions} $CMDLINE "/R" $R0
+    ${IfNot} ${Errors}
+      ${GetOptions} $CMDLINE "/ARGS" $R0
+      DetailPrint "Relaunching the installed ${PRODUCTNAME} after the failed update."
+      nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "$R0"
+    ${EndIf}
+  ${EndIf}
+  !endif
+!macroend
+
 !macro PAP_FAIL MESSAGE
   !insertmacro PAP_RELEASE_LOCKS
   DetailPrint "${MESSAGE}"
   SetErrorLevel 1
   ${If} ${Silent}
   ${OrIf} $PassiveMode == 1
+    !ifndef __UNINSTALL__
+      !insertmacro PAP_RELAUNCH_AFTER_FAILED_UPDATE
+    !endif
     ; Tauri uses Quit for an immediate exit from its failed WebView2 update.
     ; https://github.com/tauri-apps/tauri/blob/tauri-cli-v2.12.1/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi#L625-L631
     Quit

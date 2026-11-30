@@ -194,7 +194,9 @@ a beta or the tap has yet to update to the requested stable version.
 The NSIS rows verify both installers when they come from a published release.
 They request the same backend shutdown mode as the in-app updater, then run
 the installer and replay the login entry. Same-run installers must also refuse
-`/UPDATE` while the old backend is running. The tests check the updated CLI
+`/UPDATE` while the old backend is running, and, when a PREINSTALL check fails
+in `/UPDATE /R` mode after that shutdown, relaunch the installed app so it
+restarts the backend. The tests check the updated CLI
 and backend versions, Windows Open at Login, the user preference and the
 OpenCode configuration. Live NSIS runs also check that the OpenCode connection
 and verified protection resume. The DMG rows cover installation only. The
