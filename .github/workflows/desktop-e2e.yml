@@ -486,15 +486,36 @@ jobs:
           pap --yes service stop
           if ($LASTEXITCODE -ne 0) { throw "pap service stop exited with $LASTEXITCODE" }
           winget uninstall --manifest $env:WINGET_MANIFEST --silent --disable-interactivity --accept-source-agreements
+      - name: Wait for the original desktop uninstaller to remove its registration
+        id: desktop-removal
+        if: ${{ !cancelled() && steps.uninstall.outcome == 'success' && env.PAP_UNINSTALL_KEY != '' }}
+        run: |
+          $deadline = [DateTime]::UtcNow.AddSeconds(15)
+          while ((Test-Path -LiteralPath $env:PAP_UNINSTALL_KEY) -and [DateTime]::UtcNow -lt $deadline) {
+            Start-Sleep -Seconds 1
+          }
+          if (Test-Path -LiteralPath $env:PAP_UNINSTALL_KEY) {
+            Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(Au_|uninstall)\.exe$' } |
+              Format-Table ProcessId, ParentProcessId, Name, CommandLine -Wrap
+            throw 'WinGet returned success but the desktop uninstall registration remained'
+          }
       - name: Verify the NSIS quiet uninstall registration on the runner
-        if: ${{ !cancelled() && steps.uninstall.outcome == 'failure' && env.PAP_UNINSTALL_KEY != '' }}
+        if: ${{ !cancelled() && env.PAP_UNINSTALL_KEY != '' && (steps.uninstall.outcome == 'failure' || steps.desktop-removal.outcome == 'failure') }}
         run: |
           $app = Get-ItemProperty -LiteralPath $env:PAP_UNINSTALL_KEY
           if ($app.QuietUninstallString -or !$app.UninstallString) { throw 'Unexpected NSIS uninstall registration' }
+          Get-CimInstance Win32_Process | Where-Object {
+            $_.Name -match '^(Au_|uninstall)\.exe$' -and $_.CommandLine -like "*$env:PAP_INSTALL_ROOT*"
+          } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
           $quiet = "$($app.UninstallString) /S"
           New-ItemProperty -LiteralPath $env:PAP_UNINSTALL_KEY -Name QuietUninstallString -PropertyType String -Value $quiet | Out-Null
           Write-Host "Registered QuietUninstallString: $quiet"
           winget uninstall --manifest $env:WINGET_MANIFEST --silent --disable-interactivity --accept-source-agreements
+          if ($LASTEXITCODE -ne 0) { throw "WinGet uninstall exited with $LASTEXITCODE" }
+          $deadline = [DateTime]::UtcNow.AddSeconds(15)
+          while ((Test-Path -LiteralPath $env:PAP_UNINSTALL_KEY) -and [DateTime]::UtcNow -lt $deadline) {
+            Start-Sleep -Seconds 1
+          }
       - name: Inspect uninstall residue
         id: residue
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
