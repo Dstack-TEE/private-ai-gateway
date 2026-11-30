@@ -34,6 +34,20 @@ function Assert-ReleaseVersion {
     }
 }
 
+function Start-InstalledBackend {
+    param([string]$Executable)
+
+    # Use a separate window so the backend cannot keep the installer's pipes
+    # open. Wait only for the CLI's readiness result.
+    $Process = Start-Process -FilePath $Executable -ArgumentList 'service', 'start' -WindowStyle Hidden -PassThru
+    try {
+        if (!$Process.WaitForExit(75000)) { throw 'Timed out restarting the Private AI Proxy service' }
+        if ($Process.ExitCode -ne 0) { throw "Cannot restart the Private AI Proxy service (exit code $($Process.ExitCode))" }
+    } finally {
+        $Process.Dispose()
+    }
+}
+
 if ([string]::IsNullOrWhiteSpace($Version)) {
     if ($Channel -eq 'stable') {
         $Latest = Invoke-WebRequest -UseBasicParsing -Method Head -Uri "https://github.com/$Repository/releases/latest" -TimeoutSec $RequestTimeoutSeconds
@@ -182,8 +196,7 @@ try {
     }
 
     if ($RestartBackend) {
-        & $NewExecutable service start | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "Cannot restart the Private AI Proxy service" }
+        Start-InstalledBackend $NewExecutable
         # The new backend owns the installed executable now. A failed backup
         # cleanup cannot roll back an installation that is already running.
         $MovedStage = $false
@@ -196,6 +209,7 @@ try {
     Write-Host "Installed Private AI Proxy $Version"
     Write-Host "Commands are in $InstallDir. Open a new terminal if this directory was newly added to PATH."
 } catch {
+    $InstallError = $_
     if ($MovedStage -and (Test-Path -LiteralPath $InstallDir)) {
         $NewExecutable = Join-Path $InstallDir "private-ai-proxy.exe"
         if (Test-Path -LiteralPath $NewExecutable -PathType Leaf) {
@@ -211,10 +225,13 @@ try {
         & $OldExecutable cli install 2>$null | Out-Null
     }
     if ($RestartBackend -and (Test-Path -LiteralPath $OldExecutable -PathType Leaf)) {
-        & $OldExecutable service start | Out-Null
-        if ($LASTEXITCODE -ne 0) { Write-Warning "Cannot restart the previous Private AI Proxy service" }
+        try {
+            Start-InstalledBackend $OldExecutable
+        } catch {
+            Write-Warning "Cannot restart the previous Private AI Proxy service: $($_.Exception.Message)"
+        }
     }
-    throw
+    throw $InstallError
 } finally {
     if (Test-Path -LiteralPath $StageDir) {
         Remove-Item -LiteralPath $StageDir -Recurse -Force
