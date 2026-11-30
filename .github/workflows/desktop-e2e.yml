@@ -495,7 +495,7 @@ jobs:
             Start-Sleep -Seconds 1
           }
           if (Test-Path -LiteralPath $env:PAP_UNINSTALL_KEY) {
-            Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(Au_|uninstall)\.exe$' } |
+            Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(Au_|Un|uninstall)\.exe$' } |
               Format-Table ProcessId, ParentProcessId, Name, CommandLine -Wrap
             throw 'WinGet returned success but the desktop uninstall registration remained'
           }
@@ -505,7 +505,7 @@ jobs:
           $app = Get-ItemProperty -LiteralPath $env:PAP_UNINSTALL_KEY
           if ($app.QuietUninstallString -or !$app.UninstallString) { throw 'Unexpected NSIS uninstall registration' }
           Get-CimInstance Win32_Process | Where-Object {
-            $_.Name -match '^(Au_|uninstall)\.exe$' -and $_.CommandLine -like "*$env:PAP_INSTALL_ROOT*"
+            $_.Name -match '^(Au_|Un|uninstall)\.exe$' -and $_.CommandLine -like "*$env:PAP_INSTALL_ROOT*"
           } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
           $quiet = "$($app.UninstallString) /S"
           New-ItemProperty -LiteralPath $env:PAP_UNINSTALL_KEY -Name QuietUninstallString -PropertyType String -Value $quiet | Out-Null
@@ -541,7 +541,7 @@ jobs:
           $afterEntries = ($userPath.Split(';') | Where-Object { $_ }) -join ';'
           Write-Host "User PATH nonempty entries restored in order: $($beforeEntries -ceq $afterEntries)"
           Write-Host "User PATH trailing semicolon before/after: $($originalPath.EndsWith(';'))/$($userPath.EndsWith(';'))"
-          $ownedPath = Get-ItemPropertyValue 'HKCU:\Software\Private AI Proxy\CLI' OwnedPath -ErrorAction SilentlyContinue
+          $ownedPath = (Get-ItemProperty 'HKCU:\Software\Private AI Proxy\CLI' -ErrorAction SilentlyContinue).OwnedPath
           Write-Host "PAP still owns a user PATH entry: $([bool]$ownedPath)"
           if ($beforeEntries -cne $afterEntries -or $ownedPath) { $remaining += 'user PATH entries' }
           $state = Join-Path $env:APPDATA org.dstack.private-ai-proxy
