@@ -134,8 +134,13 @@ cleanup() {
 trap cleanup EXIT HUP INT TERM
 
 archive_path="$TEMP_DIR/$ARCHIVE"
-if [ -n "$VERIFIED_CHECKSUMS" ] && [ -f "$(dirname "$VERIFIED_CHECKSUMS")/$ARCHIVE" ]; then
-  archive_path="$(dirname "$VERIFIED_CHECKSUMS")/$ARCHIVE"
+staged_archive=""
+if [ -n "$VERIFIED_CHECKSUMS" ]; then
+  case "$VERIFIED_CHECKSUMS" in /*) ;; *) VERIFIED_CHECKSUMS="./$VERIFIED_CHECKSUMS" ;; esac
+  staged_archive="$(dirname "$VERIFIED_CHECKSUMS")/$ARCHIVE"
+fi
+if [ -f "$staged_archive" ]; then
+  cp "$staged_archive" "$archive_path" || fail "cannot stage $ARCHIVE"
 else
   curl_get --output "$archive_path" "$RELEASE_URL/$ARCHIVE" || fail "cannot download $ARCHIVE"
 fi

@@ -818,7 +818,9 @@ jobs:
         if: inputs.package_only == true && runner.os != 'macOS'
         working-directory: apps/desktop/release
         shell: bash
-        run: sha256sum -- private-ai-proxy-* > SHA256SUMS
+        # The published checksum format uses two spaces before each name.
+        # Git Bash emits a binary marker, but hashes must still use binary mode.
+        run: sha256sum --binary -- private-ai-proxy-* | sed 's/ \*/  /' > SHA256SUMS
 
       # Every package is staged under its public name; the release job
       # publishes the directory as is.

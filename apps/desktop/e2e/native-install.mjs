@@ -384,7 +384,8 @@ async function uninstall() {
       run("brew", ["uninstall", "--formula", formula]);
     } else {
       pap(["--yes", "cli", "uninstall"]);
-      rmSync(directory, { recursive: true });
+      // Windows may briefly retain a handle after the stopped process exits.
+      rmSync(directory, { recursive: true, maxRetries: 10, retryDelay: 250 });
     }
   }
   assert.ok(!backendPid || !processExists(backendPid), "The installed backend process survived uninstall");

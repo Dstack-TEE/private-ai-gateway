@@ -82,7 +82,7 @@ try {
         Join-Path (Split-Path -Parent ([IO.Path]::GetFullPath($VerifiedChecksums))) $Archive
     }
     if ($StagedArchive -and (Test-Path -LiteralPath $StagedArchive -PathType Leaf)) {
-        $ArchivePath = $StagedArchive
+        Copy-Item -LiteralPath $StagedArchive -Destination $ArchivePath
     } else {
         Invoke-WebRequest -UseBasicParsing -Uri "$ReleaseUrl/$Archive" -OutFile $ArchivePath -TimeoutSec $RequestTimeoutSeconds
     }
