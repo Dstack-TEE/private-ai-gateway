@@ -185,11 +185,13 @@ remains available for status and configuration so you can free the port or
 choose another. Rerunning the install script for a release that supports
 installer restarts keeps the protection session and agent routing, as
 `pap update` does on macOS and Linux. The Unix script switches the command
-links before restarting the backend. The PowerShell script stops the backend
-in update mode before replacing its directory and starts the new backend
-afterward. An idle installation stays idle. Earlier target releases, including
-0.12.0, still use `pap service stop`. Run `pap start` after installing one of
-those targets to turn protection back on.
+links before restarting the backend. If the restart fails, the new version
+is already installed. Run `pap start` to resume protection.
+
+The PowerShell script stops the backend in update mode before replacing its
+directory and starts the new backend afterward. An idle installation stays idle.
+Earlier target releases, including 0.12.0, still use `pap service stop`.
+Run `pap start` after installing one of those targets to turn protection back on.
 
 A plain `systemctl --user restart` would find that backend holding the instance
 lock: the unit's backend exits with status 75 (already running), and
