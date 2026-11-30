@@ -368,6 +368,10 @@ jobs:
             $file = "$env:PACKAGE_ID$suffix"
             Invoke-WebRequest "$env:MANIFEST_URL/$file" -OutFile (Join-Path $manifest.FullName $file)
           }
+          if ($env:PACKAGE_ID -eq 'ClashVergeRev.ClashVergeRev') {
+            $file = "$env:PACKAGE_ID.locale.zh-CN.yaml"
+            Invoke-WebRequest "$env:MANIFEST_URL/$file" -OutFile (Join-Path $manifest.FullName $file)
+          }
           winget install --manifest $manifest.FullName --silent --disable-interactivity --accept-package-agreements --accept-source-agreements
           if ($LASTEXITCODE -ne 0) { throw 'Install failed' }
           $registry = @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
