@@ -4,6 +4,7 @@ import { IconButton } from "./controls";
 import { SettingsLink } from "./settings";
 import { useConfirm } from "./confirm";
 import { errorMessage } from "../lib/error-message";
+import { countOf } from "../lib/format";
 import { desktopApi } from "../lib/environment";
 
 /** The mutation key of an import or export, which keeps the Profiles dialog open. */
@@ -22,9 +23,9 @@ export function ProfileTransfer({ disabled, onResult }: { disabled: boolean; onR
       const backup = await desktopApi.selectProfileBackup();
       if (!backup) return undefined;
       const names = backup.profiles.slice(0, 5).map((profile) => profile.name).join(", ");
-      if (!await confirm({ title: `Import ${backup.profiles.length} profile configurations?`, message: `${names}${backup.profiles.length > 5 ? ", …" : ""}\nExisting profiles will not be overwritten. Imported profiles need credentials and verification before use.`, confirmLabel: "Import" })) return undefined;
+      if (!await confirm({ title: `Import ${countOf(backup.profiles.length, "profile configuration", "profile configurations")}?`, message: `${names}${backup.profiles.length > 5 ? ", …" : ""}\nExisting profiles will not be overwritten. Imported profiles need credentials and verification before use.`, confirmLabel: "Import" })) return undefined;
       const result = await desktopApi.importProfiles(backup);
-      return `${result.imported} imported, ${result.skipped} duplicates skipped.`;
+      return `${result.imported} imported, ${countOf(result.skipped, "duplicate", "duplicates")} skipped.`;
     },
     onSuccess: (message) => { if (message) onResult(message, false); },
     onError: (error, importing) => onResult(`${importing ? "Could not import profile configurations." : "Could not export profile configurations."} ${errorMessage(error)}`, true),

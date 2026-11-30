@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { AuthoredError, errorMessage } from "../src/renderer/lib/error-message.ts";
 
-const fallback = "The operation could not complete. Try again.";
+const fallback = "The operation could not complete. Try again. If it keeps happening, export diagnostics from Settings and report the problem.";
 
 test("an authored message says why", () => {
   assert.equal(errorMessage(new AuthoredError("Settings are read-only.")), "Settings are read-only.");
