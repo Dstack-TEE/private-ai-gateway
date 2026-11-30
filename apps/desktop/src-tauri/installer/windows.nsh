@@ -229,6 +229,8 @@ Function PapRegisterCli
 FunctionEnd
 
 !macro NSIS_HOOK_POSTINSTALL
+  ; WinGet reads the quiet command from Apps & Features, as in electron-builder.
+  WriteRegStr SHCTX "${UNINSTKEY}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
   Call PapRegisterCli
   ${If} $R0 == 0
     ${IfNot} ${FileExists} "$INSTDIR\pap.cmd"

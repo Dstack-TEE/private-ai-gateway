@@ -214,17 +214,13 @@ the original OpenCode configuration. While the latest stable release is
 to fail on pull requests because 0.11.1 rejects `--for-uninstall`. These
 checks keep the same cleanup requirements while awaiting 0.12.0 stable.
 
-WinGet's local-manifest install put an Internet-zone mark (`ZoneId=3`) on the
-unsigned same-run NSIS installer. On both [x64][winget-x64] and
-[arm64][winget-arm64], WinGet logged the launch command and opened a modal
-dialog while the installer process had yet to start. The unattended run
-stalled at the Windows security prompt even with the NSIS `/S` switch. The
-matrix uses direct NSIS. WinGet installation validation for the fixed stable
-release runs through the [winget-pkgs submission process][winget-release].
-
-[winget-x64]: https://github.com/Dstack-TEE/private-ai-gateway/actions/runs/46200908852/artifacts/15286868794
-[winget-arm64]: https://github.com/Dstack-TEE/private-ai-gateway/actions/runs/46200908866/artifacts/15286973521
-[winget-release]: https://github.com/Dstack-TEE/private-ai-gateway/blob/main/apps/desktop/docs/distribution.md#winget
+Dispatch `Desktop live E2E` with `matrix: windows-winget` and leave `tag`
+empty to test the current Windows x64 artifacts without an API key. The row
+uses the same manifest generator as stable submissions and serves the EXE
+and ZIP from loopback on the runner. It verifies silent install and uninstall
+of both packages, plus CLI aliases, backend start and Doctor. The disposable
+runner uses the [winget-pkgs sandbox setting](https://github.com/microsoft/winget-pkgs/blob/master/Tools/SandboxTest.ps1)
+for the unsigned installer prompt.
 
 ## Versions
 

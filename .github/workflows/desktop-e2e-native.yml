@@ -47,6 +47,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        if: inputs.method != 'winget'
         with:
           node-version: 24
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
@@ -98,6 +99,33 @@ jobs:
         if: env.PAP_E2E_LIVE == 'true'
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Execute the installed lifecycle
+        if: inputs.method != 'winget'
         env:
           PAP_E2E_API_KEY: ${{ env.PAP_E2E_LIVE == 'true' && secrets.PAP_E2E_API_KEY || '' }}
         run: node native-install.mjs
+      - uses: ./.github/actions/desktop-node
+        if: inputs.method == 'winget'
+        with:
+          ignore-scripts: true
+      - name: Exercise the generated WinGet manifests
+        if: inputs.method == 'winget'
+        shell: pwsh
+        run: |
+          # winget-pkgs Tools/SandboxTest.ps1 suppresses the unsigned installer prompt on disposable machines.
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Associations'
+          if (!(Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
+          $previous = (Get-ItemProperty $key).ModRiskFileTypes
+          New-ItemProperty -Path $key -Name ModRiskFileTypes -PropertyType String -Value '.exe' -Force | Out-Null
+          try {
+            winget settings --enable LocalManifestFiles
+            if ($LASTEXITCODE -ne 0) { throw 'Could not enable local manifests' }
+            node winget-install.mjs
+            if ($LASTEXITCODE -ne 0) { throw 'WinGet lifecycle failed' }
+          } finally {
+            winget settings --disable LocalManifestFiles
+            if ($null -eq $previous) {
+              Remove-ItemProperty -Path $key -Name ModRiskFileTypes
+            } else {
+              Set-ItemProperty -Path $key -Name ModRiskFileTypes -Value $previous
+            }
+          }
