@@ -51,7 +51,7 @@ export function AppearanceControl() {
     onSuccess: (_, next) => { client.setQueryData(appearanceQuery.queryKey, next); },
     meta: { errorTitle: "Could not change the appearance" },
   });
-  return <SettingsItem><ItemContent><ItemTitle><FieldLabel id="appearance-label">Theme</FieldLabel></ItemTitle></ItemContent><ItemActions>
+  return <SettingsItem><ItemContent><ItemTitle><FieldLabel id="appearance-label">Appearance</FieldLabel></ItemTitle></ItemContent><ItemActions>
     <ToggleGroup size="sm" variant="outline" spacing={0} aria-labelledby="appearance-label" value={[appearance]} disabled={mutation.isPending} onValueChange={([value]) => {
       if (!mutation.isPending && (value === "system" || value === "light" || value === "dark")) mutation.mutate(value);
     }}>{([["system", "System", Monitor], ["light", "Light", Sun], ["dark", "Dark", Moon]] as const).map(([value, label, Icon]) => <Hint key={value} content={label}><ToggleGroupItem value={value} aria-label={label}><Icon className="size-4" /></ToggleGroupItem></Hint>)}</ToggleGroup>

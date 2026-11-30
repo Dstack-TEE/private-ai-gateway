@@ -45,7 +45,7 @@ const appRoute = createRoute({
     try {
       live = await session.check();
     } catch {
-      notice = "Cannot reach Private AI Proxy. Check that it is running, then sign in.";
+      notice = "Could not reach Private AI Proxy. Check that it is running, then sign in.";
     }
     if (!live) throw redirect({ to: "/sign-in", search: { redirect: location.href }, state: { notice }, replace: true });
   },

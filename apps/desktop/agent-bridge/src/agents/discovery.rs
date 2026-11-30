@@ -130,14 +130,14 @@ pub(super) fn executable_metadata(path: &Path) -> Option<fs::Metadata> {
 
 pub(super) fn validate_authorized_home(home: &Path) -> Result<(), String> {
     let metadata = fs::metadata(home).map_err(|_| {
-        "Agent Home access is not available to the backend. Re-enable Agent integrations and try again."
+        "Agent Home access is not available to the background service. Re-enable Agent integrations and try again."
             .to_string()
     })?;
     if !metadata.is_dir() {
         return Err("The authorized Agent Home path is not a directory".to_string());
     }
     fs::read_dir(home).map_err(|_| {
-        "Agent Home access is not available to the backend. Re-enable Agent integrations and try again."
+        "Agent Home access is not available to the background service. Re-enable Agent integrations and try again."
             .to_string()
     })?;
     Ok(())

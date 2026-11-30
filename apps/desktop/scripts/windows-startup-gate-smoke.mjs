@@ -67,7 +67,7 @@ const expectGateFailure = async (arguments_, timeout) => {
     failure = error;
   }
   assert.ok(failure && !failure.killed, `${arguments_.join(" ")} did not fail cleanly`);
-  assert.match(`${failure.stdout ?? ""}\n${failure.stderr ?? ""}`, /Backend startup or an update is already in progress/);
+  assert.match(`${failure.stdout ?? ""}\n${failure.stderr ?? ""}`, /Background service startup or an update is already in progress/);
 };
 
 const reservePort = async () => {

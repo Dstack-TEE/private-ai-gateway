@@ -77,7 +77,7 @@ esac
   assert.deepEqual((await readdir(versions)).sort(), ["0.0.1", version]);
   assert.match(result.stderr, /fixture restart error/);
   assert.match(result.stderr, /Run 'pap start' if protection is down/);
-  assert.match(result.stderr, /If the old backend is still running, rerun this installer with the same options/);
+  assert.match(result.stderr, /If the old background service is still running, rerun this installer with the same options/);
   for (const name of ["private-ai-proxy", ...aliases]) {
     assert.equal(execFileSync(path.join(binDir, name), ["--version"], { encoding: "utf8" }).trim(), `private-ai-proxy ${version}`);
   }

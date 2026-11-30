@@ -67,7 +67,7 @@ pub(super) fn audit_exchange(
         ResponseDelivery::Cancelled => {
             report(
                 None,
-                "Response stream was canceled or protection stopped; no complete response proof was recorded."
+                "Response stream was canceled or protection stopped; no complete response receipt was recorded."
                     .into(),
                 None,
                 None,

@@ -89,7 +89,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         .text("settings", "Settings…")
         .separator()
         .item(&endpoint)
-        .text("copy-key", "Copy Local API Key")
+        .text("copy-key", "Copy Local API Token")
         .separator()
         .item(&profiles)
         .item(
@@ -247,7 +247,7 @@ impl Task {
     fn failure(&self) -> &'static str {
         match self {
             Self::CopyEndpoint => "Could not copy the Local API endpoint",
-            Self::CopyKey => "Could not copy the Local API key",
+            Self::CopyKey => "Could not copy the Local API token",
             Self::ActivateProfile(_) => "Could not switch profiles",
             Self::ToggleAgent(_) => "Could not change the agent connection",
         }
@@ -257,7 +257,7 @@ impl Task {
         match self {
             Self::CopyEndpoint => {
                 let endpoint = client.state()?.proxy_url;
-                let endpoint = endpoint.ok_or("The Local API is unavailable")?;
+                let endpoint = endpoint.ok_or("The Local API is unavailable.")?;
                 clipboard::write_text(endpoint, false)
             }
             Self::CopyKey => clipboard::write_text(client.call(rpc::GetClientKey)?, true),
@@ -314,7 +314,7 @@ fn set_agent_connection(app: &AppHandle, client: &Client, agent_id: &str) -> Res
         .call(rpc::ListAgents)?
         .into_iter()
         .find(|agent| agent.id == agent_id)
-        .ok_or("The agent is no longer available")?;
+        .ok_or("The agent is no longer available.")?;
     client.call(rpc::SetAgentConnection {
         agent_id: agent.id.clone(),
         connect: !agent.recorded,
@@ -499,7 +499,7 @@ fn show_profiles(
             items.push((profile.id.clone(), profile.name.clone(), item));
         }
         let manage = if items.is_empty() {
-            "New Profile…"
+            "Add Profile…"
         } else {
             submenu.append(&PredefinedMenuItem::separator(app)?)?;
             "Manage Profiles…"
@@ -651,7 +651,7 @@ mod tests {
         }
         for (task, failure) in [
             (Task::CopyEndpoint, "Could not copy the Local API endpoint"),
-            (Task::CopyKey, "Could not copy the Local API key"),
+            (Task::CopyKey, "Could not copy the Local API token"),
             (
                 Task::ActivateProfile("work".into()),
                 "Could not switch profiles",

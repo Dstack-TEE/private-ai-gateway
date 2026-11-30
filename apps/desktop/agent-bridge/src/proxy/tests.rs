@@ -509,7 +509,7 @@ async fn anonymous_wrong_and_cross_agent_tokens_are_refused() {
     assert_eq!(body["error"]["code"], "unauthorized");
     assert_eq!(
         body["error"]["message"],
-        format!("Missing API key. Use the Local API key shown in {PRODUCT_NAME}.")
+        format!("Missing API key. Use the Local API token shown in {PRODUCT_NAME}.")
     );
     let wrong = client
         .post(format!("{proxy}/v1/messages"))

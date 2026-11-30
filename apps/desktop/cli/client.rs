@@ -103,21 +103,21 @@ impl From<GetError> for String {
 /// the host, never a URL, nonce or transport error.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ServiceError {
-    #[error("Cannot reach {host}. Check the service URL and your network connection.")]
+    #[error("Cannot reach {host}. Check the endpoint URL and your network connection.")]
     Unreachable { host: String },
-    #[error("{host} refused the connection. Check the service URL and port.")]
+    #[error("{host} refused the connection. Check the endpoint URL and port.")]
     Refused { host: String },
-    #[error("{host} did not respond in time. Check the service URL and your network connection.")]
+    #[error("{host} did not respond in time. Check the endpoint URL and your network connection.")]
     TimedOut { host: String },
-    #[error("A secure connection to {host} could not be established. Check the service URL.")]
+    #[error("A secure connection to {host} could not be established. Check the endpoint URL.")]
     Tls { host: String },
     /// It answered without an attestation report: HTTP 404, or another body.
-    #[error("{host} is not a Confidential AI service: it has no attestation report. Check the service URL.")]
+    #[error("{host} is not a Confidential AI service: it has no attestation report. Check the endpoint URL.")]
     NotAci { host: String },
     #[error("{host} is unavailable right now (HTTP {status}). Try again later.")]
     Unavailable { host: String, status: u16 },
     #[error(
-        "{host} answered HTTP {status} instead of an attestation report. Check the service URL."
+        "{host} answered HTTP {status} instead of an attestation report. Check the endpoint URL."
     )]
     Status { host: String, status: u16 },
     #[error("{host} sent an attestation or session document that is too large to verify safely.")]

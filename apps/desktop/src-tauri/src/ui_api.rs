@@ -69,9 +69,7 @@ impl Host for TauriHost {
 
     fn present_account_login(&self, url: &str) {
         if self.0.opener().open_url(url, None::<&str>).is_err() {
-            tracing::warn!(
-                "Cannot open the account connection page; use the manual connection link"
-            );
+            tracing::warn!("Cannot open the sign-in page; use the sign-in link");
         }
     }
 

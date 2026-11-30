@@ -21,7 +21,8 @@ mod registration;
 
 use crate::updates::{installation, Installation};
 
-const UNSUPPORTED: &str = "Starting the backend at login is not available for this installation";
+const UNSUPPORTED: &str =
+    "Starting the background service at login is not available for this installation";
 const SKIP_NOTICE_MARKER: &str = "login-service-skip-notice-shown";
 const PROXY_ENVIRONMENT: &[&str] = &[
     // Reqwest's default system proxy matcher uses these variables.
@@ -422,7 +423,9 @@ pub fn start() -> Result<bool, String> {
         return Ok(false);
     }
     if !platform::start() {
-        return Err("Cannot start the backend through its login service. Run pap doctor.".into());
+        return Err(
+            "Cannot start the background service through its login startup. Run pap doctor.".into(),
+        );
     }
     Ok(true)
 }
@@ -827,7 +830,7 @@ mod platform {
                     let file_state = property("UnitFileState").ok_or("systemd did not report the unit file state")?.to_owned();
                     let active_state = property("ActiveState").ok_or("systemd did not report the unit active state")?;
                     let active = matches!(active_state, "active" | "reloading" | "refreshing");
-                    let pid = property("MainPID").and_then(|pid| pid.parse().ok()).ok_or("systemd did not report the backend PID")?;
+                    let pid = property("MainPID").and_then(|pid| pid.parse().ok()).ok_or("systemd did not report the background service PID")?;
                     Ok(State::Loaded(Loaded { file_state, active, pid }))
                 }
                 _ => Err(format!("The effective systemd user unit {UNIT} belongs to another installation or was customized")),
@@ -1109,7 +1112,7 @@ mod platform {
 
         fn unload(&self) -> Result<(), String> {
             if self.loaded_pid()?.is_some() && !launchctl(&["bootout", &self.target()]) {
-                return Err("Cannot remove the backend's login item".into());
+                return Err("Cannot remove the background service's login item".into());
             }
             Ok(())
         }
@@ -1248,7 +1251,7 @@ mod platform {
             if !exists {
                 registration::remove(&record, &agent.plist, &text)?;
             }
-            Err("launchd did not accept the backend's login item".into())
+            Err("launchd did not accept the background service's login item".into())
         }
     }
 

@@ -25,7 +25,7 @@ Options:
   --version VERSION      Install an exact published version.
   --install-dir PATH     Versioned installation root.
   --bin-dir PATH         Directory for private-ai-proxy, pap, and aci links.
-  --skip-service-stop    Used by pap update after it stops and locks the backend.
+  --skip-service-stop    Used by pap update after it stops and locks the background service.
   -h, --help             Show this help.
 
 The installer does not require root and never edits shell startup files.
@@ -264,7 +264,7 @@ if [ "$restart_backend" = true ]; then
   PATH="$BIN_DIR:$PATH" "$BIN_DIR/private-ai-proxy" service installer-restart ||
     fail "cannot restart the existing Private AI Proxy service. Version $VERSION is installed." \
       "Run 'pap start' if protection is down." \
-      "If the old backend is still running, rerun this installer with the same options."
+      "If the old background service is still running, rerun this installer with the same options."
 fi
 
 if [ -n "$old_executable" ]; then

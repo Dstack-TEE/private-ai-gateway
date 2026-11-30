@@ -117,8 +117,10 @@ impl Protection {
             (ProtectionOperation::Stop, label)
         } else if active_profile_ready(state) {
             (ProtectionOperation::Start, "Start Protection")
+        } else if state.profiles.is_empty() {
+            (ProtectionOperation::SetUpProfile, "Add Profile…")
         } else {
-            (ProtectionOperation::SetUpProfile, "Set Up Profile…")
+            (ProtectionOperation::SetUpProfile, "Edit Profile…")
         };
         let enabled = phase != ProtectionPhase::Starting
             && !(state.status == VerificationStatus::Verifying && state.configuration_verification)
@@ -201,7 +203,7 @@ mod tests {
             Protection::of(&AppState::default()).phase,
             ProtectionPhase::ProfileRequired
         );
-        assert_eq!(action(&AppState::default()).label, "Set Up Profile…");
+        assert_eq!(action(&AppState::default()).label, "Add Profile…");
         let protected = Protection::of(&state(VerificationStatus::Verified, true));
         assert_eq!(protected.title, "Protected");
         assert_eq!(protected.action.label, "Stop Protection");
@@ -238,7 +240,7 @@ mod tests {
         assert_eq!(Protection::of(&starting).phase, ProtectionPhase::Starting);
         assert!(!action(&starting).enabled);
         let failed = AppState {
-            error: Some("Backend exited during startup".into()),
+            error: Some("Background service exited during startup".into()),
             ..starting
         };
         assert_ne!(Protection::of(&failed).phase, ProtectionPhase::Starting);
@@ -281,7 +283,7 @@ mod tests {
             Protection::of(&ready).phase,
             ProtectionPhase::ProfileRequired
         );
-        assert_eq!(action(&ready).label, "Set Up Profile…");
+        assert_eq!(action(&ready).label, "Edit Profile…");
 
         // Starting after a failure needs the credential too.
         ready.status = VerificationStatus::Error;

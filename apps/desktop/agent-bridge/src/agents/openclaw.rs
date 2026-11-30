@@ -442,7 +442,7 @@ pub(super) fn validate_staged_helper(
     {
         use std::os::unix::fs::MetadataExt;
         let metadata = fs::symlink_metadata(&command).map_err(|_| {
-            "The staged OpenClaw helper is missing or unreadable; restart the PAP backend"
+            "The staged OpenClaw helper is missing or unreadable; restart the PAP background service"
         })?;
         if !metadata.is_file() || metadata.file_type().is_symlink() {
             return Err("The OpenClaw helper must be a regular file, not a symlink".into());
@@ -460,7 +460,7 @@ pub(super) fn validate_staged_helper(
             .map_err(|_| "Cannot verify the staged OpenClaw helper against this installation")?
     {
         return Err(
-            "The staged OpenClaw helper differs from this installation; restart the PAP backend"
+            "The staged OpenClaw helper differs from this installation; restart the PAP background service"
                 .into(),
         );
     }

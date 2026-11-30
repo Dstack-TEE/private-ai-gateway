@@ -10,7 +10,7 @@ impl DesktopRuntime {
     /// The sign-in in progress.
     async fn pending_login(&self) -> Result<MappedMutexGuard<'_, PendingLogin>, Error> {
         AsyncMutexGuard::try_map(self.account_login.lock().await, Option::as_mut)
-            .map_err(|_| "Account connection is no longer active".into())
+            .map_err(|_| "Account sign-in is no longer active.".into())
     }
 
     pub(super) async fn cancel_pending(&self, pending: &mut PendingLogin) -> Result<(), Error> {
@@ -126,7 +126,7 @@ impl DesktopRuntime {
         let mut slot = self.account_login.lock().await;
         let credential = slot
             .as_mut()
-            .ok_or("Account connection is no longer active")?
+            .ok_or("Account sign-in is no longer active.")?
             .credential(&id, &profile, workspace_id, funding)
             .await?;
         let saved = self

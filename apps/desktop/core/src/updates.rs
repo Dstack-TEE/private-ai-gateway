@@ -32,7 +32,7 @@ const HOMEBREW_FORMULA: &str = "dstack-tee/private-ai/private-ai-proxy";
 /// The channel feed configured for release builds; development builds have none.
 pub const RELEASE_FEED: Option<&str> = option_env!("TAURI_UPDATER_ENDPOINT");
 
-const INVALID_FEED: &str = "Updates are not configured correctly for this build";
+const INVALID_FEED: &str = "Updates are not configured correctly for this build.";
 
 const RELEASE_SIGNING_FINGERPRINT: &str = "18579A1441C5278FB2B1A943060C5C651FC46140";
 const POSIX_INSTALLER: &str = "install-private-ai-proxy.sh";
@@ -115,7 +115,7 @@ fn release_root(configured: &str) -> Result<url::Url, String> {
 /// The GitHub release page of desktop `version`, beside the configured feed:
 /// its notes for "What's new". The feed's own notes are not signed.
 pub fn release_page(configured: &str, version: &str) -> Result<url::Url, String> {
-    let version = semver::Version::parse(version).map_err(|_| "The update version is invalid")?;
+    let version = semver::Version::parse(version).map_err(|_| "The update version is invalid.")?;
     release_root(configured)?
         .join(&format!("../tag/desktop-v{version}"))
         .map_err(|_| INVALID_FEED.into())
@@ -802,7 +802,7 @@ pub async fn check(
         .flatten();
     let channel = repository.map_or(channel, |(_, channel)| channel);
     let current = semver::Version::parse(current_version)
-        .map_err(|_| "The installed version is invalid".to_string())?;
+        .map_err(|_| "The installed version is invalid.".to_string())?;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
         .build()
@@ -1060,7 +1060,7 @@ struct ReleaseAssets {
 impl ReleaseAssets {
     fn new(root: &str, version: &str) -> Result<Self, String> {
         let version =
-            semver::Version::parse(version).map_err(|_| "The update version is invalid")?;
+            semver::Version::parse(version).map_err(|_| "The update version is invalid.")?;
         let url = crate::endpoint(root, &[&format!("desktop-v{version}")])?;
         Ok(Self { url })
     }

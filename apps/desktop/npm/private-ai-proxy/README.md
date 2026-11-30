@@ -2,7 +2,7 @@
 
 Private AI Proxy runs AI coding agents through a local, user-owned gateway that
 verifies confidential-computing evidence before forwarding requests. This
-package installs its `pap` CLI together with the per-user backend service and
+package installs its `pap` CLI together with the per-user background service and
 the agent credential helper.
 
 ## Install
@@ -31,8 +31,8 @@ pap status
 same CLI.
 
 The service can also serve its management UI to a browser on `127.0.0.1`. It is
-off by default. To set it up before enabling protection, start the management
-backend with `pap service start`.
+off by default. To set it up before enabling protection, start the background
+service with `pap service start`.
 
 ```sh
 pap settings set web-ui.enabled true

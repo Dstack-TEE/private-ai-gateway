@@ -64,9 +64,9 @@ const STARTUP_GATE_WAIT: Duration = Duration::from_secs(5);
 const RESTART_WINDOW: Duration = Duration::from_secs(60);
 const RESTART_LIMIT: usize = 4;
 const SUPERVISION_RECHECK: Duration = Duration::from_secs(10);
-const STARTUP_IN_PROGRESS: &str = "Backend startup or an update is already in progress.";
-const OTHER_BUILD: &str = "A backend of another Private AI Proxy version is running. Run pap service start to replace it.";
-const OTHER_INSTALLATION: &str = "The running backend belongs to another installation. Update it through its owning package manager.";
+const STARTUP_IN_PROGRESS: &str = "Background service startup or an update is already in progress.";
+const OTHER_BUILD: &str = "A background service of another Private AI Proxy version is running. Run pap service start to replace it.";
+const OTHER_INSTALLATION: &str = "The running background service belongs to another installation. Update it through its owning package manager.";
 
 /// Why a management call failed.
 #[derive(Clone, Debug)]
@@ -221,11 +221,10 @@ impl Client {
             ])?),
             _ => match crate::supervisor::start() {
                 Ok(true) => None,
-                Ok(false) if mode == StartMode::Supervised => {
-                    return Err(
-                        "The backend's login service became unavailable during handoff".into(),
-                    )
-                }
+                Ok(false) if mode == StartMode::Supervised => return Err(
+                    "Login startup for the background service became unavailable during handoff"
+                        .into(),
+                ),
                 Ok(false) => Some(crate::launch::spawn_background()?),
                 Err(error) if mode == StartMode::AppStartup => {
                     tracing::warn!("Cannot start the PAP login service: {error}");
@@ -254,7 +253,7 @@ impl Client {
                         let _ = child.kill();
                         let _ = child.wait();
                     }
-                    return Err("The bundled backend started with a different build. Reinstall the app and try again.".into());
+                    return Err("The bundled background service started with a different build. Reinstall the app and try again.".into());
                 }
                 Err(error) if absent(&error) => {}
                 // A live backend can accept the socket and then stall before
@@ -267,10 +266,9 @@ impl Client {
                 }
             }
             if let Some(running) = child.as_mut() {
-                if let Some(status) = running
-                    .try_wait()
-                    .map_err(|error| format!("Cannot inspect backend startup: {error}"))?
-                {
+                if let Some(status) = running.try_wait().map_err(|error| {
+                    format!("Cannot inspect background service startup: {error}")
+                })? {
                     // Another client started a backend at the same time and it
                     // holds the instance lock: wait for that one instead.
                     if status.code() == Some(crate::launch::EXIT_ALREADY_RUNNING) {
@@ -279,9 +277,9 @@ impl Client {
                         let diagnostic = running.startup_diagnostic();
                         return Err(match diagnostic {
                             Some(diagnostic) => {
-                                format!("Backend exited during startup ({status}): {diagnostic}")
+                                format!("Background service exited during startup ({status}): {diagnostic}")
                             }
-                            None => format!("Backend exited during startup ({status})"),
+                            None => format!("Background service exited during startup ({status})"),
                         });
                     }
                 }
@@ -295,9 +293,11 @@ impl Client {
                 }
                 return Err(match diagnostic {
                     Some(diagnostic) => {
-                        format!("Backend readiness timed out: {diagnostic}. Run pap doctor.")
+                        format!(
+                            "Background service readiness timed out: {diagnostic}. Run pap doctor."
+                        )
                     }
-                    None => "Backend readiness timed out. Run pap doctor.".into(),
+                    None => "Background service readiness timed out. Run pap doctor.".into(),
                 });
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -429,19 +429,19 @@ impl Client {
         }
         let data = crate::paths::app_data_dir()?;
         let Some(_startup) = crate::lock::startup(&data)
-            .map_err(|error| format!("Cannot acquire backend startup lock: {error}"))?
+            .map_err(|error| format!("Cannot acquire background service startup lock: {error}"))?
         else {
             return Ok(());
         };
         // Wait until the old backend has released ownership so it cannot
         // begin an orderly shutdown between the receipt check and startup.
         let Some(instance) = crate::lock::instance(&data)
-            .map_err(|error| format!("Cannot inspect backend ownership: {error}"))?
+            .map_err(|error| format!("Cannot inspect background service ownership: {error}"))?
         else {
             return Ok(());
         };
         let may_restart = crate::lock::backend_may_restart(&data, disconnected)
-            .map_err(|error| format!("Cannot read backend lifecycle: {error}"))?;
+            .map_err(|error| format!("Cannot read background service lifecycle: {error}"))?;
         drop(instance);
         if !may_restart {
             *recovering = None;
@@ -599,7 +599,7 @@ impl Client {
             let mut connection = open_current().await?;
             if instance_id.is_some_and(|expected| expected != connection.version.instance_id) {
                 return Err(
-                    "The backend restarted. Retry the command to check the new backend.".into(),
+                    "The background service restarted. Retry the command to check the new background service.".into(),
                 );
             }
             if connection.version.accepts_agent_environment == Some(true) && inspect {
@@ -806,7 +806,7 @@ impl Client {
             Err(manager_error) => match Self::recover_detached(&data) {
                 Ok(()) => Err(manager_error),
                 Err(recovery_error) => Err(format!(
-                    "{manager_error} Cannot restart the detached backend: {recovery_error}"
+                    "{manager_error} Cannot restart the detached background service: {recovery_error}"
                 )),
             },
         }
@@ -822,7 +822,7 @@ impl Client {
         }
         // A replacement may still be starting with no management socket.
         let Some(instance) = crate::lock::instance(data)
-            .map_err(|error| format!("Cannot inspect backend ownership: {error}"))?
+            .map_err(|error| format!("Cannot inspect background service ownership: {error}"))?
         else {
             return Ok(());
         };
@@ -851,7 +851,7 @@ impl Client {
             };
             let before = connection.version.clone();
             if instance.is_some_and(|instance| instance != before.instance_id) {
-                return Err("The backend instance changed before handoff".into());
+                return Err("The background service instance changed before handoff".into());
             }
             if let Some(expected) = expected {
                 if !executable_matches(&before.executable, expected)? {
@@ -879,7 +879,7 @@ impl Client {
             .and_then(|()| match block_on(open())? {
                 Err(error) if absent(&error) => Ok(()),
                 Err(error) => Err(connection_error(error)),
-                Ok(_) => Err("Another backend started during shutdown".into()),
+                Ok(_) => Err("Another background service started during shutdown".into()),
             });
         if stopped.is_err() {
             self.expect_shutdown(None)?;
@@ -910,7 +910,9 @@ impl Client {
         }
         let ownership = crate::lock::instance_within(&data, crate::lock::INSTANCE_RELEASE_WAIT)
             .map_err(|_| "Cannot secure update ownership")?
-            .ok_or("Another backend started before the update. Stop it before retrying.")?;
+            .ok_or(
+                "Another background service started before the update. Stop it before retrying.",
+            )?;
         let result = install();
         drop(ownership);
         drop(startup);
@@ -943,7 +945,7 @@ fn acquire_startup(
     let deadline = Instant::now() + gate_wait;
     loop {
         if let Some(startup) = try_lock(data)
-            .map_err(|error| format!("Cannot acquire backend startup lock: {error}"))?
+            .map_err(|error| format!("Cannot acquire background service startup lock: {error}"))?
         {
             return Ok(startup);
         }
@@ -1032,7 +1034,7 @@ async fn open_at(endpoint: &Path, timeout: Duration) -> io::Result<Connection> {
             .ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "Incompatible Private AI Proxy backend; update the client and backend together",
+                    "Incompatible Private AI Proxy background service; update the client and background service together",
                 )
             })?;
         Ok(Connection { sender, version })
@@ -1120,7 +1122,7 @@ fn block_on<F: Future>(future: F) -> Result<F::Output, String> {
 fn installed_backend() -> Result<PathBuf, String> {
     crate::launch::service_executable()?
         .canonicalize()
-        .map_err(|_| "Cannot identify the installed backend".to_string())
+        .map_err(|_| "Cannot identify the installed background service".to_string())
 }
 
 /// Waits for a started backend in the background, so it leaves no zombie.
@@ -1140,7 +1142,7 @@ fn executable_matches(actual: &str, expected: &Path) -> Result<bool, String> {
     actual
         .canonicalize()
         .map(|path| path == expected)
-        .map_err(|_| "Cannot identify the running backend".to_string())
+        .map_err(|_| "Cannot identify the running background service".to_string())
 }
 
 fn absent(error: &io::Error) -> bool {
@@ -1160,17 +1162,17 @@ fn connection_error(error: io::Error) -> String {
     }
     match error.kind() {
         io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => {
-            "Backend is not running. Run pap service start.".into()
+            "Background service is not running. Run pap service start.".into()
         }
         io::ErrorKind::PermissionDenied => {
-            "Management endpoint access denied. Use the same OS user as the backend.".into()
+            "Management endpoint access denied. Use the same OS user as the background service.".into()
         }
         io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => {
             "Management request timed out; its outcome may be unknown. Check state before retrying."
                 .into()
         }
         io::ErrorKind::InvalidData => {
-            "Incompatible or invalid management protocol. Update the client and backend together."
+            "Incompatible or invalid management protocol. Update the client and background service together."
                 .into()
         }
         _ => "Management connection failed. Run pap doctor; do not automatically retry mutations."

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
 
 #[derive(Parser)]
-#[command(name = "private-ai-proxy-service", version = desktop_core::protocol::BUILD_VERSION, about = "Run the per-user Private AI Proxy backend in the foreground")]
+#[command(name = "private-ai-proxy-service", version = desktop_core::protocol::BUILD_VERSION, about = "Run the per-user Private AI Proxy background service in the foreground")]
 struct Arguments {
     /// The login manager starts the next backend after a signal shutdown.
     #[arg(long, hide = true)]
@@ -99,10 +99,10 @@ async fn run(arguments: Arguments) -> Result<(), String> {
     let agent_configuration = true;
     #[cfg(not(all(target_os = "macos", feature = "mac-app-store")))]
     let agent_access_error = None;
-    let executable = std::env::current_exe().map_err(|_| "Cannot locate backend")?;
+    let executable = std::env::current_exe().map_err(|_| "Cannot locate background service")?;
     let directory = executable
         .parent()
-        .ok_or("Cannot locate backend directory")?;
+        .ok_or("Cannot locate background service directory")?;
     let name = |name: &str| {
         if cfg!(windows) {
             format!("{name}.exe")
@@ -127,7 +127,7 @@ async fn run(arguments: Arguments) -> Result<(), String> {
     // Runtime initialization uses synchronous persistence APIs outside executor workers.
     let runtime = match tokio::task::spawn_blocking(move || DesktopRuntime::launch(options))
         .await
-        .map_err(|_| "Backend initialization failed")?
+        .map_err(|_| "Background service initialization failed")?
     {
         Ok(runtime) => runtime,
         Err(LaunchError::AlreadyRunning) => {

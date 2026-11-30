@@ -57,7 +57,7 @@ impl DesktopRuntime {
             return Ok(());
         }
         let remote = url::Url::parse(&state.config.remote_url)
-            .map_err(|_| "The active service URL is invalid")?;
+            .map_err(|_| "The active endpoint URL is invalid")?;
         let local_service = settings_config::is_loopback(&remote);
         if local_service && !retry {
             return Ok(());

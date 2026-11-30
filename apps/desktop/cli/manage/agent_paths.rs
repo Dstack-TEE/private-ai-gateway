@@ -47,7 +47,7 @@ pub(super) fn check(client: &Client, agent: Agent) -> Result<Version, CallError>
 
 pub(super) fn warn_if_unreported(version: &Version) {
     if version.agent_path_overrides.is_none() || version.agent_validation_overrides.is_none() {
-        eprintln!("warning: This backend does not report all agent overrides. Check the agent's configuration or update the backend.");
+        eprintln!("warning: This background service does not report all agent overrides. Check the agent's configuration or update the background service.");
     }
 }
 

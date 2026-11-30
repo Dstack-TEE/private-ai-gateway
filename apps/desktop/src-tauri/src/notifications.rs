@@ -139,7 +139,7 @@ impl Observer {
         let messages = [
             ("Protection needs attention", "Protection or a Private AI Proxy operation encountered a problem. Open Private AI Proxy to review its status."),
             ("Local API unavailable", "The local listener encountered a problem. Open Local API settings to review it."),
-            ("Response verification failed", "A response failed proof verification. Open Usage to review the recorded result."),
+            ("Response verification failed", "A response failed receipt verification. Open Usage to review the recorded result."),
         ];
         let mut result = Vec::new();
         for index in 0..3 {

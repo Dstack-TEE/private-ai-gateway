@@ -272,7 +272,7 @@ pub(crate) fn execute(
             if instance_id != api::version().instance_id {
                 return Err(protocol::Error::new(
                     ErrorCode::InstanceChanged,
-                    "The backend instance changed; reconnect before shutting down.",
+                    "The background service instance changed; reconnect before shutting down.",
                 ));
             }
             tracing::info!("A client requested shutdown");
@@ -282,7 +282,7 @@ pub(crate) fn execute(
                     SHUTDOWN_IN_PROGRESS => protocol::Error::busy(),
                     _ => protocol::Error::new(
                         ErrorCode::ShutdownRefused,
-                        "The backend did not stop and keeps running; the service log has the reason (`pap doctor` shows where).",
+                        "The background service did not stop and keeps running; the service log has the reason (`pap doctor` shows where).",
                     ),
                 })
                 .and_then(|()| protocol::encode::<rpc::Shutdown>(()));
@@ -293,7 +293,7 @@ pub(crate) fn execute(
     if admission.draining.load(Ordering::Acquire) {
         return Err(protocol::Error::new(
             ErrorCode::Busy,
-            "The backend is shutting down.",
+            "The background service is shutting down.",
         ));
     }
     let _export =

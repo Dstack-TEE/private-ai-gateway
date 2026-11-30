@@ -63,7 +63,7 @@ impl<T> Updates<T> {
     pub(crate) fn begin(&self) -> Result<MutexGuard<'_, ()>, &'static str> {
         self.operation
             .try_lock()
-            .map_err(|_| "An update check is already in progress")
+            .map_err(|_| "An update check is already in progress.")
     }
 }
 
@@ -106,7 +106,7 @@ fn configured_endpoint(app: &AppHandle) -> Result<String, String> {
         .and_then(|endpoints| endpoints.first())
         .and_then(serde_json::Value::as_str)
         .map(str::to_owned)
-        .ok_or_else(|| "Updates are not configured correctly for this build".to_string())
+        .ok_or_else(|| "Updates are not configured correctly for this build.".to_string())
 }
 
 #[tauri::command]
@@ -349,13 +349,13 @@ fn updater(app: &AppHandle, endpoint: tauri::Url, feed: UpdateChannel) -> Result
         // version for `configure_client`.
         .configure_client(|client| client.read_timeout(DOWNLOAD_STALL))
         .build()
-        .map_err(|_| "Updates are not configured correctly for this build".into())
+        .map_err(|_| "Updates are not configured correctly for this build.".into())
 }
 
 fn check_error(error: &UpdaterError) -> &'static str {
     match error {
         // The plugin reports every unsuccessful feed response this way.
-        UpdaterError::ReleaseNotFound => "The update channel is temporarily unavailable",
+        UpdaterError::ReleaseNotFound => "The update channel is temporarily unavailable.",
         _ => "Could not check for updates. Try again later.",
     }
 }
@@ -574,7 +574,7 @@ fn saved_channel(
     }
 }
 
-const NOT_READY: &str = "The update is not ready yet";
+const NOT_READY: &str = "The update is not ready yet.";
 const CHANNEL_CHANGED: &str = "The update channel changed. Check for updates again.";
 const NEWER_READY: &str = "A newer update is ready. Choose Restart to Update again to install it.";
 

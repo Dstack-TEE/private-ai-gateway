@@ -434,7 +434,7 @@ impl ProxyState {
             Rejection::new(
                 StatusCode::UNAUTHORIZED,
                 "unauthorized",
-                format!("Missing API key. Use the Local API key shown in {PRODUCT_NAME}."),
+                format!("Missing API key. Use the Local API token shown in {PRODUCT_NAME}."),
             )
         })?;
         let epoch = self.credential_epoch.load(Ordering::SeqCst);
@@ -942,7 +942,7 @@ async fn forward(
             StatusCode::UNAUTHORIZED,
             "service_key_rejected",
             format!(
-                "The service rejected the API key saved in {PRODUCT_NAME}{reason}; the agent's \
+                "The provider rejected the API key saved in {PRODUCT_NAME}{reason}; the agent's \
                  token is fine. Replace the key (`pap profiles verify <profile> --replace-key`) \
                  or sign in again (`pap profiles login <profile>`)"
             ),

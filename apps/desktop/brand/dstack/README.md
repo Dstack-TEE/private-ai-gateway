@@ -1,4 +1,4 @@
-# Dstack brand sources
+# dstack brand sources
 
 Source artwork for the committed icons, tray icon and installer images (see
 "Branding" in [the desktop README](../../README.md#branding)).
@@ -12,7 +12,7 @@ Source artwork for the committed icons, tray icon and installer images (see
 
 ## Provenance
 
-- Upstream mark: [https://github.com/Dstack-TEE/dstack](https://github.com/Dstack-TEE/dstack) at `982621521b435cc10b535cb8646efecb8c3fc255`; Apache-2.0 (LICENSE alongside; logo kit is the project's own mark, used to identify the Dstack TEE brand). Upstream origin of the Dstack mark; obsolete logo-kit copies are not bundled.
+- Upstream mark: [https://github.com/Dstack-TEE/dstack](https://github.com/Dstack-TEE/dstack) at `982621521b435cc10b535cb8646efecb8c3fc255`; Apache-2.0 (LICENSE alongside; logo kit is the project's own mark, used to identify the dstack brand). Upstream origin of the dstack mark; obsolete logo-kit copies are not bundled.
 - Owner-edited Icon Composer project and appearance exports, supplied 2026-09-12. Preserve the authored layers, colors and material settings. Archive `Archive.zip` (sha256 `56f6b2bd8f63ad5ba9365aa8ef28e5a206e479ddcb3d822960c888af6b65e4b5`):
 
 | File | Archive entry | sha256 |

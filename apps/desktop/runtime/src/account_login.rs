@@ -86,12 +86,12 @@ impl Authorization {
                         _ => (None, None),
                     };
                     if saved_workspace != workspace_id {
-                        return Err("Reconnect RedPill to change workspace".into());
+                        return Err("Sign in to RedPill again to change workspace.".into());
                     }
                     if funding.is_some_and(|funding| {
                         funding != saved_funding.unwrap_or(AccountFunding::Credits)
                     }) {
-                        return Err("Reconnect RedPill to change billing method".into());
+                        return Err("Sign in to RedPill again to change billing method.".into());
                     }
                 }
                 Ok(key.clone())
@@ -203,10 +203,10 @@ impl PendingLogin {
 
     fn validate(&self, id: &str) -> Result<(), Error> {
         if self.presentation.id != id {
-            return Err("Account connection is no longer active".into());
+            return Err("Account sign-in is no longer active.".into());
         }
         if self.deadline <= Instant::now() {
-            return Err("Account authorization expired; reconnect the account".into());
+            return Err("Account authorization expired; sign in again.".into());
         }
         Ok(())
     }
@@ -219,7 +219,7 @@ impl PendingLogin {
             self.state = match task.await {
                 Ok(Ok(authorization)) => LoginState::Authorized(Box::new(authorization)),
                 Ok(Err(error)) => LoginState::Failed(error),
-                Err(_) => LoginState::Failed("Account connection stopped".into()),
+                Err(_) => LoginState::Failed("Account sign-in stopped.".into()),
             };
         }
         match &mut self.state {
@@ -250,9 +250,9 @@ impl PendingLogin {
             || candidate.provider != self.profile.provider
             || candidate.remote_url != self.profile.remote_url
         {
-            return Err("Reconnect the selected provider".into());
+            return Err("Sign in to the selected provider again.".into());
         }
-        let authorization = self.resolve().await?.ok_or("Finish connecting first")?;
+        let authorization = self.resolve().await?.ok_or("Finish signing in first.")?;
         if candidate.provider != ServiceProvider::Redpill && funding.is_some() {
             return Err("Billing method selection is only available for RedPill".into());
         }
@@ -271,7 +271,7 @@ impl PendingLogin {
         let secret = self
             .resolve()
             .await?
-            .ok_or("Finish connecting first")?
+            .ok_or("Finish signing in first.")?
             .balance_secret()
             .to_owned();
         Ok((provider, secret))
@@ -350,7 +350,7 @@ pub(crate) async fn begin(mut profile: ConfidentialProfileInput) -> Result<Pendi
                     phala(client, device, interval),
                 )
                 .await
-                .map_err(|_| "Authorization expired; reconnect the account".to_string())?
+                .map_err(|_| "Authorization expired; sign in again.".to_string())?
                 .map(Authorization::Inference)
             });
             (url, Some(code), worker)
@@ -385,12 +385,12 @@ pub(crate) async fn begin(mut profile: ConfidentialProfileInput) -> Result<Pendi
                     redpill(&client, &oauth, &device, userinfo.as_str(), ACCOUNT_URL).await
                 })
                 .await
-                .map_err(|_| "Authorization expired; reconnect the account".to_string())?
+                .map_err(|_| "Authorization expired; sign in again.".to_string())?
             });
             (url, Some(code), worker)
         }
         ServiceProvider::Custom => {
-            return Err("Account connection is only available for Phala and RedPill".into())
+            return Err("Account sign-in is only available for Phala and RedPill.".into())
         }
     };
     Ok(PendingLogin::new(

@@ -24,14 +24,14 @@ import { cn } from "../lib/utils";
 export function LocalApiPanel(): React.JSX.Element {
   const { state: { proxyUrl }, clientKey, clientKeyVisible, toggleClientKey } = useShell();
   const endpointLabel = "Local API endpoint";
-  const keyLabel = "Local API key";
+  const keyLabel = "Local API token";
   const reportFailure = useReportFailure();
   const { copy, isCopied, status } = useCopy((error, label) => reportFailure(`Could not copy the ${label}`, error));
   return (
     <div className="relative grid auto-rows-auto gap-3">
       <CopyRow title="Endpoint" copyLabel={endpointLabel} value={proxyUrl} copied={isCopied(proxyUrl)} onCopy={copy} />
       <CopyRow
-        title="API key"
+        title="API token"
         copyLabel={keyLabel}
         value={clientKey || undefined}
         displayValue={clientKey ? (clientKeyVisible ? clientKey : maskClientKey(clientKey)) : undefined}
@@ -39,7 +39,7 @@ export function LocalApiPanel(): React.JSX.Element {
         copied={isCopied(clientKey)}
         onCopy={(label, value) => copy(label, value, true)}
       >
-        <IconButton className="relative z-2 col-start-2 row-start-1 mr-3" label={clientKeyVisible ? "Hide Local API key" : "Show Local API key"} disabled={!clientKey} onClick={toggleClientKey}>{clientKeyVisible ? <EyeOff size={16} /> : <Eye size={16} />}</IconButton>
+        <IconButton className="relative z-2 col-start-2 row-start-1 mr-3" label={clientKeyVisible ? "Hide Local API token" : "Show Local API token"} disabled={!clientKey} onClick={toggleClientKey}>{clientKeyVisible ? <EyeOff size={16} /> : <Eye size={16} />}</IconButton>
       </CopyRow>
       {status}
     </div>
@@ -102,9 +102,9 @@ export function LocalApiDialog({ onClose, ...control }: DialogControl): React.JS
   const rotate = useMutation({
     mutationFn: async () => {
       if (await confirm({
-        title: "Rotate the Local API key?",
-        message: "The old key stops working immediately. Update your tools with the new key. Agent credentials do not change. In-flight requests may be interrupted.",
-        confirmLabel: "Rotate Key",
+        title: "Rotate the Local API token?",
+        message: "The old token stops working immediately. Update your tools with the new token. Agent credentials do not change. In-flight requests may be interrupted.",
+        confirmLabel: "Rotate Token",
         destructive: true,
       })) await rotateClientKey();
     },
@@ -130,7 +130,7 @@ export function LocalApiDialog({ onClose, ...control }: DialogControl): React.JS
   const saving = rotate.isPending || save.isPending;
   const copyKey = () => {
     setError(undefined);
-    if (clientKey) copy("Local API key", clientKey, true);
+    if (clientKey) copy("Local API token", clientKey, true);
   };
   return (
     <AppDialog {...control} title="Local API settings" className="sm:max-w-xl" dismissible={!saving} onClose={onClose}>
@@ -140,16 +140,16 @@ export function LocalApiDialog({ onClose, ...control }: DialogControl): React.JS
           <ListenerFields idPrefix="local" value={draft} minPort={LOCAL_API_MIN_PORT} clientHostNote="Optional host for client URLs and agent configs. Does not change the listener." disabled={frozen || saving} onChange={setDraft} />
           <FieldSeparator />
           <Field>
-            <FieldLabel htmlFor="local-client-key">Local API key</FieldLabel>
+            <FieldLabel htmlFor="local-client-key">Local API token</FieldLabel>
             <InputGroup>
               <InputGroupInput id="local-client-key" className="font-mono text-xs" type={clientKeyVisible ? "text" : "password"} value={clientKey ?? ""} readOnly />
               <InputGroupAddon align="inline-end">
-                <Hint content={clientKeyVisible ? "Hide Local API key" : "Show Local API key"}><InputGroupButton size="icon-xs" aria-label={clientKeyVisible ? "Hide Local API key" : "Show Local API key"} onClick={toggleClientKey}>{clientKeyVisible ? <EyeOff /> : <Eye />}</InputGroupButton></Hint>
-                <Hint content="Copy Local API key"><InputGroupButton size="icon-xs" aria-label="Copy Local API key" disabled={saving || !clientKey} onClick={copyKey}>{isCopied(clientKey) ? <Check /> : <Copy />}</InputGroupButton></Hint>
-                <Hint content="Rotate key"><InputGroupButton size="icon-xs" aria-label="Rotate key" disabled={frozen || saving} onClick={() => rotate.mutate()}><RefreshCw /></InputGroupButton></Hint>
+                <Hint content={clientKeyVisible ? "Hide Local API token" : "Show Local API token"}><InputGroupButton size="icon-xs" aria-label={clientKeyVisible ? "Hide Local API token" : "Show Local API token"} onClick={toggleClientKey}>{clientKeyVisible ? <EyeOff /> : <Eye />}</InputGroupButton></Hint>
+                <Hint content="Copy Local API token"><InputGroupButton size="icon-xs" aria-label="Copy Local API token" disabled={saving || !clientKey} onClick={copyKey}>{isCopied(clientKey) ? <Check /> : <Copy />}</InputGroupButton></Hint>
+                <Hint content="Rotate token"><InputGroupButton size="icon-xs" aria-label="Rotate token" disabled={frozen || saving} onClick={() => rotate.mutate()}><RefreshCw /></InputGroupButton></Hint>
               </InputGroupAddon>
             </InputGroup>
-            {clientKey === "" && <FieldError>The Local API key is unavailable. Rotate it to restore access.</FieldError>}
+            {clientKey === "" && <FieldError>The Local API token is unavailable. Rotate it to restore access.</FieldError>}
           </Field>
           </FieldGroup>
         </AppDialogBody>

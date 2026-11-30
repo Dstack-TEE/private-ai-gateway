@@ -79,7 +79,7 @@ export function LocalApiExamplesDialog(control: DialogControl) {
         </Tabs>
       </TabsContent>
     </Tabs>
-    <FieldError>{apiKey ? (error ? `Could not copy the example. ${errorMessage(error)}` : undefined) : "The Local API key is unavailable."}</FieldError>
+    <FieldError>{apiKey ? (error ? `Could not copy the example. ${errorMessage(error)}` : undefined) : "The Local API token is unavailable."}</FieldError>
     {status}
     <DoneFooter />
   </AppDialog>;

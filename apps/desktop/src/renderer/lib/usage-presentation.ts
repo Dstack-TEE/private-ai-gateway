@@ -3,11 +3,11 @@ import { AGENTS, type RequestActivity, type Tone } from "../../shared/contracts"
 
 export function outcomeOf(activity: RequestActivity): { label: string; tone: Tone; icon: typeof ShieldCheck } {
   if (!activity.leftDevice) return { label: "Blocked locally", tone: "neutral", icon: Ban };
-  if (activity.verified === false) return { label: "Proof failed", tone: "danger", icon: TriangleAlert };
+  if (activity.verified === false) return { label: "Verification failed", tone: "danger", icon: TriangleAlert };
   if (activity.status < 200 || activity.status >= 300) return { label: "Upstream failed", tone: "danger", icon: TriangleAlert };
   if (activity.verified === true) return { label: "Protected", tone: "success", icon: ShieldCheck };
-  if (activity.receiptId) return { label: "Proof not verified", tone: "warning", icon: Shield };
-  return { label: "Proof unavailable", tone: "warning", icon: ShieldX };
+  if (activity.receiptId) return { label: "Receipt not verified", tone: "warning", icon: Shield };
+  return { label: "Receipt unavailable", tone: "warning", icon: ShieldX };
 }
 
 /** The client a usage record names: an agent, or the Local API's own key. */

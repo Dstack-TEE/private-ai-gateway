@@ -80,7 +80,7 @@ export function NotificationsDialog(control: DialogControl) {
         <SettingsList>{([
           ["gateway", "Protection problems", "Protection, connection and agent configuration errors."],
           ["localApi", "Local API problems", "The local listener becomes unavailable."],
-          ["verification", "Response verification failures", "A response fails proof verification."],
+          ["verification", "Response verification failures", "A response fails receipt verification."],
         ] as const).map(([key, label, description]) => <SettingsToggle key={key} label={label} description={description} checked={data.preferences[key]} disabled={busy || !data.preferences.enabled} onToggle={() => change(key, !data.preferences[key])} />)}</SettingsList>
       </>}
     </AppDialogBody>

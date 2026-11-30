@@ -61,8 +61,7 @@ pub(super) fn issued_funding(
         .map_err(|_| "Invalid funding in the account response")?;
     if requested.is_some_and(|requested| funding.unwrap_or(AccountFunding::Credits) != requested) {
         return Err(
-            "RedPill returned a key with an unexpected billing method. Reconnect and try again."
-                .into(),
+            "RedPill returned a key with an unexpected billing method. Sign in again.".into(),
         );
     }
     Ok(funding)
@@ -158,7 +157,7 @@ pub(super) fn validate_discovery(data: &Value) -> Result<(), Error> {
             .and_then(Value::as_array)
             .is_some_and(|v| v.iter().any(|v| v == required))
         {
-            return Err("The account service does not support secure desktop connection".into());
+            return Err("The account service does not support secure desktop sign-in".into());
         }
     }
     if data.get("issuer").and_then(Value::as_str) != Some(ISSUER) {
