@@ -15,3 +15,9 @@ test("any other failure shows the fallback, never raw text or nothing", () => {
   assert.equal(errorMessage(new AuthoredError("")), fallback);
   assert.equal(errorMessage(undefined), fallback);
 });
+
+test("an unreadable state gives an authored reason, or the backend's own, never the fallback's advice twice", async () => {
+  const { unavailableState } = await import("../src/renderer/lib/protection.ts");
+  assert.equal(unavailableState(new AuthoredError("The service is restarting.")).error, "The service is restarting.");
+  assert.equal(unavailableState(new TypeError("Failed to fetch")).error, "The background service is unavailable.");
+});
