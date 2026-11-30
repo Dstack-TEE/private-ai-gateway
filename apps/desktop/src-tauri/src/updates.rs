@@ -394,9 +394,10 @@ enum InstallAt {
 }
 
 /// Installs the prepared release when an exit, other than a restart, finds
-/// one and it can install unattended: the app quits once it has. Only an exit
-/// that leaves the backend stopped installs, as Stop All and Quit does: Quit
-/// keeps the background service, and its files, running.
+/// one and it can install unattended: the app quits once it has. Only Stop
+/// All and Quit installs: it has already stopped the backend, so nothing is
+/// interrupted. Plain Quit leaves the backend running, so it skips the
+/// install and keeps the release for later.
 pub(crate) fn install_at_exit(app: &AppHandle, code: Option<i32>, api: &ExitRequestApi) {
     if code == Some(tauri::RESTART_EXIT_CODE)
         || !configured(app)
@@ -475,14 +476,21 @@ async fn install_prepared(
     // Only another installation holds `prepared` for long.
     let mut prepared = state.prepared.lock().await;
     let client = app.state::<Arc<Client>>().inner().clone();
-    let default = updates::build_channel(&app.package_info().version.to_string());
+    let current_version = app.package_info().version.to_string();
     // The channel can change outside the app, such as with `pap settings`.
     let reader = client.clone();
     let saved = run_blocking(move || {
-        reader
-            .call(rpc::Settings)
-            .map(|settings| settings.update_channel.unwrap_or(default))
-            .map_err(|_| "Could not read the update channel. Retry the update.".to_string())
+        saved_channel(
+            at,
+            || {
+                let default = updates::build_channel(&current_version);
+                reader
+                    .call(rpc::Settings)
+                    .map(|settings| settings.update_channel.unwrap_or(default))
+                    .map_err(|_| "Could not read the update channel. Retry the update.".into())
+            },
+            || updates::selected_channel(&current_version),
+        )
     })
     .await?;
     let prepared_version = prepared
@@ -548,6 +556,21 @@ async fn install_prepared(
             *prepared = Some(download);
             Err(error)
         }
+    }
+}
+
+/// The saved update channel. A restart asks the running backend, as the app
+/// does for every preference. An install at quit runs only after Stop All and
+/// Quit stopped the backend, and `Client::call` does not start one, so it
+/// reads `config.toml` itself, as the CLI does (`updates::selected_channel`).
+fn saved_channel(
+    at: InstallAt,
+    backend: impl FnOnce() -> Result<UpdateChannel, String>,
+    file: impl FnOnce() -> UpdateChannel,
+) -> Result<UpdateChannel, String> {
+    match at {
+        InstallAt::Restart => backend(),
+        InstallAt::Quit => Ok(file()),
     }
 }
 
@@ -622,6 +645,19 @@ mod tests {
             take(&mut prepared, UpdateChannel::Stable, "1.1.0"),
             Ok((UpdateChannel::Stable, "1.1.0"))
         );
+    }
+
+    #[test]
+    fn an_install_at_quit_reads_the_channel_without_the_stopped_backend() {
+        let stopped = || Err("The background service is not running".to_string());
+        let saved = saved_channel(InstallAt::Quit, stopped, || UpdateChannel::Beta);
+        assert_eq!(saved, Ok(UpdateChannel::Beta));
+        let mut prepared = Some((UpdateChannel::Beta, "1.1.0-beta.2"));
+        assert_eq!(
+            take(&mut prepared, saved.unwrap(), "1.1.0-beta.2"),
+            Ok((UpdateChannel::Beta, "1.1.0-beta.2"))
+        );
+        assert!(saved_channel(InstallAt::Restart, stopped, || UpdateChannel::Beta).is_err());
     }
 
     #[test]

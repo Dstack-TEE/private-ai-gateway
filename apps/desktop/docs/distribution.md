@@ -522,13 +522,17 @@ each version, when notifications are on and the app is in the background.
 **What's new** opens the release's GitHub page; the feed's own notes are not
 signed, so the app does not show them.
 
-Stop All and Quit installs a ready update as the app quits, as Squirrel,
-Sparkle and VS Code install at quit, and the app stays closed (the Windows
-installer runs without `/R`). Quit keeps the background service running, so it
-leaves the update for later. Like Sparkle, which installs at quit only an
-update that needs no authorization, the app skips this when installing would
-ask for a password: DEB and RPM packages, whose installer uses pkexec, and a
-macOS app in a folder the user cannot write to.
+Only Stop All and Quit installs a ready update as the app quits, as
+Squirrel, Sparkle and VS Code install at quit: it has already stopped the
+background service, so nothing is interrupted, and the app stays closed (the
+Windows installer runs without `/R`). The install reads the update channel
+from `config.toml`, since the service is stopped. Plain Quit leaves the
+background service running, so it skips the install and keeps the update for
+later. Like Sparkle, which installs at quit only an update that needs no
+authorization, the app also skips it when installing would ask for a
+password: DEB and RPM packages, whose installer uses pkexec, and a macOS app
+in a folder the user cannot write to.
+
 The CLI install scripts resolve stable through GitHub's latest release
 redirect and read the beta feed's plain-text `latest-version` asset.
 
