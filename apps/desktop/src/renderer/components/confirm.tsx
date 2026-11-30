@@ -11,7 +11,7 @@ export type Confirmation = {
   message: string;
   confirmLabel: string;
   cancelLabel?: string;
-  /** The action deletes, revokes or resets something that can't be restored. */
+  /** The action deletes, revokes or resets something that can't be restored, or exposes something to the network: Cancel is the default (HIG Alerts). */
   destructive?: boolean;
 };
 type Confirm = (options: Confirmation) => Promise<boolean>;

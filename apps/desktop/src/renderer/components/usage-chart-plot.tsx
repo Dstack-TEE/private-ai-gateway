@@ -2,8 +2,8 @@ import { memo } from "react";
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
 import { ChartContainer, ChartTooltip, ChartTooltipContent, ChartLegend, ChartLegendContent, type ChartConfig } from "./ui/chart";
 import type { modelChartData, UsageMetric } from "./usage-chart";
+import { formatCompact } from "../lib/format";
 
-const compactNumber = new Intl.NumberFormat(undefined, { notation: "compact" });
 
 export default memo(function UsagePlot({ rows, series, monthly, metric, formatValue }: ReturnType<typeof modelChartData> & { metric: UsageMetric; formatValue(value: number): string }) {
   // Labels only: colors remain CSS variables, without dynamic style tags under CSP.
@@ -12,7 +12,7 @@ export default memo(function UsagePlot({ rows, series, monthly, metric, formatVa
     <BarChart accessibilityLayer data={rows} margin={{ top: 8, right: 4, left: 0, bottom: 0 }}>
       <CartesianGrid vertical={false} />
       <XAxis dataKey="period" tickLine={false} axisLine={false} minTickGap={28} tickFormatter={(value: string) => monthly ? value : value.slice(5)} />
-      <YAxis width={48} tickLine={false} axisLine={false} tickFormatter={(value: number) => metric === "cost" ? `$${compactNumber.format(value)}` : compactNumber.format(value)} />
+      <YAxis width={48} tickLine={false} axisLine={false} tickFormatter={(value: number) => metric === "cost" ? `$${formatCompact(value)}` : formatCompact(value)} />
       <ChartTooltip content={({ active, label, payload }) => <ChartTooltipContent
         active={active}
         label={label}

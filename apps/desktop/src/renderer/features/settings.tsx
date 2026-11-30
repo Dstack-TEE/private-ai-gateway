@@ -2,7 +2,7 @@ import React, { useEffect } from "react";
 import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { cliRegistrationQuery } from "../lib/queries";
 import { useConfirm, useReportFailure } from "../components/confirm";
-import { ChevronRight } from "lucide-react";
+import { Check, ChevronRight, Copy, FolderOpen } from "lucide-react";
 import { brand } from "../brand/brand";
 import { UpdateControl, UpdateChannelControl } from "../updates";
 import { Button } from "../components/ui/button";
@@ -13,11 +13,34 @@ import { Alert, AlertDescription, AlertTitle } from "../components/ui/alert";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../components/ui/collapsible";
 import { SettingsItem, SettingsSection, SettingsList, SettingsLink, SettingsToggle } from "../components/settings";
 import type { LaunchPreference, WebUiStatus } from "../../shared/contracts";
-import { desktopApi, distributionCapabilities as distribution, session } from "../lib/environment";
+import { desktopApi, distributionCapabilities as distribution, platform, session } from "../lib/environment";
 import { parentDirectory, serviceHost } from "../lib/format";
 import { localAddressKind } from "../lib/local-api-config";
 import { activeProfile, profileIsAvailable } from "../lib/protection";
 import { useShell } from "../lib/shell";
+import { useCopy } from "../hooks/use-copy";
+import { IconButton } from "../components/controls";
+
+/** VS Code's names for showing a file in the platform's file manager. */
+const REVEAL_LABEL = { macos: "Reveal in Finder", windows: "Reveal in File Explorer", linux: "Open Containing Folder" } as const;
+
+/** The settings file, with its path to copy and, in the desktop app, to show in the file manager. */
+function SettingsFile({ path }: { path: string }): React.JSX.Element {
+  const reportFailure = useReportFailure();
+  const { copy, isCopied, status } = useCopy((error) => reportFailure("Could not copy the path", error));
+  const reveal = useMutation({ mutationFn: () => desktopApi.revealSettingsFile(), meta: { errorTitle: "Could not show the settings file" } });
+  return <SettingsItem>
+    <ItemContent>
+      <ItemTitle>Settings file</ItemTitle>
+      <ItemDescription className="select-text break-all">{path}. API keys and the web UI password are in credentials.toml beside it.</ItemDescription>
+    </ItemContent>
+    <ItemActions>
+      <IconButton size="icon-sm" label="Copy Path" onClick={() => copy("Path", path)}>{isCopied(path) ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}</IconButton>
+      {platform && <IconButton size="icon-sm" label={REVEAL_LABEL[platform]} disabled={reveal.isPending} onClick={() => reveal.mutate()}><FolderOpen aria-hidden="true" /></IconButton>}
+      {status}
+    </ItemActions>
+  </SettingsItem>;
+}
 
 function CliRegistrationControl(): React.JSX.Element {
   const client = useQueryClient();
@@ -148,12 +171,7 @@ export function SettingsPage(): React.JSX.Element {
           <SettingsList>
           {distribution.nativeUpdates && <UpdateChannelControl updates={updates} />}
           {distribution.cliRegistration && <CliRegistrationControl />}
-          {state.configFiles.configPath && <SettingsItem>
-            <ItemContent>
-              <ItemTitle>Settings file</ItemTitle>
-              <ItemDescription className="select-text break-all">{state.configFiles.configPath}. API keys and the web UI password are in credentials.toml beside it.</ItemDescription>
-            </ItemContent>
-          </SettingsItem>}
+          {state.configFiles.configPath && <SettingsFile path={state.configFiles.configPath} />}
           <ExportDiagnostics />
           <SettingsLink title="Reset settings" disabled={locked} onClick={shell.resetSettings} />
           </SettingsList>

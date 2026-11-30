@@ -688,8 +688,10 @@ impl DistributionCapabilities {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "kebab-case")]
 pub enum NavigationTarget {
-    Settings,
+    Overview,
     Agents,
+    Usage,
+    Settings,
     Profiles,
     ProfileSetup,
     /// The confirmation to stop everything and quit.

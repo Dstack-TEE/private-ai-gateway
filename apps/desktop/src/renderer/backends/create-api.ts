@@ -14,7 +14,7 @@ export interface UiTransport {
 export type UiPlatform = Pick<DesktopApi, "showEditMenu" | "getAppVersion" | "setUpdateChannel" | "prepareUpdate" | "restartToUpdate"
   | "getCliRegistration" | "setCliRegistration" | "takeSupervisionNotice" | "stopAllAndQuit" | "onNavigate" | "onActionFailure" | "onCheckForUpdates" | "closeWindow" | "quit" | "copyText"
   | "selectProfileBackup" | "saveProfileExport" | "saveDiagnosticsExport" | "requestNotificationPermission"
-  | "openNotificationSettings" | "openAboutLink" | "openWebUi" | "openAgentWebsite" | "openApiKeyPage" | "openOrganization" | "openTopUp"> & {
+  | "openNotificationSettings" | "revealSettingsFile" | "openAboutLink" | "openWebUi" | "openAgentWebsite" | "openApiKeyPage" | "openOrganization" | "openTopUp"> & {
   /** Shows the page an account sign-in continues on. */
   presentAccountLogin(login: LoginPresentation): void;
 };

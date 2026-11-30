@@ -79,6 +79,8 @@ export interface DesktopApi {
   saveNotificationSettings(config: NotificationPreferences): UiResult<"save_notification_settings">;
   requestNotificationPermission(): Promise<NotificationPermissionStatus>;
   openNotificationSettings(): Promise<void>;
+  /** Selects the settings file in the system file manager; desktop only. */
+  revealSettingsFile(): Promise<void>;
   getState(): UiResult<"get_state">;
   resetSettings(): UiResult<"reset_settings">;
   onSettingsReset(listener: () => void): () => void;

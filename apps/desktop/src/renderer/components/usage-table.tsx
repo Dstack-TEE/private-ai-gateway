@@ -4,6 +4,7 @@ import type { RequestActivity } from "../../shared/contracts";
 import { agentName, currency, formatTokens, outcomeOf, usageTokens } from "../lib/usage-presentation";
 import { StateLabel } from "./state-label";
 import { EmptyState } from "./detail";
+import { formatDay, formatTimestamp } from "../lib/format";
 import { Button } from "./ui/button";
 import { Hint, HoverDetails } from "./hint";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table";
@@ -28,7 +29,7 @@ export function UsageTable({ items, loading, pageIndex, pageSize, total, empty, 
   const columns = useMemo<ColumnDef<typeof features, RequestActivity>[]>(() => [
     { id: "time", header: "Time", cell: ({ row }) => {
       const date = new Date(row.original.at * 1000);
-      return <time dateTime={date.toISOString()} className="block tabular-nums"><span className="block">{date.toLocaleTimeString()}</span><span className="block text-xs text-muted-foreground">{date.toLocaleDateString()}</span></time>;
+      return <time dateTime={date.toISOString()} className="block tabular-nums"><span className="block">{formatTimestamp(date.getTime())}</span><span className="block text-xs text-muted-foreground">{formatDay(date.getTime())}</span></time>;
     } },
     { id: "agent", header: "Agent", cell: ({ row }) => <Button variant="ghost" className="h-auto p-0 text-left" onClick={() => onInspect(row.original)} aria-label={`${agentName(row.original.agent)}, ${outcomeOf(row.original).label}, ${row.original.model ?? row.original.path}. View receipt`}>{agentName(row.original.agent)}</Button> },
     { accessorKey: "model", header: "Model", cell: ({ row }) => <Hint content={row.original.model ?? row.original.path}><span className="block max-w-48 truncate font-mono text-xs">{row.original.model ?? row.original.path}</span></Hint> },
