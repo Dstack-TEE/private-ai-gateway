@@ -136,6 +136,12 @@ package removal hook or the documented script/npm uninstall sequence must
 remove the service and command links and strictly restore the user's
 OpenCode configuration.
 
+For a failed systemd row, download the `systemd-failure-<row>` artifact
+from the workflow run. It contains the available PAP status, doctor output,
+systemd unit properties, and the tail of the user-unit journal. The harness
+withholds files containing the live API key. Local runs print the path to
+the retained evidence directory.
+
 The full no-tag workflow builds the current Linux x64 and arm64 packages.
 The live agent and systemd package rows use the Linux x64 artifacts.
 Nightly and manual no-tag runs check the hosted shell installer and nvm/npm

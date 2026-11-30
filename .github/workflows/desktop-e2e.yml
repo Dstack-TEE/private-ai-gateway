@@ -192,6 +192,7 @@ jobs:
           path: ${{ runner.temp }}/pap-packages
       - &run-systemd
         name: Run systemd installation matrix row
+        id: systemd
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -208,7 +209,15 @@ jobs:
           else
             args+=(--packages "$RUNNER_TEMP/pap-packages")
           fi
-          apps/desktop/e2e/run.sh "${args[@]}"
+          TMPDIR="$RUNNER_TEMP" apps/desktop/e2e/run.sh "${args[@]}"
+      - &upload-systemd-evidence
+        name: Upload systemd failure evidence
+        if: failure() && steps.systemd.outcome == 'failure'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: systemd-failure-${{ matrix.row }}
+          path: ${{ runner.temp }}/pap-e2e-systemd.*.failure/
+          if-no-files-found: ignore
 
   systemd-published:
     name: >-
@@ -232,6 +241,7 @@ jobs:
       - *checkout-systemd
       - *check-systemd-versions
       - *run-systemd
+      - *upload-systemd-evidence
 
   native-rows:
     name: Resolve same-run macOS and Windows install rows

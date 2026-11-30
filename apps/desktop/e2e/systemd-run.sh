@@ -68,7 +68,7 @@ cleanup() {
   if [[ "$status" -ne 0 ]]; then
     evidence_dir="$work.failure"
     mkdir "$evidence_dir"
-    for file in status.json doctor.json resumed-status.json backend.log; do
+    for file in status.json doctor.json resumed-status.json backend.log unit.txt; do
       [[ -f "$work/$file" ]] && cp "$work/$file" "$evidence_dir/$file"
     done
     rm -rf "$work"
@@ -118,6 +118,7 @@ wait_for_systemd() {
 run_systemd_case() {
   local selected="$1" image="$2" target_tag="$3" from_tag="$4" target_packages="$5" rpm_policy="$6"
   local test_status
+  rm -f "$work"/{status.json,doctor.json,resumed-status.json,backend.log,unit.txt}
   echo "=== systemd matrix row: $selected ($image) ==="
   docker run --detach --privileged --cap-add=AUDIT_CONTROL --cap-add=AUDIT_WRITE --cgroupns=private \
     --name "$container" --network "$network" \
@@ -154,7 +155,11 @@ run_systemd_case() {
   echo "[$selected] restarting the systemd container"
   docker restart "$container" >/dev/null
   wait_for_systemd
-  docker exec "$container" /e2e/container/systemd-e2e.sh resume
+  if [[ "$skip_request" == true ]]; then
+    docker exec "$container" /e2e/container/systemd-e2e.sh resume
+  else
+    printf '%s' "$PAP_E2E_API_KEY" | docker exec --interactive "$container" /e2e/container/systemd-e2e.sh resume
+  fi
   docker rm --force "$container" >/dev/null
 }
 

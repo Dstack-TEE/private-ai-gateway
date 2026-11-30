@@ -6,7 +6,7 @@ phase="${1:?prepare or resume is required}"
 case "$phase" in prepare|resume) ;; *) echo "Unknown phase: $phase" >&2; exit 2 ;; esac
 api_key=""
 skip_request="${PAP_E2E_SKIP_REQUEST:-false}"
-if [[ "$phase" == prepare && "$skip_request" != true ]]; then
+if [[ "$skip_request" != true ]]; then
   api_key="$(cat)"
 fi
 uid="$(id -u tester)"
@@ -57,12 +57,28 @@ assert_settings() {
 }
 save_evidence() {
   local name="$1" text="$2"
+  if [[ -n "$api_key" ]] && grep -Fq -- "$api_key" <<<"$text"; then
+    echo "Withheld $name because it contained the API key" >&2
+    return 1
+  fi
   printf '%s\n' "$text" >"/work/$name"
-  if [[ "$skip_request" != true && -n "$api_key" ]] && grep -Fq "$api_key" "/work/$name"; then
-    echo "API key appeared in $name" >&2
-    exit 1
+}
+
+save_journal() {
+  save_evidence backend.log "$(journalctl --user-unit "$unit" _UID="$uid" --no-pager -n 100 2>&1 || true)"
+}
+
+collect_failure_evidence() {
+  local status=$?
+  if ((status != 0)); then
+    save_journal || true
+    save_evidence unit.txt "$(userctl show "$unit" -p FragmentPath -p ExecStart -p MainPID -p ActiveState -p Result 2>&1 || true)" || true
+    if [[ ! -f /work/status.json ]]; then
+      save_evidence status.json "$(check "$pap" --json status 2>&1 || true)" || true
+    fi
   fi
 }
+trap collect_failure_evidence EXIT
 
 wait_for_upgraded_backend() {
   local evidence="$1" status_json=""
@@ -159,7 +175,7 @@ wait_for_upgraded_backend status.json
 doctor_json="$(check "$pap" --json doctor)"
 assert_settings
 save_evidence doctor.json "$doctor_json"
-save_evidence backend.log "$(journalctl _UID="$uid" -u "$unit" --no-pager -n 100 2>&1 || true)"
+save_journal
 if [[ "$skip_request" == true ]]; then
   cmp -s "$opencode_snapshot" "$opencode_config" || { echo "Upgrade changed the user's OpenCode config" >&2; exit 1; }
 else
