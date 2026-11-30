@@ -141,7 +141,7 @@ export function AgentRow({
         checked={disconnecting}
         aria-busy={pendingConnection !== undefined}
         disabled={disabled || Boolean(detectionLabel) || !actionable}
-        label={`${disconnecting ? "Disconnect" : "Connect"} ${name}`}
+        label={`${name} connection`}
         onToggle={() => { if (!disabled && !detectionLabel && actionable) onSelect(!disconnecting); }}
       /> : <AgentWebsite agent={agent} />}
       </ItemActions>

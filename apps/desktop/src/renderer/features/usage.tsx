@@ -22,7 +22,7 @@ import { desktopApi } from "../lib/environment";
 import { ChoiceSelect } from "../components/choice-select";
 import type { RequestActivity, UsagePage } from "../../shared/contracts";
 import { useShell } from "../lib/shell";
-import { formatTimestamp } from "../lib/format";
+import { countOf, formatTimestamp } from "../lib/format";
 import { VerificationVerdict } from "../components/verification-verdict";
 import { cn } from "../lib/utils";
 
@@ -36,9 +36,11 @@ export function UsageRow({ activity, onOpen }: { activity: RequestActivity; onOp
   const timestamp = new Date(activity.at * 1_000);
   const actionId = useId();
   // The visible text names the row; the hidden commas pause between its parts.
+  // They are positioned, so the row contains them: placed against the page
+  // they widen it past a 320 px viewport (WCAG 1.4.10).
   const pause = <span className="sr-only">, </span>;
   return (
-    <ActionItem size="xs" className="min-h-15.5 gap-2.5 overflow-hidden max-[620px]:items-start" aria-haspopup="dialog" aria-describedby={actionId} onClick={onOpen}>
+    <ActionItem size="xs" className="relative min-h-15.5 gap-2.5 overflow-hidden max-[620px]:items-start" aria-haspopup="dialog" aria-describedby={actionId} onClick={onOpen}>
       <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5 max-[620px]:flex-[1_1_calc(100%-88px)] max-[440px]:basis-[calc(100%-74px)]">
         <span className="font-medium">{agentName(activity.agent)}{pause}</span>
         <StateLabel tone={outcome.tone} text={outcome.label} />{pause}
@@ -119,7 +121,7 @@ export function UsagePage(): React.JSX.Element {
       </Card>
       <Card size="sm" role="region" className="mt-4" aria-labelledby="usage-history-title">
         <CardHeader><CardTitle><h2 ref={historyTitle} id="usage-history-title" tabIndex={-1}>Usage history</h2></CardTitle>
-          <CardDescription aria-live="polite">{loading ? "Loading" : page ? `${page.summary.requests} records · kept on this device` : "Unavailable"}</CardDescription>
+          <CardDescription aria-live="polite">{loading ? "Loading" : page ? `${countOf(page.summary.requests, "record", "records")} · kept on this device` : "Unavailable"}</CardDescription>
         </CardHeader>
         <CardContent><Suspense fallback={<div className="h-80" aria-busy="true" />}><UsageTable items={page?.items ?? []} loading={loading && !page} pageIndex={cursors.length - 1} pageSize={pageSize} total={page?.summary.requests ?? 0} onInspect={onInspect} /></Suspense>
         <div className="mt-2.5 flex flex-wrap items-center justify-center gap-3">
@@ -273,7 +275,7 @@ export function UsageProofDialog({ activity: listed, ...control }: { activity: R
   return (
     <AppDialog {...control} title="Usage proof" description={formatTimestamp(activity.at * 1_000, true)} className="sm:max-w-xl">
       {error && <Alert variant="destructive"><AlertTitle>Could not refresh this record</AlertTitle><AlertDescription>{errorMessage(error)}</AlertDescription></Alert>}
-      <AppDialogBody className="flex flex-col gap-5"><Evidence activity={activity} />{activity.receiptId && <SignedReceipt recordId={activity.id} />}</AppDialogBody>
+      <AppDialogBody className="flex flex-col gap-5" label="Usage proof details"><Evidence activity={activity} />{activity.receiptId && <SignedReceipt recordId={activity.id} />}</AppDialogBody>
       <DoneFooter />
     </AppDialog>
   );
