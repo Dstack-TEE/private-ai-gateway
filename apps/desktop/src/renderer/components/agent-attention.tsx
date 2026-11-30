@@ -1,5 +1,6 @@
 import { StatusDot } from "./state-label";
 import { Button } from "./ui/button";
+import { DoneFooter } from "./app-dialog";
 import { Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogDescription, DialogTrigger } from "./ui/dialog";
 
 export function AgentAttention({ name, message, authorized, action, onRepair }: {
@@ -14,9 +15,15 @@ export function AgentAttention({ name, message, authorized, action, onRepair }: 
     <DialogTrigger render={<Button variant="outline" size="xs" />} aria-label={`${name}: ${label}`}>
       <StatusDot tone="warning" />{label}
     </DialogTrigger>
-    <DialogContent>
+    {/* The chrome of `AppDialog`: no close button, and a footer that ends it. */}
+    <DialogContent showCloseButton={false}>
       <DialogHeader><DialogTitle>{name}: {label}</DialogTitle><DialogDescription className="break-words">{message}</DialogDescription></DialogHeader>
-      {action && <DialogFooter><DialogClose render={<Button size="sm" />} onClick={onRepair}>{action === "reconnect" ? "Reconnect" : "Disconnect"} {name}</DialogClose></DialogFooter>}
+      {action
+        ? <DialogFooter>
+          <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+          <DialogClose render={<Button />} onClick={onRepair}>{action === "reconnect" ? "Reconnect" : "Disconnect"} {name}</DialogClose>
+        </DialogFooter>
+        : <DoneFooter />}
     </DialogContent>
   </Dialog>;
 }

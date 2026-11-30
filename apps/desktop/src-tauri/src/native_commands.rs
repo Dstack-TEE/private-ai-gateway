@@ -46,6 +46,7 @@ macro_rules! native_commands {
             commands::desktop::show_edit_menu,
             commands::desktop::open_agent_website,
             commands::desktop::open_about_link,
+            commands::desktop::reveal_settings_file,
             commands::desktop::open_web_ui,
             commands::desktop::quit_app,
             commands::desktop::stop_all_and_quit,

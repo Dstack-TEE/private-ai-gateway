@@ -1,5 +1,6 @@
 import { Ban, Shield, ShieldCheck, ShieldX, TriangleAlert } from "lucide-react";
 import { AGENTS, type RequestActivity, type Tone } from "../../shared/contracts";
+import { formatCompact } from "./format";
 
 export function outcomeOf(activity: RequestActivity): { label: string; tone: Tone; icon: typeof ShieldCheck } {
   if (!activity.leftDevice) return { label: "Blocked locally", tone: "neutral", icon: Ban };
@@ -21,9 +22,7 @@ export function usageTokens(item: RequestActivity) {
 }
 
 export function formatTokens(tokens: number): string {
-  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(tokens >= 10_000_000 ? 0 : 1)}M`;
-  if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(tokens >= 100_000 ? 0 : 1)}K`;
-  return tokens.toLocaleString();
+  return formatCompact(tokens);
 }
 
 export function currency(value: number): string {

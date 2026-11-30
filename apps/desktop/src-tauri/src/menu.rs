@@ -1,12 +1,19 @@
 //! The macOS menu bar, laid out like Tauri's default menu so every standard
 //! item keeps its system role and shortcut, with Check for Updates… (in builds
-//! that update themselves), Settings… and a Help menu (documentation, then the
-//! source link). Other platforms are tray-only.
+//! that update themselves), Settings…, Stop All and Quit…, the pages in View
+//! with ⌘1–⌘4 in sidebar order, a Protection menu with the tray's commands,
+//! and a Help menu (documentation, then the source link). Every command the
+//! window or the tray offers is reachable from it (HIG: The menu bar). Other
+//! platforms are tray-only; the window handles Ctrl+1–4 there.
 
 use desktop_core::{
     brand::AboutLink, contracts::NavigationTarget, ui_api::CHECK_FOR_UPDATES_EVENT,
 };
 use tauri::{menu::MenuEvent, AppHandle, Emitter};
+
+/// The menu bar's Protection menu, which the tray shares its items with.
+#[cfg(target_os = "macos")]
+const PROTECTION_MENU_ID: &str = "protection";
 
 /// The menu bar, which `tauri::Builder::menu` sets on macOS.
 #[cfg(target_os = "macos")]
@@ -40,6 +47,7 @@ pub fn menu_bar(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>>
         .hide_others()
         .show_all()
         .separator()
+        .text("stop-all-quit", "Stop All and Quit…")
         .quit()
         .build()?;
     let edit = SubmenuBuilder::new(app, "Edit")
@@ -51,7 +59,24 @@ pub fn menu_bar(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>>
         .paste()
         .select_all()
         .build()?;
-    let view = SubmenuBuilder::new(app, "View").fullscreen().build()?;
+    let page = |id: &str, title: &str, key: u8| {
+        MenuItem::with_id(app, id, title, true, Some(format!("CmdOrCtrl+{key}")))
+    };
+    let view = SubmenuBuilder::new(app, "View")
+        .item(&page("overview", "Overview", 1)?)
+        .item(&page("agents", "Agents", 2)?)
+        .item(&page("usage", "Usage", 3)?)
+        .item(&page("settings-page", "Settings", 4)?)
+        .separator()
+        .fullscreen()
+        .build()?;
+    // The tray adds its protection switch and endpoint item (`share_tray_items`).
+    let protection = SubmenuBuilder::with_id(app, PROTECTION_MENU_ID, "Protection")
+        .separator()
+        .text("profiles", "Profiles…")
+        .separator()
+        .text("copy-key", "Copy Local API Token")
+        .build()?;
     let window = SubmenuBuilder::with_id(app, WINDOW_SUBMENU_ID, "Window")
         .minimize()
         .maximize()
@@ -65,7 +90,7 @@ pub fn menu_bar(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>>
         .text("github", "GitHub")
         .build()?;
     MenuBuilder::new(app)
-        .items(&[&application, &edit, &view, &window, &help])
+        .items(&[&application, &edit, &view, &protection, &window, &help])
         .build()
 }
 
@@ -78,8 +103,29 @@ pub fn handle_event(app: &AppHandle, event: MenuEvent) {
         "documentation" => open_link(app, AboutLink::Documentation.url()),
         "github" => open_link(app, AboutLink::Github.url()),
         "check-updates" => check_for_updates(app),
+        "overview" => crate::window::navigate(app, NavigationTarget::Overview),
+        "usage" => crate::window::navigate(app, NavigationTarget::Usage),
+        "settings-page" => crate::window::navigate(app, NavigationTarget::Settings),
         id => crate::tray::handle_menu_event(app, id),
     }
+}
+
+/// Puts the tray's protection switch first in the Protection menu and its
+/// endpoint item beside Copy Local API Token. A muda item in two menus shows
+/// the same title and state in both, so the tray's updates apply here too.
+#[cfg(target_os = "macos")]
+pub fn share_tray_items(
+    app: &AppHandle,
+    toggle: &tauri::menu::MenuItem<tauri::Wry>,
+    endpoint: &tauri::menu::MenuItem<tauri::Wry>,
+) -> tauri::Result<()> {
+    let Some(tauri::menu::MenuItemKind::Submenu(protection)) =
+        app.menu().and_then(|menu| menu.get(PROTECTION_MENU_ID))
+    else {
+        return Ok(());
+    };
+    protection.insert(toggle, 0)?;
+    protection.insert(endpoint, 4)
 }
 
 /// Shows Settings, where the update status is, and has the window check for

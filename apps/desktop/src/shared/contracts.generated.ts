@@ -227,7 +227,7 @@ alertsEnabled?: boolean, };
 /**
  * What a tray or menu item asks the main window to show or open.
  */
-export type NavigationTarget = "settings" | "agents" | "profiles" | "profile-setup" | "confirm-stop-all" | "confirm-codex-service-stop";
+export type NavigationTarget = "overview" | "agents" | "usage" | "settings" | "profiles" | "profile-setup" | "confirm-stop-all" | "confirm-codex-service-stop";
 /**
  * An action the tray or the menu bar started that failed, which the main
  * window reports.

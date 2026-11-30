@@ -27,6 +27,7 @@
     "allow-save-notification-settings",
     "allow-request-notification-permission",
     "allow-open-notification-settings",
+    "allow-reveal-settings-file",
     "allow-set-appearance",
     "allow-prepare-update",
     "allow-set-update-channel",

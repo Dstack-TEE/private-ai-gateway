@@ -97,6 +97,9 @@ const platform: UiPlatform = {
   ),
   requestNotificationPermission: async () => ({ permission: "unsupported", alertsEnabled: false }),
   openNotificationSettings: async () => undefined,
+  revealSettingsFile: async () => {
+    throw new AuthoredError("The web UI cannot show files on the host");
+  },
   openWebUi: async () => {
     throw new AuthoredError("The web UI is already open in this browser");
   },

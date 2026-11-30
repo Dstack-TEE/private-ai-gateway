@@ -27,6 +27,27 @@ pub(crate) async fn open_url(
     .await?)
 }
 
+/// Selects `config.toml` in the file manager, as VS Code's Reveal in Finder
+/// shows a file. The path is the background service's, never one the renderer
+/// supplies.
+#[tauri::command]
+pub(crate) async fn reveal_settings_file(
+    app: AppHandle,
+    client: State<'_, Arc<Client>>,
+) -> Result<(), CallError> {
+    let client = client.inner().clone();
+    Ok(run_blocking(move || {
+        let path = client.state()?.config_files.config_path;
+        if path.is_empty() {
+            return Err("The settings file is unavailable.".into());
+        }
+        app.opener()
+            .reveal_item_in_dir(path)
+            .map_err(|_| "Cannot show the settings file.".to_string())
+    })
+    .await?)
+}
+
 #[tauri::command]
 pub(crate) async fn open_agent_website(app: AppHandle, agent_id: String) -> Result<(), CallError> {
     let url = Agent::from_id(&agent_id)?.website();

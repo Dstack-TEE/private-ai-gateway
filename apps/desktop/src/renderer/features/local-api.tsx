@@ -119,6 +119,7 @@ export function LocalApiDialog({ onClose, ...control }: DialogControl): React.JS
         title: "Allow network access?",
         message: `Listen on ${draft.listenAddress}:${port}? The local API uses unencrypted HTTP. Only use a trusted network, and never expose this port to the internet.`,
         confirmLabel: "Allow and Save",
+        destructive: true,
       })) return false;
       setState(await desktopApi.saveLocalApiConfig({ ...draft, port, allowNetworkAccess: networkAccess }));
       return true;

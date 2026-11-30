@@ -1,15 +1,6 @@
 @theme {
-  --animate-track-left: track-left 60s linear infinite;
-  --animate-track-right: track-right 60s linear infinite;
   --animate-control-spin: control-spin 900ms linear infinite;
 
-  @keyframes track-left {
-    to { transform: translateX(-50%); }
-  }
-  @keyframes track-right {
-    from { transform: translateX(-50%); }
-    to { transform: translateX(0); }
-  }
   @keyframes control-spin {
     to { transform: rotate(360deg); }
   }

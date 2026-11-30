@@ -7,7 +7,8 @@ import { appStateKey, useAppState } from "./lib/use-app-state";
 import { useUpdates } from "./updates";
 import { LOADING_STATE, type NavigationTarget } from "../shared/contracts";
 import { PageHeader, Sidebar } from "./components/navigation";
-import { desktopApi, distributionCapabilities } from "./lib/environment";
+import { desktopApi, distributionCapabilities, platform } from "./lib/environment";
+import { PAGE_SHORTCUTS } from "./lib/shell";
 import { activeProfile, unavailableState } from "./lib/protection";
 import { ShellContext, type AppDialog, type Shell } from "./lib/shell";
 import { ProfileEditorDialog, ProfilesDialog } from "./features/profiles";
@@ -198,7 +199,7 @@ function Window(): React.JSX.Element {
   const deferredRequest = useRef<PageRequest | undefined>(undefined);
   const show = (target: PageRequest) => {
     if (target === "profiles" || target === "profile-setup") openProfiles(target === "profile-setup");
-    else void navigate({ to: `/${target}` });
+    else void navigate({ to: target === "overview" ? "/" : `/${target}` });
   };
   const showRequested = useEffectEvent((target: NavigationTarget) => {
     if (target === "confirm-stop-all") void requestStopAllAndQuit();
@@ -236,9 +237,12 @@ function Window(): React.JSX.Element {
 
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
-      if (event.key !== "," || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
+      // The pages in sidebar order; the web UI leaves the digits to the browser's tabs.
+      const target = event.key === "," ? "settings" : platform ? PAGE_SHORTCUTS[Number(event.key) - 1] : undefined;
+      if (!target) return;
       event.preventDefault();
-      showRequested("settings");
+      showRequested(target);
     };
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);

@@ -107,6 +107,8 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         MenuItemBuilder::with_id("restart-update", "Restart to Update").build(app)?,
         PredefinedMenuItem::separator(app)?,
     );
+    #[cfg(target_os = "macos")]
+    crate::menu::share_tray_items(app, &toggle, &endpoint)?;
     app.manage(TrayMenu {
         menu: menu.clone(),
         update,
