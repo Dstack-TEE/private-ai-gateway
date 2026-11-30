@@ -174,6 +174,7 @@ export function UpdateControl({ updates, productName, desktop }: { updates: Retu
   return <SettingsItem>
     <ItemContent className="min-w-0">
       <ItemTitle>{productName}</ItemTitle>
+      {ready && info?.releaseUrl && <ItemDescription><a className="underline" href={info.releaseUrl} target="_blank" rel="noreferrer">What’s new in {info.version}</a></ItemDescription>}
       {manual?.packageUrl ? <ItemDescription>Update with your AUR helper. <a className="underline" href={manual.packageUrl} target="_blank" rel="noreferrer">View the AUR package</a>.</ItemDescription> : manual && <>
         <ItemDescription>{commands.length ? (desktop ? `Quit ${productName}, then run:` : "Run:")
           : manual.downloadUrl ? "Extract this archive into a new directory:" : `Update it from the ${productName} desktop app or its package manager.`}</ItemDescription>

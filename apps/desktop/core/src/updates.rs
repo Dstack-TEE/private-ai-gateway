@@ -112,6 +112,15 @@ fn release_root(configured: &str) -> Result<url::Url, String> {
     Ok(root)
 }
 
+/// The GitHub release page of desktop `version`, beside the configured feed:
+/// its notes for "What's new". The feed's own notes are not signed.
+pub fn release_page(configured: &str, version: &str) -> Result<url::Url, String> {
+    let version = semver::Version::parse(version).map_err(|_| "The update version is invalid")?;
+    release_root(configured)?
+        .join(&format!("../tag/desktop-v{version}"))
+        .map_err(|_| INVALID_FEED.into())
+}
+
 /// The static update manifest of `feed` derived from the configured feed.
 pub fn feed_url(configured: &str, feed: UpdateChannel) -> Result<url::Url, String> {
     release_root(configured)?
@@ -764,6 +773,10 @@ pub struct UpdateInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub download_url: Option<String>,
+    /// The release page of the update the app prepared.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub release_url: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1433,6 +1446,15 @@ mod tests {
             UpdateChannel::Beta
         )
         .is_err());
+    }
+
+    #[test]
+    fn release_pages_sit_beside_the_configured_feed() {
+        assert_eq!(
+            release_page(FEED, "1.2.0-beta.1").unwrap().as_str(),
+            "https://example.test/o/r/releases/tag/desktop-v1.2.0-beta.1"
+        );
+        assert!(release_page(FEED, "../../evil").is_err());
     }
 
     #[cfg(unix)]

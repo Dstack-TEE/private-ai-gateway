@@ -8,8 +8,8 @@ use std::time::Duration;
 use tauri::{
     image::Image,
     menu::{
-        CheckMenuItem, CheckMenuItemBuilder, MenuBuilder, MenuItem, MenuItemBuilder,
-        PredefinedMenuItem, Submenu, SubmenuBuilder,
+        CheckMenuItem, CheckMenuItemBuilder, IsMenuItem, Menu, MenuBuilder, MenuItem,
+        MenuItemBuilder, PredefinedMenuItem, Submenu, SubmenuBuilder,
     },
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Emitter, Manager, Wry,
@@ -31,6 +31,10 @@ pub(crate) const TRAY_ID: &str = "gateway";
 
 /// The menu items that show the backend state.
 pub struct TrayMenu {
+    menu: Menu<Wry>,
+    /// Restart to Update and its separator, at the top while an update is
+    /// ready, as in Ollama's and Docker Desktop's menus.
+    update: (MenuItem<Wry>, PredefinedMenuItem<Wry>),
     status: MenuItem<Wry>,
     toggle: MenuItem<Wry>,
     endpoint: MenuItem<Wry>,
@@ -50,6 +54,8 @@ struct Shown {
     /// Whether the icon shows protection, and whether it is the dark variant
     /// (Windows follows the taskbar theme).
     icon: (bool, bool),
+    /// Whether the menu offers Restart to Update.
+    update: bool,
 }
 
 pub fn setup(app: &AppHandle) -> tauri::Result<()> {
@@ -98,7 +104,13 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         .text("quit", format!("Quit {PRODUCT_NAME}"))
         .text("stop-all-quit", "Stop All and Quit…")
         .build()?;
+    let update = (
+        MenuItemBuilder::with_id("restart-update", "Restart to Update").build(app)?,
+        PredefinedMenuItem::separator(app)?,
+    );
     app.manage(TrayMenu {
+        menu: menu.clone(),
+        update,
         status,
         toggle,
         endpoint,
@@ -194,6 +206,7 @@ enum Action {
     Open,
     Navigate(NavigationTarget),
     OpenAtLogin,
+    RestartToUpdate,
     Quit,
     Background(Task),
 }
@@ -218,6 +231,7 @@ impl Action {
             "profiles" => Self::Navigate(NavigationTarget::Profiles),
             "stop-all-quit" => Self::Navigate(NavigationTarget::ConfirmStopAll),
             "autostart" => Self::OpenAtLogin,
+            "restart-update" => Self::RestartToUpdate,
             "quit" => Self::Quit,
             "copy-endpoint" => Self::Background(Task::CopyEndpoint),
             "copy-key" => Self::Background(Task::CopyKey),
@@ -268,6 +282,7 @@ pub fn handle_menu_event(app: &AppHandle, id: &str) {
         Some(Action::Open) => window::show(app),
         Some(Action::Navigate(target)) => window::navigate(app, target),
         Some(Action::OpenAtLogin) => sync_autostart(app),
+        Some(Action::RestartToUpdate) => crate::updates::restart_from_tray(app),
         Some(Action::Quit) => app.exit(0),
         Some(Action::Background(task)) => in_background(app, task),
         None => {}
@@ -376,6 +391,36 @@ fn sync_autostart(app: &AppHandle) {
             {
                 let _ = app.emit(LAUNCH_PREFERENCES_EVENT, preferences);
             }
+        }
+    });
+}
+
+/// Offers Restart to Update while `version` is ready, on the main thread.
+pub fn show_update(app: &AppHandle, version: Option<&str>) {
+    let handle = app.clone();
+    let ready = version.is_some();
+    let _ = app.run_on_main_thread(move || {
+        let Some(menu) = handle.try_state::<TrayMenu>() else {
+            return;
+        };
+        let Ok(mut shown) = menu.shown.lock() else {
+            return;
+        };
+        if shown.update == ready {
+            return;
+        }
+        let (item, separator) = &menu.update;
+        let result = if ready {
+            let items: [&dyn IsMenuItem<Wry>; 2] = [item, separator];
+            menu.menu.prepend_items(&items)
+        } else {
+            menu.menu
+                .remove(item)
+                .and_then(|()| menu.menu.remove(separator))
+        };
+        match result {
+            Ok(()) => shown.update = ready,
+            Err(error) => tracing::warn!("Cannot update the tray's Restart to Update: {error}"),
         }
     });
 }
@@ -590,6 +635,7 @@ mod tests {
                 Some(Action::Navigate(NavigationTarget::ConfirmStopAll)),
             ),
             ("autostart", Some(Action::OpenAtLogin)),
+            ("restart-update", Some(Action::RestartToUpdate)),
             ("quit", Some(Action::Quit)),
             ("copy-endpoint", background(Task::CopyEndpoint)),
             ("copy-key", background(Task::CopyKey)),

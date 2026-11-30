@@ -1,4 +1,11 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 
 use desktop_core::{
     client::{CallError, Client},
@@ -6,22 +13,23 @@ use desktop_core::{
     protocol::{rpc, Preference},
     updates::{self, DownloadEvent, UpdateInfo},
 };
-use tauri::{ipc::Channel, AppHandle, Manager, State};
-use tauri_plugin_updater::{Error as UpdaterError, Update, UpdaterExt};
+use tauri::{ipc::Channel, AppHandle, ExitRequestApi, Manager, State};
+use tauri_plugin_updater::{Error as UpdaterError, Update, Updater, UpdaterExt};
 use tokio::sync::MutexGuard;
 
 use crate::{distribution, run_blocking};
 
 #[cfg(target_os = "linux")]
 mod linux;
+mod stage;
 
 /// How long a check or download may receive nothing before it fails.
 const DOWNLOAD_STALL: Duration = Duration::from_secs(30);
 
+/// A verified release whose package is staged on disk (`stage`).
 pub(crate) struct DownloadedUpdate {
     channel: UpdateChannel,
     update: Update,
-    bytes: Vec<u8>,
 }
 
 /// The update state the app keeps.
@@ -29,8 +37,8 @@ pub(crate) type PreparedUpdate = Updates<DownloadedUpdate>;
 
 /// The downloaded release that Restart to Update installs, and the one check
 /// or channel change that runs at a time. The release stays until an
-/// installation succeeds, a newer release replaces it, or the feed stops
-/// offering it.
+/// installation succeeds, a newer release replaces it, the feed stops
+/// offering it, or the update channel changes.
 ///
 /// A check holds `operation` while it checks and downloads, and locks
 /// `prepared` only to compare or replace the release, so Restart to Update
@@ -57,6 +65,22 @@ impl<T> Updates<T> {
             .try_lock()
             .map_err(|_| "An update check is already in progress")
     }
+}
+
+/// Set once quitting has started installing the prepared release, so the exit
+/// that follows goes through.
+#[derive(Default)]
+pub(crate) struct QuitInstall(AtomicBool);
+
+/// Drops the prepared release, its staged package and its tray item.
+pub(crate) fn forget(app: &AppHandle, prepared: &mut Option<DownloadedUpdate>) {
+    *prepared = None;
+    if let Ok(dir) = stage::dir() {
+        if let Err(error) = stage::clear(&dir) {
+            tracing::warn!("Cannot remove the staged update: {error}");
+        }
+    }
+    crate::tray::show_update(app, None);
 }
 
 /// Whether this build installs its own updates: the distribution does, and
@@ -87,6 +111,7 @@ fn configured_endpoint(app: &AppHandle) -> Result<String, String> {
 
 #[tauri::command]
 pub async fn set_update_channel(
+    app: AppHandle,
     channel: UpdateChannel,
     prepared: State<'_, PreparedUpdate>,
     client: State<'_, Arc<Client>>,
@@ -103,7 +128,7 @@ pub async fn set_update_channel(
             .map_err(|_| "Could not save update channel".to_string())
     })
     .await?;
-    *prepared.prepared.lock().await = None;
+    forget(&app, &mut *prepared.prepared.lock().await);
     Ok(channel)
 }
 
@@ -145,9 +170,10 @@ pub async fn prepare_update(
         version: None,
         upgrade_commands: Vec::new(),
         download_url: None,
+        release_url: None,
     };
     if !configured || system_managed {
-        *prepared.lock().await = None;
+        forget(&app, &mut *prepared.lock().await);
     }
     if !configured {
         return Ok(info);
@@ -161,22 +187,47 @@ pub async fn prepare_update(
         info.upgrade_commands = notice.commands;
         return Ok(info);
     }
-    let endpoint = updates::feed_url(&feed, channel)?;
+    let updater = updater(&app, updates::feed_url(&feed, channel)?, channel)?;
+    let dir = stage::dir()?;
+    {
+        let mut prepared = prepared.lock().await;
+        if prepared.is_none() {
+            // The release staged before the app last quit.
+            *prepared = restore(&updater, &dir, channel);
+        }
+    }
     // A failed check or download keeps the prepared release: it is still
     // verified and installable, so Restart to Update stays available.
-    let Some(mut update) = feed_update(&app, endpoint, channel).await? else {
-        *prepared.lock().await = None;
+    let checked = match updater.check().await {
+        Ok(checked) => checked,
+        Err(error) => {
+            let error = check_error(&error);
+            let version = prepared
+                .lock()
+                .await
+                .as_ref()
+                .map(|download| download.update.version.clone());
+            let Some(version) = version else {
+                return Err(error.into());
+            };
+            tracing::warn!("{error}; the prepared update stays ready");
+            ready(&app, &dir, &feed, &mut info, &version);
+            return Ok(info);
+        }
+    };
+    let Some(mut update) = checked else {
+        forget(&app, &mut *prepared.lock().await);
         return Ok(info);
     };
-    info.version = Some(update.version.clone());
     if prepared.lock().await.as_ref().is_some_and(|download| {
         download.channel == channel && download.update.version == update.version
     }) {
+        ready(&app, &dir, &feed, &mut info, &update.version);
         return Ok(info);
     }
     // The plugin applies the check's timeout to the whole download as well,
     // which a large archive on a slow connection exceeds; the read timeout
-    // (`feed_update`) still ends a download that stalls.
+    // (`updater`) still ends a download that stalls.
     update.timeout = None;
     // Tauri verifies the downloaded archive signature before returning the bytes.
     let mut started = false;
@@ -195,12 +246,62 @@ pub async fn prepare_update(
         .await
         .map_err(|error| download_error(&error))?;
     // Only one release can be installed; the newer one replaces the older.
-    *prepared.lock().await = Some(DownloadedUpdate {
+    let release = stage::StagedRelease {
         channel,
-        update,
-        bytes,
-    });
+        release: update.raw_json.clone(),
+        notified: false,
+    };
+    if let Err(error) = stage::save(&dir, &release, &bytes) {
+        tracing::warn!("Cannot stage the update: {error}");
+        return Err("The update could not be saved. Retrying automatically.".into());
+    }
+    let version = update.version.clone();
+    *prepared.lock().await = Some(DownloadedUpdate { channel, update });
+    ready(&app, &dir, &feed, &mut info, &version);
     Ok(info)
+}
+
+/// Shows that `version` is ready: in `info`, in the tray, and once in a
+/// notification.
+fn ready(app: &AppHandle, dir: &Path, feed: &str, info: &mut UpdateInfo, version: &str) {
+    info.version = Some(version.to_owned());
+    info.release_url = updates::release_page(feed, version).ok().map(Into::into);
+    crate::tray::show_update(app, Some(version));
+    if stage::release(dir).is_some_and(|staged| !staged.notified)
+        && crate::notifications::show_update_ready(app, version)
+    {
+        if let Err(error) = stage::mark_notified(dir) {
+            tracing::warn!("Cannot record the update notification: {error}");
+        }
+    }
+}
+
+/// The release staged in `dir`, when it is still an update in `channel` and
+/// its package still verifies. Anything else there is removed.
+fn restore(updater: &Updater, dir: &Path, channel: UpdateChannel) -> Option<DownloadedUpdate> {
+    let staged = stage::release(dir);
+    let restored = staged
+        .filter(|staged| staged.channel == channel)
+        .and_then(|staged| updater.restore_update(staged.release).ok().flatten())
+        .filter(|update| verified_package(dir, update).is_some());
+    if restored.is_none() {
+        if let Err(error) = stage::clear(dir) {
+            tracing::warn!("Cannot remove the staged update: {error}");
+        }
+    }
+    restored.map(|update| DownloadedUpdate { channel, update })
+}
+
+/// The staged package, verified again against `update`'s signature.
+fn verified_package(dir: &Path, update: &Update) -> Option<Vec<u8>> {
+    let bytes = stage::package(dir).ok()?;
+    match update.verify(&bytes) {
+        Ok(()) => Some(bytes),
+        Err(error) => {
+            tracing::warn!("The staged update failed verification: {error}");
+            None
+        }
+    }
 }
 
 /// Why a download failed: the transfer, or the signature the plugin checks
@@ -210,7 +311,8 @@ fn download_error(error: &UpdaterError) -> &'static str {
         UpdaterError::Minisign(_)
         | UpdaterError::Base64(_)
         | UpdaterError::SignatureUtf8(_)
-        | UpdaterError::SignedVersionMismatch { .. } => {
+        | UpdaterError::SignedVersionMismatch { .. }
+        | UpdaterError::MissingSignedVersion => {
             "The update's signature could not be verified. Retrying automatically."
         }
         _ => "The update could not be downloaded. Retrying automatically.",
@@ -230,15 +332,10 @@ fn install_error(error: &UpdaterError) -> String {
     .to_string()
 }
 
-/// The newer release `feed` announces, as `updates::offers_update` decides in
-/// place of the plugin's default comparison.
-async fn feed_update(
-    app: &AppHandle,
-    endpoint: tauri::Url,
-    feed: UpdateChannel,
-) -> Result<Option<Update>, String> {
-    let updater = app
-        .updater_builder()
+/// The updater for `feed`, whose newer releases `updates::offers_update`
+/// decides in place of the plugin's default comparison.
+fn updater(app: &AppHandle, endpoint: tauri::Url, feed: UpdateChannel) -> Result<Updater, String> {
+    app.updater_builder()
         .endpoints(vec![endpoint])
         .map_err(|_| "Invalid update endpoint")?
         .version_comparator(move |current, release| {
@@ -252,54 +349,182 @@ async fn feed_update(
         // version for `configure_client`.
         .configure_client(|client| client.read_timeout(DOWNLOAD_STALL))
         .build()
-        .map_err(|_| "Updates are not configured correctly for this build")?;
-    updater.check().await.map_err(|error| match error {
+        .map_err(|_| "Updates are not configured correctly for this build".into())
+}
+
+fn check_error(error: &UpdaterError) -> &'static str {
+    match error {
         // The plugin reports every unsuccessful feed response this way.
-        tauri_plugin_updater::Error::ReleaseNotFound => {
-            "The update channel is temporarily unavailable".to_string()
-        }
-        _ => "Could not check for updates. Try again later.".to_string(),
-    })
+        UpdaterError::ReleaseNotFound => "The update channel is temporarily unavailable",
+        _ => "Could not check for updates. Try again later.",
+    }
 }
 
 #[tauri::command]
-pub async fn restart_to_update(
-    app: AppHandle,
-    prepared: State<'_, PreparedUpdate>,
-    client: State<'_, Arc<Client>>,
-    version: String,
-) -> Result<(), CallError> {
+pub async fn restart_to_update(app: AppHandle, version: String) -> Result<(), CallError> {
     require_native_updates()?;
-    let default = updates::build_channel(&app.package_info().version.to_string());
-    install_prepared(&prepared, client.inner().clone(), default, &version).await?;
+    install_prepared(&app, InstallAt::Restart, Some(&version)).await?;
     // The Windows updater exits and relaunches the process itself. macOS and
     // Linux return after installation and restart here.
     app.restart();
 }
 
-/// Installs the prepared release, which must be the `confirmed` version,
-/// through the backend's update handoff. A failed installation keeps it, so
-/// a retry installs the same verified download.
+/// The tray's Restart to Update, which reports a failure as other tray actions do.
+pub(crate) fn restart_from_tray(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        // The tray names no version: it installs the release prepared now.
+        match install_prepared(&app, InstallAt::Restart, None).await {
+            Ok(()) => app.restart(),
+            Err(error) => {
+                crate::window::report_failure(&app, "Could not install the update", &error)
+            }
+        }
+    });
+}
+
+/// When the prepared release installs.
+#[derive(Clone, Copy, PartialEq)]
+enum InstallAt {
+    /// Restart to Update: the app restarts into the new version.
+    Restart,
+    /// Quitting: the app stays closed, as Squirrel's and Sparkle's installs
+    /// at quit leave it.
+    Quit,
+}
+
+/// Installs the prepared release when an exit, other than a restart, finds
+/// one and it can install unattended: the app quits once it has. Only Stop
+/// All and Quit installs: it has already stopped the backend, so nothing is
+/// interrupted. Plain Quit leaves the backend running, so it skips the
+/// install and keeps the release for later.
+pub(crate) fn install_at_exit(app: &AppHandle, code: Option<i32>, api: &ExitRequestApi) {
+    if code == Some(tauri::RESTART_EXIT_CODE)
+        || !configured(app)
+        || !installs_unattended()
+        || app.state::<QuitInstall>().0.load(Ordering::Acquire)
+    {
+        return;
+    }
+    let prepared = app
+        .state::<PreparedUpdate>()
+        .prepared
+        .try_lock()
+        .is_ok_and(|prepared| prepared.is_some());
+    if !prepared {
+        return;
+    }
+    app.state::<QuitInstall>().0.store(true, Ordering::Release);
+    api.prevent_exit();
+    if let Some(window) = app.get_webview_window(crate::window::MAIN) {
+        let _ = window.hide();
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let client = app.state::<Arc<Client>>().inner().clone();
+        let running = run_blocking(move || client.is_running()).await;
+        if running == Ok(false) {
+            if let Err(error) = install_prepared(&app, InstallAt::Quit, None).await {
+                tracing::warn!("The update was not installed at quit: {error}");
+            }
+        }
+        app.exit(code.unwrap_or(0));
+    });
+}
+
+/// Whether the prepared release installs without asking for a password.
+/// Sparkle installs at quit only an update that needs no authorization, and
+/// asks for one only after the user chooses to install.
+fn installs_unattended() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        // DEB and RPM updates install through pkexec.
+        use tauri::utils::{config::BundleType, platform::bundle_type};
+        !matches!(bundle_type(), Some(BundleType::Deb | BundleType::Rpm))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // The plugin swaps the bundle in its folder, and asks for an
+        // administrator's password when it cannot write to either.
+        let writable = |path: &Path| {
+            std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()))
+                .is_ok_and(|path| unsafe { libc::access(path.as_ptr(), libc::W_OK) } == 0)
+        };
+        std::env::current_exe().is_ok_and(|exe| {
+            let mut ancestors = exe.ancestors().skip(3);
+            ancestors.next().is_some_and(writable) && ancestors.next().is_some_and(writable)
+        })
+    }
+    #[cfg(target_os = "windows")]
+    {
+        // The per-user NSIS installer (`installMode: currentUser`) needs no
+        // elevation.
+        true
+    }
+}
+
+/// Installs the prepared release through the backend's update handoff, after
+/// verifying its staged package again. A failed installation keeps it, so a
+/// retry installs the same verified download.
+/// Settings' Restart to Update passes the version the user `confirmed`.
 async fn install_prepared(
-    prepared: &PreparedUpdate,
-    client: Arc<Client>,
-    default: UpdateChannel,
-    confirmed: &str,
+    app: &AppHandle,
+    at: InstallAt,
+    confirmed: Option<&str>,
 ) -> Result<(), String> {
+    let state = app.state::<PreparedUpdate>();
     // Only another installation holds `prepared` for long.
-    let mut prepared = prepared.prepared.lock().await;
+    let mut prepared = state.prepared.lock().await;
+    let client = app.state::<Arc<Client>>().inner().clone();
+    let current_version = app.package_info().version.to_string();
     // The channel can change outside the app, such as with `pap settings`.
     let reader = client.clone();
     let saved = run_blocking(move || {
-        reader
-            .call(rpc::Settings)
-            .map(|settings| settings.update_channel.unwrap_or(default))
-            .map_err(|_| "Could not read the update channel. Retry the update.".to_string())
+        saved_channel(
+            at,
+            || {
+                let default = updates::build_channel(&current_version);
+                reader
+                    .call(rpc::Settings)
+                    .map(|settings| settings.update_channel.unwrap_or(default))
+                    .map_err(|_| "Could not read the update channel. Retry the update.".into())
+            },
+            || updates::selected_channel(&current_version),
+        )
     })
     .await?;
-    let download = take_confirmed(&mut prepared, saved, confirmed, |download| {
-        (download.channel, download.update.version.as_str())
-    })?;
+    let prepared_version = prepared
+        .as_ref()
+        .map(|download| download.update.version.clone());
+    let confirmed = confirmed.map(str::to_owned).or(prepared_version);
+    let download = match take_confirmed(
+        &mut prepared,
+        saved,
+        confirmed.as_deref().unwrap_or_default(),
+        |download| (download.channel, download.update.version.as_str()),
+    ) {
+        Ok(download) => download,
+        Err(error) => {
+            if error == CHANNEL_CHANGED {
+                forget(app, &mut prepared);
+            }
+            return Err(error.into());
+        }
+    };
+    let dir = stage::dir()?;
+    let Some(bytes) = verified_package(&dir, &download.update) else {
+        forget(app, &mut prepared);
+        return Err(
+            "The saved update could not be verified and was removed. It downloads again at the next check."
+                .into(),
+        );
+    };
+    // Quitting leaves the app closed; the Windows installer otherwise
+    // relaunches it (`/R`).
+    let update = download
+        .update
+        .clone()
+        .restart_after_install(at == InstallAt::Restart);
     let (download, result) = tauri::async_runtime::spawn_blocking(move || {
         if updates::installation().desktop_package_managed() {
             return (
@@ -307,10 +532,10 @@ async fn install_prepared(
                 Err("Updates are managed by the package manager".into()),
             );
         }
+        // `Update::install` verifies the bytes once more.
         let install = || {
-            download
-                .update
-                .install(&download.bytes)
+            update
+                .install(&bytes)
                 .map_err(|error| install_error(&error))
         };
         #[cfg(target_os = "linux")]
@@ -320,10 +545,33 @@ async fn install_prepared(
     })
     .await
     .map_err(|_| "The update task could not complete")?;
-    if result.is_err() {
-        *prepared = Some(download);
+    match result {
+        Ok(()) => {
+            if let Err(error) = stage::clear(&dir) {
+                tracing::warn!("Cannot remove the installed update's package: {error}");
+            }
+            Ok(())
+        }
+        Err(error) => {
+            *prepared = Some(download);
+            Err(error)
+        }
     }
-    result
+}
+
+/// The saved update channel. A restart asks the running backend, as the app
+/// does for every preference. An install at quit runs only after Stop All and
+/// Quit stopped the backend, and `Client::call` does not start one, so it
+/// reads `config.toml` itself, as the CLI does (`updates::selected_channel`).
+fn saved_channel(
+    at: InstallAt,
+    backend: impl FnOnce() -> Result<UpdateChannel, String>,
+    file: impl FnOnce() -> UpdateChannel,
+) -> Result<UpdateChannel, String> {
+    match at {
+        InstallAt::Restart => backend(),
+        InstallAt::Quit => Ok(file()),
+    }
 }
 
 const NOT_READY: &str = "The update is not ready yet";
@@ -397,6 +645,19 @@ mod tests {
             take(&mut prepared, UpdateChannel::Stable, "1.1.0"),
             Ok((UpdateChannel::Stable, "1.1.0"))
         );
+    }
+
+    #[test]
+    fn an_install_at_quit_reads_the_channel_without_the_stopped_backend() {
+        let stopped = || Err("The background service is not running".to_string());
+        let saved = saved_channel(InstallAt::Quit, stopped, || UpdateChannel::Beta);
+        assert_eq!(saved, Ok(UpdateChannel::Beta));
+        let mut prepared = Some((UpdateChannel::Beta, "1.1.0-beta.2"));
+        assert_eq!(
+            take(&mut prepared, saved.unwrap(), "1.1.0-beta.2"),
+            Ok((UpdateChannel::Beta, "1.1.0-beta.2"))
+        );
+        assert!(saved_channel(InstallAt::Restart, stopped, || UpdateChannel::Beta).is_err());
     }
 
     #[test]

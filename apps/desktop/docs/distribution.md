@@ -510,6 +510,29 @@ version the user confirmed: when a newer release replaced it meanwhile, it
 keeps the newer one and asks again. When an installation finds that the
 release cannot be installed, the button disappears and an alert says why. Focusing the
 window does not check again; the six-hour checks and Check for Updates do.
+
+The verified package is staged in the app data directory's `updates` folder,
+as Ollama stages its download, with the release metadata beside it. A later
+launch restores it through the updater's `restore_update`, which requires the
+signature to name the release's version. Every installation verifies the
+staged package against its signature again first, and a package that fails is
+removed and downloaded again. While an update is ready, the tray (the menu bar
+on macOS) also offers **Restart to Update**, and one notification announces
+each version, when notifications are on and the app is in the background.
+**What's new** opens the release's GitHub page; the feed's own notes are not
+signed, so the app does not show them.
+
+Only Stop All and Quit installs a ready update as the app quits, as
+Squirrel, Sparkle and VS Code install at quit: it has already stopped the
+background service, so nothing is interrupted, and the app stays closed (the
+Windows installer runs without `/R`). The install reads the update channel
+from `config.toml`, since the service is stopped. Plain Quit leaves the
+background service running, so it skips the install and keeps the update for
+later. Like Sparkle, which installs at quit only an update that needs no
+authorization, the app also skips it when installing would ask for a
+password: DEB and RPM packages, whose installer uses pkexec, and a macOS app
+in a folder the user cannot write to.
+
 The CLI install scripts resolve stable through GitHub's latest release
 redirect and read the beta feed's plain-text `latest-version` asset.
 
