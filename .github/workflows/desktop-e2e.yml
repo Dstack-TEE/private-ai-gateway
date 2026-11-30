@@ -353,14 +353,12 @@ jobs:
     steps:
       - name: Prepare WinGet and download the submitted manifest
         run: |
-          # The runner's WinGet 1.11 predates the submitted 1.28 manifest schema.
-          if ((winget --version) -ne 'v1.29.380') {
+          if (!(Get-Command winget.exe -ErrorAction SilentlyContinue)) {
             Install-Module Microsoft.WinGet.Client -Scope CurrentUser -Repository PSGallery -Force
-            Repair-WinGetPackageManager -Version v1.29.380 -AllUsers
+            Repair-WinGetPackageManager -AllUsers
           }
-          $clientVersion = winget --version
-          Write-Host $clientVersion
-          if ($clientVersion -ne 'v1.29.380') { throw 'WinGet 1.29.380 is unavailable' }
+          winget --version
+          if ($LASTEXITCODE -ne 0) { throw 'WinGet is unavailable' }
           winget settings --enable LocalManifestFiles
           if ($LASTEXITCODE -ne 0) { throw 'Could not enable local manifests' }
           [Environment]::GetEnvironmentVariable('Path', 'User') | Set-Content (Join-Path $env:RUNNER_TEMP user-path.txt)
@@ -382,12 +380,12 @@ jobs:
             'install', '--manifest', ('"{0}"' -f $env:WINGET_MANIFEST), '--scope', 'user', '--silent', '--disable-interactivity',
             '--accept-package-agreements', '--accept-source-agreements', '--verbose-logs'
           )
-          if (!$installer.WaitForExit(120000)) {
+          if (!$installer.WaitForExit(90000)) {
             Get-CimInstance Win32_Process | Where-Object Name -Match 'winget|pap|private-ai-proxy|webview|^consent\.exe$' |
               Format-Table ProcessId, ParentProcessId, Name, CommandLine -Wrap
             Get-Content $stdout, $stderr
             taskkill.exe /PID $installer.Id /T /F
-            throw 'WinGet install did not finish within 120 seconds'
+            throw 'WinGet install did not finish within 90 seconds'
           }
           Get-Content $stdout, $stderr
           if ($installer.ExitCode -ne 0) { throw "WinGet install failed with $($installer.ExitCode)" }
@@ -475,7 +473,6 @@ jobs:
           Get-Content $stdout, $stderr
           if ($uninstaller.ExitCode -ne 0) { throw "WinGet uninstall failed with $($uninstaller.ExitCode)" }
       - name: Stop the backend and retry a failed CLI uninstall
-        id: retry
         if: ${{ !cancelled() && steps.uninstall.outcome == 'failure' && env.PAP_BIN_DIR != '' }}
         run: |
           pap --yes service stop
