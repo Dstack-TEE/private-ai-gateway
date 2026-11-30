@@ -158,6 +158,12 @@ def provider_options(provider: Provider, env: dict[str, str]) -> dict[str, str]:
         if api_key:
             options["armet_ai_bearer_token"] = api_key
         return options
+    if provider.provider == "trustedrouter":
+        # Mirrors TrustedRouterProviderVerifier: lowercased pins; /attestation is public.
+        return {
+            f"trustedrouter_accepted_subject:{subject.lower()}": "true"
+            for subject in provider.accepted_subjects
+        }
     if provider.provider != "chutes":
         return {}
     options: dict[str, str] = {}

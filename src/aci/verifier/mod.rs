@@ -61,7 +61,7 @@ pub use privatemode::PrivatemodeProviderVerifier;
 pub use providers::{
     ArmetAiProviderVerifier, ChutesProviderVerifier, NearAiProviderVerifier,
     PhalaDirectProviderVerifier, RoutingUpstreamVerifier, SecretAiProviderVerifier,
-    TinfoilProviderVerifier,
+    TinfoilProviderVerifier, TrustedRouterProviderVerifier,
 };
 pub use quote::QuoteStepError;
 pub use report::{

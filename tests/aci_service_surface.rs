@@ -3882,6 +3882,7 @@ async fn unreviewed_providers_and_legacy_chutes_remain_evidence_sensitive() {
     for provider in [
         "armet-ai",
         "secret-ai",
+        "trustedrouter",
         "chutes",
         "0g-private-computer",
         "custom",
