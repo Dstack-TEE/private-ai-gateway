@@ -11,6 +11,7 @@ import { useConfirm } from "./components/confirm";
 import { desktopApi, distributionCapabilities } from "./lib/environment";
 import { errorMessage } from "./lib/error-message";
 import { trackDownload } from "./lib/download-progress";
+import { activityLabel, offersRestart, type UpdateActivity } from "./lib/update-status";
 
 const CHECK_INTERVAL = 6 * 60 * 60_000;
 
@@ -51,6 +52,9 @@ export function useUpdates() {
       return failures ? Math.min(60_000 * 2 ** (failures - 1), CHECK_INTERVAL) : CHECK_INTERVAL;
     },
     refetchIntervalInBackground: true,
+    // The interval, its retries and Check for Updates keep it current; a
+    // check on every window focus would only interrupt.
+    refetchOnWindowFocus: false,
     staleTime: 15 * 60_000,
     retry: false,
   });
@@ -74,18 +78,21 @@ export function useUpdates() {
   });
   const { mutate: checkNow } = check;
   useEffect(() => desktopApi.onCheckForUpdates(() => checkNow()), [checkNow]);
+  /** Whether Restart to Update is asking for confirmation. */
+  const asking = useRef(false);
   const restart = useMutation({
     mutationKey: UPDATE_OPERATION,
     scope: UPDATE_SCOPE,
-    // Installs the release the last check prepared, without checking again
-    // first, as Squirrel's quitAndInstall does.
+    // Installs the release the user confirmed, without checking again first,
+    // as Squirrel's quitAndInstall does. The shell refuses it when a newer
+    // release replaced it meanwhile.
     mutationFn: async (version: string) => {
-      if (!await confirm({ title: "Restart to update?", message: `Version ${version} is ready. Protection will pause during the restart and resume only after fresh verification. In-flight requests may be interrupted.`, confirmLabel: "Restart to Update" })) return;
       try {
-        await desktopApi.restartToUpdate();
+        await desktopApi.restartToUpdate(version);
       } catch (error) {
-        // The prepared release stays for a retry; look for a newer one.
-        void recheck();
+        // The alert explains the failure. Hide the button until a check
+        // confirms the release the shell still has, if any.
+        void prepareAgain();
         throw error;
       }
     },
@@ -95,9 +102,10 @@ export function useUpdates() {
   // Only in-app installs restart to update; other installations show their
   // upgrade steps. A failed check keeps the release prepared before it.
   const ready = Boolean(info?.enabled && info.version);
-  const busy = changing ? "changing" : restart.isPending ? "restarting" : checking ? "checking" : undefined;
+  const busy: UpdateActivity = changing ? "changing" : restart.isPending ? "restarting" : checking ? "checking" : undefined;
+  const restartable = offersRestart(ready, busy);
   return {
-    info, ready, busy, checks, recheck, prepareAgain,
+    info, ready, restartable, busy, checks, recheck, prepareAgain,
     currentVersion: installedVersion ?? info?.currentVersion,
     checkError,
     downloaded,
@@ -105,9 +113,19 @@ export function useUpdates() {
     check: () => {
       if (!busy) checkNow();
     },
-    restart: () => {
-      if (!busy && ready && info?.version) restart.mutate(info.version);
-    },
+    restart: () => void (async () => {
+      const version = info?.version;
+      if (!restartable || !version || asking.current) return;
+      // Asked before the installation starts, so the status reads
+      // "Restarting to update…" only once the user confirms.
+      asking.current = true;
+      try {
+        if (!await confirm({ title: "Restart to update?", message: `Version ${version} is ready. Protection will pause during the restart and resume only after fresh verification. In-flight requests may be interrupted.`, confirmLabel: "Restart to Update" })) return;
+      } finally {
+        asking.current = false;
+      }
+      restart.mutate(version);
+    })(),
   };
 }
 
@@ -143,15 +161,14 @@ export function UpdateChannelControl({ updates }: { updates: ReturnType<typeof u
 }
 
 export function UpdateControl({ updates, productName, desktop }: { updates: ReturnType<typeof useUpdates>; productName: string; desktop: boolean }): React.JSX.Element {
-  const { info, ready, currentVersion, busy, checkError, downloaded } = updates;
-  const label = busy === "changing" ? "Saving update channel…" : busy === "restarting" ? "Restarting to update…"
-    : busy === "checking" ? downloaded === undefined ? "Checking for updates…" : downloaded === null ? "Downloading…" : `Downloading… ${downloaded}%`
-    : !updates.checks ? "Updates are provided by the App Store"
+  const { info, ready, restartable, currentVersion, busy, checkError, downloaded } = updates;
+  const activity = activityLabel(busy, downloaded);
+  const label = activity ?? (!updates.checks ? "Updates are provided by the App Store"
     : checkError ? errorMessage(checkError)
     : !info ? "Update status unavailable"
     : !info.enabled && !info.systemManaged ? "Automatic updates unavailable in this build"
     : info.version ? `Version ${info.version} is available`
-    : "You’re up to date";
+    : "You’re up to date");
   const manual = !busy && !ready && info?.version ? info : undefined;
   const commands = manual?.upgradeCommands ?? [];
   return <SettingsItem>
@@ -165,11 +182,10 @@ export function UpdateControl({ updates, productName, desktop }: { updates: Retu
     </ItemContent>
     <ItemActions className="ml-auto max-w-full flex-wrap justify-end text-right">
       <span className="text-sm font-medium tabular-nums">{currentVersion ? `v${currentVersion}` : "Version unavailable"}</span>
-      {ready ? <Button disabled={Boolean(busy)} onClick={updates.restart}><RotateCw aria-hidden="true" />Restart to Update</Button> : <>
-        <ItemDescription className="max-w-sm text-right" role="status">{label}</ItemDescription>
-        {updates.checks && <Button variant="outline" size="sm" disabled={Boolean(busy)} onClick={updates.check}>Check for Updates</Button>}
-      </>}
-      {ready && <span role="status" className="sr-only">{label}</span>}
+      {(!restartable || activity) && <ItemDescription className="max-w-sm text-right" role="status">{label}</ItemDescription>}
+      {restartable && <Button onClick={updates.restart}><RotateCw aria-hidden="true" />Restart to Update</Button>}
+      {!ready && updates.checks && <Button variant="outline" size="sm" disabled={Boolean(busy)} onClick={updates.check}>Check for Updates</Button>}
+      {restartable && !activity && <span role="status" className="sr-only">{label}</span>}
     </ItemActions>
   </SettingsItem>;
 }
