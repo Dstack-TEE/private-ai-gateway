@@ -30,6 +30,7 @@
           "y": 16
         },
         "hiddenTitle": true,
+        "acceptFirstMouse": true,
         "center": true,
         "visible": false,
         "allowLinkPreview": false,

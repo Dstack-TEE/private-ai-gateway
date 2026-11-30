@@ -97,10 +97,8 @@ impl Host for TauriHost {
     }
 
     async fn reset_settings(&self, backend: &impl Backend) -> Result<AppStateWire, CallError> {
-        let prepared = self.0.state::<updates::PreparedUpdate>();
-        let mut prepared = prepared
-            .try_lock()
-            .map_err(|_| "An update operation is in progress")?;
+        let updates = self.0.state::<updates::PreparedUpdate>();
+        let _operation = updates.begin()?;
         let worker_app = self.0.clone();
         let reset = shared::call(backend, rpc::ResetSettings).await;
         let result = run_blocking(move || {
@@ -110,7 +108,7 @@ impl Host for TauriHost {
             Ok(state)
         })
         .await;
-        *prepared = None;
+        *updates.prepared.lock().await = None;
         result.map_err(|error| {
             CallError::Local(format!(
                 "Reset did not finish. Review the error and retry Reset Settings. {error}"

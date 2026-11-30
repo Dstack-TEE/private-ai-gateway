@@ -24,15 +24,39 @@ pub(crate) struct DownloadedUpdate {
     bytes: Vec<u8>,
 }
 
-/// The downloaded release that Restart to Update installs. It stays until an
+/// The update state the app keeps.
+pub(crate) type PreparedUpdate = Updates<DownloadedUpdate>;
+
+/// The downloaded release that Restart to Update installs, and the one check
+/// or channel change that runs at a time. The release stays until an
 /// installation succeeds, a newer release replaces it, or the feed stops
 /// offering it.
-pub(crate) type PreparedUpdate = tokio::sync::Mutex<Option<DownloadedUpdate>>;
+///
+/// A check holds `operation` while it checks and downloads, and locks
+/// `prepared` only to compare or replace the release, so Restart to Update
+/// installs the prepared release while a check runs, as VS Code's `Ready`
+/// state and Squirrel's `quitAndInstall` do.
+pub(crate) struct Updates<T> {
+    operation: tokio::sync::Mutex<()>,
+    pub(crate) prepared: tokio::sync::Mutex<Option<T>>,
+}
 
-fn begin(prepared: &PreparedUpdate) -> Result<MutexGuard<'_, Option<DownloadedUpdate>>, &str> {
-    prepared
-        .try_lock()
-        .map_err(|_| "An update operation is already in progress")
+impl<T> Default for Updates<T> {
+    fn default() -> Self {
+        Self {
+            operation: tokio::sync::Mutex::new(()),
+            prepared: tokio::sync::Mutex::new(None),
+        }
+    }
+}
+
+impl<T> Updates<T> {
+    /// Starts a check or a channel change; one runs at a time.
+    pub(crate) fn begin(&self) -> Result<MutexGuard<'_, ()>, &'static str> {
+        self.operation
+            .try_lock()
+            .map_err(|_| "An update check is already in progress")
+    }
 }
 
 /// Whether this build installs its own updates: the distribution does, and
@@ -68,7 +92,7 @@ pub async fn set_update_channel(
     client: State<'_, Arc<Client>>,
 ) -> Result<UpdateChannel, CallError> {
     require_native_updates()?;
-    let mut prepared = begin(&prepared)?;
+    let _operation = prepared.begin()?;
     let client = client.inner().clone();
     run_blocking(move || {
         client
@@ -79,7 +103,7 @@ pub async fn set_update_channel(
             .map_err(|_| "Could not save update channel".to_string())
     })
     .await?;
-    *prepared = None;
+    *prepared.prepared.lock().await = None;
     Ok(channel)
 }
 
@@ -90,7 +114,8 @@ pub async fn prepare_update(
     on_event: Channel<DownloadEvent>,
 ) -> Result<UpdateInfo, CallError> {
     let configured = configured(&app);
-    let mut prepared = begin(&prepared)?;
+    let _operation = prepared.begin()?;
+    let prepared = &prepared.prepared;
     let current_version = app.package_info().version.to_string();
     let default = updates::build_channel(&current_version);
     // The backend's settings, like every other preference the app reads, so
@@ -122,7 +147,7 @@ pub async fn prepare_update(
         download_url: None,
     };
     if !configured || system_managed {
-        *prepared = None;
+        *prepared.lock().await = None;
     }
     if !configured {
         return Ok(info);
@@ -140,11 +165,11 @@ pub async fn prepare_update(
     // A failed check or download keeps the prepared release: it is still
     // verified and installable, so Restart to Update stays available.
     let Some(mut update) = feed_update(&app, endpoint, channel).await? else {
-        *prepared = None;
+        *prepared.lock().await = None;
         return Ok(info);
     };
     info.version = Some(update.version.clone());
-    if prepared.as_ref().is_some_and(|download| {
+    if prepared.lock().await.as_ref().is_some_and(|download| {
         download.channel == channel && download.update.version == update.version
     }) {
         return Ok(info);
@@ -170,7 +195,7 @@ pub async fn prepare_update(
         .await
         .map_err(|error| download_error(&error))?;
     // Only one release can be installed; the newer one replaces the older.
-    *prepared = Some(DownloadedUpdate {
+    *prepared.lock().await = Some(DownloadedUpdate {
         channel,
         update,
         bytes,
@@ -259,7 +284,8 @@ async fn install_prepared(
     client: Arc<Client>,
     default: UpdateChannel,
 ) -> Result<(), String> {
-    let mut prepared = begin(prepared)?;
+    // Only another installation holds `prepared` for long.
+    let mut prepared = prepared.prepared.lock().await;
     // The channel can change outside the app, such as with `pap settings`.
     let reader = client.clone();
     let saved = run_blocking(move || {
@@ -329,6 +355,22 @@ mod tests {
         assert_eq!(
             download_error(&UpdaterError::Network("status 503".into())),
             "The update could not be downloaded. Retrying automatically."
+        );
+    }
+
+    #[test]
+    fn an_installation_takes_the_prepared_update_while_a_check_runs() {
+        let updates = Updates::default();
+        *updates.prepared.try_lock().unwrap() = Some(UpdateChannel::Stable);
+        let _check = updates.begin().unwrap();
+        assert!(updates.begin().is_err(), "one check runs at a time");
+        let mut prepared = updates
+            .prepared
+            .try_lock()
+            .expect("a running check leaves the prepared update to installations");
+        assert_eq!(
+            take_for_channel(&mut prepared, UpdateChannel::Stable, |channel| *channel),
+            Ok(UpdateChannel::Stable)
         );
     }
 

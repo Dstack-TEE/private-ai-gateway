@@ -502,7 +502,12 @@ it, the feed stops offering it, or the update channel changes: a failed check,
 a failed download and a failed or cancelled installation keep it. **Restart to
 Update** installs the prepared release without checking the feed first, as
 Squirrel's `quitAndInstall` does, once it confirms that the release came from
-the saved channel.
+the saved channel. Once shown, it stays clickable: a check, even one
+downloading a newer release, runs beside the prepared release (VS Code's
+`Ready` state), and only a channel change or the installation itself replaces
+the button with status text. When an installation finds that the release
+cannot be installed, the button disappears and an alert says why. Focusing the
+window does not check again; the six-hour checks and Check for Updates do.
 The CLI install scripts resolve stable through GitHub's latest release
 redirect and read the beta feed's plain-text `latest-version` asset.
 
