@@ -277,7 +277,7 @@ jobs:
       platforms: ${{ needs.native-rows.outputs.platforms }}
 
   native-artifacts:
-    name: ${{ matrix.row.name }} (${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request && 'live request' || 'no request' }})
+    name: ${{ matrix.row.name }} (${{ matrix.row.method != 'winget' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request && 'live request' || 'no request' }})
     needs: [native-rows, native-package]
     if: ${{ !cancelled() && needs.native-package.result == 'success' }}
     strategy:
@@ -290,16 +290,16 @@ jobs:
       platform: ${{ matrix.row.platform }}
       method: ${{ matrix.row.method }}
       from_tag: ${{ inputs.from_tag }}
-      live: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request }}
+      live: ${{ matrix.row.method != 'winget' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request }}
     secrets:
-      PAP_E2E_API_KEY: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request && secrets.PAP_E2E_API_KEY || '' }}
+      PAP_E2E_API_KEY: ${{ matrix.row.method != 'winget' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request && secrets.PAP_E2E_API_KEY || '' }}
 
   native-published-rows:
     name: Resolve published macOS and Windows install rows
     needs: [published-tag, published-stable]
     if: >-
       !cancelled() && (needs.published-tag.outputs.tag != '' || needs.published-stable.outputs.tag != '')
-      && (inputs.matrix == '' || inputs.matrix == 'native' || startsWith(inputs.matrix, 'macos-') || startsWith(inputs.matrix, 'windows-'))
+      && (inputs.matrix == '' || inputs.matrix == 'native' || startsWith(inputs.matrix, 'macos-') || (startsWith(inputs.matrix, 'windows-') && inputs.matrix != 'windows-winget'))
     runs-on: ubuntu-24.04
     outputs:
       published: ${{ steps.rows.outputs.published }}

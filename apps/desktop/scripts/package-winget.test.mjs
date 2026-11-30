@@ -90,6 +90,7 @@ assert.equal(readFileSync(signature, "utf8"), "fixture signature");
     ]);
     const manifest = load(await readFile(path.join(directory, `${id}.installer.yaml`), "utf8"));
     assert.equal(manifest.Scope, id.endsWith(".CLI") ? undefined : "user");
+    assert.equal(manifest.ArchiveBinariesDependOnPath, id.endsWith(".CLI") ? true : undefined);
     for (const installer of manifest.Installers) {
       assert.equal(installer.Dependencies, undefined);
       assert.equal(installer.InstallerSha256, sums.get(path.basename(installer.InstallerUrl)).toUpperCase());

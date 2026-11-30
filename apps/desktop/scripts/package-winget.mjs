@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { dump } from "js-yaml";
 
-import { aliases, binaries } from "./distribution.mjs";
-import { artifactName, desktopPackages, releaseChecksumAssets } from "./release-artifacts.mjs";
+import { binaries } from "./distribution.mjs";
+import { releaseChecksumAssets } from "./release-artifacts.mjs";
 import { downloadSignedRelease } from "./release-download.mjs";
 import { publishedRelease } from "./release-channel.mjs";
+import { wingetAssets, writeWingetManifests } from "./winget-manifests.mjs";
 
 const [output, repository, tag] = process.argv.slice(2);
 if (process.argv.length !== 5 || !output || !/^[\w.-]+\/[\w.-]+$/.test(repository ?? "")) {
@@ -23,18 +23,8 @@ if (release.draft || release.prerelease || release.tag_name !== tag) {
   throw new Error("WinGet requires a public stable release");
 }
 
-const app = JSON.parse(await readFile(new URL("../src-tauri/tauri.conf.json", import.meta.url)));
-const { license } = JSON.parse(await readFile(new URL("../package.json", import.meta.url)));
-const { publisher, homepage, shortDescription, longDescription } = app.bundle;
-const compact = (value) => value.replace(/[^a-zA-Z0-9]/g, "");
-const identifier = `${compact(publisher)}.${compact(app.productName)}`;
+const pairs = wingetAssets(version);
 const web = `https://github.com/${repository}`;
-const manifestVersion = "1.28.0";
-const locale = "en-US";
-const installers = desktopPackages.filter(({ platform }) => platform === "windows");
-const pairs = installers.flatMap((entry) => [
-  { ...entry, cli: false }, { ...entry, suffix: ".zip", cli: true },
-].map((variant) => ({ ...variant, name: artifactName({ version, ...variant }) })));
 if (!releaseChecksumAssets.every((name) => release.assets.some((asset) => asset.name === name))) {
   throw new Error("Missing signed release checksums");
 }
@@ -50,49 +40,18 @@ try {
     if (asset?.browser_download_url !== `${web}/releases/download/${tag}/${name}`) {
       throw new Error(`Missing or unexpected release asset URL for ${name}`);
     }
-    const installer = {
-      Architecture: arch, InstallerUrl: asset.browser_download_url, InstallerSha256: sums[name].toUpperCase(),
-    };
     if (cli) {
       const directory = path.basename(name, ".zip");
       const contents = new Set(execFileSync("unzip", ["-Z1", path.join(scratch, name)], { encoding: "utf8" }).trimEnd().split("\n"));
       for (const binary of binaries) {
         if (!contents.has(`${directory}/${binary}.exe`)) throw new Error(`Missing ${binary}.exe in ${name}`);
       }
-      installer.NestedInstallerFiles = [{
-        RelativeFilePath: `${directory}/${binaries[0]}.exe`,
-        PortableCommandAlias: aliases[0],
-      }];
     }
-    entries.push({ cli, installer });
+    entries.push({ arch, cli, name, url: asset.browser_download_url, sha256: sums[name] });
   }
-
-  for (const cli of [false, true]) {
-    const id = cli ? `${identifier}.CLI` : identifier;
-    const manifestDir = path.join(output, "manifests", id[0].toLowerCase(), ...id.split("."), version);
-    await mkdir(manifestDir, { recursive: true });
-    const write = (kind, suffix, contents) => writeFile(path.join(manifestDir, `${id}${suffix}.yaml`),
-      `# yaml-language-server: $schema=https://aka.ms/winget-manifest.${kind}.${manifestVersion}.schema.json\n`
-        + dump({ PackageIdentifier: id, PackageVersion: version, ...contents, ManifestType: kind, ManifestVersion: manifestVersion }, { lineWidth: -1 }));
-    await write("version", "", { DefaultLocale: locale });
-    await write("defaultLocale", `.locale.${locale}`, {
-      PackageLocale: locale, Publisher: publisher, PublisherUrl: homepage,
-      PublisherSupportUrl: `${web}/issues`, PackageName: cli ? `${app.productName} CLI` : app.productName,
-      PackageUrl: web, License: license, LicenseUrl: `${web}/blob/${tag}/LICENSE`,
-      ShortDescription: cli ? `${app.productName} command-line client` : shortDescription,
-      Description: longDescription, ReleaseNotesUrl: release.html_url,
-    });
-    await write("installer", ".installer", {
-      InstallerType: cli ? "zip" : "nullsoft",
-      ...(cli ? { NestedInstallerType: "portable", Commands: [aliases[0]] } : {
-        Scope: app.bundle.windows.nsis.installMode === "currentUser" ? "user" : "machine",
-        ProductCode: app.productName,
-        AppsAndFeaturesEntries: [{ DisplayName: app.productName, Publisher: publisher, ProductCode: app.productName }],
-      }),
-      ReleaseDate: release.published_at.slice(0, 10),
-      Installers: entries.filter((entry) => entry.cli === cli).map(({ installer }) => installer),
-    });
-  }
+  await writeWingetManifests(output, {
+    version, repository, revision: tag, releaseDate: release.published_at.slice(0, 10), releaseNotesUrl: release.html_url,
+  }, entries);
 } finally {
   await rm(scratch, { recursive: true, force: true });
 }

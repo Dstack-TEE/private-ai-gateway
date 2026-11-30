@@ -16,16 +16,18 @@ const rows = [
   ["macos-x64", "macos-26-intel", "homebrew"],
   ["windows-x64", "windows-2025", "script"],
   ["windows-arm64", "windows-11-arm", "script"],
-].map(([platform, runner, method]) => ({ platform, runner, method, name: `${platform}-${method}` }));
-const selected = rows.filter(({ name }) => !ROW || ROW === "native" || name === ROW);
+  ["windows-x64", "windows-2025", "winget", "windows-winget"],
+].map(([platform, runner, method, name = `${platform}-${method}`]) => ({ platform, runner, method, name }));
+const selected = rows.filter(({ name, method }) => name === ROW || (method !== "winget" && (!ROW || ROW === "native")));
 assert.ok(selected.length, `Unknown macOS or Windows install row ${ROW}`);
 
 const explicitTag = EXPLICIT_TAG === "true";
 const publishedSource = PACKAGE_SOURCE === "published";
 const desktop = selected.filter(({ method }) => method === "dmg" || method === "nsis");
-const artifacts = publishedSource ? [] : selected.filter(({ method }) => method !== "homebrew");
+const artifacts = publishedSource ? [] : selected.filter((row) =>
+  desktop.includes(row) || row.method === "winget" || row.method === "script");
 const published = publishedSource && explicitTag ? [...desktop] : [];
-const candidates = publishedSource ? selected.filter((row) => !desktop.includes(row)) : [];
+const candidates = publishedSource ? selected.filter((row) => !desktop.includes(row) && row.method !== "winget") : [];
 if (candidates.length) {
   const { version, prerelease } = versionRelease(TAG.slice("desktop-v".length));
   const release = JSON.parse(execFileSync("gh", ["release", "view", TAG, "--repo", GITHUB_REPOSITORY,
