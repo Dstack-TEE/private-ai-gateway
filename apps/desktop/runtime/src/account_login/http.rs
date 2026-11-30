@@ -6,7 +6,7 @@ pub(super) fn client() -> Result<Client, Error> {
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(35))
         .build()
-        .map_err(|_| "Cannot initialize account connection".into())
+        .map_err(|_| "Cannot initialize account sign-in".into())
 }
 
 pub(super) async fn request_json(
@@ -75,24 +75,24 @@ pub(super) fn protocol_error(data: &Value) -> Option<&str> {
 
 pub(super) fn account_error(status: StatusCode, data: &Value) -> Error {
     let message = match protocol_error(data) {
-        Some("org_required") => "Select an organization on the connection page and try again.",
-        Some("keys_permission_required" | "organization_permission_required") => "Your organization must grant key-management permission before you can connect.",
+        Some("org_required") => "Select an organization on the sign-in page and try again.",
+        Some("keys_permission_required" | "organization_permission_required") => "Your organization must grant key-management permission before you can sign in.",
         Some("rate_limited") => "Balance refresh is temporarily limited. Try again in a minute.",
         Some("balance_unavailable") => "Balance is temporarily unavailable. Try refreshing later.",
         Some("billing_permission_required") => "Your account does not have permission to view this balance.",
         Some("account_mapping_conflict") => "Account setup conflicts with an existing account. Contact RedPill support.",
-        Some("account_setup_unavailable" | "account_service_unavailable" | "organization_unavailable" | "authorization_unavailable") => "Account setup is temporarily unavailable. Retry connecting.",
-        Some("device_disabled") => "This device key was disabled. Manage it in RedPill Keys before reconnecting.",
-        Some("subscription_keys_disabled") => "Subscription keys are currently unavailable. Choose Balance to connect.",
+        Some("account_setup_unavailable" | "account_service_unavailable" | "organization_unavailable" | "authorization_unavailable") => "Account setup is temporarily unavailable. Try signing in again.",
+        Some("device_disabled") => "This device key was disabled. Manage it in RedPill Keys before signing in again.",
+        Some("subscription_keys_disabled") => "Subscription keys are currently unavailable. Choose Balance to continue.",
         Some("no_active_subscription") => "This account has no active API subscription. Choose Balance or renew your subscription.",
         Some("subscription_key_limit_reached") => "This subscription has reached its key limit. Free a key slot in RedPill Keys or choose Balance.",
         Some("device_migration_required" | "device_credential_mismatch") => "This device credential needs repair in RedPill Keys.",
-        Some("invalid_authorization" | "invalid_identity" | "credentials_required" | "device_unavailable") => "Your authorization is no longer valid. Reconnect the account.",
+        Some("invalid_authorization" | "invalid_identity" | "credentials_required" | "device_unavailable") => "Your authorization is no longer valid. Sign in again.",
         Some("key_store_unavailable") => "The credential service is unavailable. Retry saving; your previous credential is unchanged.",
         Some("account_unavailable") => "This account is unavailable. Contact your organization administrator.",
-        Some("not_available") => "Account connection is not enabled on this service.",
+        Some("not_available") => "Account sign-in is not enabled for this provider.",
         Some("access_denied") => "Authorization was declined.",
-        Some("expired_token") => "Authorization expired; reconnect the account.",
+        Some("expired_token") => "Authorization expired; sign in again.",
         _ => return rejected(status),
     };
     Error::account(format!("Account: {message}"))

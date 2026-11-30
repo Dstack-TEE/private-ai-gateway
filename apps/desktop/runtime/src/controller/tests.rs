@@ -206,7 +206,7 @@ fn completed_authorization_is_staged_until_explicit_save_and_bound_to_its_provid
                 .await
                 .unwrap_err()
                 .to_string(),
-            "Reconnect the selected provider"
+            "Sign in to the selected provider again."
         );
         // A different editor must not replace the active authorization.
         let other = ConfidentialProfileInput {
@@ -241,7 +241,7 @@ fn completed_authorization_is_staged_until_explicit_save_and_bound_to_its_provid
                 .err()
                 .unwrap()
                 .to_string(),
-            "Account connection is only available for Phala and RedPill"
+            "Account sign-in is only available for Phala and RedPill."
         );
         assert!(runtime.state().profiles.is_empty());
         assert!(runtime.account_login.lock().await.is_none());

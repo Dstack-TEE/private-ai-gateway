@@ -30,7 +30,7 @@ current general account portals:
 | Get API key | `https://cloud.phala.com/dashboard`, `https://www.redpill.ai/dashboard` | Blocked: general dashboards are not verified purchase-free |
 | Manage account | `https://redpill.ai/orgs/{organization}` | Blocked: organization portal is not verified purchase-free |
 
-Account connection, account switching and manual key entry remain. Neutral
+Account sign-in, account switching and manual key entry remain. Neutral
 account/security/key-management links may return only after their actual connected
 pages and redirects have been audited. Reviewer notes must identify Phala and
 RedPill as external cloud infrastructure providers and describe exactly where the

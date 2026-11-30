@@ -343,7 +343,7 @@ export function ProfileEditorDialog({ profile, startAfterSave = false, onClose, 
           {!provider.presetUrl && <FormField id="profile-endpoint" className="gap-2" label="Endpoint URL" description={<>Requires ACI support. <Button type="button" variant="link" className="h-auto p-0 text-xs align-baseline" onClick={() => { void desktopApi.openAboutLink("aci").catch(reportError); }}>About ACI<ExternalLink size={12} aria-hidden="true" /></Button></>}><Input id="profile-endpoint" aria-describedby="profile-endpoint-note" value={draft.remoteUrl} onChange={(event) => setDraft((current) => ({ ...current, remoteUrl: event.target.value }))} disabled={frozen || working} spellCheck={false} autoComplete="off" /></FormField>}
           <Tabs value={provider.accountLogin ? authMethod : "apiKey"} className="gap-4"
             onValueChange={(next) => { if (next === "account" || next === "apiKey") void chooseAuthMethod(next); }}>
-            {provider.accountLogin && <TabsList aria-label="Connection method" className="w-full">
+            {provider.accountLogin && <TabsList aria-label="Authentication method" className="w-full">
               <TabsTrigger value="account" disabled={working || frozen}>Account</TabsTrigger>
               <TabsTrigger value="apiKey" disabled={working || frozen}>API key</TabsTrigger>
             </TabsList>}
