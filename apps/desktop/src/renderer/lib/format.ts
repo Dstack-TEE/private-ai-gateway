@@ -54,7 +54,7 @@ export function parentDirectory(value: string): string {
 const dayFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 const timeFormat = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
 const dateTimeFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
-const compactFormat = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
+const compactFormat = new Intl.NumberFormat(undefined, { notation: "compact" });
 
 /** A time of day, or with `date` the day and time, of a millisecond timestamp. */
 export function formatTimestamp(value: number, date = false): string {
@@ -66,7 +66,7 @@ export function formatDay(value: number): string {
   return dayFormat.format(value);
 }
 
-/** A figure abbreviated for a summary or an axis: 950, 9K, 1.5M. */
+/** A figure abbreviated for a summary or an axis, to two significant digits: 0.02, 950, 9K, 1.5M. */
 export function formatCompact(value: number): string {
   return compactFormat.format(value);
 }
