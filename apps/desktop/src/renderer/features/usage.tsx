@@ -275,7 +275,7 @@ export function UsageProofDialog({ activity: listed, ...control }: { activity: R
   return (
     <AppDialog {...control} title="Request receipt" description={formatTimestamp(activity.at * 1_000, true)} className="sm:max-w-xl">
       {error && <Alert variant="destructive"><AlertTitle>Could not refresh this record</AlertTitle><AlertDescription>{errorMessage(error)}</AlertDescription></Alert>}
-      <AppDialogBody className="flex flex-col gap-5" label="Usage proof details"><Evidence activity={activity} />{activity.receiptId && <SignedReceipt recordId={activity.id} />}</AppDialogBody>
+      <AppDialogBody className="flex flex-col gap-5" label="Request receipt details"><Evidence activity={activity} />{activity.receiptId && <SignedReceipt recordId={activity.id} />}</AppDialogBody>
       <DoneFooter />
     </AppDialog>
   );
