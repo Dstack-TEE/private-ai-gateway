@@ -1561,7 +1561,7 @@ flock -n "$PAP_TEST_INSTANCE_LOCK" true"#,
         fs::create_dir(&payload).unwrap();
         write_script(
             &payload.join("private-ai-proxy"),
-            "echo 'private-ai-proxy 0.1.8'",
+            "test \"$*\" = '--version' || exit 2\nprintf 'private-ai-proxy 0.1.8\\n'",
         );
         for name in distribution::binaries().filter(|&name| name != distribution::CLI) {
             write_script(&payload.join(name), "exit 0");

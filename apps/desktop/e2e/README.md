@@ -160,8 +160,8 @@ the live key.
 
 The **Release gate** job runs on `main` for a full live run without a tag.
 It requires all same-run package builds, both live agent jobs, the Linux
-systemd package rows, macOS DMG and Windows NSIS to pass. Use its result
-when releasing. [Pre-tag runbook](../docs/distribution.md#pre-tag-live-e2e-gate)
+systemd rows, macOS DMG, Windows NSIS and the Windows script rows to pass.
+[Pre-tag runbook](../docs/distribution.md#pre-tag-live-e2e-gate)
 
 Published-stable jobs appear as `published stable <version> channel check`
 and report the health of the published channels independently of the gate.

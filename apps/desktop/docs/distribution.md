@@ -225,8 +225,8 @@ gh run view "$run_id" --json jobs --jq '.jobs[] | select(.name == "Release gate"
 
 Require `success` before creating any `desktop-v*` tag or merging a release
 PR that creates one. The gate requires successful same-run package builds, both live
-agent jobs, Linux systemd package installs, macOS DMG installs and Windows
-NSIS installs. Record the run and its head SHA. Run the gate again if
+agent jobs, Linux systemd installs, macOS DMG installs, Windows NSIS installs
+and the Windows script rows. Record the run and its head SHA. Run the gate again if
 `main` advances before the release PR is merged.
 
 The nightly and manual no-tag runs report independently failing published
