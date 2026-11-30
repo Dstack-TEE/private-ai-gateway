@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.12.1](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.12.0...desktop-v0.12.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* **desktop:** honor aliases in bare CLI help ([898fd4d](https://github.com/Dstack-TEE/private-ai-gateway/commit/898fd4d4343cb83eb8915893df83538b96335de2))
+* **desktop:** install and remove WinGet packages cleanly ([b291897](https://github.com/Dstack-TEE/private-ai-gateway/commit/b291897e0781fe5419579fb06bbf5970ba9041a6))
+* **desktop:** make WinGet installs and uninstalls reliable ([8b53b37](https://github.com/Dstack-TEE/private-ai-gateway/commit/8b53b3724642f4088bfdcc0fa368b7b34b09d2db))
+* **desktop:** preserve protection when rerunning install scripts ([e63e46d](https://github.com/Dstack-TEE/private-ai-gateway/commit/e63e46dbb7d721732f5b6c81fbf15d20b2412678))
+* **desktop:** reuse editable Mac App Store versions ([7a43bc7](https://github.com/Dstack-TEE/private-ai-gateway/commit/7a43bc742a199864fe96e65c2c40f377e79932f8))
+* **desktop:** reuse editable Mac App Store versions ([a287163](https://github.com/Dstack-TEE/private-ai-gateway/commit/a287163a300a6d19449520f1bd01c272fc39798a))
+* **desktop:** show help on bare pap invocation ([da12e26](https://github.com/Dstack-TEE/private-ai-gateway/commit/da12e260f0ef45dc976e076e7b975f4130baeb77))
+* **desktop:** show help on bare pap invocation ([3babbc9](https://github.com/Dstack-TEE/private-ai-gateway/commit/3babbc939e9761d55c71d1fb017af0ff7c8e53f2))
+
+
+### Miscellaneous Chores
+
+* **desktop:** release 0.12.1 ([#703](https://github.com/Dstack-TEE/private-ai-gateway/issues/703)) ([47e58cd](https://github.com/Dstack-TEE/private-ai-gateway/commit/47e58cd1803420470e66b2f3c8c8315089a2a07b))
+
 ## [0.12.0](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.11.1...desktop-v0.12.0) (2026-11-29)
 
 This release covers every change since 0.11.1, including 0.12.0-beta.1 and 0.12.0-beta.2.
