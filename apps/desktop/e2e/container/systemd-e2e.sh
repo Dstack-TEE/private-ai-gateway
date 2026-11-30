@@ -6,8 +6,9 @@ phase="${1:?prepare or resume is required}"
 case "$phase" in prepare|resume) ;; *) echo "Unknown phase: $phase" >&2; exit 2 ;; esac
 api_key=""
 skip_request="${PAP_E2E_SKIP_REQUEST:-false}"
-if [[ "$phase" == prepare && "$skip_request" != true ]]; then
+if [[ "$skip_request" != true ]]; then
   api_key="$(cat)"
+  : "${api_key:?Pass the live API key on stdin}"
 fi
 uid="$(id -u tester)"
 case "$row" in
@@ -57,20 +58,40 @@ assert_settings() {
 }
 save_evidence() {
   local name="$1" text="$2"
-  printf '%s\n' "$text" >"/work/$name"
-  if [[ "$skip_request" != true && -n "$api_key" ]] && grep -Fq "$api_key" "/work/$name"; then
-    echo "API key appeared in $name" >&2
-    exit 1
+  if [[ -n "$api_key" && "$text" == *"$api_key"* ]]; then
+    echo "Withheld $name because it contained the API key" >&2
+    return 1
   fi
+  printf '%s\n' "$text" >"/work/$name"
 }
 
+save_journal() {
+  # Match the tester's service and user-manager entries in the root-readable journal.
+  save_evidence backend.log "$(journalctl --no-pager -n 100 \
+    _UID="$uid" _SYSTEMD_USER_UNIT="$unit" + _UID="$uid" USER_UNIT="$unit" 2>&1 || true)"
+}
+
+collect_failure_evidence() {
+  local status=$?
+  if ((status != 0)); then
+    save_journal || true
+    save_evidence unit.txt "$(userctl show "$unit" -p FragmentPath -p ExecStart -p MainPID -p ActiveState -p Result 2>&1 || true)" || true
+    if [[ ! -f /work/status.json ]]; then
+      save_evidence status.json "$(check "$pap" --json status 2>&1 || true)" || true
+    fi
+  fi
+}
+trap collect_failure_evidence EXIT
+
 wait_for_upgraded_backend() {
-  local evidence="$1" status_json=""
+  local evidence="$1" legacy="${2:-false}" status_json=""
   for _ in $(seq 1 90); do
     if status_json="$(check "$pap" --json status)" &&
-      jq -e --arg version "$updated_version" --argjson skip "$skip_request" '
+      jq -e --arg version "$updated_version" --argjson skip "$skip_request" --argjson legacy "$legacy" '
         .backend.version == $version and
-        (if $skip then .loginService.active == true
+        (if $legacy then .loginService.active == true and .gateway.status == "stopped" and
+            .gateway.sessionActive == false and ($skip or .gateway.protection.phase == "notProtected")
+         elif $skip then .loginService.active == true
          else .gateway.protection.phase == "protected" and .gateway.status == "verified" and .gateway.sessionActive == true
          end)
       ' <<<"$status_json" >/dev/null; then
@@ -83,6 +104,8 @@ wait_for_upgraded_backend() {
   echo "The $updated_version backend did not reach the expected state within 90 seconds" >&2
   return 1
 }
+
+installer_restarts_backend() { check "$pap" service installer-restart --help >/dev/null 2>&1; }
 
 if [[ "$phase" == prepare ]]; then
   echo "[$row] install"
@@ -139,6 +162,18 @@ if [[ "$phase" == prepare ]]; then
         echo "The upgraded script install did not record the expected receipt" >&2
         exit 1
       fi
+      if installer_restarts_backend; then
+        wait_for_upgraded_backend upgraded-status.json
+        upgraded_pid="$(userctl show "$unit" --property=MainPID --value)"
+        test "$upgraded_pid" -gt 0 && test "$upgraded_pid" != "$main_pid" || {
+          echo "The installer did not restart the supervised backend" >&2
+          exit 1
+        }
+        echo "[$row] installer restarted the backend from PID $main_pid to $upgraded_pid before reboot"
+      elif [[ -z "$PAP_E2E_PUBLISHED_TAG" ]]; then
+        echo "The candidate CLI is missing the installer restart capability" >&2
+        exit 1
+      fi
     fi
     userctl is-enabled "$unit"
   else
@@ -155,11 +190,19 @@ done
 userctl is-active "$unit"
 
 echo "[$row] status and doctor"
-wait_for_upgraded_backend status.json
+if [[ "$row" == ubuntu-script-npm && -n "$from_tag" ]] && ! installer_restarts_backend; then
+  wait_for_upgraded_backend status.json true
+  if [[ "$skip_request" != true ]]; then
+    check "$pap" --yes start
+    wait_for_upgraded_backend status.json
+  fi
+else
+  wait_for_upgraded_backend status.json
+fi
 doctor_json="$(check "$pap" --json doctor)"
 assert_settings
 save_evidence doctor.json "$doctor_json"
-save_evidence backend.log "$(journalctl _UID="$uid" -u "$unit" --no-pager -n 100 2>&1 || true)"
+save_journal
 if [[ "$skip_request" == true ]]; then
   cmp -s "$opencode_snapshot" "$opencode_config" || { echo "Upgrade changed the user's OpenCode config" >&2; exit 1; }
 else

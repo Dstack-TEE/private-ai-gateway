@@ -332,6 +332,9 @@ fn service(client: &Client, global: &Global, command: &Service) -> Result<Value,
             client.restart_service()?;
             value(client.version()?)
         }
+        Service::InstallerRestart { install_dir } => Ok(json!({
+            "wasRunning": client.restart_for_installer(install_dir.as_deref())?
+        })),
         Service::Enable => {
             // The backend that runs now moves under the service manager, and
             // one that is not running starts there, like `systemctl enable --now`.

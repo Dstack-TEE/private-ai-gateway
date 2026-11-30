@@ -68,12 +68,18 @@ case "$row" in
     case "$version" in *-beta.*) channel=beta ;; esac
     # The installer runs the extracted CLI to verify its version. /tmp is noexec.
     "${as_tester[@]}" TMPDIR=/var/tmp PATH=/home/tester/.local/bin:/usr/local/bin:/usr/bin:/bin \
+      XDG_RUNTIME_DIR="/run/user/$(id -u tester)" \
       bash -ec '
-        installer="$(mktemp)"
-        trap '\''rm "$installer"'\'' EXIT
-        curl -fsSL -o "$installer" https://redpill.ai/private-ai-proxy/install.sh
-        sh "$installer" --channel "$1" --version "$2" --install-dir "$HOME/.local/share/private-ai-proxy-custom" --bin-dir "$HOME/.local/bin"
-      ' _ "$channel" "$version"
+        args=(--channel "$1" --version "$2" --install-dir "$HOME/.local/share/private-ai-proxy-custom" --bin-dir "$HOME/.local/bin")
+        if [[ -z "$PAP_E2E_PUBLISHED_TAG" ]]; then
+          sh /installers/install-private-ai-proxy.sh "${args[@]}" --verified-checksums "$3/SHA256SUMS"
+        else
+          installer="$(mktemp)"
+          trap '\''rm "$installer"'\'' EXIT
+          curl -fsSL -o "$installer" https://redpill.ai/private-ai-proxy/install.sh
+          sh "$installer" "${args[@]}"
+        fi
+      ' _ "$channel" "$version" "$packages"
     ;;
   ubuntu-npm-nvm)
     "${as_tester[@]}" bash -ec '

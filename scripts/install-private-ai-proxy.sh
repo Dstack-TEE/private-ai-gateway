@@ -133,7 +133,17 @@ cleanup() {
 }
 trap cleanup EXIT HUP INT TERM
 
-curl_get --output "$TEMP_DIR/$ARCHIVE" "$RELEASE_URL/$ARCHIVE" || fail "cannot download $ARCHIVE"
+archive_path="$TEMP_DIR/$ARCHIVE"
+staged_archive=""
+if [ -n "$VERIFIED_CHECKSUMS" ]; then
+  case "$VERIFIED_CHECKSUMS" in /*) ;; *) VERIFIED_CHECKSUMS="./$VERIFIED_CHECKSUMS" ;; esac
+  staged_archive="$(dirname "$VERIFIED_CHECKSUMS")/$ARCHIVE"
+fi
+if [ -f "$staged_archive" ]; then
+  cp "$staged_archive" "$archive_path" || fail "cannot stage $ARCHIVE"
+else
+  curl_get --output "$archive_path" "$RELEASE_URL/$ARCHIVE" || fail "cannot download $ARCHIVE"
+fi
 if [ -z "$VERIFIED_CHECKSUMS" ]; then
   VERIFIED_CHECKSUMS="$TEMP_DIR/SHA256SUMS"
   curl_get --output "$VERIFIED_CHECKSUMS" "$RELEASE_URL/SHA256SUMS" || fail "cannot download SHA256SUMS"
@@ -142,16 +152,16 @@ fi
 EXPECTED_SHA=$(awk -v name="$ARCHIVE" '$2 == name { print $1 }' "$VERIFIED_CHECKSUMS")
 [ "$(printf '%s\n' "$EXPECTED_SHA" | grep -c .)" -eq 1 ] || fail "SHA256SUMS must contain exactly one entry for $ARCHIVE"
 if command -v sha256sum >/dev/null 2>&1; then
-  ACTUAL_SHA=$(sha256sum "$TEMP_DIR/$ARCHIVE" | awk '{ print $1 }')
+  ACTUAL_SHA=$(sha256sum "$archive_path" | awk '{ print $1 }')
 elif command -v shasum >/dev/null 2>&1; then
-  ACTUAL_SHA=$(shasum -a 256 "$TEMP_DIR/$ARCHIVE" | awk '{ print $1 }')
+  ACTUAL_SHA=$(shasum -a 256 "$archive_path" | awk '{ print $1 }')
 else
   fail "sha256sum or shasum is required"
 fi
 [ "$ACTUAL_SHA" = "$EXPECTED_SHA" ] || fail "checksum mismatch for $ARCHIVE"
 
 mkdir "$TEMP_DIR/extracted"
-tar -tzf "$TEMP_DIR/$ARCHIVE" | sort > "$TEMP_DIR/archive.list"
+tar -tzf "$archive_path" | sort > "$TEMP_DIR/archive.list"
 {
   printf '%s/\n' "$BASE"
   # shellcheck disable=SC2086
@@ -161,7 +171,7 @@ tar -tzf "$TEMP_DIR/$ARCHIVE" | sort > "$TEMP_DIR/archive.list"
 } > "$TEMP_DIR/expected.list"
 sort "$TEMP_DIR/expected.list" -o "$TEMP_DIR/expected.list"
 cmp -s "$TEMP_DIR/archive.list" "$TEMP_DIR/expected.list" || fail "archive contains unexpected paths"
-tar -xzf "$TEMP_DIR/$ARCHIVE" -C "$TEMP_DIR/extracted"
+tar -xzf "$archive_path" -C "$TEMP_DIR/extracted"
 SOURCE_DIR="$TEMP_DIR/extracted/$BASE"
 # shellcheck disable=SC2086
 for executable in $BINARIES; do
@@ -203,9 +213,14 @@ for command_name in $COMMANDS; do
   fi
 done
 
+restart_backend=false
 if [ -n "$old_executable" ] && [ -x "$old_executable" ]; then
   if [ "$SKIP_SERVICE_STOP" = false ]; then
-    "$old_executable" --yes service stop >/dev/null || fail "cannot stop the existing Private AI Proxy service"
+    if "$SOURCE_DIR/private-ai-proxy" service installer-restart --help >/dev/null 2>&1; then
+      restart_backend=true
+    else
+      "$old_executable" --yes service stop >/dev/null || fail "cannot stop the existing Private AI Proxy service"
+    fi
   fi
 elif [ "$SKIP_SERVICE_STOP" = true ]; then
   fail "--skip-service-stop requires an existing installation"
@@ -243,6 +258,11 @@ for command_name in $COMMANDS; do
   ln -s "$TARGET_DIR/private-ai-proxy" "$temporary_link"
   mv -f "$temporary_link" "$command_path"
 done
+
+if [ "$restart_backend" = true ]; then
+  PATH="$BIN_DIR:$PATH" "$BIN_DIR/private-ai-proxy" service installer-restart ||
+    fail "cannot restart the existing Private AI Proxy service"
+fi
 
 if [ -n "$old_executable" ]; then
   old_directory=$(dirname "$old_executable")

@@ -85,12 +85,23 @@ function nsis(executable, argumentsText, expectedExitCode = 0) {
 
 function artifact(suffix, expectedTag = tag, packageDir = "pap-packages") {
   const packages = path.join(RUNNER_TEMP, packageDir);
-  const pattern = new RegExp(`^private-ai-proxy-(\\d+\\.\\d+\\.\\d+(?:-beta\\.\\d+)?)-${platform}\\.${suffix}$`);
+  const prefix = suffix === "zip" ? "private-ai-proxy-cli" : "private-ai-proxy";
+  const pattern = new RegExp(`^${prefix}-(\\d+\\.\\d+\\.\\d+(?:-beta\\.\\d+)?)-${platform}\\.${suffix}$`);
   const files = readdirSync(packages).filter((file) => pattern.test(file));
   assert.equal(files.length, 1, `Expected exactly one ${platform} ${suffix} installer`);
-  if (expectedTag) assert.equal(files[0], `private-ai-proxy-${expectedTag.slice("desktop-v".length)}-${platform}.${suffix}`);
+  if (expectedTag) assert.equal(files[0], `${prefix}-${expectedTag.slice("desktop-v".length)}-${platform}.${suffix}`);
   return { file: path.join(packages, files[0]), version: files[0].match(pattern)[1] };
 }
+
+function installWindowsScript(script, version, packageFile) {
+  const channel = version.includes("-beta.") ? "beta" : "stable";
+  const args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script,
+    "-Channel", channel, "-Version", version, "-InstallDir", directory];
+  if (packageFile) args.push("-VerifiedChecksums", path.join(path.dirname(packageFile), "SHA256SUMS"));
+  run("pwsh.exe", args);
+}
+
+const candidateScript = path.resolve(import.meta.dirname, "../../../scripts/install-private-ai-proxy.ps1");
 
 let version = tag?.replace(/^desktop-v/, "");
 let directory;
@@ -135,12 +146,17 @@ async function install() {
       commands = directory;
       binary = path.join(directory, commandName);
       assert.ok(!exists(directory), "The standalone CLI installation directory already exists");
-      const response = await fetch("https://redpill.ai/private-ai-proxy/install.ps1", { signal: AbortSignal.timeout(30_000) });
-      assert.ok(response.ok, `Could not download the official Windows installer: HTTP ${response.status}`);
-      const script = path.join(scratch, "install.ps1");
-      writeFileSync(script, Buffer.from(await response.arrayBuffer()));
-      const channel = version.includes("-beta.") ? "beta" : "stable";
-      run("pwsh.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Channel", channel, "-Version", version]);
+      if (tag) {
+        const response = await fetch("https://redpill.ai/private-ai-proxy/install.ps1", { signal: AbortSignal.timeout(30_000) });
+        assert.ok(response.ok, `Could not download the official Windows installer: HTTP ${response.status}`);
+        const script = path.join(scratch, "install.ps1");
+        writeFileSync(script, Buffer.from(await response.arrayBuffer()));
+        installWindowsScript(script, version);
+      } else {
+        const archive = fromTag ? artifact("zip", fromTag, "pap-from") : artifact("zip");
+        version = archive.version;
+        installWindowsScript(candidateScript, version, archive.file);
+      }
       break;
     }
     case "nsis": {
@@ -265,6 +281,31 @@ async function upgradeNsis() {
   }
 }
 
+async function upgradeScript() {
+  const archive = artifact("zip");
+  const previous = status();
+  assert.ok(previous.backend?.processId > 0, "Expected the old Windows script backend to be running");
+  assertPath(previous.backend.executable, path.join(directory, "private-ai-proxy-service.exe"), "The old script backend belongs to another installation");
+  const agentConfig = JSON.parse(readFileSync(opencodeConfig, "utf8"));
+  pap(["--yes", "settings", "set", "notifications.enabled", "false"]);
+  console.log(`Upgrading ${fromTag} -> desktop-v${archive.version} with the candidate Windows script`);
+  installWindowsScript(candidateScript, archive.version, archive.file);
+  version = archive.version;
+  checkAliases();
+  const current = status();
+  assert.equal(current.backend?.version, version, "The script did not restart the backend with the candidate binaries");
+  assert.notEqual(current.backend.instanceId, previous.backend.instanceId, "The old backend survived the upgrade");
+  checkUserSetting();
+  if (live) {
+    await waitFor("verified protection to resume after the script upgrade", () => {
+      const gateway = status().gateway;
+      return gateway?.protection.phase === "protected" && gateway.status === "verified" && gateway.sessionActive === true;
+    }, 90_000);
+  }
+  assert.deepEqual(JSON.parse(readFileSync(opencodeConfig, "utf8")), agentConfig, "The installer changed the OpenCode configuration");
+  console.log(`Installer restarted the backend from PID ${previous.backend.processId} to ${current.backend.processId}`);
+}
+
 function checkDoctor() {
   const doctor = JSON.parse(pap(["--json", "doctor"]));
   assert.equal(doctor.backendRunning, true, "PAP doctor did not find the installed backend running");
@@ -343,7 +384,8 @@ async function uninstall() {
       run("brew", ["uninstall", "--formula", formula]);
     } else {
       pap(["--yes", "cli", "uninstall"]);
-      rmSync(directory, { recursive: true });
+      // Windows may briefly retain a handle after the stopped process exits.
+      rmSync(directory, { recursive: true, maxRetries: 10, retryDelay: 250 });
     }
   }
   assert.ok(!backendPid || !processExists(backendPid), "The installed backend process survived uninstall");
@@ -392,7 +434,10 @@ try {
     await waitFor("the installed backend to start", () => status().backend);
     await restartInstalledBackend(pap, status, launchdPlist);
   }
-  if (fromTag) await upgradeNsis();
+  if (fromTag) {
+    if (method === "script") await upgradeScript();
+    else await upgradeNsis();
+  }
   assertLoginBackend(status());
   checkDoctor();
 } catch (error) {

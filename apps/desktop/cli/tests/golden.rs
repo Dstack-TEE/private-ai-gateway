@@ -230,8 +230,13 @@ Global Options:
     let script = pap().args(["completions", "bash"]).output().unwrap().stdout;
     snapbox::assert_data_eq!(
         hex::encode(Sha256::digest(&script)),
-        str!["fec001d7088e05cc25673d890af55bbb9640d3699fba24de59ae7723770295de"]
+        str!["a5798c484531fc3cc9bd7e55383aea13e6a9e7311d3305ade99d44166aa938e5"]
     );
+    let service_help = pap().args(["service", "--help"]).output().unwrap();
+    assert!(service_help.status.success());
+    let help = String::from_utf8(service_help.stdout).unwrap();
+    assert!(!help.contains("installer-restart"));
+    assert!(!help.contains("--install-dir"));
 }
 
 #[test]

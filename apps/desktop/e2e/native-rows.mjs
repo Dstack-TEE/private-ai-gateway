@@ -24,7 +24,8 @@ assert.ok(selected.length, `Unknown macOS or Windows install row ${ROW}`);
 const explicitTag = EXPLICIT_TAG === "true";
 const publishedSource = PACKAGE_SOURCE === "published";
 const desktop = selected.filter(({ method }) => method === "dmg" || method === "nsis");
-const artifacts = publishedSource ? [] : selected.filter((row) => desktop.includes(row) || row.method === "winget");
+const artifacts = publishedSource ? [] : selected.filter((row) =>
+  desktop.includes(row) || row.method === "winget" || row.method === "script");
 const published = publishedSource && explicitTag ? [...desktop] : [];
 const candidates = publishedSource ? selected.filter((row) => !desktop.includes(row) && row.method !== "winget") : [];
 if (candidates.length) {

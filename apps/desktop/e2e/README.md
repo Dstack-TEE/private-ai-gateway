@@ -105,9 +105,9 @@ takes about 10 minutes and sends about a dozen tiny prompts.
 containers. Use `--packages DIR` with a package-only artifact downloaded by
 CI, or `--run` for a completed `desktop-native.yml` package-only workflow run.
 Both paths verify `SHA256SUMS` or the GitHub artifact digest before
-installation. Keep `--tag` for a published release. The install-script and
-nvm/npm rows are tag-only because package-only artifacts do not contain the
-published install script or npm package. Each row upgrades from the most
+installation. Use `--tag` for a published release. The script row can also
+use the checkout's installer with the CLI archive from a package-only
+artifact. The nvm/npm row uses published releases. Each row upgrades from the most
 recently published stable desktop release with a lower version than the
 target. Use `--from-tag` locally or `from_tag` in a dispatch to select a
 different older stable release. A run with no eligible release logs the
@@ -125,8 +125,11 @@ the harness prints the documented import command, imports the key and
 retries the upgrade. Both variants check the upgraded lifecycle through
 uninstall.
 
-The script row reruns the hosted installer for the target version and checks
-the new install receipt. The npm row installs the exact target version into
+The script row checks the new install receipt and, for targets with installer
+restart support, checks that the installer replaces the running backend before
+reboot. It checks that a live session resumes without `pap start`. For older
+published targets it checks the documented stopped state and runs `pap start`
+before the relogin check. The npm row installs the exact target version into
 the same nvm prefix. All rows check the CLI version, that the enabled login
 service starts the upgraded backend, and that a saved Private AI Proxy
 preference survives. Live runs connect OpenCode and make a request before
@@ -135,6 +138,12 @@ Keyless runs compare the user's OpenCode configuration. Afterward the
 package removal hook or the documented script/npm uninstall sequence must
 remove the service and command links and strictly restore the user's
 OpenCode configuration.
+
+For a failed systemd row, download the `systemd-failure-<job>-<row>` artifact
+from the workflow run. It contains the available PAP status, doctor output,
+systemd unit properties, and the tail of the user-unit journal. The harness
+withholds files containing the live API key. Local runs print the path to
+the retained evidence directory.
 
 The full no-tag workflow builds the current Linux x64 and arm64 packages.
 The live agent and systemd package rows use the Linux x64 artifacts.
@@ -151,8 +160,8 @@ the live key.
 
 The **Release gate** job runs on `main` for a full live run without a tag.
 It requires all same-run package builds, both live agent jobs, the Linux
-systemd package rows, macOS DMG and Windows NSIS to pass. Use its result
-when releasing. [Pre-tag runbook](../docs/distribution.md#pre-tag-live-e2e-gate)
+systemd rows, macOS DMG, Windows NSIS and the Windows script rows to pass.
+[Pre-tag runbook](../docs/distribution.md#pre-tag-live-e2e-gate)
 
 Published-stable jobs appear as `published stable <version> channel check`
 and report the health of the published channels independently of the gate.
@@ -171,12 +180,14 @@ every macOS and Windows row.
 | `macos-arm64-dmg`, `macos-x64-dmg` | Same-run or tagged release DMG, copied to `/Applications` |
 | `windows-x64-nsis`, `windows-arm64-nsis` | Previous stable, then the same-run or tagged installer in silent `/UPDATE` mode |
 | `macos-arm64-homebrew`, `macos-x64-homebrew` | Official Homebrew formula |
-| `windows-x64-script`, `windows-arm64-script` | Official hosted PowerShell installer |
+| `windows-x64-script`, `windows-arm64-script` | Previous stable, then the checkout's PowerShell installer and same-run CLI archive. The published row uses the official hosted installer |
 
 With a `tag` input, the DMG and NSIS rows verify the tagged release's
 installers against `SHA256SUMS`, and the Windows script uses the exact version
 and its channel. Without `tag`, those desktop installers come from the current
-run and the script and Homebrew use the latest stable `desktop-v` tag. The
+run. The published script and Homebrew rows use the latest stable `desktop-v`
+tag. The candidate Windows script rows check that the installer itself restarts
+the running backend and preserves settings and OpenCode configuration. The
 matrix annotates the run with Homebrew skips when the requested version is
 a beta or the tap has yet to update to the requested stable version.
 
@@ -209,10 +220,7 @@ the native smoke on `main` with `matrix: native`.
 Manual cleanup uses `pap --yes service disable --for-uninstall`,
 `pap --yes service stop`, and `pap --yes stop --offline --for-uninstall`.
 A row fails if its published CLI lacks a required flag. Uninstall must restore
-the original OpenCode configuration. While the latest stable release is
-0.11.1, the no-tag Homebrew and hosted PowerShell installer rows are expected
-to fail on pull requests because 0.11.1 rejects `--for-uninstall`. These
-checks keep the same cleanup requirements while awaiting 0.12.0 stable.
+the original OpenCode configuration.
 
 Dispatch `Desktop live E2E` with `matrix: windows-winget` and leave `tag`
 empty to test the current Windows x64 artifacts without an API key. The row
