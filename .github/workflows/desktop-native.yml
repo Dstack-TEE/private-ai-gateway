@@ -457,4 +457,15 @@ jobs:
             echo "The dispatch API returned no workflow_run_id for private-ai-proxy-npm.yml" >&2
             exit 1
           fi
+          # GitHub can return the run ID before the run is visible to the runs API.
+          # Wait for the run to become readable before gh run watch performs its
+          # first lookup.
+          lookups=12
+          until gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" --silent >/dev/null; do
+            if ((--lookups == 0)); then
+              echo "GitHub did not expose the dispatched npm run after a minute" >&2
+              exit 1
+            fi
+            sleep 5
+          done
           gh run watch "$run_id" --repo "$GITHUB_REPOSITORY" --exit-status --interval 30
