@@ -192,10 +192,15 @@ save_journal
 if [[ "$skip_request" == true ]]; then
   cmp -s "$opencode_snapshot" "$opencode_config" || { echo "Upgrade changed the user's OpenCode config" >&2; exit 1; }
 else
-  check "$pap" --json agents list | jq -e 'any(.[]; .id == "opencode" and .connected == true)' >/dev/null || {
-    echo "Upgrade lost the OpenCode connection" >&2
-    exit 1
-  }
+  # Agent reconciliation can finish after protection reports verified.
+  deadline=$((SECONDS + 90))
+  until check "$pap" --json agents list | jq -e 'any(.[]; .id == "opencode" and .connected == true)' >/dev/null; do
+    if ((SECONDS >= deadline)); then
+      echo "OpenCode did not reconnect after the upgrade" >&2
+      exit 1
+    fi
+    sleep 1
+  done
 fi
 if [[ "$row" == ubuntu-npm-nvm ]]; then
   # The registration fields describe PAP's own link. npm manages its own
