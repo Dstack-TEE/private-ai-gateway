@@ -340,11 +340,11 @@ jobs:
                 printf '%s\n' "$message" >&2
                 printf '### App Store staging blocked\n\n%s\n' "$message" >> "$GITHUB_STEP_SUMMARY"
                 exit 1
-              fi
-              if [[ "$version" != "$ASC_REVIEW_VERSION" ]]; then
+              elif [[ "$version" != "$ASC_REVIEW_VERSION" ]]; then
                 if [[ "$ASC_REVIEW_DRY_RUN" == true ]]; then
-                  printf '### App Store staging plan\n\nWould rename editable Mac App Store version %s (%s) to %s. Staging will continue after the rename in a live run.\n\nDry run complete; no App Store Connect mutations were made.\n' \
-                    "$version" "$state" "$ASC_REVIEW_VERSION" >> "$GITHUB_STEP_SUMMARY"
+                  printf '### App Store staging plan\n\nWould rename editable Mac App Store version %s (%s) to %s. %s\n' \
+                    "$version" "$state" "$ASC_REVIEW_VERSION" \
+                    'The remaining staging checks run after the rename.' >> "$GITHUB_STEP_SUMMARY"
                   exit 0
                 fi
                 version_id="$(jq -er '.id | select(type == "string" and length > 0)' <<< "$candidate")"
