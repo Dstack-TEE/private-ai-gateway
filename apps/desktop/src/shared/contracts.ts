@@ -40,7 +40,8 @@ export interface DesktopApi {
   setUpdateChannel(channel: UpdateChannel): Promise<UpdateChannel>;
   /** Checks for an update and prepares it, reporting its download's progress to `onDownload` where the shell downloads it. */
   prepareUpdate(onDownload?: (event: DownloadEvent) => void): Promise<UpdateInfo>;
-  restartToUpdate(): Promise<void>;
+  /** Installs the prepared `version`; refuses when a newer one replaced it. */
+  restartToUpdate(version: string): Promise<void>;
   getLaunchPreferences(): UiResult<"get_launch_preferences">;
   setLaunchPreference(name: LaunchPreference, enabled: boolean): UiResult<"set_launch_preference">;
   onLaunchPreferencesChange(listener: (preferences: LaunchPreferences) => void): () => void;

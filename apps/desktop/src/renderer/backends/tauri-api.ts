@@ -43,7 +43,7 @@ const platform: UiPlatform = {
     if (onDownload) onEvent.onmessage = onDownload;
     return invoke("prepare_update", { onEvent });
   },
-  restartToUpdate: () => invoke("restart_to_update"),
+  restartToUpdate: (version) => invoke("restart_to_update", { version }),
   getCliRegistration: () => invoke("get_cli_registration"),
   setCliRegistration: (installed) => invoke("set_cli_registration", { installed }),
   takeSupervisionNotice: () => invoke("take_supervision_notice"),

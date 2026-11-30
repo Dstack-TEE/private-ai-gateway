@@ -78,15 +78,17 @@ export function useUpdates() {
   });
   const { mutate: checkNow } = check;
   useEffect(() => desktopApi.onCheckForUpdates(() => checkNow()), [checkNow]);
+  /** Whether Restart to Update is asking for confirmation. */
+  const asking = useRef(false);
   const restart = useMutation({
     mutationKey: UPDATE_OPERATION,
     scope: UPDATE_SCOPE,
-    // Installs the release the last check prepared, without checking again
-    // first, as Squirrel's quitAndInstall does.
+    // Installs the release the user confirmed, without checking again first,
+    // as Squirrel's quitAndInstall does. The shell refuses it when a newer
+    // release replaced it meanwhile.
     mutationFn: async (version: string) => {
-      if (!await confirm({ title: "Restart to update?", message: `Version ${version} is ready. Protection will pause during the restart and resume only after fresh verification. In-flight requests may be interrupted.`, confirmLabel: "Restart to Update" })) return;
       try {
-        await desktopApi.restartToUpdate();
+        await desktopApi.restartToUpdate(version);
       } catch (error) {
         // The alert explains the failure. Hide the button until a check
         // confirms the release the shell still has, if any.
@@ -111,9 +113,19 @@ export function useUpdates() {
     check: () => {
       if (!busy) checkNow();
     },
-    restart: () => {
-      if (restartable && info?.version) restart.mutate(info.version);
-    },
+    restart: () => void (async () => {
+      const version = info?.version;
+      if (!restartable || !version || asking.current) return;
+      // Asked before the installation starts, so the status reads
+      // "Restarting to update…" only once the user confirms.
+      asking.current = true;
+      try {
+        if (!await confirm({ title: "Restart to update?", message: `Version ${version} is ready. Protection will pause during the restart and resume only after fresh verification. In-flight requests may be interrupted.`, confirmLabel: "Restart to Update" })) return;
+      } finally {
+        asking.current = false;
+      }
+      restart.mutate(version);
+    })(),
   };
 }
 
