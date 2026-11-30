@@ -237,7 +237,7 @@ jobs:
     name: Resolve same-run macOS and Windows install rows
     if: >-
       inputs.tag == ''
-      && (inputs.matrix == '' || inputs.matrix == 'native' || startsWith(inputs.matrix, 'macos-') || startsWith(inputs.matrix, 'windows-'))
+      && (inputs.matrix == '' || inputs.matrix == 'native' || startsWith(inputs.matrix, 'macos-') || (startsWith(inputs.matrix, 'windows-') && inputs.matrix != 'windows-winget'))
     runs-on: ubuntu-24.04
     outputs:
       artifacts: ${{ steps.rows.outputs.artifacts }}
@@ -289,7 +289,7 @@ jobs:
     needs: [published-tag, published-stable]
     if: >-
       !cancelled() && (needs.published-tag.outputs.tag != '' || needs.published-stable.outputs.tag != '')
-      && (inputs.matrix == '' || inputs.matrix == 'native' || startsWith(inputs.matrix, 'macos-') || startsWith(inputs.matrix, 'windows-'))
+      && (inputs.matrix == '' || inputs.matrix == 'native' || startsWith(inputs.matrix, 'macos-') || (startsWith(inputs.matrix, 'windows-') && inputs.matrix != 'windows-winget'))
     runs-on: ubuntu-24.04
     outputs:
       published: ${{ steps.rows.outputs.published }}
@@ -330,6 +330,144 @@ jobs:
       live: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request }}
     secrets:
       PAP_E2E_API_KEY: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request && secrets.PAP_E2E_API_KEY || '' }}
+
+  winget-manifest:
+    name: WinGet local manifest (${{ matrix.id }})
+    if: github.event_name == 'workflow_dispatch' && inputs.matrix == 'windows-winget'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Exact submitted manifests for desktop-v0.12.0.
+          - id: DstackTEE.PrivateAIProxy.CLI
+            package_path: PrivateAIProxy/CLI
+            revision: b11902029b3dbca5eb051136ec6659e8138a19f7 # microsoft/winget-pkgs#492696
+          - id: DstackTEE.PrivateAIProxy
+            package_path: PrivateAIProxy
+            revision: 73a1501cc28b4a90f3c7ef68457cee5cf03aa074 # microsoft/winget-pkgs#492694
+    env:
+      PACKAGE_ID: ${{ matrix.id }}
+      MANIFEST_URL: https://raw.githubusercontent.com/microsoft/winget-pkgs/${{ matrix.revision }}/manifests/d/DstackTEE/${{ matrix.package_path }}/0.12.0
+    steps:
+      - name: Prepare WinGet and download the submitted manifest
+        run: |
+          if (!(Get-Command winget.exe -ErrorAction SilentlyContinue)) {
+            Install-Module Microsoft.WinGet.Client -Scope CurrentUser -Repository PSGallery -Force
+            Repair-WinGetPackageManager -AllUsers
+          }
+          winget --version
+          if ($LASTEXITCODE -ne 0) { throw 'WinGet is unavailable' }
+          winget settings --enable LocalManifestFiles
+          if ($LASTEXITCODE -ne 0) { throw 'Could not enable local manifests' }
+          $manifest = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP winget-manifest)
+          foreach ($suffix in '.yaml', '.installer.yaml', '.locale.en-US.yaml') {
+            $file = "$env:PACKAGE_ID$suffix"
+            Invoke-WebRequest "$env:MANIFEST_URL/$file" -OutFile (Join-Path $manifest.FullName $file)
+          }
+          "WINGET_MANIFEST=$($manifest.FullName)" >> $env:GITHUB_ENV
+      - name: Validate the manifest
+        run: winget validate --manifest $env:WINGET_MANIFEST
+      - name: Install silently from the local manifest
+        id: install
+        if: ${{ !cancelled() && env.WINGET_MANIFEST != '' }}
+        run: winget install --manifest $env:WINGET_MANIFEST --scope user --silent --disable-interactivity --accept-package-agreements --accept-source-agreements
+      - name: Inspect the WinGet alias and installed ZIP contents
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && endsWith(matrix.id, '.CLI') }}
+        run: |
+          $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+          $env:Path += ";$userPath"
+          $alias = Get-Command pap.exe -CommandType Application
+          $expected = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links\pap.exe'
+          if ($alias.Source -ne $expected) { throw "Unexpected pap command: $($alias.Source)" }
+          $link = Get-Item -LiteralPath $alias.Source
+          $target = $link.ResolveLinkTarget($true)
+          if ($link.LinkType -ne 'SymbolicLink' -or !$target) { throw 'pap.exe is not a WinGet symbolic link' }
+          Write-Host "$($link.FullName) -> $($target.FullName)"
+          "PAP_LINK=$($link.FullName)" >> $env:GITHUB_ENV
+          "PAP_INSTALL_ROOT=$($target.Directory.Parent.FullName)" >> $env:GITHUB_ENV
+          "PAP_BIN_DIR=$($target.DirectoryName)" >> $env:GITHUB_ENV
+          $link.DirectoryName >> $env:GITHUB_PATH
+          $missing = @()
+          foreach ($file in 'private-ai-proxy.exe', 'private-ai-proxy-service.exe', 'private-ai-proxy-helper.exe', 'pap.cmd', 'aci.cmd') {
+            $present = Test-Path -LiteralPath (Join-Path $target.DirectoryName $file) -PathType Leaf
+            Write-Host "Installed $file = $present"
+            if (!$present) { $missing += $file }
+          }
+          if ($missing) { throw "Missing ZIP files: $($missing -join ', ')" }
+      - name: Check pap --version through WinGet Links
+        if: ${{ !cancelled() && env.PAP_LINK != '' }}
+        run: |
+          $version = pap --version
+          Write-Host $version
+          if ($LASTEXITCODE -ne 0 -or $version -ne 'private-ai-proxy 0.12.0') { throw 'Unexpected CLI version' }
+      - name: Start the backend through WinGet Links
+        if: ${{ !cancelled() && env.PAP_LINK != '' }}
+        run: pap service start
+      - name: Check backend status through WinGet Links
+        if: ${{ !cancelled() && env.PAP_LINK != '' }}
+        run: |
+          $json = pap --json service status
+          $exitCode = $LASTEXITCODE
+          $json | Write-Host
+          if ($exitCode -ne 0) { throw "pap service status exited with $exitCode" }
+          $backend = ($json | ConvertFrom-Json).backend
+          $expected = Join-Path $env:PAP_BIN_DIR 'private-ai-proxy-service.exe'
+          if (!$backend -or $backend.executable.Replace('\\?\', '') -ne $expected) {
+            throw 'The installed sibling backend did not start'
+          }
+      - name: Run pap doctor through WinGet Links
+        if: ${{ !cancelled() && env.PAP_LINK != '' }}
+        run: |
+          $json = pap --json doctor
+          $exitCode = $LASTEXITCODE
+          $json | Write-Host
+          if ($exitCode -ne 0) { throw "pap doctor exited with $exitCode" }
+          if (!(($json | ConvertFrom-Json).backendRunning)) { throw 'Doctor did not find the running backend' }
+      - name: Check the installed desktop app
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && !endsWith(matrix.id, '.CLI') }}
+        run: |
+          $app = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' |
+            Where-Object DisplayName -eq 'Private AI Proxy'
+          $directory = $app.InstallLocation
+          if ($app.DisplayVersion -ne '0.12.0' -or !$directory -or
+              !(Test-Path (Join-Path $directory 'private-ai-proxy-desktop.exe'))) {
+            throw 'The 0.12.0 desktop installation was not found'
+          }
+          Write-Host "Installed $($app.DisplayName) $($app.DisplayVersion) to $directory"
+          "PAP_INSTALL_ROOT=$directory" >> $env:GITHUB_ENV
+          "PAP_UNINSTALL_KEY=$($app.PSPath)" >> $env:GITHUB_ENV
+      - name: Uninstall silently from the local manifest
+        id: uninstall
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: winget uninstall --manifest $env:WINGET_MANIFEST --silent --disable-interactivity --accept-source-agreements
+      - name: Inspect uninstall residue
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          $remaining = @()
+          foreach ($path in $env:PAP_LINK, $env:PAP_INSTALL_ROOT, $env:PAP_UNINSTALL_KEY) {
+            if (!$path) { continue }
+            $present = $null -ne (Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue)
+            Write-Host "Present after uninstall: $present ($path)"
+            if ($present) { $remaining += $path }
+          }
+          $backend = Get-Process private-ai-proxy-service -ErrorAction SilentlyContinue
+          Write-Host "Backend running after uninstall: $([bool]$backend)"
+          if ($backend) { $remaining += 'backend process' }
+          $state = Join-Path $env:APPDATA org.dstack.private-ai-proxy
+          Write-Host "App data exists after uninstall: $(Test-Path $state) ($state)"
+          if ($remaining) { throw "Uninstall left: $($remaining -join ', ')" }
+      - name: Stop the backend and retry a failed uninstall
+        if: ${{ !cancelled() && steps.uninstall.outcome == 'failure' && env.PAP_BIN_DIR != '' }}
+        run: |
+          $backend = Get-Process private-ai-proxy-service -ErrorAction SilentlyContinue
+          if ($backend) {
+            $cli = Join-Path $env:PAP_BIN_DIR 'private-ai-proxy.exe'
+            if (Test-Path $cli) { & $cli --yes service stop }
+            $backend | Where-Object { !$_.HasExited } | Stop-Process -Force
+          }
+          winget uninstall --manifest $env:WINGET_MANIFEST --silent --disable-interactivity --accept-source-agreements
 
   release-gate:
     name: Release gate
