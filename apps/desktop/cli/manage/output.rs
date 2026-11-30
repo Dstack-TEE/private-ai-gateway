@@ -483,7 +483,9 @@ fn list(value: &Value, columns: &[&str], empty: &str) -> String {
 // Keep uncommon diagnostic and nested settings fields readable without losing them.
 pub(super) fn details(value: &Value) -> String {
     match value {
-        Value::Object(fields) => field_details(fields.iter().map(|(key, value)| (key.as_str(), value))),
+        Value::Object(fields) => {
+            field_details(fields.iter().map(|(key, value)| (key.as_str(), value)))
+        }
         Value::Array(items) if items.is_empty() => "None".into(),
         Value::Array(items) => items.iter().map(details).collect::<Vec<_>>().join("\n\n"),
         _ => text(value),
