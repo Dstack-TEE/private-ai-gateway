@@ -15,6 +15,9 @@ use crate::{distribution, run_blocking};
 #[cfg(target_os = "linux")]
 mod linux;
 
+/// How long a check or download may receive nothing before it fails.
+const DOWNLOAD_STALL: Duration = Duration::from_secs(30);
+
 pub(crate) struct DownloadedUpdate {
     channel: UpdateChannel,
     update: Update,
@@ -147,8 +150,8 @@ pub async fn prepare_update(
         return Ok(info);
     }
     // The plugin applies the check's timeout to the whole download as well,
-    // which a large archive on a slow connection exceeds. reqwest's TCP
-    // keepalive still ends a download from a peer that went away.
+    // which a large archive on a slow connection exceeds; the read timeout
+    // (`feed_update`) still ends a download that stalls.
     update.timeout = None;
     // Tauri verifies the downloaded archive signature before returning the bytes.
     let mut started = false;
@@ -217,6 +220,12 @@ async fn feed_update(
             updates::offers_update(&current, &release.version, feed)
         })
         .timeout(Duration::from_secs(30))
+        // The download has no total deadline (`prepare_update`), so a read
+        // timeout ends one that stalls, as reqwest documents it for a body
+        // of unknown length: it "applies to each read operation, and resets
+        // after a successful read". The plugin documents pinning its minor
+        // version for `configure_client`.
+        .configure_client(|client| client.read_timeout(DOWNLOAD_STALL))
         .build()
         .map_err(|_| "Updates are not configured correctly for this build")?;
     updater.check().await.map_err(|error| match error {
@@ -235,7 +244,8 @@ pub async fn restart_to_update(
     client: State<'_, Arc<Client>>,
 ) -> Result<(), CallError> {
     require_native_updates()?;
-    install_prepared(&prepared, client.inner().clone()).await?;
+    let default = updates::build_channel(&app.package_info().version.to_string());
+    install_prepared(&prepared, client.inner().clone(), default).await?;
     // The Windows updater exits and relaunches the process itself. macOS and
     // Linux return after installation and restart here.
     app.restart();
@@ -244,9 +254,22 @@ pub async fn restart_to_update(
 /// Installs the prepared release through the backend's update handoff. A
 /// failed installation keeps it, so a retry installs the same verified
 /// download.
-async fn install_prepared(prepared: &PreparedUpdate, client: Arc<Client>) -> Result<(), String> {
+async fn install_prepared(
+    prepared: &PreparedUpdate,
+    client: Arc<Client>,
+    default: UpdateChannel,
+) -> Result<(), String> {
     let mut prepared = begin(prepared)?;
-    let download = prepared.take().ok_or("The update is not ready yet")?;
+    // The channel can change outside the app, such as with `pap settings`.
+    let reader = client.clone();
+    let saved = run_blocking(move || {
+        reader
+            .call(rpc::Settings)
+            .map(|settings| settings.update_channel.unwrap_or(default))
+            .map_err(|_| "Could not read the update channel. Retry the update.".to_string())
+    })
+    .await?;
+    let download = take_for_channel(&mut prepared, saved, |download| download.channel)?;
     let (download, result) = tauri::async_runtime::spawn_blocking(move || {
         if updates::installation().desktop_package_managed() {
             return (
@@ -273,6 +296,22 @@ async fn install_prepared(prepared: &PreparedUpdate, client: Arc<Client>) -> Res
     result
 }
 
+/// Takes the prepared release to install when it came from the `saved`
+/// channel. One from another channel is dropped, as a channel change in the
+/// app drops it.
+fn take_for_channel<T>(
+    prepared: &mut Option<T>,
+    saved: UpdateChannel,
+    channel: impl Fn(&T) -> UpdateChannel,
+) -> Result<T, &'static str> {
+    let download = prepared.take().ok_or("The update is not ready yet")?;
+    if channel(&download) == saved {
+        Ok(download)
+    } else {
+        Err("The update channel changed. Check for updates again.")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,6 +329,26 @@ mod tests {
         assert_eq!(
             download_error(&UpdaterError::Network("status 503".into())),
             "The update could not be downloaded. Retrying automatically."
+        );
+    }
+
+    #[test]
+    fn installs_only_a_release_from_the_saved_channel() {
+        let mut prepared = Some(UpdateChannel::Beta);
+        assert_eq!(
+            take_for_channel(&mut prepared, UpdateChannel::Stable, |channel| *channel),
+            Err("The update channel changed. Check for updates again.")
+        );
+        assert_eq!(prepared, None, "a release from another channel is dropped");
+
+        let mut prepared = Some(UpdateChannel::Stable);
+        assert_eq!(
+            take_for_channel(&mut prepared, UpdateChannel::Stable, |channel| *channel),
+            Ok(UpdateChannel::Stable)
+        );
+        assert_eq!(
+            take_for_channel(&mut prepared, UpdateChannel::Stable, |channel| *channel),
+            Err("The update is not ready yet")
         );
     }
 

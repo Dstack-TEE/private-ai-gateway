@@ -60,6 +60,11 @@ export function useUpdates() {
     await client.cancelQueries({ queryKey: updateQuery.queryKey });
     void refetch();
   };
+  /** The shell dropped the prepared release: forget it, then check again. */
+  const prepareAgain = async () => {
+    client.setQueryData(updateQuery.queryKey, (current) => current && { ...current, version: null });
+    await recheck();
+  };
   // Check for Updates, in Settings or the menu bar, checks now and joins a
   // check under way: the shell runs one update operation at a time, so a
   // second would fail. A failure of a check the user asked for is reported.
@@ -92,7 +97,7 @@ export function useUpdates() {
   const ready = Boolean(info?.enabled && info.version);
   const busy = changing ? "changing" : restart.isPending ? "restarting" : checking ? "checking" : undefined;
   return {
-    info, ready, busy, checks, recheck,
+    info, ready, busy, checks, recheck, prepareAgain,
     currentVersion: installedVersion ?? info?.currentVersion,
     checkError,
     downloaded,

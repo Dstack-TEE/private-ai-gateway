@@ -495,12 +495,14 @@ artifact is signed with the updater key and verified before installation.
 The desktop app checks every six hours, after a failed check with backoff from
 one minute, and when **Check for Updates** in Settings > About (or the macOS
 menu bar) is chosen. A check downloads and verifies a newer release in the
-background, showing its progress; the download has no fixed deadline, as only
-the feed request does. The verified release stays prepared until it installs,
-a newer release replaces it, or the feed stops offering it: a failed check, a
-failed download and a failed or cancelled installation keep it. **Restart to
+background, showing its progress; the download has no total deadline, only
+the feed request does, but it fails after 30 seconds without data. The
+verified release stays prepared until it installs, a newer release replaces
+it, the feed stops offering it, or the update channel changes: a failed check,
+a failed download and a failed or cancelled installation keep it. **Restart to
 Update** installs the prepared release without checking the feed first, as
-Squirrel's `quitAndInstall` does.
+Squirrel's `quitAndInstall` does, once it confirms that the release came from
+the saved channel.
 The CLI install scripts resolve stable through GitHub's latest release
 redirect and read the beta feed's plain-text `latest-version` asset.
 
