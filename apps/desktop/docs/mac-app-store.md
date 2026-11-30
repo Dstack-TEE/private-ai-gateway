@@ -226,16 +226,28 @@ compliance, and reviewer notes in ASC.
 Complete the signed Mac and TestFlight gates above before promoting a stable
 release. The stable `Desktop release` run then uploads the build and calls
 `Desktop Mac App Store Review` automatically. The review workflow verifies the
-tag is on `main`, waits for `VALID`, copies metadata from the previous live Mac
-version, sets What's New for every localization, and selects `AFTER_APPROVAL`.
-It records `asc review doctor` findings in the job summary, requires strict
-validation, and submits for App Review. Apple publishes the version after
-approval. A retry recognizes an already submitted version with the same build
-and records its status.
+tag is on `main` and waits for the build to become `VALID`. If the requested
+version is missing and an editable Mac App Store version exists, the workflow
+renames it to the requested version. Otherwise staging uses the requested
+version or creates it if needed. The workflow copies metadata from the previous
+live Mac version, sets What's New for every localization, and selects
+`AFTER_APPROVAL`.
+
+If another Mac version is `WAITING_FOR_REVIEW` or `IN_REVIEW`, the workflow stops.
+Cancel that submission in App Store Connect or wait for review to finish, then
+select **Re-run failed jobs**. A retry recognizes an already submitted version
+with the same build and records its status.
+
+The job summary includes `asc review doctor` findings. If the sole blocker is a
+completed submission whose review items were all removed, `asc review submit`
+can prepare a fresh submission for the version. Strict `asc validate` must still
+pass before submission. Apple publishes the version after approval.
 
 For manual recovery, dispatch `Desktop Mac App Store Review` from `main` with
 the marketing version and already-uploaded CFBundleVersion. Leave **dry run**
 enabled to preview staging and read the doctor findings in the job summary.
+If staging would rename an editable version, the summary shows the planned
+rename and the remaining staging checks run once the new version number exists.
 When the version has yet to be staged, the summary explains when doctor can
 evaluate it. Once the plan and blockers have been reviewed, dispatch again with
 **dry run** disabled to stage and submit the existing build.

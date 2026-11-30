@@ -88,8 +88,14 @@ commit. The tag must match the committed version and be contained in `main`.
 The run verifies and builds all six targets. For a stable version it also calls
 `Desktop Mac App Store` in parallel to sign, validate and upload the App Store
 build. A successful upload starts `Desktop Mac App Store Review`, which waits
-for that build to become `VALID`, stages the version and submits it for review.
-Apple publishes it after approval. Only stable versions reach the App Store.
+for that build to become `VALID` and stages the release. If the requested version
+is missing, staging reuses any editable Mac App Store version by renaming it.
+If another version is waiting for review or in review, cancel its submission in
+App Store Connect or wait for review to finish, then select **Re-run failed jobs**.
+The workflow requires strict validation before submitting, including when it
+needs a fresh submission because every item in the previous completed submission
+was removed. Apple publishes the stable version after approval. See the
+[Mac App Store runbook](mac-app-store.md#submit-and-rollback) for dry runs and recovery.
 
 The App Store build's CFBundleVersion is `100 + <Desktop release run number>`.
 A Mac app's build number must increase with every upload, across versions, and
@@ -433,7 +439,7 @@ Run the first WinGet dry run after `desktop-v0.12.0` is published with
 signed checksums.
 
 ```sh
-GH_TOKEN="$(gh auth token)" bash apps/desktop/scripts/submit-release.sh winget desktop-v0.12.0
+GH_TOKEN="$(gh auth token)" apps/desktop/scripts/submit-release.sh winget desktop-v0.12.0
 ```
 
 After reviewing the preview, append `--submit` to publish. For WinGet, use a
@@ -449,9 +455,9 @@ stable release with signed Arch packages. Preview the release first.
 The example uses the key at `~/.ssh/aur`.
 
 ```sh
-GH_TOKEN="$(gh auth token)" bash apps/desktop/scripts/submit-release.sh aur "$tag"
+GH_TOKEN="$(gh auth token)" apps/desktop/scripts/submit-release.sh aur "$tag"
 GH_TOKEN="$(gh auth token)" AUR_SSH_KEY_FILE="$HOME/.ssh/aur" \
-  bash apps/desktop/scripts/submit-release.sh aur "$tag" --submit
+  apps/desktop/scripts/submit-release.sh aur "$tag" --submit
 ```
 
 AUR starts at package release `1`. For a packaging revision of the same
