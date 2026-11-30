@@ -66,7 +66,9 @@ save_evidence() {
 }
 
 save_journal() {
-  save_evidence backend.log "$(journalctl --user-unit "$unit" _UID="$uid" --no-pager -n 100 2>&1 || true)"
+  # Match the tester's service and user-manager entries in the root-readable journal.
+  save_evidence backend.log "$(journalctl --no-pager -n 100 \
+    _UID="$uid" _SYSTEMD_USER_UNIT="$unit" + _UID="$uid" USER_UNIT="$unit" 2>&1 || true)"
 }
 
 collect_failure_evidence() {
