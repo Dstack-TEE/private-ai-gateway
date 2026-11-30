@@ -1,5 +1,5 @@
 import React, { memo } from "react";
-import { ChevronDown, CircleHelp, Info, LoaderCircle, Plus, RefreshCw, Settings } from "lucide-react";
+import { ChevronDown, CircleHelp, Info, Plus, RefreshCw, Settings } from "lucide-react";
 import { Link } from "@tanstack/react-router";
 import { Button, buttonVariants } from "../components/ui/button";
 import { StateLabel } from "../components/state-label";
@@ -11,7 +11,7 @@ import type { UsageSummary } from "../../shared/contracts";
 import { useShell } from "../lib/shell";
 import { LocalApiPanel } from "./local-api";
 import { EmptyState } from "../components/detail";
-import { AgentRow } from "./agents";
+import { AgentAccessNotice, AgentRow } from "./agents";
 import { UsageRow } from "./usage";
 import { ProtectedControl, ProtectionStatus } from "../components/protection";
 import { ServiceLogo } from "../components/brand";
@@ -42,29 +42,24 @@ export function OverviewPage(): React.JSX.Element {
   const backendDown = state.backendConnected === false;
   const sessionShown = protectedNow || state.sessionActive || state.reconnecting;
   const recent = sessionShown ? state.activity.slice(0, 10) : [];
-  const previewAgents = agents.accessStatus === "authorized"
-    ? agents.agents.filter((agent) => agent.installed).slice(0, 4)
-    : agents.agents.slice(0, 4);
+  const previewAgents = agents.agents.filter((agent) => agent.installed).slice(0, 4);
   return (
     <div className="mx-auto flex min-h-full max-w-240 flex-col @container/overview">
       <div className="grid grid-cols-2 items-stretch gap-4 @max-[600px]/overview:grid-cols-1">
       <StatusSurface />
-      <SessionSummary summary={state.sessionUsage} active={sessionShown} />
+      {state.profiles.length === 0 && !backendDown ? <GettingStarted /> : <SessionSummary summary={state.sessionUsage} active={sessionShown} />}
       </div>
       {/* Local API and Agents fill the first column beside Recent usage; one column stacks them in order. */}
       <div className="mt-4 grid grid-cols-2 grid-rows-[auto_auto] gap-4 @max-[600px]/overview:grid-cols-1">
         <OverviewModule title="Local API" description="Use private AI in your tools." titleAdornment={<IconButton variant="ghost" size="icon-xs" label="Local API examples" aria-haspopup="dialog" onClick={() => shell.openDialog({ kind: "local-api-example" })}><CircleHelp aria-hidden="true" /></IconButton>} status={<StateLabel tone={localAvailable ? "success" : "neutral"} text={localAvailable ? "Available" : "Unavailable"} />} action={<IconButton label="Local API settings" aria-haspopup="dialog" onClick={() => shell.openDialog({ kind: "local-api" })}><Settings size={16} /></IconButton>}>
           <LocalApiPanel />
         </OverviewModule>
-        <OverviewModule stretch={false} title="Agents" description="Use private AI in your agents." action={agents.accessStatus !== "authorized" || agents.authorizing
-          ? <Button type="button" variant="outline" size="sm" className="relative min-w-20" disabled={!agents.accessStatus || agents.authorizing} aria-busy={agents.authorizing} aria-label="Enable agent access" onClick={agents.requestAccess}>
-              <span className={agents.authorizing ? "invisible" : undefined}>Enable</span>
-              {agents.authorizing && <LoaderCircle aria-hidden="true" className="absolute animate-spin" />}
-            </Button>
-          : <Link to="/agents" className={cn(buttonVariants({ variant: "outline", size: "sm" }), "min-w-20")}>View All</Link>}>
+        <OverviewModule stretch={false} title="Agents" description="Use private AI in your agents." action={<Link to="/agents" className={cn(buttonVariants({ variant: "outline", size: "sm" }), "min-w-20")}>View All</Link>}>
           {/* Room for four compact agent rows: a 2rem mark, 1.25rem of padding and the border. */}
           <div className="grid grid-rows-[repeat(4,minmax(calc(2rem+1.25rem+2px),auto))] gap-3">
-            {agents.accessStatus === "authorized" && !agents.agents.some((agent) => agent.installed) ? <EmptyState className="row-span-full" text={agents.problem ? "Agent detection unavailable" : "No agents detected"} />
+            {/* Explains Home access before the system asks for it, as the Agents page does. */}
+            {agents.accessStatus !== "authorized" ? <AgentAccessNotice className="row-span-full self-start" status={agents.accessStatus} busy={agents.authorizing} onAuthorize={agents.requestAccess} />
+              : !agents.agents.some((agent) => agent.installed) ? <EmptyState className="row-span-full" text={agents.problem ? "Agent detection unavailable" : "No agents detected"} />
               : previewAgents.map((agent) => (
               <AgentRow
                 key={agent.id}
@@ -187,6 +182,34 @@ function OverviewModule({
         {action && <CardAction>{action}</CardAction>}
       </CardHeader>
       <CardContent className={cn("flex min-w-0 flex-1 flex-col @container", scrollable ? "min-h-0 [contain:size] @max-[600px]/overview:h-80 @max-[600px]/overview:flex-none" : "shrink-0")}>{children}</CardContent>
+    </Card>
+  );
+}
+
+/**
+ * First-run steps in place of the empty session summary: what to do, in order,
+ * beside the status card's Add Profile… button (HIG Onboarding; Tailscale's
+ * and Docker Desktop's first-run guidance). It gives way once a profile exists.
+ */
+function GettingStarted(): React.JSX.Element {
+  const steps = [
+    ["Add a profile", "Choose RedPill, Phala or a custom endpoint, then sign in or add an API key."],
+    ["Start protection", "The app verifies the provider's hardware and opens a protected session."],
+    ["Connect an agent", "Route your coding agents or tools through the Local API."],
+  ];
+  return (
+    <Card size="sm" role="region" className="min-h-36 min-w-0" aria-labelledby="getting-started-heading">
+      <CardHeader>
+        <CardTitle><h2 id="getting-started-heading" className="text-base font-medium">Get started</h2></CardTitle>
+      </CardHeader>
+      <CardContent>
+        <ol className="grid gap-2 text-xs">
+          {steps.map(([title, detail], index) => <li key={title} className="grid grid-cols-[1.25rem_minmax(0,1fr)] gap-x-1.5">
+            <span className="font-semibold tabular-nums text-muted-foreground" aria-hidden="true">{index + 1}.</span>
+            <span><strong className="font-medium">{title}.</strong> <span className="text-muted-foreground">{detail}</span></span>
+          </li>)}
+        </ol>
+      </CardContent>
     </Card>
   );
 }

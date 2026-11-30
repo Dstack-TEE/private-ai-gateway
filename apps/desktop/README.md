@@ -104,7 +104,7 @@ routes, reject duplicate or invalid Content-Type headers and Connection
 nominations of Content-Type or X-ACI-Provider.
 
 Only agents that are both linked and currently protected are authorized on the
-Local API. Stopping protection, Stop All and Quit, `pap service stop`, Reset
+Local API. Stopping protection, Stop Background Service and Quit, `pap service stop`, Reset
 settings, or disconnecting restores the owned configuration; quitting the app
 from the tray or menu leaves the background service running and the agents pointed at it.
 A verification failure or block, a network loss, and a restart for an update,
@@ -123,7 +123,7 @@ A background service that is not running restores nothing, so agents it left pro
 pointing at the Local API until `pap stop --offline` restores them without a
 background service. The Windows uninstaller and Linux package removal hooks attempt
 cleanup automatically. Before moving the macOS app to the Trash, choose
-**Stop All and Quit** and turn off login supervision if enabled, or run these
+**Stop Background Service and Quit** and turn off login supervision if enabled, or run these
 commands as the user who ran Private AI Proxy. If login supervision is
 unavailable, continue with the last two commands.
 

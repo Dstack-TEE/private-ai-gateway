@@ -129,9 +129,9 @@ export function SettingsPage(): React.JSX.Element {
       </Alert>}
 
       <SettingsSection title="General">
-          {distribution.launchAtLogin && <SettingsToggle label="Open at login" checked={launch.preferences?.openAtLogin ?? false} disabled={!launch.preferences || launch.saving} onToggle={() => launch.change("openAtLogin", !launch.preferences?.openAtLogin)} />}
-          {distribution.backgroundAtLogin && <SettingsToggle label="Start background service at login" checked={launch.preferences?.backgroundAtLogin ?? false} disabled={!launch.preferences || launch.saving || locked} onToggle={() => void toggleBackgroundAtLogin()} />}
-          <SettingsToggle label="Protect on launch" checked={launch.preferences?.connectOnLaunch ?? false} disabled={!launch.preferences || launch.saving} onToggle={() => launch.change("connectOnLaunch", !launch.preferences?.connectOnLaunch)} />
+          {distribution.launchAtLogin && <SettingsToggle label="Open at login" description="Opens the app in the tray when you log in." checked={launch.preferences?.openAtLogin ?? false} disabled={!launch.preferences || launch.saving} onToggle={() => launch.change("openAtLogin", !launch.preferences?.openAtLogin)} />}
+          {distribution.backgroundAtLogin && <SettingsToggle label="Start background service at login" description="Starts the background service when you log in and restarts it after a crash, without opening the app." checked={launch.preferences?.backgroundAtLogin ?? false} disabled={!launch.preferences || launch.saving || locked} onToggle={() => void toggleBackgroundAtLogin()} />}
+          <SettingsToggle label="Protect on launch" description="Turns protection on whenever the background service starts." checked={launch.preferences?.connectOnLaunch ?? false} disabled={!launch.preferences || launch.saving} onToggle={() => launch.change("connectOnLaunch", !launch.preferences?.connectOnLaunch)} />
           <AppearanceControl />
           {distribution.notifications && <SettingsLink title="Notifications" aria-haspopup="dialog" onClick={() => shell.openDialog({ kind: "notifications" })} />}
       </SettingsSection>

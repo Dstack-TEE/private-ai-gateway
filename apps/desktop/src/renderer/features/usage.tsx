@@ -25,6 +25,7 @@ import { useShell } from "../lib/shell";
 import { countOf, formatTimestamp } from "../lib/format";
 import { VerificationVerdict } from "../components/verification-verdict";
 import { cn } from "../lib/utils";
+import { EmptyState } from "../components/detail";
 
 const UsageDatePicker = lazy(() => import("../components/usage-date-picker").then((module) => ({ default: module.UsageDatePicker })));
 
@@ -83,7 +84,8 @@ export function UsagePage(): React.JSX.Element {
   const filterKey = JSON.stringify(filters);
   const [pagination, setPagination] = useState<{ filterKey: string; cursors: (string | undefined)[] }>({ filterKey, cursors: [undefined] });
   const cursors = pagination.filterKey === filterKey ? pagination.cursors : [undefined];
-  // Paging disables its buttons while it loads, so focus moves to the list.
+  // Paging disables its buttons while it loads, and Clear Filters goes away,
+  // so focus moves to the list.
   const historyTitle = useRef<HTMLHeadingElement>(null);
   const showPage = (next: (string | undefined)[]) => {
     historyTitle.current?.focus();
@@ -98,6 +100,11 @@ export function UsagePage(): React.JSX.Element {
     ...(page?.agents ?? []),
   ]));
   const modelOptions = Array.from(new Set([...(model ? [model] : []), ...(page?.models ?? [])]));
+  // The default range is stripped from the URL, so any search term is a filter the user chose.
+  const filtered = Boolean(search.agent || search.model || search.range || search.from);
+  const empty = filtered
+    ? <EmptyState text="No requests match these filters." action={<Button variant="outline" size="sm" onClick={() => { historyTitle.current?.focus(); void navigate({ search: (current) => ({ rows: current.rows }), resetScroll: false }); }}>Clear Filters</Button>} />
+    : <EmptyState text={`No requests in the ${usageDateLabel(range).toLowerCase()}. Requests appear here once your agents or tools use the Local API with protection on.`} />;
 
   return (
     <div className="mx-auto min-h-full max-w-230">
@@ -123,7 +130,7 @@ export function UsagePage(): React.JSX.Element {
         <CardHeader><CardTitle><h2 ref={historyTitle} id="usage-history-title" tabIndex={-1}>Usage history</h2></CardTitle>
           <CardDescription aria-live="polite">{loading ? "Loading" : page ? `${countOf(page.summary.requests, "record", "records")} · kept on this device` : "Unavailable"}</CardDescription>
         </CardHeader>
-        <CardContent><Suspense fallback={<div className="h-80" aria-busy="true" />}><UsageTable items={page?.items ?? []} loading={loading && !page} pageIndex={cursors.length - 1} pageSize={pageSize} total={page?.summary.requests ?? 0} onInspect={onInspect} /></Suspense>
+        <CardContent><Suspense fallback={<div className="h-80" aria-busy="true" />}><UsageTable items={page?.items ?? []} loading={loading && !page} pageIndex={cursors.length - 1} pageSize={pageSize} total={page?.summary.requests ?? 0} empty={empty} onInspect={onInspect} /></Suspense>
         <div className="mt-2.5 flex flex-wrap items-center justify-center gap-3">
           <Field orientation="horizontal" className="w-auto">
             <FieldLabel htmlFor="usage-page-size">Rows per page</FieldLabel>

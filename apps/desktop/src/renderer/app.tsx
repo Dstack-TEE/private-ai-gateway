@@ -1,4 +1,5 @@
 import React, { useEffect, useEffectEvent, useRef, useState } from "react";
+import { Info, X } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Outlet, useMatches, useNavigate } from "@tanstack/react-router";
 import { SERVICE_AGENT, useAgents } from "./hooks/use-agents";
@@ -16,10 +17,12 @@ import { WebUiDialog } from "./features/web-ui";
 import { UsageProofDialog } from "./features/usage";
 import { LocalApiExamplesDialog } from "./components/local-api-examples";
 import { NotificationsDialog } from "./components/notifications";
-import { useAlert, useConfirm, useConfirmOpen, useReportFailure } from "./components/confirm";
+import { useConfirm, useConfirmOpen, useReportFailure } from "./components/confirm";
 import { useDialog } from "./components/app-dialog";
 import { AppearanceProvider } from "./components/appearance";
 import { AuthoredError } from "./lib/error-message";
+import { Alert, AlertAction, AlertDescription } from "./components/ui/alert";
+import { IconButton } from "./components/controls";
 import { cliRegistrationQuery, clientKeyQuery } from "./lib/queries";
 
 /** The signed-in window: the sidebar, the page header and the page. */
@@ -57,19 +60,14 @@ function Window(): React.JSX.Element {
   const backendReady = Boolean(appState.data) && state.backendConnected !== false;
   const agents = useAgents(state, backendReady);
   const confirm = useConfirm();
-  const alert = useAlert();
+  // Informational, so it shows inline instead of in an alert (HIG Alerts).
   const { data: supervisionNotice } = useQuery({
     queryKey: ["supervision-notice"],
     queryFn: () => desktopApi.takeSupervisionNotice(),
     enabled: distributionCapabilities.backgroundAtLogin,
     staleTime: Infinity,
   });
-  const shownSupervisionNotice = useRef(false);
-  useEffect(() => {
-    if (!supervisionNotice || shownSupervisionNotice.current) return;
-    shownSupervisionNotice.current = true;
-    alert("Background service at login", supervisionNotice);
-  }, [alert, supervisionNotice]);
+  const [supervisionNoticeDismissed, setSupervisionNoticeDismissed] = useState(false);
   const reportFailure = useReportFailure();
   // A tray or menu action that failed shows the window, which reports it here.
   useEffect(() => desktopApi.onActionFailure((failure) => reportFailure(failure.title, new AuthoredError(failure.message))), [reportFailure]);
@@ -178,15 +176,15 @@ function Window(): React.JSX.Element {
     askingStopAll.current = true;
     try {
       const confirmed = await confirm({
-        title: "Stop all services and quit?",
+        title: "Stop the background service and quit?",
         message: agents.accessStatus === "authorized"
           ? "This stops protection, restores managed agent configurations, shuts down the background service, and quits the app. In-flight requests may be interrupted."
           : "This stops protection, shuts down the background service, and quits the app. In-flight requests may be interrupted.",
-        confirmLabel: "Stop All and Quit",
+        confirmLabel: "Stop and Quit",
       });
       if (confirmed) await desktopApi.stopAllAndQuit();
     } catch (error) {
-      reportFailure("Could not stop all services", error);
+      reportFailure("Could not stop the background service", error);
     } finally {
       askingStopAll.current = false;
     }
@@ -253,6 +251,11 @@ function Window(): React.JSX.Element {
       <section className="min-w-0 min-h-0 flex flex-col">
         <PageHeader titleRef={pageTitle} />
         <div id="page-content" className="min-h-0 min-w-0 flex-auto overflow-auto px-6 pt-4 pb-6 max-[780px]:p-4 max-[440px]:p-3">
+          {supervisionNotice && !supervisionNoticeDismissed && <Alert role="status" className="mx-auto mb-4 max-w-240">
+            <Info aria-hidden="true" />
+            <AlertDescription className="col-start-2">{supervisionNotice}</AlertDescription>
+            <AlertAction><IconButton variant="ghost" size="icon-xs" label="Dismiss" onClick={() => { pageTitle.current?.focus(); setSupervisionNoticeDismissed(true); }}><X aria-hidden="true" /></IconButton></AlertAction>
+          </Alert>}
           <Outlet />
         </div>
       </section>

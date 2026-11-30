@@ -150,7 +150,7 @@ protection problems, is stored under that key.
 - `status`, `doctor`, and help/version do not launch the backend. `service start`
   and `start` explicitly launch it without opening a window.
 - Closing or quitting the UI leaves the backend and protection running. The tray's
-  Stop All and Quit action requests confirmation, then shuts down the backend.
+  Stop Background Service and Quit action requests confirmation, then shuts down the backend.
 - Closing the window hides it to the tray (and, on macOS, removes the Dock
   icon) only while the tray can bring it back: its icon exists and, on Linux,
   a StatusNotifier host is registered (stock GNOME has none). Otherwise the
@@ -160,6 +160,11 @@ protection problems, is stored under that key.
   already opened it).
 - Notifications follow the saved preferences from startup. The failed verifications
   a background service reports when it first answers are history; only later ones alert.
+  The system permission is requested the first time the app sees protection
+  running, however it started (the window, the tray, Protect on launch, a
+  resumed session or `pap start`), not at launch. Desktop notifications cannot
+  open a page when clicked (the notification plugin ignores actions on
+  desktop), so a protection alert says its cause and the others name where to look.
 - The desktop shell starts the backend in the background; until it answers,
   the window shows it as starting. When a detached backend crashes, the open
   app attempts up to four restarts per minute. The startup gate prevents

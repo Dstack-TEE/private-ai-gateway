@@ -10,6 +10,7 @@ export function ProtectionStatus({ state, variant }: { state: AppState; variant:
   const { phase, title } = state.protection;
   const active = phase === "protected";
   const retrying = phase === "verificationFailed" && state.reconnecting;
+  const verifying = phase === "verifying" || phase === "verifyingConfiguration";
   const since = active ? state.protectedSince : undefined;
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -39,6 +40,8 @@ export function ProtectionStatus({ state, variant }: { state: AppState; variant:
       {active ? <ShieldCheck size={iconSize} aria-hidden="true" /> : phase === "reconnecting" ? <RefreshCw size={iconSize} aria-hidden="true" /> : <ShieldX size={iconSize} aria-hidden="true" />}
       <span aria-live="polite">{title}</span>
       {retrying && card && <span className="col-start-2 text-xs leading-4.5 font-normal text-muted-foreground">Retrying…</span>}
+      {/* What verification is doing now, as Windows' progress text names the current step. */}
+      {verifying && state.progress && card && <span className="col-start-2 text-xs leading-4.5 font-normal text-muted-foreground">{state.progress}…</span>}
       {elapsed !== undefined && <time className={cn("w-[8ch] font-mono text-xs leading-4.5 whitespace-nowrap text-muted-foreground tabular-nums", card ? "col-start-2 font-normal" : "col-span-full font-medium")} dateTime={`PT${seconds}S`} aria-label={`Session elapsed ${elapsed}`}>{elapsed}</time>}
     </span>
   );

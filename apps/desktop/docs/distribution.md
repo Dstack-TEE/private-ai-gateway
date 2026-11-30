@@ -522,7 +522,7 @@ each version, when notifications are on and the app is in the background.
 **What's new** opens the release's GitHub page; the feed's own notes are not
 signed, so the app does not show them.
 
-Only Stop All and Quit installs a ready update as the app quits, as
+Only Stop Background Service and Quit installs a ready update as the app quits, as
 Squirrel, Sparkle and VS Code install at quit: it has already stopped the
 background service, so nothing is interrupted, and the app stays closed (the
 Windows installer runs without `/R`). The install reads the update channel

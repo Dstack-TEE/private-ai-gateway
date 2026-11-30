@@ -39,6 +39,9 @@ pub struct TrayMenu {
     toggle: MenuItem<Wry>,
     endpoint: MenuItem<Wry>,
     profiles: Submenu<Wry>,
+    /// The Agents submenu, its Manage Agents… item, and an item for every
+    /// agent, of which it lists the detected ones.
+    agents_menu: (Submenu<Wry>, MenuItem<Wry>),
     agents: Vec<(Agent, CheckMenuItem<Wry>)>,
     autostart: CheckMenuItem<Wry>,
     shown: Mutex<Shown>,
@@ -68,14 +71,15 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         .enabled(false)
         .build(app)?;
     let profiles = SubmenuBuilder::new(app, "Profiles").build()?;
-    let mut agents_menu = SubmenuBuilder::new(app, "Agents");
+    let manage_agents = MenuItemBuilder::with_id("agents", "Manage Agents…").build(app)?;
+    let agents_menu = SubmenuBuilder::new(app, "Agents")
+        .item(&manage_agents)
+        .build()?;
     let mut agents = Vec::new();
     for agent in Agent::ALL {
         let item = CheckMenuItemBuilder::with_id(format!("agent:{}", agent.id()), agent.name())
             .checked(false)
-            .enabled(false)
             .build(app)?;
-        agents_menu = agents_menu.item(&item);
         agents.push((agent, item));
     }
     let autostart = CheckMenuItemBuilder::with_id("autostart", "Open at Login")
@@ -92,17 +96,12 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         .text("copy-key", "Copy Local API Token")
         .separator()
         .item(&profiles)
-        .item(
-            &agents_menu
-                .separator()
-                .text("agents", "Manage Agents…")
-                .build()?,
-        )
+        .item(&agents_menu)
         .separator()
         .item(&autostart)
         .separator()
         .text("quit", format!("Quit {PRODUCT_NAME}"))
-        .text("stop-all-quit", "Stop All and Quit…")
+        .text("stop-all-quit", "Stop Background Service and Quit…")
         .build()?;
     let update = (
         MenuItemBuilder::with_id("restart-update", "Restart to Update").build(app)?,
@@ -115,6 +114,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         toggle,
         endpoint,
         profiles,
+        agents_menu: (agents_menu, manage_agents),
         agents,
         autostart,
         shown: Mutex::default(),
@@ -535,21 +535,33 @@ fn show_agents(app: &AppHandle, agents: &[AgentStatus]) {
     let Some(menu) = app.try_state::<TrayMenu>() else {
         return;
     };
+    // Only detected agents, and connected ones whose folder is gone, are
+    // listed: the menu offers what can be switched (Docker Desktop's and
+    // Tailscale's menus list only available items). Manage Agents… shows all.
+    let (submenu, manage) = &menu.agents_menu;
+    while let Ok(Some(_)) = submenu.remove_at(0) {}
+    let mut listed = false;
     for (kind, item) in &menu.agents {
-        let agent = agents.iter().find(|agent| agent.id == kind.id());
-        let _ = item.set_checked(agent.is_some_and(|agent| agent.recorded));
-        let _ = item.set_enabled(
-            agent.is_some_and(|agent| agent.recorded || (agent.installed && agent.error.is_none())),
-        );
-        let suffix = match agent {
-            Some(agent) if agent.attention.is_some() || agent.error.is_some() => {
-                " – Needs Attention"
-            }
-            Some(agent) if agent.installed => "",
-            _ => " – Not Detected",
+        let Some(agent) = agents
+            .iter()
+            .find(|agent| agent.id == kind.id() && (agent.installed || agent.recorded))
+        else {
+            continue;
+        };
+        let _ = item.set_checked(agent.recorded);
+        let _ = item.set_enabled(agent.recorded || agent.error.is_none());
+        let suffix = if agent.attention.is_some() || agent.error.is_some() {
+            " – Needs Attention"
+        } else {
+            ""
         };
         let _ = item.set_text(format!("{}{suffix}", kind.name()));
+        listed |= submenu.append(item).is_ok();
     }
+    if listed {
+        let _ = PredefinedMenuItem::separator(app).and_then(|separator| submenu.append(&separator));
+    }
+    let _ = submenu.append(manage);
 }
 
 fn tooltip(status: &str) -> String {

@@ -1,5 +1,6 @@
 pub(crate) mod permission;
 use desktop_core::{
+    agents::Agent,
     client::{CallError, Client},
     config::NotificationPreferences,
     contracts::{
@@ -14,22 +15,29 @@ use std::{
 use tauri::{AppHandle, Manager};
 use tauri_plugin_notification::NotificationExt;
 
-/// Asks for the system permission at startup while the backend's preferences
-/// have notifications on and the user has not decided yet, so alerts can show
-/// without opening Settings. Where the system has no prompt, it never opens
-/// anything. Returns whether the preferences could be read, which decides.
-pub async fn request_startup_permission(app: &AppHandle, client: &Arc<Client>) -> bool {
-    let Ok(settings) = desktop_core::ui_api::call(client, rpc::Settings).await else {
-        return false;
-    };
-    if settings.notifications.enabled
-        && permission::query(app).await.permission == NotificationPermission::NotDetermined
-    {
-        if let Err(error) = permission::request(app).await {
-            tracing::warn!("Cannot request notification permission: {error}");
-        }
+/// Asks for the system permission once protection first runs, however it
+/// started, since the alerts report its problems, rather than at launch (HIG
+/// Notifications: request permission in context). It asks only while notifications are on
+/// and the user has not decided yet; where the system has no prompt, it
+/// never opens anything.
+pub fn request_permission_in_context(app: &AppHandle) {
+    if !crate::distribution::CAPABILITIES.notifications {
+        return;
     }
-    true
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let client = app.state::<Arc<Client>>().inner().clone();
+        let Ok(settings) = desktop_core::ui_api::call(&client, rpc::Settings).await else {
+            return;
+        };
+        if settings.notifications.enabled
+            && permission::query(&app).await.permission == NotificationPermission::NotDetermined
+        {
+            if let Err(error) = permission::request(&app).await {
+                tracing::warn!("Cannot request notification permission: {error}");
+            }
+        }
+    });
 }
 
 #[tauri::command]
@@ -113,7 +121,7 @@ impl Observer {
         background: bool,
         config: NotificationPreferences,
         now: Instant,
-    ) -> Vec<(&'static str, &'static str)> {
+    ) -> Vec<(&'static str, String)> {
         let faults = [
             !state.reconnecting
                 && (state.status == VerificationStatus::Error || state.error.is_some()),
@@ -136,10 +144,10 @@ impl Observer {
             self.proof = Some((state.session_id.clone(), failed_proof));
         }
         let allowed = [config.gateway, config.local_api, config.verification];
-        let messages = [
-            ("Protection needs attention", "Protection or a Private AI Proxy operation encountered a problem. Open Private AI Proxy to review its status."),
-            ("Local API unavailable", "The local listener encountered a problem. Open Local API settings to review it."),
-            ("Response verification failed", "A response failed receipt verification. Open Usage to review the recorded result."),
+        let titles = [
+            "Protection needs attention",
+            "Local API unavailable",
+            "Response verification failed",
         ];
         let mut result = Vec::new();
         for index in 0..3 {
@@ -151,7 +159,7 @@ impl Observer {
                     .is_none_or(|last| now.duration_since(last) >= Duration::from_secs(60))
             {
                 self.last_alert[index] = Some(now);
-                result.push(messages[index]);
+                result.push((titles[index], body(index, state)));
             }
         }
         result
@@ -167,6 +175,42 @@ impl Observer {
             // failure there never reaches this result.
             if let Err(error) = app.notification().builder().title(title).body(body).show() {
                 tracing::warn!("Cannot submit notification: {error}");
+            }
+        }
+    }
+}
+
+/// What happened (HIG Notifications): for protection, the cause the window
+/// shows, cut to one short line; otherwise where to look, without a
+/// response's error text, which may hold private details. A desktop
+/// notification cannot open the page itself: the notification plugin ignores
+/// actions on desktop.
+fn body(category: usize, state: &AppState) -> String {
+    const MAX_CHARS: usize = 160;
+    match category {
+        0 => match state.error.as_deref().and_then(|error| error.lines().next()) {
+            Some(cause) if cause.chars().count() > MAX_CHARS => {
+                format!("{}…", cause.chars().take(MAX_CHARS - 1).collect::<String>())
+            }
+            Some(cause) => cause.to_owned(),
+            None => state.protection().title,
+        },
+        1 => format!(
+            "Agents cannot reach the Local API on port {}. Open Settings > Local API to review the listener.",
+            state.local_api.port
+        ),
+        _ => {
+            let agent = state
+                .activity
+                .iter()
+                .find(|activity| activity.verified == Some(false))
+                .and_then(|activity| Agent::from_id(activity.agent.as_deref()?).ok());
+            match agent {
+                Some(agent) => format!(
+                    "A response to {} failed receipt verification. Open Usage to see its receipt.",
+                    agent.name()
+                ),
+                None => "A response failed receipt verification. Open Usage to see its receipt.".into(),
             }
         }
     }
@@ -213,6 +257,36 @@ mod tests {
         assert_eq!(observer.next(&state, true, config, now).len(), 1);
         state.session_usage.failed_proof = 4;
         assert!(observer.next(&state, true, config, now).is_empty());
+    }
+
+    #[test]
+    fn a_verification_alert_names_the_agent_without_error_text() {
+        let failed = serde_json::from_value(serde_json::json!({
+            "id": "r1", "sessionId": "s1", "method": "POST", "path": "/v1/chat/completions",
+            "status": 200, "streamed": false, "verified": false, "detail": "private detail",
+            "at": 0, "agent": "codex", "leftDevice": true,
+        }))
+        .unwrap();
+        let state = AppState {
+            activity: vec![failed],
+            ..AppState::default()
+        };
+        let text = body(2, &state);
+        assert!(
+            text.contains("Codex") && !text.contains("private detail"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_protection_alert_says_the_cause_in_one_short_line() {
+        let state = AppState {
+            error: Some(format!("{}\nsecond line", "x".repeat(200))),
+            ..AppState::default()
+        };
+        let text = body(0, &state);
+        assert_eq!(text.chars().count(), 160, "{text}");
+        assert!(text.ends_with('…') && !text.contains("second line"));
     }
 
     #[test]

@@ -376,9 +376,9 @@ data (a silent uninstall continues and logs why). If the app data was also
 to be deleted, it cancels instead, since the app data holds the restore data.
 On macOS and Linux, run `pap service disable --for-uninstall` before removing a supervised
 CLI or desktop installation, or turn off **Start background service at login** in
-Settings and then choose Stop All and Quit. On Windows, uninstall removes the
+Settings and then choose Stop Background Service and Quit. On Windows, uninstall removes the
 app's Open at login entry. Mac App Store builds restore
-agents through the app's Stop All and Quit.
+agents through the app's Stop Background Service and Quit.
 Stopping first restores the coding-agent configuration; if that fails, `service
 stop` is refused so agents are not left pointing at a stopped Local API: it
 reports that the background service keeps running, and the service log has the reason. Mac
