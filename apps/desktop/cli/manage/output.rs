@@ -156,9 +156,9 @@ pub(super) fn render(action: &Action, value: &Value) -> String {
         },
         Action::Doctor => field_details(
             value.as_object().into_iter().flatten().filter_map(|(key, value)| match key.as_str() {
-                "loginService" => Some((key, &value["detail"])),
+                "loginService" => Some(("startsAtLogin", &value["detail"])),
                 "errors" | "warnings" if value.as_object().is_some_and(|fields| fields.is_empty()) => None,
-                _ => Some((key, value)),
+                _ => Some((key.as_str(), value)),
             }),
         ),
         Action::Cli { .. } | Action::Completions { .. } => details(value),
@@ -483,14 +483,14 @@ fn list(value: &Value, columns: &[&str], empty: &str) -> String {
 // Keep uncommon diagnostic and nested settings fields readable without losing them.
 pub(super) fn details(value: &Value) -> String {
     match value {
-        Value::Object(fields) => field_details(fields.iter()),
+        Value::Object(fields) => field_details(fields.iter().map(|(key, value)| (key.as_str(), value))),
         Value::Array(items) if items.is_empty() => "None".into(),
         Value::Array(items) => items.iter().map(details).collect::<Vec<_>>().join("\n\n"),
         _ => text(value),
     }
 }
 
-fn field_details<'a>(fields: impl Iterator<Item = (&'a String, &'a Value)>) -> String {
+fn field_details<'a>(fields: impl Iterator<Item = (&'a str, &'a Value)>) -> String {
     fields
         .filter(|(_, value)| !value.is_null())
         .map(|(key, value)| {
