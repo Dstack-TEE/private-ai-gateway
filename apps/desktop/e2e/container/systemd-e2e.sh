@@ -8,6 +8,7 @@ api_key=""
 skip_request="${PAP_E2E_SKIP_REQUEST:-false}"
 if [[ "$skip_request" != true ]]; then
   api_key="$(cat)"
+  : "${api_key:?Pass the live API key on stdin}"
 fi
 uid="$(id -u tester)"
 case "$row" in
@@ -57,7 +58,7 @@ assert_settings() {
 }
 save_evidence() {
   local name="$1" text="$2"
-  if [[ -n "$api_key" ]] && grep -Fq -- "$api_key" <<<"$text"; then
+  if [[ -n "$api_key" && "$text" == *"$api_key"* ]]; then
     echo "Withheld $name because it contained the API key" >&2
     return 1
   fi
@@ -81,12 +82,14 @@ collect_failure_evidence() {
 trap collect_failure_evidence EXIT
 
 wait_for_upgraded_backend() {
-  local evidence="$1" status_json=""
+  local evidence="$1" expect_stopped="${2:-false}" status_json=""
   for _ in $(seq 1 90); do
     if status_json="$(check "$pap" --json status)" &&
-      jq -e --arg version "$updated_version" --argjson skip "$skip_request" '
+      jq -e --arg version "$updated_version" --argjson skip "$skip_request" --argjson stopped "$expect_stopped" '
         .backend.version == $version and
-        (if $skip then .loginService.active == true
+        (if $stopped then .loginService.active == true and .gateway.status == "stopped" and
+            .gateway.sessionActive == false and ($skip or .gateway.protection.phase == "notProtected")
+         elif $skip then .loginService.active == true
          else .gateway.protection.phase == "protected" and .gateway.status == "verified" and .gateway.sessionActive == true
          end)
       ' <<<"$status_json" >/dev/null; then
@@ -171,7 +174,17 @@ done
 userctl is-active "$unit"
 
 echo "[$row] status and doctor"
-wait_for_upgraded_backend status.json
+expect_stopped=false
+if [[ "$row" == ubuntu-script-npm && -n "$from_tag" ]]; then
+  # The manual installer calls `pap service stop`, which ends protection.
+  expect_stopped=true
+fi
+wait_for_upgraded_backend status.json "$expect_stopped"
+if [[ "$expect_stopped" == true && "$skip_request" != true ]]; then
+  echo "[$row] starting protection after the manual script upgrade"
+  check "$pap" --yes start
+  wait_for_upgraded_backend status.json
+fi
 doctor_json="$(check "$pap" --json doctor)"
 assert_settings
 save_evidence doctor.json "$doctor_json"

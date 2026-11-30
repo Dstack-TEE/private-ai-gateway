@@ -126,8 +126,11 @@ retries the upgrade. Both variants check the upgraded lifecycle through
 uninstall.
 
 The script row reruns the hosted installer for the target version and checks
-the new install receipt. The npm row installs the exact target version into
-the same nvm prefix. All rows check the CLI version, that the enabled login
+the new install receipt. The manual installer ends the protection session.
+After reboot the row checks that the upgraded service starts with protection
+stopped. The live row then runs the documented `pap start` step before
+checking automatic recovery on relogin. The npm row installs the exact
+target version into the same nvm prefix. All rows check the CLI version, that the enabled login
 service starts the upgraded backend, and that a saved Private AI Proxy
 preference survives. Live runs connect OpenCode and make a request before
 the upgrade, then check the connection and make a request after relogin.
