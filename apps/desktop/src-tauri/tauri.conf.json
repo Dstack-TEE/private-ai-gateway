@@ -56,7 +56,7 @@
     ],
     "category": "DeveloperTool",
     "shortDescription": "Verified local AI proxy",
-    "longDescription": "Routes coding agents through a hardware-verified confidential AI service with a signed proof for every answer.",
+    "longDescription": "Routes coding agents through a hardware-verified confidential AI service with a signed receipt for every answer.",
     "publisher": "Dstack TEE",
     "homepage": "https://dstack.org",
     "externalBin": [

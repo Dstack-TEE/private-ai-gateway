@@ -80,7 +80,7 @@ Var PapLockPath
       ${If} $PapLockPath == ""
         ReadEnvStr $PapLockPath "APPDATA"
         ${If} $PapLockPath == ""
-          !insertmacro PAP_FAIL "APPDATA is not set, so the backend lock cannot be located."
+          !insertmacro PAP_FAIL "APPDATA is not set, so the background service lock cannot be located."
         ${EndIf}
         StrCpy $PapLockPath "$PapLockPath\${BUNDLEID}"
       ${Else}
@@ -98,12 +98,12 @@ Var PapLockPath
     Pop $R2
     StrCpy $Pap${KIND}LockHandle $R0
     ${If} $R0 == -1
-      !insertmacro PAP_FAIL "Cannot open the backend lock at $PapLockPath (Windows error $R2)."
+      !insertmacro PAP_FAIL "Cannot open the background service lock at $PapLockPath (Windows error $R2)."
     ${EndIf}
 
     System::Call '*(p 0, p 0, i 0, i 0, p 0) p.R0'
     ${If} $R0 == 0
-      !insertmacro PAP_FAIL "Cannot allocate the backend lock state."
+      !insertmacro PAP_FAIL "Cannot allocate the background service lock state."
     ${EndIf}
     StrCpy $Pap${KIND}LockOverlapped $R0
 
@@ -117,7 +117,7 @@ Var PapLockPath
         ${ExitDo}
       ${EndIf}
       ${If} $R2 != 33
-        !insertmacro PAP_FAIL "Cannot acquire the backend lock at $PapLockPath (Windows error $R2)."
+        !insertmacro PAP_FAIL "Cannot acquire the background service lock at $PapLockPath (Windows error $R2)."
       ${EndIf}
       IntOp $R3 $R3 - 1
       ${If} $R3 == 0
@@ -125,16 +125,16 @@ Var PapLockPath
       ${EndIf}
       Sleep 100
     ${Loop}
-    DetailPrint "Acquired the Private AI Proxy backend lock at $PapLockPath."
+    DetailPrint "Acquired the Private AI Proxy background service lock at $PapLockPath."
   ${EndIf}
 !macroend
 
 !macro PAP_ACQUIRE_STARTUP_LOCK
-  !insertmacro PAP_ACQUIRE_LOCK Startup startup.lock 200 "Another backend startup or update is still in progress. Close Private AI Proxy and retry."
+  !insertmacro PAP_ACQUIRE_LOCK Startup startup.lock 200 "Another background service startup or update is still in progress. Close Private AI Proxy and retry."
 !macroend
 
 !macro PAP_ACQUIRE_INSTANCE_LOCK
-  !insertmacro PAP_ACQUIRE_LOCK Instance instance.lock 21 "The Private AI Proxy backend is still running. Install this update from Settings > About."
+  !insertmacro PAP_ACQUIRE_LOCK Instance instance.lock 21 "The Private AI Proxy background service is still running. Install this update from Settings > About."
 !macroend
 
 !macro PAP_CHECK_CLI NAME
@@ -183,7 +183,7 @@ Var PapLockPath
     StrCpy $R4 "$INSTDIR\private-ai-proxy.exe"
     ExecWait '"$R4" --yes service stop' $R0
     ${If} $R0 != 0
-      !insertmacro PAP_FAIL "The existing Private AI Proxy backend could not be stopped. The installation was not replaced."
+      !insertmacro PAP_FAIL "The existing Private AI Proxy background service could not be stopped. The installation was not replaced."
     ${EndIf}
   ${EndIf}
 !macroend
@@ -295,11 +295,11 @@ FunctionEnd
     ${If} $UpdateMode <> 1
       ExecWait '"$R4" --yes service disable --for-uninstall' $R0
       ${If} $R0 != 0
-        !insertmacro PAP_FAIL "The Private AI Proxy login service could not be disabled. Uninstall was cancelled."
+        !insertmacro PAP_FAIL "Private AI Proxy could not stop starting the background service at login. Uninstall was cancelled."
       ${EndIf}
       ExecWait '"$R4" --yes service stop' $R0
       ${If} $R0 != 0
-        !insertmacro PAP_FAIL "The Private AI Proxy backend could not be stopped. Uninstall was cancelled."
+        !insertmacro PAP_FAIL "The Private AI Proxy background service could not be stopped. Uninstall was cancelled."
       ${EndIf}
       ; Complete uninstall cleanup when agents still point at the Local API.
       ; The reason goes to the uninstall details.

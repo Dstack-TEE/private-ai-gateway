@@ -264,7 +264,7 @@ if [ "$restart_backend" = true ]; then
   PATH="$BIN_DIR:$PATH" "$BIN_DIR/private-ai-proxy" service installer-restart ||
     fail "cannot restart the existing Private AI Proxy service. Version $VERSION is installed." \
       "Run 'pap start' if protection is down." \
-      "If the old backend is still running, rerun this installer with the same options."
+      "If the old background service is still running, rerun this installer with the same options."
 fi
 
 if [ -n "$old_executable" ]; then
