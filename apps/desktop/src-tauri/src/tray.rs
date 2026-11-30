@@ -358,12 +358,8 @@ fn toggle_or_set_up(app: &AppHandle) {
                 })
                 .map_err(|error| ("Could not start protection", error)),
         };
-        match result {
-            Ok(_) if action.operation == ProtectionOperation::Start => {
-                crate::notifications::request_permission_in_context(&app);
-            }
-            Ok(_) => {}
-            Err((title, error)) => window::report_failure(&app, title, &error.to_string()),
+        if let Err((title, error)) = result {
+            window::report_failure(&app, title, &error.to_string());
         }
         sync(
             &app,

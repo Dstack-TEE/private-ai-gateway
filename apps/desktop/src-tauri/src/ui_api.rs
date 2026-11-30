@@ -131,11 +131,7 @@ pub(crate) async fn invoke(
     method: Method,
     params: Value,
 ) -> Result<Value, CallError> {
-    let result = shared::invoke(client.inner(), &TauriHost(app.clone()), method, params).await;
-    if method == Method::Start && result.is_ok() {
-        notifications::request_permission_in_context(&app);
-    }
-    result
+    shared::invoke(client.inner(), &TauriHost(app), method, params).await
 }
 
 #[cfg(all(target_os = "macos", feature = "mac-app-store"))]

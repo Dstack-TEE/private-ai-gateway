@@ -254,7 +254,7 @@ function Window(): React.JSX.Element {
           {supervisionNotice && !supervisionNoticeDismissed && <Alert role="status" className="mx-auto mb-4 max-w-240">
             <Info aria-hidden="true" />
             <AlertDescription className="col-start-2">{supervisionNotice}</AlertDescription>
-            <AlertAction><IconButton variant="ghost" size="icon-xs" label="Dismiss" onClick={() => setSupervisionNoticeDismissed(true)}><X aria-hidden="true" /></IconButton></AlertAction>
+            <AlertAction><IconButton variant="ghost" size="icon-xs" label="Dismiss" onClick={() => { pageTitle.current?.focus(); setSupervisionNoticeDismissed(true); }}><X aria-hidden="true" /></IconButton></AlertAction>
           </Alert>}
           <Outlet />
         </div>

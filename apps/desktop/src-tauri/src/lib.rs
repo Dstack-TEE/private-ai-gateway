@@ -245,6 +245,7 @@ fn follow_backend(app: &AppHandle, client: Arc<Client>) {
     let mut projection = StateEventProjection::new(&initial);
     tray::sync(&app, &initial);
     let mut alerts = notifications::Observer::default();
+    let mut asked_permission = false;
     let mut backend = BackendInstance::default();
     // A backend that was already running may have answered before
     // this subscription: handle the current state as a change too.
@@ -267,6 +268,12 @@ fn follow_backend(app: &AppHandle, client: Arc<Client>) {
             }
             tray::sync(&app, &state);
             alerts.update(&app, &state);
+            // However protection started: from the window or the tray, on
+            // launch, by resuming a session, or with `pap start`.
+            if state.session_active && !asked_permission {
+                asked_permission = true;
+                notifications::request_permission_in_context(&app);
+            }
         }
     });
 }

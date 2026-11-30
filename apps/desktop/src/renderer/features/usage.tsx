@@ -84,7 +84,8 @@ export function UsagePage(): React.JSX.Element {
   const filterKey = JSON.stringify(filters);
   const [pagination, setPagination] = useState<{ filterKey: string; cursors: (string | undefined)[] }>({ filterKey, cursors: [undefined] });
   const cursors = pagination.filterKey === filterKey ? pagination.cursors : [undefined];
-  // Paging disables its buttons while it loads, so focus moves to the list.
+  // Paging disables its buttons while it loads, and Clear Filters goes away,
+  // so focus moves to the list.
   const historyTitle = useRef<HTMLHeadingElement>(null);
   const showPage = (next: (string | undefined)[]) => {
     historyTitle.current?.focus();
@@ -102,7 +103,7 @@ export function UsagePage(): React.JSX.Element {
   // The default range is stripped from the URL, so any search term is a filter the user chose.
   const filtered = Boolean(search.agent || search.model || search.range || search.from);
   const empty = filtered
-    ? <EmptyState text="No requests match these filters." action={<Button variant="outline" size="sm" onClick={() => void navigate({ search: (current) => ({ rows: current.rows }), resetScroll: false })}>Clear Filters</Button>} />
+    ? <EmptyState text="No requests match these filters." action={<Button variant="outline" size="sm" onClick={() => { historyTitle.current?.focus(); void navigate({ search: (current) => ({ rows: current.rows }), resetScroll: false }); }}>Clear Filters</Button>} />
     : <EmptyState text={`No requests in the ${usageDateLabel(range).toLowerCase()}. Requests appear here once your agents or tools use the Local API with protection on.`} />;
 
   return (

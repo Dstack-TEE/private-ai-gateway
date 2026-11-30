@@ -1,7 +1,6 @@
 pub(crate) mod permission;
 use desktop_core::{
     agents::Agent,
-    brand::PRODUCT_NAME,
     client::{CallError, Client},
     config::NotificationPreferences,
     contracts::{
@@ -16,9 +15,9 @@ use std::{
 use tauri::{AppHandle, Manager};
 use tauri_plugin_notification::NotificationExt;
 
-/// Asks for the system permission when the user starts protection, whose
-/// problems the alerts report, rather than at launch (HIG Notifications:
-/// request permission in context). It asks only while notifications are on
+/// Asks for the system permission once protection first runs, however it
+/// started, since the alerts report its problems, rather than at launch (HIG
+/// Notifications: request permission in context). It asks only while notifications are on
 /// and the user has not decided yet; where the system has no prompt, it
 /// never opens anything.
 pub fn request_permission_in_context(app: &AppHandle) {
@@ -181,15 +180,21 @@ impl Observer {
     }
 }
 
-/// What happened and where to look, without error text, which may hold
-/// private details (HIG Notifications). A desktop notification cannot open
-/// the page itself: the notification plugin ignores actions on desktop.
+/// What happened (HIG Notifications): for protection, the cause the window
+/// shows, cut to one short line; otherwise where to look, without a
+/// response's error text, which may hold private details. A desktop
+/// notification cannot open the page itself: the notification plugin ignores
+/// actions on desktop.
 fn body(category: usize, state: &AppState) -> String {
+    const MAX_CHARS: usize = 160;
     match category {
-        0 => format!(
-            "{}. Open {PRODUCT_NAME} to see the cause on Overview.",
-            state.protection().title
-        ),
+        0 => match state.error.as_deref().and_then(|error| error.lines().next()) {
+            Some(cause) if cause.chars().count() > MAX_CHARS => {
+                format!("{}…", cause.chars().take(MAX_CHARS - 1).collect::<String>())
+            }
+            Some(cause) => cause.to_owned(),
+            None => state.protection().title,
+        },
         1 => format!(
             "Agents cannot reach the Local API on port {}. Open Settings > Local API to review the listener.",
             state.local_api.port
@@ -271,6 +276,17 @@ mod tests {
             text.contains("Codex") && !text.contains("private detail"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_protection_alert_says_the_cause_in_one_short_line() {
+        let state = AppState {
+            error: Some(format!("{}\nsecond line", "x".repeat(200))),
+            ..AppState::default()
+        };
+        let text = body(0, &state);
+        assert_eq!(text.chars().count(), 160, "{text}");
+        assert!(text.ends_with('…') && !text.contains("second line"));
     }
 
     #[test]

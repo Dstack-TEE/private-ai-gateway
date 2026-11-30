@@ -160,9 +160,11 @@ protection problems, is stored under that key.
   already opened it).
 - Notifications follow the saved preferences from startup. The failed verifications
   a background service reports when it first answers are history; only later ones alert.
-  The system permission is requested when the user starts protection, not at
-  launch. Desktop notifications cannot open a page when clicked (the
-  notification plugin ignores actions on desktop), so each body names where to look.
+  The system permission is requested the first time the app sees protection
+  running, however it started (the window, the tray, Protect on launch, a
+  resumed session or `pap start`), not at launch. Desktop notifications cannot
+  open a page when clicked (the notification plugin ignores actions on
+  desktop), so a protection alert says its cause and the others name where to look.
 - The desktop shell starts the backend in the background; until it answers,
   the window shows it as starting. When a detached backend crashes, the open
   app attempts up to four restarts per minute. The startup gate prevents
