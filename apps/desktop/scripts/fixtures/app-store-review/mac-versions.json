@@ -1,0 +1,33 @@
+{
+  "data": [
+    {
+      "type": "appStoreVersions",
+      "id": "f42e78ba-3f88-4ff3-b5a4-32b2f77bd9c0",
+      "attributes": {
+        "platform": "MAC_OS",
+        "versionString": "0.4.1",
+        "appVersionState": "DEVELOPER_REJECTED"
+      }
+    },
+    {
+      "type": "appStoreVersions",
+      "id": "0f9bf8a7-5be6-4ce2-9db5-e4f7dbdd5678",
+      "attributes": {
+        "platform": "MAC_OS",
+        "versionString": "0.4.0",
+        "appVersionState": "READY_FOR_DISTRIBUTION"
+      }
+    },
+    {
+      "type": "appStoreVersions",
+      "id": "a028c4a4-1867-4917-be18-3a5be8c68451",
+      "attributes": {
+        "platform": "IOS",
+        "versionString": "0.4.2",
+        "appVersionState": "PREPARE_FOR_SUBMISSION"
+      }
+    }
+  ],
+  "links": {},
+  "meta": {}
+}
