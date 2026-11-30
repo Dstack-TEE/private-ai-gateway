@@ -55,6 +55,13 @@ async fn main() {
     desktop_core::logging::init();
     private_ai_proxy::install_crypto_provider();
     legacy_alias_hint();
+    if std::env::args_os().nth(1).is_none() {
+        if let Err(error) = Cli::command().print_help() {
+            eprintln!("error: could not print help: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let Cli { global, command } = Cli::try_parse().and_then(|cli| {
         if let Command::Manage(action) = &cli.command {
             manage::validate_arguments(action)?;

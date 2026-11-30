@@ -100,7 +100,7 @@ fn aci_output_stops_quietly_when_stdout_is_closed() {
 
 #[test]
 fn help() {
-    pap().assert().code(2).stdout_eq("").stderr_eq(str![[r#"
+    pap().assert().success().stderr_eq("").stdout_eq(str![[r#"
 Private AI Proxy: manage local protection and verify confidential AI services
 
 Usage: private-ai-proxy [OPTIONS] <COMMAND>
