@@ -84,12 +84,12 @@ collect_failure_evidence() {
 trap collect_failure_evidence EXIT
 
 wait_for_upgraded_backend() {
-  local evidence="$1" expect_stopped="${2:-false}" status_json=""
+  local evidence="$1" legacy="${2:-false}" status_json=""
   for _ in $(seq 1 90); do
     if status_json="$(check "$pap" --json status)" &&
-      jq -e --arg version "$updated_version" --argjson skip "$skip_request" --argjson stopped "$expect_stopped" '
+      jq -e --arg version "$updated_version" --argjson skip "$skip_request" --argjson legacy "$legacy" '
         .backend.version == $version and
-        (if $stopped then .loginService.active == true and .gateway.status == "stopped" and
+        (if $legacy then .loginService.active == true and .gateway.status == "stopped" and
             .gateway.sessionActive == false and ($skip or .gateway.protection.phase == "notProtected")
          elif $skip then .loginService.active == true
          else .gateway.protection.phase == "protected" and .gateway.status == "verified" and .gateway.sessionActive == true
@@ -104,6 +104,8 @@ wait_for_upgraded_backend() {
   echo "The $updated_version backend did not reach the expected state within 90 seconds" >&2
   return 1
 }
+
+installer_restarts_backend() { check "$pap" service installer-restart --help >/dev/null 2>&1; }
 
 if [[ "$phase" == prepare ]]; then
   echo "[$row] install"
@@ -160,6 +162,18 @@ if [[ "$phase" == prepare ]]; then
         echo "The upgraded script install did not record the expected receipt" >&2
         exit 1
       fi
+      if installer_restarts_backend; then
+        wait_for_upgraded_backend upgraded-status.json
+        upgraded_pid="$(userctl show "$unit" --property=MainPID --value)"
+        test "$upgraded_pid" -gt 0 && test "$upgraded_pid" != "$main_pid" || {
+          echo "The installer did not restart the supervised backend" >&2
+          exit 1
+        }
+        echo "[$row] installer restarted the backend from PID $main_pid to $upgraded_pid before reboot"
+      elif [[ -z "$PAP_E2E_PUBLISHED_TAG" ]]; then
+        echo "The candidate CLI is missing the installer restart capability" >&2
+        exit 1
+      fi
     fi
     userctl is-enabled "$unit"
   else
@@ -176,15 +190,13 @@ done
 userctl is-active "$unit"
 
 echo "[$row] status and doctor"
-expect_stopped=false
-if [[ "$row" == ubuntu-script-npm && -n "$from_tag" ]]; then
-  # The manual installer calls `pap service stop`, which ends protection.
-  expect_stopped=true
-fi
-wait_for_upgraded_backend status.json "$expect_stopped"
-if [[ "$expect_stopped" == true && "$skip_request" != true ]]; then
-  echo "[$row] starting protection after the manual script upgrade"
-  check "$pap" --yes start
+if [[ "$row" == ubuntu-script-npm && -n "$from_tag" ]] && ! installer_restarts_backend; then
+  wait_for_upgraded_backend status.json true
+  if [[ "$skip_request" != true ]]; then
+    check "$pap" --yes start
+    wait_for_upgraded_backend status.json
+  fi
+else
   wait_for_upgraded_backend status.json
 fi
 doctor_json="$(check "$pap" --json doctor)"
@@ -194,15 +206,10 @@ save_journal
 if [[ "$skip_request" == true ]]; then
   cmp -s "$opencode_snapshot" "$opencode_config" || { echo "Upgrade changed the user's OpenCode config" >&2; exit 1; }
 else
-  # Agent reconciliation can finish after protection reports verified.
-  deadline=$((SECONDS + 90))
-  until check "$pap" --json agents list | jq -e 'any(.[]; .id == "opencode" and .connected == true)' >/dev/null; do
-    if ((SECONDS >= deadline)); then
-      echo "OpenCode did not reconnect after the upgrade" >&2
-      exit 1
-    fi
-    sleep 1
-  done
+  check "$pap" --json agents list | jq -e 'any(.[]; .id == "opencode" and .connected == true)' >/dev/null || {
+    echo "Upgrade lost the OpenCode connection" >&2
+    exit 1
+  }
 fi
 if [[ "$row" == ubuntu-npm-nvm ]]; then
   # The registration fields describe PAP's own link. npm manages its own

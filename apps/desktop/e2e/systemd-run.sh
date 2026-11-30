@@ -32,8 +32,8 @@ case "$row" in
   ""|ubuntu-deb-opencode|ubuntu-script-npm|fedora-rpm-bun|fedora43-rpm-bun|arch-pacman-opencode|ubuntu-npm-nvm) ;;
   *) echo "Unknown matrix row: $row" >&2; exit 2 ;;
 esac
-if [[ -n "$run_id" || -n "$packages_dir" ]] && [[ "$row" == ubuntu-script-npm || "$row" == ubuntu-npm-nvm ]]; then
-  echo "$row requires --tag because the package-only artifact does not contain a published install-script or npm package" >&2
+if [[ -n "$run_id" || -n "$packages_dir" ]] && [[ "$row" == ubuntu-npm-nvm ]]; then
+  echo "$row requires --tag because the package-only artifact does not contain a published npm package" >&2
   exit 2
 fi
 sources=0
@@ -53,6 +53,7 @@ command -v gh >/dev/null || { echo "gh is required" >&2; exit 2; }
 command -v jq >/dev/null || { echo "jq is required" >&2; exit 2; }
 
 e2e_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+installer_dir="$(cd "$e2e_dir/../../../scripts" && pwd)"
 # shellcheck source-path=SCRIPTDIR source=upgrade-release.sh
 source "$e2e_dir/upgrade-release.sh"
 work="$(mktemp -d "${TMPDIR:-/tmp}/pap-e2e-systemd.XXXXXX")"
@@ -68,7 +69,7 @@ cleanup() {
   if [[ "$status" -ne 0 ]]; then
     evidence_dir="$work.failure"
     mkdir "$evidence_dir"
-    for file in status.json doctor.json resumed-status.json backend.log unit.txt; do
+    for file in upgraded-status.json status.json doctor.json resumed-status.json backend.log unit.txt; do
       [[ -f "$work/$file" ]] && cp "$work/$file" "$evidence_dir/$file"
     done
     rm -rf "$work"
@@ -118,12 +119,13 @@ wait_for_systemd() {
 run_systemd_case() {
   local selected="$1" image="$2" target_tag="$3" from_tag="$4" target_packages="$5" rpm_policy="$6"
   local test_status
-  rm -f "$work"/{status.json,doctor.json,resumed-status.json,backend.log,unit.txt}
+  rm -f "$work"/{upgraded-status.json,status.json,doctor.json,resumed-status.json,backend.log,unit.txt}
   echo "=== systemd matrix row: $selected ($image) ==="
   docker run --detach --privileged --cap-add=AUDIT_CONTROL --cap-add=AUDIT_WRITE --cgroupns=private \
     --name "$container" --network "$network" \
     --tmpfs /run --tmpfs /run/lock --tmpfs /tmp:rw,size=1g \
     --volume "$e2e_dir:/e2e:ro" --volume "$target_packages:/pkg:ro" --volume "$work/from:/from:ro" \
+    --volume "$installer_dir:/installers:ro" \
     --volume "$work:/work" \
     --env-file "$work/versions.env" --env PAP_E2E_MATRIX="$selected" \
     --env PAP_E2E_RELEASE_TAG="$target_tag" --env PAP_E2E_FROM_TAG="$from_tag" --env PAP_E2E_AGENTS=opencode \
@@ -226,7 +228,8 @@ for selected in "${rows[@]}"; do
     ubuntu-deb-opencode) distro=ubuntu; suffix=deb ;;
     fedora-rpm-bun|fedora43-rpm-bun) distro=fedora; suffix=rpm ;;
     arch-pacman-opencode) distro=arch; suffix=pkg.tar.zst ;;
-    ubuntu-script-npm|ubuntu-npm-nvm) distro=ubuntu ;;
+    ubuntu-script-npm) distro=ubuntu; if [[ -z "$tag" ]]; then suffix=tar.gz; fi ;;
+    ubuntu-npm-nvm) distro=ubuntu ;;
   esac
   if [[ -z "$suffix" && -z "$tag" ]]; then
     echo "::notice::[$selected] Skipping published-only row for a local package artifact"

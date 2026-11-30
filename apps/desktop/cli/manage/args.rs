@@ -112,6 +112,11 @@ pub enum Service {
     Stop,
     /// Restart the backend. Protection resumes and agents stay connected.
     Restart,
+    #[command(hide = true)]
+    InstallerRestart {
+        #[arg(long)]
+        install_dir: Option<PathBuf>,
+    },
     /// Start the backend under the service manager now, at login, and after a crash, using the service manager's environment (Linux and macOS).
     Enable,
     /// Stop the backend, restore agent configurations and turn off login supervision.

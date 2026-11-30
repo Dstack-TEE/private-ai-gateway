@@ -815,7 +815,7 @@ jobs:
           cp "${installers[0]}" "release/$base.exe"
           if [[ -n "$RELEASE_CHANNEL" ]]; then cp "${installers[0]}.sig" "release/$base.exe.sig"; fi
       - name: Checksum package-only artifacts
-        if: inputs.package_only == true && runner.os == 'Linux'
+        if: inputs.package_only == true && runner.os != 'macOS'
         working-directory: apps/desktop/release
         shell: bash
         run: sha256sum -- private-ai-proxy-* > SHA256SUMS

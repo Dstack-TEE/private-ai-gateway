@@ -52,7 +52,7 @@ pub(super) fn render(action: &Action, value: &Value) -> String {
                 "Manage login startup through Open at Login in the desktop app.".into()
             }
             Service::Disable { .. } => "The backend no longer starts at login.".into(),
-            Service::Run => String::new(),
+            Service::Run | Service::InstallerRestart { .. } => String::new(),
             Service::Status => status(value),
         },
         Action::App {

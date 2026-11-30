@@ -70,8 +70,8 @@ jobs:
           fi
           asset="private-ai-proxy-${PAP_E2E_TAG#desktop-v}-${PAP_E2E_PLATFORM}.${suffix}"
           download_release_package "$GH_REPO" "$PAP_E2E_TAG" "$asset" "$RUNNER_TEMP/pap-packages" "${checksum[@]}" --check
-      - name: Download and verify the previous stable NSIS installer
-        if: inputs.method == 'nsis'
+      - name: Download and verify the previous stable Windows package
+        if: inputs.method == 'nsis' || (inputs.method == 'script' && inputs.tag == '')
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -79,19 +79,25 @@ jobs:
           REQUESTED_FROM_TAG: ${{ inputs.from_tag }}
         run: |
           source ./upgrade-release.sh
-          installers=("$RUNNER_TEMP/pap-packages"/private-ai-proxy-*-"$PAP_E2E_PLATFORM".exe)
+          prefix=private-ai-proxy
+          suffix=exe
+          if [[ "$PAP_E2E_INSTALL_METHOD" == script ]]; then
+            prefix=private-ai-proxy-cli
+            suffix=zip
+          fi
+          installers=("$RUNNER_TEMP/pap-packages"/"$prefix"-*-"$PAP_E2E_PLATFORM"."$suffix")
           if [[ "${#installers[@]}" != 1 || ! -f "${installers[0]}" ]]; then
-            echo "::error::Expected exactly one $PAP_E2E_PLATFORM NSIS installer"
+            echo "::error::Expected exactly one $PAP_E2E_PLATFORM .$suffix package"
             exit 1
           fi
-          name="${installers[0]##*/private-ai-proxy-}"
-          target="desktop-v${name%-"$PAP_E2E_PLATFORM".exe}"
+          name="${installers[0]##*/"$prefix"-}"
+          target="desktop-v${name%-"$PAP_E2E_PLATFORM"."$suffix"}"
           from="$(previous_stable "$GH_REPO" "$target" "$REQUESTED_FROM_TAG")"
           if [[ -z "$from" ]]; then
             echo "::notice::No published stable desktop release older than $target"
             exit 0
           fi
-          asset="private-ai-proxy-${from#desktop-v}-$PAP_E2E_PLATFORM.exe"
+          asset="$prefix-${from#desktop-v}-$PAP_E2E_PLATFORM.$suffix"
           download_release_package "$GH_REPO" "$from" "$asset" "$RUNNER_TEMP/pap-from" sha256sum --check
           printf 'PAP_E2E_FROM_TAG=%s\n' "$from" >> "$GITHUB_ENV"
       - name: Install the E2E harness dependencies

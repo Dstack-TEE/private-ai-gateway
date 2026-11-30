@@ -511,11 +511,16 @@ Only a manifest with every desktop target advances a feed.
 | CLI-only Arch | Same | `pap update` verifies the package against the signed `SHA256SUMS`, then runs `sudo pacman -U ./<file>` | As above |
 | Homebrew formula | Homebrew tap | `pap update` prints `brew upgrade private-ai-proxy` | Close any running processes before upgrading |
 | npm, pnpm, Bun, Yarn Classic | Version from `latest.json` | `pap update` prints the manager’s global command. npm targets the prefix of the installed wrapper | As above |
-| Official Windows install script | Same | `pap update` verifies the tagged installer and schedules it to run in the recorded install directory once the CLI exits | The installer stops running processes and replaces the CLI registration |
-| Official install script (macOS and Linux) | Same | `pap update` verifies and runs the target release's installer using the recorded install directory and existing command links. `pap doctor` prints manual steps | `pap update` stops the backend under the update locks and restarts through the updated command link. Manual installs stop protection before switching links |
+| Official Windows install script | Same | `pap update` verifies the tagged installer and schedules it to run in the recorded install directory once the CLI exits | The installer stops the running backend in update mode, replaces the directory, and restarts protection with the saved session |
+| Official install script (macOS and Linux) | Same | `pap update` verifies and runs the target release's installer using the recorded install directory and existing command links. `pap doctor` prints manual steps | `pap update` stops the backend under the update locks. Rerunning the installer switches the links first. Both restart the running backend and retain its protection session |
 | Portable archive | Same | As above with the archive URL; extract it into a fresh directory | As above |
 | Mac App Store | App Store | App Store | MAS has no feed checks |
 | AppImage (legacy) | None | Unsupported; migrate to a native package manually | — |
+
+The install scripts check whether the target CLI supports installer restarts.
+Earlier target releases, including 0.12.0, retain the original script behavior.
+The installer ends protection with `pap service stop`, and `pap start`
+turns protection back on. Installing without a running backend does not start one.
 
 The CLI reads the installer receipt before querying Linux package ownership
 through dpkg, RPM, or pacman. If the package manager reports an enabled APT,

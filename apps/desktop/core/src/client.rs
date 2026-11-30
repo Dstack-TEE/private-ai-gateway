@@ -756,6 +756,29 @@ impl Client {
         Self::ensure_service()
     }
 
+    /// Restarts an already-running script installation. Windows leaves the
+    /// backend stopped until the installer has replaced the locked directory.
+    pub fn restart_for_installer(&self, install_dir: Option<&Path>) -> Result<bool, String> {
+        let data = crate::paths::app_data_dir()?;
+        let _startup = acquire_startup(&data, STARTUP_GATE_WAIT, crate::lock::startup)?;
+        let running = match block_on(open())? {
+            Ok(connection) => connection.version,
+            Err(error) if absent(&error) => return Ok(false),
+            Err(error) => return Err(connection_error(error)),
+        };
+        let expected =
+            crate::updates::installer_backend(&installed_backend()?, &running.version, install_dir)
+                .ok_or(OTHER_INSTALLATION)?;
+        self.shutdown_matching(
+            Some(&expected),
+            ShutdownMode::UpdateRestart,
+            Some(&running.instance_id),
+        )?;
+        #[cfg(not(windows))]
+        Self::ensure_service_locked(StartMode::Normal)?;
+        Ok(true)
+    }
+
     /// Moves a detached backend to its enabled login service. Checking the
     /// manager and replacing the process share the startup gate so another
     /// PAP command cannot make the same handoff a second time.

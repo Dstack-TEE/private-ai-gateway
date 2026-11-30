@@ -73,11 +73,19 @@ $BackupDir = "$InstallDir.backup-" + [guid]::NewGuid().ToString("N")
 $MovedStage = $false
 $MovedExisting = $false
 $OldRegistrationRemoved = $false
+$RestartBackend = $false
 $OldExecutable = Join-Path $InstallDir "private-ai-proxy.exe"
 
 try {
     New-Item -ItemType Directory -Path $TempDir | Out-Null
-    Invoke-WebRequest -UseBasicParsing -Uri "$ReleaseUrl/$Archive" -OutFile $ArchivePath -TimeoutSec $RequestTimeoutSeconds
+    $StagedArchive = if (![string]::IsNullOrEmpty($VerifiedChecksums)) {
+        Join-Path (Split-Path -Parent ([IO.Path]::GetFullPath($VerifiedChecksums))) $Archive
+    }
+    if ($StagedArchive -and (Test-Path -LiteralPath $StagedArchive -PathType Leaf)) {
+        $ArchivePath = $StagedArchive
+    } else {
+        Invoke-WebRequest -UseBasicParsing -Uri "$ReleaseUrl/$Archive" -OutFile $ArchivePath -TimeoutSec $RequestTimeoutSeconds
+    }
     if ([string]::IsNullOrEmpty($VerifiedChecksums)) {
         $VerifiedChecksums = Join-Path $TempDir 'SHA256SUMS'
         Invoke-WebRequest -UseBasicParsing -Uri "$ReleaseUrl/SHA256SUMS" -OutFile $VerifiedChecksums -TimeoutSec $RequestTimeoutSeconds
@@ -88,7 +96,7 @@ try {
         throw "SHA256SUMS must contain exactly one entry for $Archive"
     }
     $ExpectedSha = ($ChecksumLines[0] -split '\s+')[0].ToLowerInvariant()
-    $ActualSha = (Get-FileHash -Algorithm SHA256 -Path $ArchivePath).Hash.ToLowerInvariant()
+    $ActualSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $ArchivePath).Hash.ToLowerInvariant()
     if ($ActualSha -ne $ExpectedSha) {
         throw "Checksum mismatch for $Archive"
     }
@@ -139,8 +147,23 @@ try {
         if ($LASTEXITCODE -ne 0 -or $OldVersion -notmatch '^private-ai-proxy \d+\.\d+\.\d+') {
             throw "$InstallDir contains an unrecognized executable"
         }
-        & $OldExecutable --yes service stop | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "Cannot stop the existing Private AI Proxy service" }
+        # Older target CLIs report this hidden command as an unknown subcommand.
+        $SupportsRestart = & {
+            $ErrorActionPreference = 'Continue'
+            $PSNativeCommandUseErrorActionPreference = $false
+            & $StagedExecutable service installer-restart --help 2>&1 | Out-Null
+            $LASTEXITCODE -eq 0
+        }
+        if ($SupportsRestart) {
+            # Windows locks the running backend's directory. Keep the session
+            # for the replacement, using the same shutdown mode as NSIS /UPDATE.
+            $Restart = & $StagedExecutable --json service installer-restart --install-dir $InstallDir
+            if ($LASTEXITCODE -ne 0) { throw "Cannot prepare the existing Private AI Proxy service for restart" }
+            $RestartBackend = ($Restart | ConvertFrom-Json).wasRunning
+        } else {
+            & $OldExecutable --yes service stop | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "Cannot stop the existing Private AI Proxy service" }
+        }
         & $OldExecutable --yes cli uninstall | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "Cannot remove the existing CLI registration" }
         $OldRegistrationRemoved = $true
@@ -158,7 +181,15 @@ try {
         throw "Installed pap command failed its version check"
     }
 
-    if ($MovedExisting) {
+    if ($RestartBackend) {
+        & $NewExecutable service start | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "Cannot restart the Private AI Proxy service" }
+        # The new backend owns the installed executable now. A failed backup
+        # cleanup cannot roll back an installation that is already running.
+        $MovedStage = $false
+        $MovedExisting = $false
+        Remove-Item -LiteralPath $BackupDir -Recurse -Force -ErrorAction Continue
+    } elseif ($MovedExisting) {
         Remove-Item -LiteralPath $BackupDir -Recurse -Force
         $MovedExisting = $false
     }
@@ -178,6 +209,10 @@ try {
         & $RestoredExecutable cli install 2>$null | Out-Null
     } elseif ($OldRegistrationRemoved -and (Test-Path -LiteralPath $OldExecutable -PathType Leaf)) {
         & $OldExecutable cli install 2>$null | Out-Null
+    }
+    if ($RestartBackend -and (Test-Path -LiteralPath $OldExecutable -PathType Leaf)) {
+        & $OldExecutable service start | Out-Null
+        if ($LASTEXITCODE -ne 0) { Write-Warning "Cannot restart the previous Private AI Proxy service" }
     }
     throw
 } finally {

@@ -276,7 +276,11 @@ struct InstallReceipt {
 
 impl InstallReceipt {
     fn read(directory: &Path) -> Option<Self> {
-        let receipt = fs::read_to_string(directory.join(".private-ai-proxy-receipt")).ok()?;
+        Self::read_for(directory, directory)
+    }
+
+    fn read_for(receipt_dir: &Path, directory: &Path) -> Option<Self> {
+        let receipt = fs::read_to_string(receipt_dir.join(".private-ai-proxy-receipt")).ok()?;
         let mut fields = receipt.splitn(3, '\n');
         let method = fields.next()?;
         let version = fields.next()?;
@@ -301,6 +305,43 @@ impl InstallReceipt {
             install_dir,
         })
     }
+}
+
+/// Identify the backend that the installer owns. On Unix the old version
+/// still exists beside the new one, including installs made before receipts.
+pub(crate) fn installer_backend(
+    bundled: &Path,
+    running_version: &str,
+    install_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    let bundled_dir = bundled.parent()?;
+    let directory = if cfg!(windows) {
+        let install_dir = fs::canonicalize(install_dir?).ok()?;
+        let receipt = InstallReceipt::read_for(bundled_dir, &install_dir)?;
+        if receipt.installation != Installation::WindowsInstallScript
+            || bundled_dir == install_dir
+            || bundled_dir.parent() != install_dir.parent()
+            || recorded_installation(&install_dir) != Some(Installation::WindowsInstallScript)
+        {
+            return None;
+        }
+        install_dir
+    } else {
+        let receipt = InstallReceipt::read(bundled_dir)?;
+        if install_dir.is_some() || receipt.installation != Installation::InstallScript {
+            return None;
+        }
+        let version = semver::Version::parse(running_version).ok()?;
+        let versions = fs::canonicalize(receipt.install_dir.join("versions")).ok()?;
+        let directory = versions.join(version.to_string());
+        if fs::canonicalize(&directory).ok()? != directory {
+            return None;
+        }
+        directory
+    };
+    let expected = directory.join(bundled.file_name()?);
+    let executable = fs::canonicalize(&expected).ok()?;
+    (executable == expected && executable.is_file()).then_some(executable)
 }
 
 fn recorded_installation(directory: &Path) -> Option<Installation> {
@@ -1183,6 +1224,38 @@ mod tests {
 
     const FEED: &str =
         "https://example.test/o/r/releases/download/desktop-updates-beta/latest.json";
+
+    #[cfg(unix)]
+    #[test]
+    fn installer_restart_resolves_the_previous_backend_inside_the_receipted_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let versions = root.join("versions");
+        let previous = versions.join("0.11.1");
+        let current = versions.join("0.12.0");
+        fs::create_dir_all(&previous).unwrap();
+        fs::create_dir_all(&current).unwrap();
+        fs::write(
+            current.join(".private-ai-proxy-receipt"),
+            format!("unix-script\n0.12.0\n{}", root.display()),
+        )
+        .unwrap();
+        let service = "private-ai-proxy-service";
+        let previous_backend = previous.join(service);
+        fs::write(&previous_backend, []).unwrap();
+        let candidate_backend = current.join(service);
+        assert_eq!(
+            installer_backend(&candidate_backend, "0.11.1", None),
+            Some(previous_backend)
+        );
+
+        // Even a version-shaped path cannot lead to a different installation.
+        let other_install = root.join("other-install");
+        fs::create_dir(&other_install).unwrap();
+        fs::write(other_install.join(service), []).unwrap();
+        std::os::unix::fs::symlink(other_install, versions.join("0.11.0")).unwrap();
+        assert_eq!(installer_backend(&candidate_backend, "0.11.0", None), None);
+    }
 
     #[test]
     fn windows_tool_search_uses_only_absolute_path_entries() {

@@ -42,7 +42,7 @@ jobs:
     name: Build current Linux packages
     if: >-
       github.event_name != 'pull_request' && inputs.matrix != 'native' && !startsWith(inputs.matrix, 'macos-') && !startsWith(inputs.matrix, 'windows-')
-      && inputs.matrix != 'ubuntu-script-npm' && inputs.matrix != 'ubuntu-npm-nvm' && inputs.tag == ''
+      && inputs.matrix != 'ubuntu-npm-nvm' && inputs.tag == ''
     uses: ./.github/workflows/desktop-package.yml
     with:
       package_only: true
@@ -162,7 +162,7 @@ jobs:
     if: >-
       !cancelled() && github.event_name != 'pull_request' && inputs.matrix != 'native'
       && !startsWith(inputs.matrix, 'macos-') && !startsWith(inputs.matrix, 'windows-')
-      && inputs.matrix != 'ubuntu-script-npm' && inputs.matrix != 'ubuntu-npm-nvm'
+      && inputs.matrix != 'ubuntu-npm-nvm' && (inputs.matrix != 'ubuntu-script-npm' || inputs.tag == '')
       && ((inputs.tag == '' && needs.package.result == 'success')
           || (inputs.tag != '' && needs.published-tag.result == 'success'))
     environment: ${{ github.ref == 'refs/heads/main' && 'desktop-e2e' || 'desktop-build' }}
@@ -173,7 +173,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        row: ${{ fromJSON(inputs.matrix == '' && '["ubuntu-deb-opencode","fedora-rpm-bun","fedora43-rpm-bun","arch-pacman-opencode"]' || format('[{0}]', toJSON(inputs.matrix))) }}
+        row: ${{ fromJSON(inputs.matrix == '' && (inputs.tag == '' && '["ubuntu-deb-opencode","ubuntu-script-npm","fedora-rpm-bun","fedora43-rpm-bun","arch-pacman-opencode"]' || '["ubuntu-deb-opencode","fedora-rpm-bun","fedora43-rpm-bun","arch-pacman-opencode"]') || format('[{0}]', toJSON(inputs.matrix))) }}
     steps:
       - &checkout-systemd
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -215,7 +215,7 @@ jobs:
         if: failure() && steps.systemd.outcome == 'failure'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: systemd-failure-${{ matrix.row }}
+          name: systemd-failure-${{ github.job }}-${{ matrix.row }}
           path: ${{ runner.temp }}/pap-e2e-systemd.*.failure/
           if-no-files-found: ignore
 
