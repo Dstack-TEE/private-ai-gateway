@@ -5,7 +5,6 @@ Var PapInstanceLockHandle
 Var PapInstanceLockOverlapped
 Var PapInstanceLockHeld
 Var PapLockPath
-Var PapLaunchArgs
 
 !macro PAP_RELEASE_LOCK KIND
   ${If} $Pap${KIND}LockHeld == 1
@@ -38,17 +37,22 @@ Var PapLaunchArgs
 ; installation succeeds or fails":
 ; https://github.com/Squirrel/Squirrel.Mac/blob/4ad097499fab49c34755981aefaa66ffcd608d71/Squirrel/ShipIt-main.m#L177-L178
 ; Without /R, as when the app installs at Stop All and Quit, it stays closed.
+; Only Tauri's template defines MAINBINARYNAME, $UpdateMode and the
+; nsis_tauri_utils plugin path; the startup-gate fixture compiles these hooks
+; without them.
 !macro PAP_RELAUNCH_AFTER_FAILED_UPDATE
+  !ifdef MAINBINARYNAME
   ${If} $UpdateMode == 1
   ${AndIf} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
     ClearErrors
-    ${GetOptions} $CMDLINE "/R" $PapLaunchArgs
+    ${GetOptions} $CMDLINE "/R" $R0
     ${IfNot} ${Errors}
-      ${GetOptions} $CMDLINE "/ARGS" $PapLaunchArgs
+      ${GetOptions} $CMDLINE "/ARGS" $R0
       DetailPrint "Relaunching the installed ${PRODUCTNAME} after the failed update."
-      nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "$PapLaunchArgs"
+      nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "$R0"
     ${EndIf}
   ${EndIf}
+  !endif
 !macroend
 
 !macro PAP_FAIL MESSAGE
