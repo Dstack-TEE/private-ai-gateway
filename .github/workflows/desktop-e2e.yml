@@ -237,7 +237,7 @@ jobs:
     name: Resolve same-run macOS and Windows install rows
     if: >-
       inputs.tag == ''
-      && (inputs.matrix == '' || inputs.matrix == 'native' || startsWith(inputs.matrix, 'macos-') || (startsWith(inputs.matrix, 'windows-') && inputs.matrix != 'windows-winget'))
+      && (inputs.matrix == '' || inputs.matrix == 'native' || startsWith(inputs.matrix, 'macos-') || startsWith(inputs.matrix, 'windows-'))
     runs-on: ubuntu-24.04
     outputs:
       artifacts: ${{ steps.rows.outputs.artifacts }}
@@ -267,7 +267,7 @@ jobs:
       platforms: ${{ needs.native-rows.outputs.platforms }}
 
   native-artifacts:
-    name: ${{ matrix.row.name }} (${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request && 'live request' || 'no request' }})
+    name: ${{ matrix.row.name }} (${{ matrix.row.method != 'winget' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request && 'live request' || 'no request' }})
     needs: [native-rows, native-package]
     if: ${{ !cancelled() && needs.native-package.result == 'success' }}
     strategy:
@@ -280,9 +280,9 @@ jobs:
       platform: ${{ matrix.row.platform }}
       method: ${{ matrix.row.method }}
       from_tag: ${{ inputs.from_tag }}
-      live: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request }}
+      live: ${{ matrix.row.method != 'winget' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request }}
     secrets:
-      PAP_E2E_API_KEY: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request && secrets.PAP_E2E_API_KEY || '' }}
+      PAP_E2E_API_KEY: ${{ matrix.row.method != 'winget' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request && secrets.PAP_E2E_API_KEY || '' }}
 
   native-published-rows:
     name: Resolve published macOS and Windows install rows
@@ -330,74 +330,6 @@ jobs:
       live: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request }}
     secrets:
       PAP_E2E_API_KEY: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request && secrets.PAP_E2E_API_KEY || '' }}
-
-  winget-manifest:
-    name: Stock NSIS uninstall timing (${{ matrix.id }})
-    if: github.event_name == 'workflow_dispatch' && inputs.matrix == 'windows-winget'
-    runs-on: windows-2025
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - id: DstackTEE.PrivateAIProxy
-            name: Private AI Proxy
-            url: https://raw.githubusercontent.com/microsoft/winget-pkgs/73a1501cc28b4a90f3c7ef68457cee5cf03aa074/manifests/d/DstackTEE/PrivateAIProxy/0.12.0
-          - id: TauriTavern.TauriTavern
-            name: TauriTavern
-            url: https://raw.githubusercontent.com/microsoft/winget-pkgs/master/manifests/t/TauriTavern/TauriTavern/2.2.0
-          - id: ClashVergeRev.ClashVergeRev
-            name: Clash Verge
-            url: https://raw.githubusercontent.com/microsoft/winget-pkgs/master/manifests/c/ClashVergeRev/ClashVergeRev/2.5.9
-    env:
-      PACKAGE_ID: ${{ matrix.id }}
-      PRODUCT_NAME: ${{ matrix.name }}
-      MANIFEST_URL: ${{ matrix.url }}
-    steps:
-      - name: Install stock manifest and time removal
-        run: |
-          winget --version
-          winget settings --enable LocalManifestFiles
-          if ($LASTEXITCODE -ne 0) { throw 'Could not enable local manifests' }
-          # From winget-pkgs Tools/SandboxTest.ps1, scoped to this hosted VM and EXEs.
-          $associations = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Associations'
-          New-Item -Path $associations -Force | Out-Null
-          New-ItemProperty -Path $associations -Name ModRiskFileTypes -PropertyType String -Value '.exe' -Force | Out-Null
-          $manifest = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP manifest)
-          foreach ($suffix in '.yaml', '.installer.yaml', '.locale.en-US.yaml') {
-            $file = "$env:PACKAGE_ID$suffix"
-            Invoke-WebRequest "$env:MANIFEST_URL/$file" -OutFile (Join-Path $manifest.FullName $file)
-          }
-          if ($env:PACKAGE_ID -eq 'ClashVergeRev.ClashVergeRev') {
-            $file = "$env:PACKAGE_ID.locale.zh-CN.yaml"
-            Invoke-WebRequest "$env:MANIFEST_URL/$file" -OutFile (Join-Path $manifest.FullName $file)
-          }
-          winget install --manifest $manifest.FullName --silent --disable-interactivity --accept-package-agreements --accept-source-agreements
-          if ($LASTEXITCODE -ne 0) { throw 'Install failed' }
-          $registry = @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
-            'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
-            'HKLM:\Software\Wow6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*')
-          $app = @(Get-ItemProperty $registry | Where-Object DisplayName -eq $env:PRODUCT_NAME)
-          if ($app.Count -ne 1) { throw "Expected one uninstall registration, got $($app.Count)" }
-          $key = $app[0].PSPath
-          Write-Host "UninstallString: $($app[0].UninstallString)"
-          Write-Host "QuietUninstallString: $($app[0].QuietUninstallString)"
-          $timer = [Diagnostics.Stopwatch]::StartNew()
-          winget uninstall --manifest $manifest.FullName --silent --disable-interactivity --accept-source-agreements
-          $code = $LASTEXITCODE
-          Write-Host "WinGet exit: $code at $([Math]::Round($timer.Elapsed.TotalSeconds, 2)) s"
-          $wait = [Diagnostics.Stopwatch]::StartNew()
-          do {
-            $children = @(Get-CimInstance Win32_Process -Filter "Name='Un.exe' OR Name='Au_.exe'")
-            $registered = Test-Path -LiteralPath $key
-            $seconds = [Math]::Round($wait.Elapsed.TotalSeconds, 2)
-            Write-Host "After WinGet exit: $seconds s, registration=$registered, children=$($children.ProcessId -join ',')"
-            if (!$registered -and !$children) { break }
-            Start-Sleep -Seconds 5
-          } while ($wait.Elapsed.TotalSeconds -lt 120)
-          $children | Format-Table ProcessId, Name, CommandLine -Wrap
-          if ($registered -or $children) { throw 'Stock uninstall did not complete within 120 seconds after WinGet exited' }
-          if ($code -ne 0) { throw "WinGet uninstall failed with $code" }
 
   release-gate:
     name: Release gate

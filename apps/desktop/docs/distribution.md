@@ -399,8 +399,9 @@ A stable release advances `latest.json` in both update feeds and
 [Submit WinGet manifests](../../../.github/workflows/desktop-winget.yml) runs
 after stable desktop releases. It derives the package identifiers from the
 Tauri publisher and product name and uses the released x64 and ARM64 NSIS
-installers and CLI ZIPs. The portable manifest exposes `pap` and retains the
-service and helper executables next to it. The desktop Cargo workspace links the
+installers and CLI ZIPs. The portable manifest adds the CLI directory to PATH,
+where the ZIP supplies `private-ai-proxy`, `pap`, and `aci` alongside the
+service and helper executables. The desktop Cargo workspace links the
 MSVC CRT statically. Windows packaging checks the CLI ZIP and the installed NSIS
 payload for Redistributable DLL imports. The Windows npm packages repack the
 same verified CLI binaries.

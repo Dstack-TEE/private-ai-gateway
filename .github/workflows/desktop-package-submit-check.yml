@@ -11,6 +11,7 @@ on:
       - 'apps/desktop/scripts/package-aur.mjs'
       - 'apps/desktop/scripts/package-winget.mjs'
       - 'apps/desktop/scripts/package-winget.test.mjs'
+      - 'apps/desktop/scripts/winget-manifests.mjs'
       - 'apps/desktop/scripts/publish-aur.sh'
       - 'apps/desktop/scripts/release-*.mjs'
       - 'apps/desktop/scripts/submit-*.sh'

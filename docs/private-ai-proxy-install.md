@@ -394,6 +394,7 @@ pap --yes stop --offline --for-uninstall
 | Linux DEB, RPM, or Arch package | Remove `private-ai-proxy-cli` or `private-ai-proxy` with the package manager. Current packages attempt the cleanup above automatically while preserving the login preference. |
 | npm | Run `npm uninstall --global private-ai-proxy`. |
 | Homebrew | Run `brew uninstall dstack-tee/private-ai/private-ai-proxy` for the CLI or add `--cask` for the app. |
+| WinGet CLI | Run `pap service stop` before `winget uninstall --id DstackTEE.PrivateAIProxy.CLI --exact`. The running backend keeps its executable open and prevents WinGet from removing the package. |
 | Windows PowerShell installer | Run `pap --yes cli uninstall` to remove its PATH registration, then delete the [CLI install directory](#windows). |
 | Desktop app | On Windows, use **Settings > Apps > Installed apps**. On macOS, choose **Stop All and Quit**, turn off login supervision as described in [CLI distribution](../apps/desktop/docs/cli-distribution.md) if enabled, then move the app to Trash. |
 
