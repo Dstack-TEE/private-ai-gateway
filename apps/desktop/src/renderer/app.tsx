@@ -95,6 +95,11 @@ function Window(): React.JSX.Element {
   const reset = useMutation({
     mutationFn: () => desktopApi.resetSettings(),
     onSuccess: setState,
+    // A reset drops the prepared update, even one that fails, and may change
+    // the update channel.
+    onSettled: () => {
+      if (updates.checks) void updates.prepareAgain();
+    },
     meta: { errorTitle: "Could not reset settings" },
   });
   const protection = useMutation({

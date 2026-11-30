@@ -1,9 +1,9 @@
 import { getVersion } from "@tauri-apps/api/app";
-import { invoke as tauriInvoke, type InvokeArgs } from "@tauri-apps/api/core";
+import { Channel, invoke as tauriInvoke, type InvokeArgs } from "@tauri-apps/api/core";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 
-import { ACTION_FAILURE_EVENT, CHECK_FOR_UPDATES_EVENT, NAVIGATE_EVENT, type ActionFailure, type DesktopApi, type DistributionCapabilities, type NavigationTarget, type UiEvent, type UiEventPayloads } from "../../shared/contracts";
+import { ACTION_FAILURE_EVENT, CHECK_FOR_UPDATES_EVENT, NAVIGATE_EVENT, type ActionFailure, type DesktopApi, type DownloadEvent, type DistributionCapabilities, type NavigationTarget, type UiEvent, type UiEventPayloads } from "../../shared/contracts";
 import { createDesktopApi, type Backend, type UiPlatform, type UiTransport } from "./create-api";
 import { AuthoredError } from "../lib/error-message";
 
@@ -38,7 +38,11 @@ const platform: UiPlatform = {
   showEditMenu: (editable) => invoke("show_edit_menu", { editable }),
   getAppVersion: getVersion,
   setUpdateChannel: (channel) => invoke("set_update_channel", { channel }),
-  prepareUpdate: () => invoke("prepare_update"),
+  prepareUpdate: (onDownload) => {
+    const onEvent = new Channel<DownloadEvent>();
+    if (onDownload) onEvent.onmessage = onDownload;
+    return invoke("prepare_update", { onEvent });
+  },
   restartToUpdate: () => invoke("restart_to_update"),
   getCliRegistration: () => invoke("get_cli_registration"),
   setCliRegistration: (installed) => invoke("set_cli_registration", { installed }),

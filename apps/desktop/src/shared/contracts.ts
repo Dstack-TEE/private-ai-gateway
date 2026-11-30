@@ -8,6 +8,7 @@ import type {
   AccountFunding,
   CliRegistration,
   AppState,
+  DownloadEvent,
   LaunchPreference,
   LaunchPreferences,
   ListenConfig,
@@ -38,7 +39,8 @@ export interface DesktopApi {
   onAppearanceChange(listener: (appearance: Appearance) => void): () => void;
   getAppVersion(): Promise<string>;
   setUpdateChannel(channel: UpdateChannel): Promise<UpdateChannel>;
-  prepareUpdate(): Promise<UpdateInfo>;
+  /** Checks for an update and prepares it, reporting its download's progress to `onDownload` where the shell downloads it. */
+  prepareUpdate(onDownload?: (event: DownloadEvent) => void): Promise<UpdateInfo>;
   restartToUpdate(): Promise<void>;
   getLaunchPreferences(): UiResult<"get_launch_preferences">;
   setLaunchPreference(name: LaunchPreference, enabled: boolean): UiResult<"set_launch_preference">;

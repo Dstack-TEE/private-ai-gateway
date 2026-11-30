@@ -772,7 +772,7 @@ mod typescript {
         protection::{ProtectionAction, ProtectionOperation, ProtectionPhase, Tone},
         protocol::{rpc, Call},
         ui_api::{self, requests, HostCall, LaunchPreference, LaunchPreferences, ListenAddress},
-        updates::{Installation, UpdateInfo, UpdateNotice},
+        updates::{DownloadEvent, Installation, UpdateInfo, UpdateNotice},
         usage::{UsageModelPoint, UsagePage, UsagePoint, UsageQuery},
     };
 
@@ -893,6 +893,7 @@ mod typescript {
             ConnectOptions,
             AgentAccessStatus,
             UpdateInfo,
+            DownloadEvent,
             CommandRegistration,
             CliRegistration,
             DistributionChannel,

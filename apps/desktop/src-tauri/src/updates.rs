@@ -4,10 +4,10 @@ use desktop_core::{
     client::{CallError, Client},
     config::UpdateChannel,
     protocol::{rpc, Preference},
-    updates::{self, UpdateInfo},
+    updates::{self, DownloadEvent, UpdateInfo},
 };
-use tauri::{AppHandle, Manager, State};
-use tauri_plugin_updater::{Update, UpdaterExt};
+use tauri::{ipc::Channel, AppHandle, Manager, State};
+use tauri_plugin_updater::{Error as UpdaterError, Update, UpdaterExt};
 use tokio::sync::MutexGuard;
 
 use crate::{distribution, run_blocking};
@@ -15,13 +15,18 @@ use crate::{distribution, run_blocking};
 #[cfg(target_os = "linux")]
 mod linux;
 
+/// How long a check or download may receive nothing before it fails.
+const DOWNLOAD_STALL: Duration = Duration::from_secs(30);
+
 pub(crate) struct DownloadedUpdate {
     channel: UpdateChannel,
     update: Update,
     bytes: Vec<u8>,
 }
 
-/// The downloaded release that Restart to Update installs.
+/// The downloaded release that Restart to Update installs. It stays until an
+/// installation succeeds, a newer release replaces it, or the feed stops
+/// offering it.
 pub(crate) type PreparedUpdate = tokio::sync::Mutex<Option<DownloadedUpdate>>;
 
 fn begin(prepared: &PreparedUpdate) -> Result<MutexGuard<'_, Option<DownloadedUpdate>>, &str> {
@@ -82,6 +87,7 @@ pub async fn set_update_channel(
 pub async fn prepare_update(
     app: AppHandle,
     prepared: State<'_, PreparedUpdate>,
+    on_event: Channel<DownloadEvent>,
 ) -> Result<UpdateInfo, CallError> {
     let configured = configured(&app);
     let mut prepared = begin(&prepared)?;
@@ -131,16 +137,11 @@ pub async fn prepare_update(
         return Ok(info);
     }
     let endpoint = updates::feed_url(&feed, channel)?;
-    let update = match feed_update(&app, endpoint, channel).await {
-        Ok(Some(update)) => update,
-        Ok(None) => {
-            *prepared = None;
-            return Ok(info);
-        }
-        Err(error) => {
-            *prepared = None;
-            return Err(error.into());
-        }
+    // A failed check or download keeps the prepared release: it is still
+    // verified and installable, so Restart to Update stays available.
+    let Some(mut update) = feed_update(&app, endpoint, channel).await? else {
+        *prepared = None;
+        return Ok(info);
     };
     info.version = Some(update.version.clone());
     if prepared.as_ref().is_some_and(|download| {
@@ -148,20 +149,60 @@ pub async fn prepare_update(
     }) {
         return Ok(info);
     }
-    // Only one release can be installed. Drop an older prepared archive before
-    // downloading the latest release selected by the official updater.
-    *prepared = None;
+    // The plugin applies the check's timeout to the whole download as well,
+    // which a large archive on a slow connection exceeds; the read timeout
+    // (`feed_update`) still ends a download that stalls.
+    update.timeout = None;
     // Tauri verifies the downloaded archive signature before returning the bytes.
+    let mut started = false;
     let bytes = update
-        .download(|_, _| {}, || {})
+        .download(
+            |chunk_length, content_length| {
+                if !std::mem::replace(&mut started, true) {
+                    let _ = on_event.send(DownloadEvent::Started { content_length });
+                }
+                let _ = on_event.send(DownloadEvent::Progress { chunk_length });
+            },
+            || {
+                let _ = on_event.send(DownloadEvent::Finished);
+            },
+        )
         .await
-        .map_err(|_| "The update could not be downloaded or verified. Retrying automatically.")?;
+        .map_err(|error| download_error(&error))?;
+    // Only one release can be installed; the newer one replaces the older.
     *prepared = Some(DownloadedUpdate {
         channel,
         update,
         bytes,
     });
     Ok(info)
+}
+
+/// Why a download failed: the transfer, or the signature the plugin checks
+/// after it.
+fn download_error(error: &UpdaterError) -> &'static str {
+    match error {
+        UpdaterError::Minisign(_)
+        | UpdaterError::Base64(_)
+        | UpdaterError::SignatureUtf8(_)
+        | UpdaterError::SignedVersionMismatch { .. } => {
+            "The update's signature could not be verified. Retrying automatically."
+        }
+        _ => "The update could not be downloaded. Retrying automatically.",
+    }
+}
+
+/// Why an installation failed. On Linux the plugin installs a package with
+/// pkexec, then a password dialog, then sudo, and reports a dismissed
+/// authentication like a refused package.
+fn install_error(error: &UpdaterError) -> String {
+    match error {
+        UpdaterError::AuthenticationFailed | UpdaterError::PackageInstallFailed => {
+            "The update was not installed: administrator authentication was cancelled or the package manager refused the package."
+        }
+        _ => "Installation failed.",
+    }
+    .to_string()
 }
 
 /// The newer release `feed` announces, as `updates::offers_update` decides in
@@ -179,6 +220,12 @@ async fn feed_update(
             updates::offers_update(&current, &release.version, feed)
         })
         .timeout(Duration::from_secs(30))
+        // The download has no total deadline (`prepare_update`), so a read
+        // timeout ends one that stalls, as reqwest documents it for a body
+        // of unknown length: it "applies to each read operation, and resets
+        // after a successful read". The plugin documents pinning its minor
+        // version for `configure_client`.
+        .configure_client(|client| client.read_timeout(DOWNLOAD_STALL))
         .build()
         .map_err(|_| "Updates are not configured correctly for this build")?;
     updater.check().await.map_err(|error| match error {
@@ -197,27 +244,125 @@ pub async fn restart_to_update(
     client: State<'_, Arc<Client>>,
 ) -> Result<(), CallError> {
     require_native_updates()?;
-    let mut prepared = begin(&prepared)?;
-    let download = prepared.take().ok_or("The update is not ready yet")?;
-    drop(prepared);
-    let client = client.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    let default = updates::build_channel(&app.package_info().version.to_string());
+    install_prepared(&prepared, client.inner().clone(), default).await?;
+    // The Windows updater exits and relaunches the process itself. macOS and
+    // Linux return after installation and restart here.
+    app.restart();
+}
+
+/// Installs the prepared release through the backend's update handoff. A
+/// failed installation keeps it, so a retry installs the same verified
+/// download.
+async fn install_prepared(
+    prepared: &PreparedUpdate,
+    client: Arc<Client>,
+    default: UpdateChannel,
+) -> Result<(), String> {
+    let mut prepared = begin(prepared)?;
+    // The channel can change outside the app, such as with `pap settings`.
+    let reader = client.clone();
+    let saved = run_blocking(move || {
+        reader
+            .call(rpc::Settings)
+            .map(|settings| settings.update_channel.unwrap_or(default))
+            .map_err(|_| "Could not read the update channel. Retry the update.".to_string())
+    })
+    .await?;
+    let download = take_for_channel(&mut prepared, saved, |download| download.channel)?;
+    let (download, result) = tauri::async_runtime::spawn_blocking(move || {
         if updates::installation().desktop_package_managed() {
-            return Err("Updates are managed by the package manager".into());
+            return (
+                download,
+                Err("Updates are managed by the package manager".into()),
+            );
         }
         let install = || {
             download
                 .update
-                .install(download.bytes)
-                .map_err(|_| "Installation failed.".to_string())
+                .install(&download.bytes)
+                .map_err(|error| install_error(&error))
         };
         #[cfg(target_os = "linux")]
         let install = || linux::install(install);
-        client.install_update(install)
+        let result = client.install_update(install);
+        (download, result)
     })
     .await
-    .map_err(|_| "The update task could not complete")??;
-    // The Windows updater exits and relaunches the process itself. macOS and
-    // Linux return after installation and restart here.
-    app.restart();
+    .map_err(|_| "The update task could not complete")?;
+    if result.is_err() {
+        *prepared = Some(download);
+    }
+    result
+}
+
+/// Takes the prepared release to install when it came from the `saved`
+/// channel. One from another channel is dropped, as a channel change in the
+/// app drops it.
+fn take_for_channel<T>(
+    prepared: &mut Option<T>,
+    saved: UpdateChannel,
+    channel: impl Fn(&T) -> UpdateChannel,
+) -> Result<T, &'static str> {
+    let download = prepared.take().ok_or("The update is not ready yet")?;
+    if channel(&download) == saved {
+        Ok(download)
+    } else {
+        Err("The update channel changed. Check for updates again.")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn download_errors_separate_the_transfer_from_the_signature() {
+        let mismatch = UpdaterError::SignedVersionMismatch {
+            signed: "1.0.0".into(),
+            announced: "2.0.0".into(),
+        };
+        assert_eq!(
+            download_error(&mismatch),
+            "The update's signature could not be verified. Retrying automatically."
+        );
+        assert_eq!(
+            download_error(&UpdaterError::Network("status 503".into())),
+            "The update could not be downloaded. Retrying automatically."
+        );
+    }
+
+    #[test]
+    fn installs_only_a_release_from_the_saved_channel() {
+        let mut prepared = Some(UpdateChannel::Beta);
+        assert_eq!(
+            take_for_channel(&mut prepared, UpdateChannel::Stable, |channel| *channel),
+            Err("The update channel changed. Check for updates again.")
+        );
+        assert_eq!(prepared, None, "a release from another channel is dropped");
+
+        let mut prepared = Some(UpdateChannel::Stable);
+        assert_eq!(
+            take_for_channel(&mut prepared, UpdateChannel::Stable, |channel| *channel),
+            Ok(UpdateChannel::Stable)
+        );
+        assert_eq!(
+            take_for_channel(&mut prepared, UpdateChannel::Stable, |channel| *channel),
+            Err("The update is not ready yet")
+        );
+    }
+
+    #[test]
+    fn a_refused_package_installation_names_authentication() {
+        for error in [
+            UpdaterError::AuthenticationFailed,
+            UpdaterError::PackageInstallFailed,
+        ] {
+            assert!(install_error(&error).contains("authentication was cancelled"));
+        }
+        assert_eq!(
+            install_error(&UpdaterError::InvalidUpdaterFormat),
+            "Installation failed."
+        );
+    }
 }
