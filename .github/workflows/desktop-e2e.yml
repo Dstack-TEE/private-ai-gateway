@@ -332,247 +332,68 @@ jobs:
       PAP_E2E_API_KEY: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && !inputs.skip_request && secrets.PAP_E2E_API_KEY || '' }}
 
   winget-manifest:
-    name: WinGet local manifest (${{ matrix.id }})
+    name: Stock NSIS uninstall timing (${{ matrix.id }})
     if: github.event_name == 'workflow_dispatch' && inputs.matrix == 'windows-winget'
     runs-on: windows-2025
-    timeout-minutes: 20
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
         include:
-          # Exact submitted manifests for desktop-v0.12.0.
-          - id: DstackTEE.PrivateAIProxy.CLI
-            package_path: PrivateAIProxy/CLI
-            revision: b11902029b3dbca5eb051136ec6659e8138a19f7 # microsoft/winget-pkgs#492696
           - id: DstackTEE.PrivateAIProxy
-            package_path: PrivateAIProxy
-            revision: 73a1501cc28b4a90f3c7ef68457cee5cf03aa074 # microsoft/winget-pkgs#492694
+            name: Private AI Proxy
+            url: https://raw.githubusercontent.com/microsoft/winget-pkgs/73a1501cc28b4a90f3c7ef68457cee5cf03aa074/manifests/d/DstackTEE/PrivateAIProxy/0.12.0
+          - id: TauriTavern.TauriTavern
+            name: TauriTavern
+            url: https://raw.githubusercontent.com/microsoft/winget-pkgs/master/manifests/t/TauriTavern/TauriTavern/2.2.0
+          - id: ClashVergeRev.ClashVergeRev
+            name: Clash Verge
+            url: https://raw.githubusercontent.com/microsoft/winget-pkgs/master/manifests/c/ClashVergeRev/ClashVergeRev/2.5.9
     env:
       PACKAGE_ID: ${{ matrix.id }}
-      MANIFEST_URL: https://raw.githubusercontent.com/microsoft/winget-pkgs/${{ matrix.revision }}/manifests/d/DstackTEE/${{ matrix.package_path }}/0.12.0
+      PRODUCT_NAME: ${{ matrix.name }}
+      MANIFEST_URL: ${{ matrix.url }}
     steps:
-      - name: Prepare WinGet and download the submitted manifest
+      - name: Install stock manifest and time removal
         run: |
-          if (!(Get-Command winget.exe -ErrorAction SilentlyContinue)) {
-            Install-Module Microsoft.WinGet.Client -Scope CurrentUser -Repository PSGallery -Force
-            Repair-WinGetPackageManager -AllUsers
-          }
           winget --version
-          if ($LASTEXITCODE -ne 0) { throw 'WinGet is unavailable' }
           winget settings --enable LocalManifestFiles
           if ($LASTEXITCODE -ne 0) { throw 'Could not enable local manifests' }
-          if (!$env:PACKAGE_ID.EndsWith('.CLI')) {
-            # Match winget-pkgs Tools/SandboxTest.ps1 for the unsigned EXE on this disposable runner.
-            $associations = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Associations'
-            New-Item -Path $associations -Force | Out-Null
-            New-ItemProperty -Path $associations -Name ModRiskFileTypes -PropertyType String -Value '.exe' -Force | Out-Null
-          }
-          [IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP user-path.txt), [string][Environment]::GetEnvironmentVariable('Path', 'User'))
-          $manifest = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP winget-manifest)
+          # From winget-pkgs Tools/SandboxTest.ps1, scoped to this hosted VM and EXEs.
+          $associations = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Associations'
+          New-Item -Path $associations -Force | Out-Null
+          New-ItemProperty -Path $associations -Name ModRiskFileTypes -PropertyType String -Value '.exe' -Force | Out-Null
+          $manifest = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP manifest)
           foreach ($suffix in '.yaml', '.installer.yaml', '.locale.en-US.yaml') {
             $file = "$env:PACKAGE_ID$suffix"
             Invoke-WebRequest "$env:MANIFEST_URL/$file" -OutFile (Join-Path $manifest.FullName $file)
           }
-          "WINGET_MANIFEST=$($manifest.FullName)" >> $env:GITHUB_ENV
-      - name: Validate the manifest
-        run: winget validate --manifest $env:WINGET_MANIFEST
-      - name: Install silently from the local manifest
-        id: install
-        if: ${{ !cancelled() && env.WINGET_MANIFEST != '' }}
-        run: |
-          $stdout = Join-Path $env:RUNNER_TEMP install.log
-          $stderr = Join-Path $env:RUNNER_TEMP install-error.log
-          $installer = Start-Process winget.exe -PassThru -NoNewWindow -RedirectStandardOutput $stdout -RedirectStandardError $stderr -ArgumentList @(
-            'install', '--manifest', ('"{0}"' -f $env:WINGET_MANIFEST), '--scope', 'user', '--silent', '--disable-interactivity',
-            '--accept-package-agreements', '--accept-source-agreements', '--verbose-logs'
-          )
-          if (!$installer.WaitForExit(90000)) {
-            Get-CimInstance Win32_Process | Where-Object Name -Match 'winget|pap|private-ai-proxy|webview|^consent\.exe$' |
-              Format-Table ProcessId, ParentProcessId, Name, CommandLine -Wrap
-            Get-Content $stdout, $stderr
-            taskkill.exe /PID $installer.Id /T /F
-            throw 'WinGet install did not finish within 90 seconds'
-          }
-          Get-Content $stdout, $stderr
-          if ($installer.ExitCode -ne 0) { throw "WinGet install failed with $($installer.ExitCode)" }
-      - name: Inspect the WinGet alias and installed ZIP contents
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && endsWith(matrix.id, '.CLI') }}
-        run: |
-          $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-          $env:Path += ";$userPath"
-          $alias = Get-Command pap.exe -CommandType Application
-          $expected = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links\pap.exe'
-          if ($alias.Source -ne $expected) { throw "Unexpected pap command: $($alias.Source)" }
-          $link = Get-Item -LiteralPath $alias.Source
-          $target = $link.ResolveLinkTarget($true)
-          if ($link.LinkType -ne 'SymbolicLink' -or !$target) { throw 'pap.exe is not a WinGet symbolic link' }
-          Write-Host "$($link.FullName) -> $($target.FullName)"
-          "PAP_LINK=$($link.FullName)" >> $env:GITHUB_ENV
-          "PAP_INSTALL_ROOT=$($target.Directory.Parent.FullName)" >> $env:GITHUB_ENV
-          "PAP_BIN_DIR=$($target.DirectoryName)" >> $env:GITHUB_ENV
-          $link.DirectoryName >> $env:GITHUB_PATH
-          $missing = @()
-          foreach ($file in 'private-ai-proxy.exe', 'private-ai-proxy-service.exe', 'private-ai-proxy-helper.exe', 'pap.cmd', 'aci.cmd') {
-            $present = Test-Path -LiteralPath (Join-Path $target.DirectoryName $file) -PathType Leaf
-            Write-Host "Installed $file = $present"
-            if (!$present) { $missing += $file }
-          }
-          if ($missing) { throw "Missing ZIP files: $($missing -join ', ')" }
-      - name: Check pap --version through WinGet Links
-        if: ${{ !cancelled() && env.PAP_LINK != '' }}
-        run: |
-          $version = pap --version
-          Write-Host $version
-          if ($LASTEXITCODE -ne 0 -or $version -ne 'private-ai-proxy 0.12.0') { throw 'Unexpected CLI version' }
-      - name: Start the backend through WinGet Links
-        if: ${{ !cancelled() && env.PAP_LINK != '' }}
-        run: pap service start
-      - name: Check backend status through WinGet Links
-        if: ${{ !cancelled() && env.PAP_LINK != '' }}
-        run: |
-          $json = pap --json service status
-          $exitCode = $LASTEXITCODE
-          $json | Write-Host
-          if ($exitCode -ne 0) { throw "pap service status exited with $exitCode" }
-          $backend = ($json | ConvertFrom-Json).backend
-          $expected = Join-Path $env:PAP_BIN_DIR 'private-ai-proxy-service.exe'
-          if (!$backend -or $backend.executable.Replace('\\?\', '') -ne $expected) {
-            throw 'The installed sibling backend did not start'
-          }
-      - name: Run pap doctor through WinGet Links
-        if: ${{ !cancelled() && env.PAP_LINK != '' }}
-        run: |
-          $json = pap --json doctor
-          $exitCode = $LASTEXITCODE
-          $json | Write-Host
-          if ($exitCode -ne 0) { throw "pap doctor exited with $exitCode" }
-          if (!(($json | ConvertFrom-Json).backendRunning)) { throw 'Doctor did not find the running backend' }
-      - name: Check the installed desktop app
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && !endsWith(matrix.id, '.CLI') }}
-        run: |
-          $app = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' |
-            Where-Object DisplayName -eq 'Private AI Proxy'
-          $directory = $app.InstallLocation.Trim('"')
-          if ($app.DisplayVersion -ne '0.12.0' -or !$directory -or
-              !(Test-Path (Join-Path $directory 'private-ai-proxy-desktop.exe'))) {
-            throw 'The 0.12.0 desktop installation was not found'
-          }
-          Write-Host "Installed $($app.DisplayName) $($app.DisplayVersion) to $directory"
-          Write-Host "UninstallString: $($app.UninstallString)"
-          Write-Host "QuietUninstallString: $($app.QuietUninstallString)"
-          "PAP_INSTALL_ROOT=$directory" >> $env:GITHUB_ENV
-          "PAP_UNINSTALL_KEY=$($app.PSPath)" >> $env:GITHUB_ENV
-      - name: Uninstall silently from the local manifest
-        id: uninstall
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: |
-          $stdout = Join-Path $env:RUNNER_TEMP uninstall.log
-          $stderr = Join-Path $env:RUNNER_TEMP uninstall-error.log
-          $uninstaller = Start-Process winget.exe -PassThru -NoNewWindow -RedirectStandardOutput $stdout -RedirectStandardError $stderr -ArgumentList @(
-            'uninstall', '--manifest', ('"{0}"' -f $env:WINGET_MANIFEST), '--silent', '--disable-interactivity', '--accept-source-agreements'
-          )
-          if (!$uninstaller.WaitForExit(90000)) {
-            Get-CimInstance Win32_Process | Where-Object Name -Match 'winget|private-ai-proxy|^uninstall\.exe|^consent\.exe$' |
-              Format-Table ProcessId, ParentProcessId, Name, CommandLine -Wrap
-            Get-Content $stdout, $stderr
-            taskkill.exe /PID $uninstaller.Id /T /F
-            throw 'WinGet uninstall did not finish within 90 seconds'
-          }
-          Get-Content $stdout, $stderr
-          if ($uninstaller.ExitCode -ne 0) { throw "WinGet uninstall failed with $($uninstaller.ExitCode)" }
-      - name: Stop the backend and retry a failed CLI uninstall
-        if: ${{ !cancelled() && steps.uninstall.outcome == 'failure' && env.PAP_BIN_DIR != '' }}
-        run: |
-          pap --yes service stop
-          if ($LASTEXITCODE -ne 0) { throw "pap service stop exited with $LASTEXITCODE" }
-          winget uninstall --manifest $env:WINGET_MANIFEST --silent --disable-interactivity --accept-source-agreements
-      - name: Wait for the original desktop uninstaller to remove its registration
-        id: desktop-removal
-        if: ${{ !cancelled() && steps.uninstall.outcome == 'success' && env.PAP_UNINSTALL_KEY != '' }}
-        run: |
-          $deadline = [DateTime]::UtcNow.AddSeconds(15)
-          while ((Test-Path -LiteralPath $env:PAP_UNINSTALL_KEY) -and [DateTime]::UtcNow -lt $deadline) {
-            Start-Sleep -Seconds 1
-          }
-          if (Test-Path -LiteralPath $env:PAP_UNINSTALL_KEY) {
-            Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(Au_|Un|uninstall)\.exe$' } |
-              Format-Table ProcessId, ParentProcessId, Name, CommandLine -Wrap
-            throw 'WinGet returned success but the desktop uninstall registration remained'
-          }
-      - name: Verify the NSIS quiet uninstall registration on the runner
-        if: ${{ !cancelled() && env.PAP_UNINSTALL_KEY != '' && (steps.uninstall.outcome == 'failure' || steps.desktop-removal.outcome == 'failure') }}
-        run: |
-          $app = Get-ItemProperty -LiteralPath $env:PAP_UNINSTALL_KEY
-          if ($app.QuietUninstallString -or !$app.UninstallString) { throw 'Unexpected NSIS uninstall registration' }
-          Get-CimInstance Win32_Process | Where-Object {
-            $_.Name -match '^(Au_|Un|uninstall)\.exe$' -and $_.CommandLine -like "*$env:PAP_INSTALL_ROOT*"
-          } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
-          $quiet = "$($app.UninstallString) /S"
-          New-ItemProperty -LiteralPath $env:PAP_UNINSTALL_KEY -Name QuietUninstallString -PropertyType String -Value $quiet | Out-Null
-          Write-Host "Registered QuietUninstallString: $quiet"
-          winget uninstall --manifest $env:WINGET_MANIFEST --silent --disable-interactivity --accept-source-agreements
-          if ($LASTEXITCODE -ne 0) { throw "WinGet uninstall exited with $LASTEXITCODE" }
-          $deadline = [DateTime]::UtcNow.AddSeconds(15)
-          while ((Test-Path -LiteralPath $env:PAP_UNINSTALL_KEY) -and [DateTime]::UtcNow -lt $deadline) {
-            Start-Sleep -Seconds 1
-          }
-      - name: Inspect uninstall residue
-        id: residue
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: |
-          $remaining = @()
-          foreach ($path in $env:PAP_LINK, $env:PAP_INSTALL_ROOT, $env:PAP_UNINSTALL_KEY) {
-            if (!$path) { continue }
-            $present = $null -ne (Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue)
-            Write-Host "Present after uninstall: $present ($path)"
-            if ($present) { $remaining += $path }
-          }
-          $backend = Get-Process private-ai-proxy-service -ErrorAction SilentlyContinue
-          Write-Host "Backend running after uninstall: $([bool]$backend)"
-          if ($backend) { $remaining += 'backend process' }
-          $registrations = @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' |
-            Where-Object DisplayName -like 'Private AI Proxy*')
-          Write-Host "Remaining Private AI Proxy uninstall registrations: $($registrations.Count)"
-          if ($registrations) { $remaining += 'uninstall registration' }
-          $userPath = [string][Environment]::GetEnvironmentVariable('Path', 'User')
-          $originalPath = [IO.File]::ReadAllText((Join-Path $env:RUNNER_TEMP user-path.txt))
-          Write-Host "User PATH restored exactly: $($userPath -ceq $originalPath)"
-          $beforeEntries = ($originalPath.Split(';') | Where-Object { $_ }) -join ';'
-          $afterEntries = ($userPath.Split(';') | Where-Object { $_ }) -join ';'
-          Write-Host "User PATH nonempty entries restored in order: $($beforeEntries -ceq $afterEntries)"
-          Write-Host "User PATH trailing semicolon before/after: $($originalPath.EndsWith(';'))/$($userPath.EndsWith(';'))"
-          $ownedPath = (Get-ItemProperty 'HKCU:\Software\Private AI Proxy\CLI' -ErrorAction SilentlyContinue).OwnedPath
-          Write-Host "PAP still owns a user PATH entry: $([bool]$ownedPath)"
-          if ($beforeEntries -cne $afterEntries -or $ownedPath) { $remaining += 'user PATH entries' }
-          $state = Join-Path $env:APPDATA org.dstack.private-ai-proxy
-          $config = Join-Path $env:USERPROFILE '.config\private-ai-proxy'
-          Write-Host "App data exists after uninstall: $(Test-Path $state) ($state)"
-          Write-Host "Config exists after uninstall: $(Test-Path $config) ($config)"
-          if ($remaining) { throw "Uninstall left: $($remaining -join ', ')" }
-      - name: Check the Google PlatformTools PATH manifest setting
-        if: ${{ !cancelled() && steps.residue.outcome == 'success' && endsWith(matrix.id, '.CLI') }}
-        run: |
-          # Diagnostic only. This uses the archive's own pap.cmd and aci.cmd shims.
-          Add-Content (Join-Path $env:WINGET_MANIFEST "$env:PACKAGE_ID.installer.yaml") 'ArchiveBinariesDependOnPath: true'
-          winget install --manifest $env:WINGET_MANIFEST --scope user --silent --disable-interactivity --accept-package-agreements --accept-source-agreements
-          if ($LASTEXITCODE -ne 0) { throw 'Archive PATH variant did not install' }
-          try {
-            $env:Path += ";$([Environment]::GetEnvironmentVariable('Path', 'User'))"
-            foreach ($name in 'private-ai-proxy.exe', 'pap.cmd', 'aci.cmd') {
-              $command = Get-Command $name -CommandType Application
-              $version = & $command.Source --version
-              Write-Host "$($command.Source): $version"
-              if ($LASTEXITCODE -ne 0 -or $version -ne 'private-ai-proxy 0.12.0') { throw "Unexpected $name version" }
-            }
-            $json = pap --json doctor
-            $exitCode = $LASTEXITCODE
-            $json | Write-Host
-            $registration = ($json | ConvertFrom-Json).cli
-            if ($exitCode -ne 0 -or !$registration.installed -or !$registration.onPath) { throw 'Doctor did not recognize the archive PATH registration' }
-          } finally {
-            winget uninstall --manifest $env:WINGET_MANIFEST --silent --disable-interactivity --accept-source-agreements
-            if ($LASTEXITCODE -ne 0) { throw 'Archive PATH variant did not uninstall' }
-          }
+          winget install --manifest $manifest.FullName --silent --disable-interactivity --accept-package-agreements --accept-source-agreements
+          if ($LASTEXITCODE -ne 0) { throw 'Install failed' }
+          $registry = @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+            'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+            'HKLM:\Software\Wow6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*')
+          $app = @(Get-ItemProperty $registry | Where-Object DisplayName -eq $env:PRODUCT_NAME)
+          if ($app.Count -ne 1) { throw "Expected one uninstall registration, got $($app.Count)" }
+          $key = $app[0].PSPath
+          Write-Host "UninstallString: $($app[0].UninstallString)"
+          Write-Host "QuietUninstallString: $($app[0].QuietUninstallString)"
+          $timer = [Diagnostics.Stopwatch]::StartNew()
+          winget uninstall --manifest $manifest.FullName --silent --disable-interactivity --accept-source-agreements
+          $code = $LASTEXITCODE
+          Write-Host "WinGet exit: $code at $([Math]::Round($timer.Elapsed.TotalSeconds, 2)) s"
+          $wait = [Diagnostics.Stopwatch]::StartNew()
+          do {
+            $children = @(Get-CimInstance Win32_Process -Filter "Name='Un.exe' OR Name='Au_.exe'")
+            $registered = Test-Path -LiteralPath $key
+            $seconds = [Math]::Round($wait.Elapsed.TotalSeconds, 2)
+            Write-Host "After WinGet exit: $seconds s, registration=$registered, children=$($children.ProcessId -join ',')"
+            if (!$registered -and !$children) { break }
+            Start-Sleep -Seconds 5
+          } while ($wait.Elapsed.TotalSeconds -lt 120)
+          $children | Format-Table ProcessId, Name, CommandLine -Wrap
+          if ($registered -or $children) { throw 'Stock uninstall did not complete within 120 seconds after WinGet exited' }
+          if ($code -ne 0) { throw "WinGet uninstall failed with $code" }
 
   release-gate:
     name: Release gate
