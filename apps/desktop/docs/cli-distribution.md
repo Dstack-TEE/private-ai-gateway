@@ -155,7 +155,7 @@ packages and leaves that package file in place when disabling supervision.
 On macOS, PAP checks the plist source and arguments of the loaded job before
 starting or unloading it.
 
-Before moving the macOS app, turn off **Run in background at login** or run
+Before moving the macOS app, turn off **Start background service at login** or run
 `pap service disable` from the app bundle at its current location. Moving the
 bundle while enrolled leaves the LaunchAgent pointing at the old location,
 which the moved app reports as foreign. Move the app back and disable the

@@ -5,7 +5,7 @@ directory, which holds nothing else:
 
 | File | Holds | Permissions |
 | --- | --- | --- |
-| `config.toml` | Profiles (without keys), the active profile, the Local API and web UI listeners, appearance, notifications, update channel, Protect on launch (`connect-on-launch`, which also protects at login when the backend login service is enabled), command registration | Owner-only when created; never holds a secret |
+| `config.toml` | Profiles (without keys), the active profile, the Local API and web UI listeners, appearance, notifications, update channel, Protect on launch (`connect-on-launch`, which also protects at login when the background service starts at login), command registration | Owner-only when created; never holds a secret |
 | `credentials.toml` | The user's credentials: provider API keys (manual and account sign-in) and the web UI password | Always owner-only: `0600` on macOS and Linux, a protected owner-only DACL on Windows |
 | `config.schema.json` | The JSON Schema of `config.toml`, rewritten by each version | Generated |
 
@@ -77,7 +77,7 @@ macOS and Windows too. Only Linux honours `XDG_CONFIG_HOME` (and
 `XDG_DATA_HOME`); as the specification requires, a relative value is ignored.
 On macOS and Windows an app started from Finder, the Dock or the Start menu
 does not see a shell's environment, so honouring the variable there would give
-the backend a different settings directory depending on how it was started.
+the background service a different settings directory depending on how it was started.
 App data follows each platform's convention (Tauri's `app_data_dir`). The Mac
 App Store build is sandboxed and cannot write the real home directory, so its
 settings stay in the `Config` subdirectory of its container's app directory.
@@ -109,7 +109,7 @@ Overrides follow the existing `PRIVATE_AI_PROXY_*` variables:
 ## Editing
 
 The desktop app, the web UI and `pap settings set` all change settings through
-the backend service, which edits the files in place with `toml_edit`, as
+the background service, which edits the files in place with `toml_edit`, as
 `cargo add` edits `Cargo.toml`: only keys whose values changed are rewritten,
 so comments, key order and formatting survive. A new `config.toml` starts with
 a comment header and a `#:schema ./config.schema.json` directive, so editors
@@ -119,7 +119,7 @@ and validate keys. `pap settings schema` prints the same schema.
 You can also edit either file by hand. The service watches the settings
 directory (debounced, like Alacritty and Zed watch theirs) and applies saved
 edits immediately, the same way the matching command would: a changed Local
-API listener rebinds, a changed active profile, service URL, policy or active
+API listener rebinds, a changed active profile, endpoint URL, policy or active
 key restarts protection, web UI changes reopen its listener, and the desktop
 app reapplies appearance and notification preferences.
 
@@ -241,9 +241,9 @@ helper's DACL may grant modification rights only to those principals.
   The CLI and desktop app supply PATH and the selected agent's configuration
   overrides when connecting. PAP validates the paths and saves the snapshot
   with the connection for reuse when protection resumes. Browser connections
-  use the backend's environment, including any previously saved settings.
+  use the background service's environment, including any previously saved settings.
   The snapshot excludes inline OpenCode config and the dsh token.
-  PAP probes OpenCode on the saved PATH, then on the backend's PATH. On
+  PAP probes OpenCode on the saved PATH, then on the background service's PATH. On
   Windows, command lookup uses PATHEXT, including npm's `opencode.cmd` shim.
   On macOS and Linux, PAP checks executable ownership and permissions before
   probing. A probe that reports OpenCode 2 selects `providers`. OpenCode 1
@@ -309,28 +309,28 @@ helper's DACL may grant modification rights only to those principals.
 - **Verification failures fail closed.** When verification fails or is
   blocked, connected agents stay pointed at the Local API, which refuses
   their requests until protection is verified again; they never fall back to
-  their original provider. The backend keeps retrying the verification, backing
+  their original provider. The background service keeps retrying the verification, backing
   off to at most a minute, until it passes or protection is stopped. For the
   first 30 seconds after verification is lost, new requests wait for it instead
   of failing, so a routine re-verification only delays them; after that they
   are refused at once with `503` and a `Retry-After` header. A request that was
   already being sent when verification was lost is ended: it may have reached
   the service, so its error says that delivery is unknown and carries no
-  `Retry-After`. While the backend itself restarts, nothing listens, and a
+  `Retry-After`. While the background service itself restarts, nothing listens, and a
   client's own connection retry applies. A Local API address change rewrites
-  them to the new address, unless the backend has not verified a catalog since
+  them to the new address, unless the background service has not verified a catalog since
   it started; then they keep the previous address, where the Local API no
   longer listens, until verification projects them again.
   Stopping protection, Stop All and Quit, `pap service stop`, Reset settings,
   or disconnecting an agent restores its own configuration. Quitting the app
-  from the tray or menu leaves the backend running and the agents pointed at
-  it. A backend that is not running cannot restore agents;
+  from the tray or menu leaves the background service running and the agents pointed at
+  it. A background service that is not running cannot restore agents;
   `pap stop --offline` restores them without it. The Windows uninstaller runs
   `pap stop --offline --for-uninstall`.
   Before removing a supervised app on macOS or Linux, turn off **Run in
   background at login** in Settings or run `pap service disable --for-uninstall`. If you
   turned it off in Settings, choose Stop All and Quit to stop the detached
-  backend before removing the app. Mac App Store users can use Stop All and Quit.
+  background service before removing the app. Mac App Store users can use Stop All and Quit.
 
 ## Upgrading from 0.1 or a 0.2 prerelease
 

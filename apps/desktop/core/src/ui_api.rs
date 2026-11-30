@@ -307,7 +307,7 @@ pub trait Host: Clone + Send + Sync + 'static {
 
     /// May block; callers run it on the blocking pool.
     fn set_open_at_login(&self, _enabled: bool) -> Result<(), String> {
-        Err("Open at Login is unavailable in this interface".into())
+        Err("Open at login is unavailable in this interface".into())
     }
 
     /// May block; callers run it on the blocking pool.
@@ -491,7 +491,7 @@ async fn save_account_login(
             AccountSaveResult::Running => tokio::time::sleep(Duration::from_millis(500)).await,
         }
         outcome = call(backend, result(operation_id.clone())).await.map_err(|_| {
-            "Account: Save outcome is not yet confirmed. Reconnect to the backend and check the profile before retrying.".to_string()
+            "Account: Save outcome is not yet confirmed. Reconnect to the background service and check the profile before retrying.".to_string()
         })?;
     }
 }

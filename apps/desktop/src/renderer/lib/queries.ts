@@ -26,5 +26,5 @@ export const cliRegistrationQuery = queryOptions({
 export const clientKeyQuery = queryOptions({
   queryKey: ["client-key"],
   queryFn: () => desktopApi.getClientKey(),
-  meta: { errorTitle: "Could not read the Local API key" },
+  meta: { errorTitle: "Could not read the Local API token" },
 });

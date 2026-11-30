@@ -11,7 +11,7 @@ use std::{ffi::OsStr, io::IsTerminal, path::Path};
     name = "private-ai-proxy",
     version = desktop_core::protocol::BUILD_VERSION,
     about = "Private AI Proxy: manage local protection and verify confidential AI services",
-    long_about = "Manage profiles, coding agents and local protection, or verify and audit ACI services without starting the managed backend."
+    long_about = "Manage profiles, coding agents and local protection, or verify and audit ACI services without starting the background service."
 )]
 struct Cli {
     #[command(flatten)]

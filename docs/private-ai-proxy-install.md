@@ -40,7 +40,7 @@ sh install.sh
 
 The script supports macOS and Linux on arm64 and x86_64. It installs without
 root, verifies the release archive against `SHA256SUMS`, validates its contents,
-stops the previous user backend during an upgrade, and atomically switches the
+stops the previous user background service during an upgrade, and atomically switches the
 three commands. It never edits shell startup files; if `$HOME/.local/bin` is
 not on `PATH`, the installer says so, and you add it yourself.
 
@@ -76,7 +76,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
 The script supports Windows x64 and ARM64. It verifies the release ZIP against
-`SHA256SUMS`, validates every archive entry, stops the previous user backend,
+`SHA256SUMS`, validates every archive entry, stops the previous user background service,
 uses the CLI's ownership-aware registration to update the user PATH, and restores
 the previous installation if registration fails.
 
@@ -344,7 +344,7 @@ verification.
 ## Update
 
 For direct releases, `pap update` verifies the target release's OpenPGP-signed
-`SHA256SUMS` and the installer or package before stopping the backend. The
+`SHA256SUMS` and the installer or package before stopping the background service. The
 updater has its own verifier. The verified installer checks its archive against
 the same list. The target release must publish signed checksums.
 
@@ -360,7 +360,7 @@ Homebrew formula are detected through their package managers.
 | Linux DEB package | Use Settings > About for the desktop app or `pap update` for the CLI. If the APT repository is configured, follow the APT command shown there. |
 | Linux RPM package | Use Settings > About for the desktop app or `pap update` for the CLI. If the RPM repository is configured, follow the package manager command shown there. Older desktop RPMs may need a [manual upgrade](#verify-linux-packages) first. |
 | Linux Arch package | Run `pap update` for both desktop and CLI-only installs. For manual installation, follow [Verify Linux packages](#verify-linux-packages). |
-| npm, pnpm, Bun, or Yarn Classic | Run `pap update` and follow the command for your package manager. The npm command uses the prefix where this copy is installed. On Windows, stop the backend with the first command before running the package manager to unlock the executable. |
+| npm, pnpm, Bun, or Yarn Classic | Run `pap update` and follow the command for your package manager. The npm command uses the prefix where this copy is installed. On Windows, stop the background service with the first command before running the package manager to unlock the executable. |
 | Homebrew | For the CLI, run `pap update` to see the formula upgrade command. For the app, run `brew upgrade --cask dstack-tee/private-ai/private-ai-proxy`. |
 | Windows PowerShell installer | Run `pap update`. After the CLI exits, the verified installer replaces it in its existing installation directory. |
 | Desktop app | Check for updates in Settings > About. For Mac App Store installs, use the App Store. |
@@ -394,7 +394,7 @@ pap --yes stop --offline --for-uninstall
 | Linux DEB, RPM, or Arch package | Remove `private-ai-proxy-cli` or `private-ai-proxy` with the package manager. Current packages attempt the cleanup above automatically while preserving the login preference. |
 | npm | Run `npm uninstall --global private-ai-proxy`. |
 | Homebrew | Run `brew uninstall dstack-tee/private-ai/private-ai-proxy` for the CLI or add `--cask` for the app. |
-| WinGet CLI | Run `pap service stop` before `winget uninstall --id DstackTEE.PrivateAIProxy.CLI --exact`. The running backend keeps its executable open and prevents WinGet from removing the package. |
+| WinGet CLI | Run `pap service stop` before `winget uninstall --id DstackTEE.PrivateAIProxy.CLI --exact`. The running background service keeps its executable open and prevents WinGet from removing the package. |
 | Windows PowerShell installer | Run `pap --yes cli uninstall` to remove its PATH registration, then delete the [CLI install directory](#windows). |
 | Desktop app | On Windows, use **Settings > Apps > Installed apps**. On macOS, choose **Stop All and Quit**, turn off login supervision as described in [CLI distribution](../apps/desktop/docs/cli-distribution.md) if enabled, then move the app to Trash. |
 

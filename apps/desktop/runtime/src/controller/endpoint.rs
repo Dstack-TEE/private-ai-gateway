@@ -193,7 +193,7 @@ impl DesktopRuntime {
     pub async fn reset_settings(self: &Arc<Self>) -> Result<AppState, Error> {
         let _operation = self.configuration_change()?;
         if self.instance.is_none() {
-            return Err("Reset settings in the primary backend instance".into());
+            return Err("Reset settings in the primary background service instance".into());
         }
         self.recovery.cancel();
         self.stop_with_reconnect(false)?;

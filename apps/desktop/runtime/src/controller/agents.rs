@@ -6,7 +6,10 @@ use super::*;
 impl DesktopRuntime {
     fn require_agent_access(&self) -> Result<(), Error> {
         if let Some(error) = &self.agent_access_error {
-            return Err(format!("Agent Home access is unavailable to the backend: {error}").into());
+            return Err(format!(
+                "Agent Home access is unavailable to the background service: {error}"
+            )
+            .into());
         }
         if !self.agent_configuration {
             return Err("Agent Home access is required".into());
@@ -19,7 +22,7 @@ impl DesktopRuntime {
         let projector = Projector::new_for_home(
             self.agent_home
                 .clone()
-                .ok_or("Agent Home access is unavailable to the backend")?,
+                .ok_or("Agent Home access is unavailable to the background service")?,
             app_data_dir()?,
             self.helper_path.clone(),
             endpoint,

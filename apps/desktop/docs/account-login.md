@@ -1,6 +1,6 @@
 # Account login
 
-Phala and RedPill profiles offer account login alongside manual API keys. Custom
+Phala and RedPill profiles offer account sign-in alongside manual API keys. Custom
 endpoints use manual keys. The API key tab provides a Get API key button for
 Phala and RedPill, opening their official dashboard in the system browser;
 Phala keys are created under Private AI → API Keys. Account sign-in continues
@@ -10,7 +10,7 @@ selects its workspace. RedPill displays a standard workspace selector and Save,
 including when only one workspace is available. An active API subscription
 adds a billing method selector with Subscription selected by default. Failed persistence
 keeps the authorization available through Retry, without signing in again.
-Manual keys and ordinary profile edits use Save. Persistence does not start gateway verification. Preset service endpoints are hidden. The runtime owns the
+Manual keys and ordinary profile edits use Save. Persistence does not start gateway verification. Preset endpoint URLs are hidden. The runtime owns the
 browser authorization, verification and `credentials.toml`; the renderer only
 receives presentation and non-secret account metadata.
 

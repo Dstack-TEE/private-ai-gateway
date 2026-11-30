@@ -152,6 +152,6 @@ export function AgentRow({
 function AgentWebsite({ agent }: { agent: AgentStatus }): React.JSX.Element {
   const reportFailure = useReportFailure();
   return <Button variant="outline" onClick={() => {
-    void desktopApi.openAgentWebsite(agent.id).catch((error: unknown) => reportFailure("Could not open agent website", error));
+    void desktopApi.openAgentWebsite(agent.id).catch((error: unknown) => reportFailure("Could not open the agent's website", error));
   }}>Website<ExternalLink size={14} aria-hidden="true" /></Button>;
 }

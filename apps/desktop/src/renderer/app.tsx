@@ -125,7 +125,7 @@ function Window(): React.JSX.Element {
   const resetSettings = async () => {
     // What a reset leaves alone; the web UI has no notifications or pap command.
     const kept = new Intl.ListFormat("en").format([
-      "Profiles", "credentials", "the Local API key", "usage history",
+      "Profiles", "credentials", "the Local API token", "usage history",
       ...distributionCapabilities.notifications ? ["system notification permission"] : [],
       ...distributionCapabilities.cliRegistration ? ["the pap command"] : [],
     ]);

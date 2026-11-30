@@ -130,7 +130,7 @@ fn start_reports_skipped_or_failed_supervision_without_failing_protection() {
                 assert!(notice.contains("OPENCODE_CONFIG_CONTENT"), "{notice}");
             } else {
                 assert!(
-                    notice.contains("Could not enable the login service"),
+                    notice.contains("Could not make the background service start at login"),
                     "{notice}"
                 );
             }
@@ -154,8 +154,8 @@ fn start_reports_skipped_or_failed_supervision_without_failing_protection() {
                 concat!(
                     "Protected\n",
                     "Profile: Test (test)\n",
-                    "Service: custom | http://127.0.0.1\n",
-                    "Service credential: Saved (credentials.toml)\n",
+                    "Provider: custom | http://127.0.0.1\n",
+                    "Provider credential: Saved (credentials.toml)\n",
                     "Local API: Not listening\n",
                     "Network access: Loopback only\n",
                     "Models: No verified catalog\n",
@@ -1005,7 +1005,7 @@ fn an_already_enabled_user_unit_takes_over_a_detached_backend_once() {
 fn a_rejected_handoff_restores_the_detached_backend_and_session() {
     assert_user_unit_handoff(Some((
         "reject-start",
-        "Cannot start the backend through its login service",
+        "Cannot start the background service through its login startup",
     )));
 }
 
@@ -1013,7 +1013,10 @@ fn a_rejected_handoff_restores_the_detached_backend_and_session() {
 #[test]
 #[ignore = "exercises the production 60-second readiness deadline"]
 fn a_timed_out_handoff_restores_the_detached_backend_and_session() {
-    assert_user_unit_handoff(Some(("no-replacement", "Backend readiness timed out")));
+    assert_user_unit_handoff(Some((
+        "no-replacement",
+        "Background service readiness timed out",
+    )));
 }
 
 #[cfg(target_os = "linux")]
@@ -1585,7 +1588,7 @@ fn app_open_fails_fast_while_an_update_holds_the_startup_gate() {
     assert!(started.elapsed() < Duration::from_secs(5));
     assert!(!blocked.status.success());
     assert!(String::from_utf8_lossy(&blocked.stderr)
-        .contains("Backend startup or an update is already in progress"));
+        .contains("Background service startup or an update is already in progress"));
     drop(gate);
     assert_eq!(
         backend.run(&["status"])["gateway"]["webUi"]["enabled"],

@@ -107,7 +107,7 @@ protection problems, is stored under that key.
   development build); other http(s) links, `target=_blank` ones included, and
   `window.open` open in the default browser, and other schemes are blocked.
   The opener plugin's link handler opens `target=_blank` links; the capability
-  lets it open only `http://` and `https://` URLs. Copying the Local API key,
+  lets it open only `http://` and `https://` URLs. Copying the Local API token,
   from the tray or from a copy the renderer marks secret (`copy_text` with
   `secret`), keeps it out of clipboard history: Windows' history, cloud and
   monitoring exclusion formats, macOS's `org.nspasteboard.ConcealedType`, and
@@ -129,7 +129,7 @@ protection problems, is stored under that key.
   agents, project links and web UI defaults come from Rust as generated
   constants and types in `src/shared/contracts.generated.ts`.
   A method is either the management command of the same name or composed by a
-  `Host` (tray state, Open at Login, notifications) from commands. Its
+  `Host` (tray state, Open at login, notifications) from commands. Its
   parameters and result are the command's `rpc` request or the host method's
   `ui_api::requests` one; they generate `UiRequests` and `UiResponses`, which
   type the transports' `call`, so a renderer that disagrees with Rust fails
@@ -158,15 +158,15 @@ protection problems, is stored under that key.
   starts in the tray the same way, waiting up to 10 s for a panel that starts
   alongside it; otherwise it shows the window minimized (unless the user
   already opened it).
-- Notifications follow the saved preferences from startup. The failed proofs
-  a backend reports when it first answers are history; only later ones alert.
+- Notifications follow the saved preferences from startup. The failed verifications
+  a background service reports when it first answers are history; only later ones alert.
 - The desktop shell starts the backend in the background; until it answers,
   the window shows it as starting. When a detached backend crashes, the open
   app attempts up to four restarts per minute. The startup gate prevents
-  restarts during updates. The UI also offers Start Backend.
+  restarts during updates. The UI also offers Start Background Service.
 - On supported Linux and direct macOS installs, the user service manager
-  starts the backend at login and restarts it after a crash. Use **Run in
-  background at login** in Settings to change that. **Open at Login** opens
+  starts the backend at login and restarts it after a crash. Use **Start
+  background service at login** in Settings to change that. **Open at login** opens
   the app in the tray and defaults on once on Windows.
 - Protect on launch (`connect-on-launch`) applies at backend startup. With
   the login service enabled, it starts protection when the backend starts

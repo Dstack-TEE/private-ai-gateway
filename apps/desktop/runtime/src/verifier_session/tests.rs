@@ -459,7 +459,7 @@ async fn an_authored_verifier_failure_answers_the_waiting_caller() {
         .unwrap();
     let failure = protocol::Error::new(
         ErrorCode::ServiceConnectionFailed,
-        "Cannot reach unreachable.invalid. Check the service URL and your network connection.",
+        "Cannot reach unreachable.invalid. Check the endpoint URL and your network connection.",
     );
     manager
         .handle_event(

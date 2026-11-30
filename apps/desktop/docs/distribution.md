@@ -9,9 +9,9 @@ Gateway server. Build and submission instructions live in [Mac App Store](mac-ap
 
 | Area | Direct | Mac App Store | Classification |
 | --- | --- | --- | --- |
-| macOS Open at Login | `SMAppService.mainAppService` | Same | Shared; explicit user action only |
-| Windows / Linux Open at Login | App's tray startup. On by default once on Windows. | Not a MAS target | Platform difference |
-| Run in background at login | systemd user service on Linux, launchd user agent on macOS | Unavailable | Backend startup and crash recovery |
+| macOS Open at login | `SMAppService.mainAppService` | Same | Shared; explicit user action only |
+| Windows / Linux Open at login | App's tray startup. On by default once on Windows. | Not a MAS target | Platform difference |
+| Start background service at login | systemd user service on Linux, launchd user agent on macOS | Unavailable | Background service startup and crash recovery |
 | Minimum macOS | 13.0 | 13.0 | Shared SMAppService requirement |
 | Agent discovery, config projection, token issuance / revocation | Shared projector | Same | Shared |
 | Home filesystem access | Ordinary Home | NSOpenPanel selection and persistent security-scoped bookmark | Sandbox requirement |
@@ -921,7 +921,7 @@ start.
 
 ## Removed duplication and retained boundaries
 
-On macOS, the Open at Login toggle uses `SMAppService`. Windows and Linux
+On macOS, the Open at login toggle uses `SMAppService`. Windows and Linux
 use `auto-launch` for desktop login-item registration.
 
 Updater initialization and native commands check the same policy as the renderer;

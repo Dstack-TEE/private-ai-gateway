@@ -67,14 +67,14 @@ export function ProfilesDialog({ repair, onClose, ...control }: {
   };
   return (
     <AppDialog {...control} title="Profiles" className="h-[min(calc(100%-2rem),34rem)] sm:max-w-xl" dismissible={!workingProfileId && !transferBusy} onClose={onClose}>
-      <p className="text-sm">Choose the service used when protection starts.</p>
+      <p className="text-sm">Choose the provider used when protection starts.</p>
       {!activeProfileAvailable && (
         <p className="flex items-start gap-1.75 rounded-lg bg-warning/10 px-3 py-2.25 text-warning wrap-anywhere">
           <TriangleAlert size={15} aria-hidden="true" />
           {active ? `${activeConnection} for “${active.name}” to start protection.` : "Add a profile to start protection."}
         </p>
       )}
-      {state.profiles.length > 0 && <ItemGroup className="min-h-0 flex-auto gap-0 overflow-auto rounded-2xl border bg-card" aria-label="AI service profiles">
+      {state.profiles.length > 0 && <ItemGroup className="min-h-0 flex-auto gap-0 overflow-auto rounded-2xl border bg-card" aria-label="Profiles">
         {state.profiles.map((profile) => {
           const selected = profile.id === state.activeProfileId;
           const working = profile.id === workingProfileId;
@@ -106,7 +106,7 @@ export function ProfilesDialog({ repair, onClose, ...control }: {
       {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
       <DialogFooter>
         <div className="flex items-center gap-2 sm:mr-auto">
-          <Button ref={newProfileButton} type="button" variant="outline" aria-haspopup="dialog" disabled={frozen || Boolean(workingProfileId)} onClick={() => editor.show({})}><Plus size={15} />New Profile</Button>
+          <Button ref={newProfileButton} type="button" variant="outline" aria-haspopup="dialog" disabled={frozen || Boolean(workingProfileId)} onClick={() => editor.show({})}><Plus size={15} />Add Profile…</Button>
           <ProfileTransfer disabled={busy || Boolean(workingProfileId)} onResult={(message, failed) => { activate.reset(); setTransfer({ message, failed }); }} />
         </div>
         <Button type="button" variant="outline" disabled={Boolean(workingProfileId) || transferBusy} onClick={onClose}>Done</Button>
@@ -120,7 +120,7 @@ export function ProfilesDialog({ repair, onClose, ...control }: {
 
 function connectionRequirement(profile: Pick<ConfidentialProfile, "provider">): string {
   const provider = SERVICE_PROVIDERS[profile.provider];
-  return provider.accountLogin ? `Connect ${provider.label} or add an API key` : "Add an API key";
+  return provider.accountLogin ? `Sign in to ${provider.label} or add an API key` : "Add an API key";
 }
 
 /** A v4 UUID; `crypto.randomUUID` is missing outside secure contexts, such as a web UI on a LAN address. */
@@ -294,9 +294,9 @@ export function ProfileEditorDialog({ profile, startAfterSave = false, onClose, 
   });
   const signIn = () => {
     setSelectedWorkspaceId(undefined);
-    connect.mutate({ workspace: undefined, question: running ? { title: "Connect and restart protection?", message: "Connecting this account restarts protection. In-flight requests may be interrupted.", confirmLabel: "Continue" } : undefined });
+    connect.mutate({ workspace: undefined, question: running ? { title: "Sign in and restart protection?", message: "Signing in to this account restarts protection. In-flight requests may be interrupted.", confirmLabel: "Continue" } : undefined });
   };
-  const reconnectQuestion = { title: "Save and reconnect?", message: "Saving this active profile restarts protection. In-flight requests may be interrupted.", confirmLabel: "Save and Reconnect" };
+  const reconnectQuestion = { title: "Save and restart protection?", message: "Saving this active profile restarts protection. In-flight requests may be interrupted.", confirmLabel: "Save and Restart" };
   const save = useMutation({
     mutationFn: async () => {
       if (running && profile?.id === state.activeProfileId && !await confirm(reconnectQuestion)) return;
@@ -340,7 +340,7 @@ export function ProfileEditorDialog({ profile, startAfterSave = false, onClose, 
         </ToggleGroup>
         </Field>
           <FormField id="profile-name" className="gap-2" label="Profile name"><Input id="profile-name" value={draft.name} onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))} disabled={frozen || working} autoComplete="off" /></FormField>
-          {!provider.presetUrl && <FormField id="profile-endpoint" className="gap-2" label="Service endpoint" description={<>Requires ACI support. <Button type="button" variant="link" className="h-auto p-0 text-xs align-baseline" onClick={() => { void desktopApi.openAboutLink("aci").catch(reportError); }}>About ACI<ExternalLink size={12} aria-hidden="true" /></Button></>}><Input id="profile-endpoint" aria-describedby="profile-endpoint-note" value={draft.remoteUrl} onChange={(event) => setDraft((current) => ({ ...current, remoteUrl: event.target.value }))} disabled={frozen || working} spellCheck={false} autoComplete="off" /></FormField>}
+          {!provider.presetUrl && <FormField id="profile-endpoint" className="gap-2" label="Endpoint URL" description={<>Requires ACI support. <Button type="button" variant="link" className="h-auto p-0 text-xs align-baseline" onClick={() => { void desktopApi.openAboutLink("aci").catch(reportError); }}>About ACI<ExternalLink size={12} aria-hidden="true" /></Button></>}><Input id="profile-endpoint" aria-describedby="profile-endpoint-note" value={draft.remoteUrl} onChange={(event) => setDraft((current) => ({ ...current, remoteUrl: event.target.value }))} disabled={frozen || working} spellCheck={false} autoComplete="off" /></FormField>}
           <Tabs value={provider.accountLogin ? authMethod : "apiKey"} className="gap-4"
             onValueChange={(next) => { if (next === "account" || next === "apiKey") void chooseAuthMethod(next); }}>
             {provider.accountLogin && <TabsList aria-label="Connection method" className="w-full">
@@ -353,7 +353,7 @@ export function ProfileEditorDialog({ profile, startAfterSave = false, onClose, 
                   <div className="flex items-center justify-between gap-3" role="status" aria-live="polite">
                   <div className="space-y-1 text-sm"><p>Continue in your browser</p>{login.userCode && <p className="font-mono text-muted-foreground">{login.userCode}</p>}</div>
                   <div className="flex items-center gap-1">
-                    <IconButton size="icon-sm" label="Copy connection link" onClick={() => copy("Connection link", login.url)}>{isCopied(login.url) ? <Check aria-hidden /> : <Copy aria-hidden />}</IconButton>
+                    <IconButton size="icon-sm" label="Copy sign-in link" onClick={() => copy("Sign-in link", login.url)}>{isCopied(login.url) ? <Check aria-hidden /> : <Copy aria-hidden />}</IconButton>
                     {/* A browser may block the tab the web UI opens once the sign-in starts; only secure links open. */}
                     {web && login.url.startsWith("https://") && <a href={login.url} target="_blank" rel="noopener noreferrer" className={buttonVariants({ variant: "ghost", size: "sm" })}>Open Sign-In Page<ExternalLink aria-hidden="true" /></a>}
                     <Button type="button" variant="ghost" size="sm" disabled={account.working} onClick={() => void account.cancel()}>Cancel</Button>
@@ -383,7 +383,7 @@ export function ProfileEditorDialog({ profile, startAfterSave = false, onClose, 
                     }} />
                   </FormField>}
                   {!redpillLogin && funding && <p className="text-sm">Billing method · {funding === "subscription" ? "Subscription" : "Balance"}</p>}
-                </> : <Button type="button" variant="default" size="lg" className="w-full" disabled={working || frozen || !draft.name.trim()} onClick={signIn}><ServiceLogo provider={draft.provider} className="size-4" />Connect {provider.label}</Button>}
+                </> : <Button type="button" variant="default" size="lg" className="w-full" disabled={working || frozen || !draft.name.trim()} onClick={signIn}><ServiceLogo provider={draft.provider} className="size-4" />Sign In to {provider.label}</Button>}
               </FieldGroup>
             </TabsContent>
             <TabsContent value="apiKey">

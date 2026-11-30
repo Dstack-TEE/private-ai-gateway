@@ -49,7 +49,7 @@ export function UsageRow({ activity, onOpen }: { activity: RequestActivity; onOp
       <UsageAmount value={tokens === undefined ? "—" : formatTokens(tokens)} unit="tokens" pause={pause} />
       <UsageAmount value={activity.costUsd === undefined ? "—" : currency(activity.costUsd)} unit="cost" pause={pause} className="max-[620px]:hidden @max-[480px]:hidden" />
       <time className="grid min-w-17.5 flex-none text-right text-xs whitespace-nowrap text-muted-foreground tabular-nums max-[620px]:order-4 max-[620px]:flex-[1_0_100%] max-[620px]:pl-11 max-[440px]:pl-0" dateTime={timestamp.toISOString()}><span>{timestamp.toLocaleDateString(undefined, { month: "short", day: "numeric" })}</span><span>{formatTimestamp(timestamp.getTime())}</span></time>
-      <span id={actionId} hidden>View proof</span>
+      <span id={actionId} hidden>View receipt</span>
     </ActionItem>
   );
 }
@@ -241,7 +241,7 @@ function Evidence({ activity }: { activity: RequestActivity }): React.JSX.Elemen
     {activity.detail && (activity.leftDevice && [402, 403, 429].includes(activity.status)
       ? <p className="text-sm break-words">{activity.detail}</p>
       : <ProofNote label="Verification details" title="Verification details" className="break-words whitespace-pre-wrap">{activity.detail}</ProofNote>)}
-    {activity.leftDevice && <ProofNote label="Proof scope" title="What the proof checks">
+    {activity.leftDevice && <ProofNote label="Verification scope" title="What verification checks">
       The verifier checks the request digest, the service signature against its attested keyset, and the response digest. This verifies the exchanged data, not answer accuracy.
     </ProofNote>}
     </>
@@ -273,7 +273,7 @@ export function UsageProofDialog({ activity: listed, ...control }: { activity: R
     queryKey: ["usage-record", listed.id], queryFn: () => desktopApi.getUsageRecord(listed.id), initialData: listed, initialDataUpdatedAt: 0,
   });
   return (
-    <AppDialog {...control} title="Usage proof" description={formatTimestamp(activity.at * 1_000, true)} className="sm:max-w-xl">
+    <AppDialog {...control} title="Request receipt" description={formatTimestamp(activity.at * 1_000, true)} className="sm:max-w-xl">
       {error && <Alert variant="destructive"><AlertTitle>Could not refresh this record</AlertTitle><AlertDescription>{errorMessage(error)}</AlertDescription></Alert>}
       <AppDialogBody className="flex flex-col gap-5" label="Usage proof details"><Evidence activity={activity} />{activity.receiptId && <SignedReceipt recordId={activity.id} />}</AppDialogBody>
       <DoneFooter />

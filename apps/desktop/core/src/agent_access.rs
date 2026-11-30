@@ -131,7 +131,9 @@ mod mac_app_store {
         let service_path = service_bookmark_path()?;
         let Some(bytes) = read_bookmark(&service_path)? else {
             if bookmark_path()?.exists() {
-                return Err("Agent Home access was not prepared for the backend".to_string());
+                return Err(
+                    "Agent Home access was not prepared for the background service".to_string(),
+                );
             }
             return Ok(None);
         };
@@ -245,7 +247,9 @@ mod mac_app_store {
                 None,
                 None,
             )
-            .map_err(|_| "Agent Home access could not be shared with the backend".to_string())?;
+            .map_err(|_| {
+                "Agent Home access could not be shared with the background service".to_string()
+            })?;
         write_private(&service_bookmark_path()?, &bookmark.to_vec())
     }
 
@@ -265,7 +269,9 @@ mod mac_app_store {
         match fs::remove_file(service_bookmark_path()?) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(_) => Err("Agent Home backend access could not be cleared".to_string()),
+            Err(_) => {
+                Err("Agent Home access for the background service could not be cleared".to_string())
+            }
         }
     }
 

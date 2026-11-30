@@ -111,21 +111,21 @@ Private AI Proxy: manage local protection and verify confidential AI services
 Usage: private-ai-proxy [OPTIONS] <COMMAND>
 
 Commands:
-  status       Show backend and protection state. This does not start the backend
+  status       Show background service and protection state. This does not start the background service
   start        Start protection and wait for a verified connection
-  stop         Stop protection and restore managed agent configurations. The backend keeps running; with --offline, no backend is needed
-  service      Manage the local backend process. Starting it may start protection when Protect on launch (`connect-on-launch`) is on
+  stop         Stop protection and restore managed agent configurations. The background service keeps running; with --offline, no background service is needed
+  service      Manage the background service. Starting it may start protection when Protect on launch (`connect-on-launch`) is on
   profiles     Sign in, list, inspect, verify, import, export, select, or delete service profiles
   agents       Inspect or change supported coding-agent configurations
   models       Inspect models from the last verified catalog
   usage        Query or export local usage records
   settings     Inspect or change settings (config.toml; API keys and passwords are in credentials.toml)
   token        Manage the Local API token and active profile credential
-  web-ui       Manage the browser UI hosted by the backend
+  web-ui       Manage the browser UI hosted by the background service
   cli          Manage installation of the private-ai-proxy command
-  app          Open the installed desktop app. Its backend may start protection when Protect on launch (`connect-on-launch`) is on
-  doctor       Report independent local installation and backend diagnostics without starting services
-  update       Install the newer release of the saved update channel, if there is one. The backend restarts and resumes protection
+  app          Open the installed desktop app. Its background service may start protection when Protect on launch (`connect-on-launch`) is on
+  doctor       Report independent local installation and background service diagnostics without starting services
+  update       Install the newer release of the saved update channel, if there is one. The background service restarts and resumes protection
   diagnostics  Export a redacted diagnostics report to a new file
   completions  Generate shell completions from the current command definition
   verify       Verify an ACI service and print the identity checks
@@ -400,19 +400,19 @@ error: 127.0.0.1 is unavailable right now (HTTP 503). Try again later.
 
 "#]]);
     fails(1, &["verify", &format!("{service}/private")]).stderr_eq(str![[r#"
-error: 127.0.0.1 answered HTTP 403 instead of an attestation report. Check the service URL.
+error: 127.0.0.1 answered HTTP 403 instead of an attestation report. Check the endpoint URL.
 
 "#]]);
     fails(1, &["verify", &format!("{service}/missing")]).stderr_eq(str![[r#"
-error: 127.0.0.1 is not a Confidential AI service: it has no attestation report. Check the service URL.
+error: 127.0.0.1 is not a Confidential AI service: it has no attestation report. Check the endpoint URL.
 
 "#]]);
     fails(1, &["verify", &tls]).stderr_eq(str![[r#"
-error: A secure connection to 127.0.0.1 could not be established. Check the service URL.
+error: A secure connection to 127.0.0.1 could not be established. Check the endpoint URL.
 
 "#]]);
     fails(1, &["verify", &refused, "--json"]).stderr_eq(str![[r#"
-{"error":{"code":"command_failed","message":"127.0.0.1 refused the connection. Check the service URL and port."}}
+{"error":{"code":"command_failed","message":"127.0.0.1 refused the connection. Check the endpoint URL and port."}}
 
 "#]]);
     fails(2, &["verify", ""]).stderr_eq(str![[r#"
@@ -484,7 +484,7 @@ error: curl option "--header" needs a value
 
 "#]]);
     fails(125, &["curl", &refused]).stderr_eq(str![[r#"
-error: 127.0.0.1 refused the connection. Check the service URL and port.
+error: 127.0.0.1 refused the connection. Check the endpoint URL and port.
 
 "#]]);
     fails(2, &["curl"]).stderr_eq(str![[r#"
@@ -501,7 +501,7 @@ For more information, try '--help'.
     events
         .code(1)
         .stdout_eq(str![[r#"
-{"type":"fatal","message":"127.0.0.1 refused the connection. Check the service URL and port."}
+{"type":"fatal","message":"127.0.0.1 refused the connection. Check the endpoint URL and port."}
 
 "#]])
         .stderr_eq("");
@@ -509,12 +509,12 @@ For more information, try '--help'.
     events
         .code(1)
         .stdout_eq(str![[r#"
-{"type":"fatal","message":"127.0.0.1 refused the connection. Check the service URL and port."}
+{"type":"fatal","message":"127.0.0.1 refused the connection. Check the endpoint URL and port."}
 
 "#]])
         .stderr_eq("");
     fails(1, &["serve", &refused]).stderr_eq(str![[r#"
-error: 127.0.0.1 refused the connection. Check the service URL and port.
+error: 127.0.0.1 refused the connection. Check the endpoint URL and port.
 
 "#]]);
     fails(
@@ -562,11 +562,11 @@ fn management_without_a_backend() {
 
 "#]]);
     fails(1, &["status", "--watch"]).stderr_eq(str![[r#"
-error: Backend is not running. Run pap service start.
+error: Background service is not running. Run pap service start.
 
 "#]]);
     fails(1, &["--json", "profiles", "list"]).stderr_eq(str![[r#"
-{"error":{"code":"command_failed","message":"Backend is not running. Run pap service start."}}
+{"error":{"code":"command_failed","message":"Background service is not running. Run pap service start."}}
 
 "#]]);
     for args in [
@@ -574,7 +574,7 @@ error: Backend is not running. Run pap service start.
         &["models", "list", "--refresh", "--json"][..],
     ] {
         fails(1, args).stderr_eq(str![[r#"
-{"error":{"code":"command_failed","message":"Backend is not running. Run pap start to verify the service and enable protection."}}
+{"error":{"code":"command_failed","message":"Background service is not running. Run pap start to verify the service and enable protection."}}
 
 "#]]);
     }
@@ -734,7 +734,7 @@ error: Profile not found
 
 "#]]);
     json(&["profiles", "remove", &profile, "--yes"]).stdout_eq(str![[r#"
-{"backendInstance":"[..]","sequence":[..],"clientKeyRevision":0,"wakeMonitorAvailable":true,"status":"stopped","configurationVerification":false,"proxyUrl":"http://127.0.0.1:[PORT]","checks":[],"activity":[],"reconnecting":false,"verificationFailed":false,"sessionActive":false,"sessionUsage":{"requests":0,"inputTokens":0,"outputTokens":0,"cacheReadTokens":0,"cacheWriteTokens":0,"costUsd":0.0,"protected":0,"blockedLocally":0,"failedProof":0},"usageRevision":0,"config":{"remoteUrl":"https://tee.redpill.ai"},"profiles":[],"activeProfileId":"","localApi":{"listenAddress":"127.0.0.1","allowNetworkAccess":false,"port":[PORT]},"apiKeySaved":false,"webUi":{"enabled":false,"listenAddress":"127.0.0.1","allowNetworkAccess":false,"port":4182},"configFiles":{"configPath":"[ROOT]/home/.private-ai-proxy/Config/config.toml","credentialsPath":"[ROOT]/home/.private-ai-proxy/Config/credentials.toml","warnings":[],"revision":4},"agentsRevision":0,"protection":{"phase":"profileRequired","title":"Not protected","tone":"neutral","action":{"operation":"setUpProfile","label":"Set Up Profile…","enabled":true}}}
+{"backendInstance":"[..]","sequence":[..],"clientKeyRevision":0,"wakeMonitorAvailable":true,"status":"stopped","configurationVerification":false,"proxyUrl":"http://127.0.0.1:[PORT]","checks":[],"activity":[],"reconnecting":false,"verificationFailed":false,"sessionActive":false,"sessionUsage":{"requests":0,"inputTokens":0,"outputTokens":0,"cacheReadTokens":0,"cacheWriteTokens":0,"costUsd":0.0,"protected":0,"blockedLocally":0,"failedProof":0},"usageRevision":0,"config":{"remoteUrl":"https://tee.redpill.ai"},"profiles":[],"activeProfileId":"","localApi":{"listenAddress":"127.0.0.1","allowNetworkAccess":false,"port":[PORT]},"apiKeySaved":false,"webUi":{"enabled":false,"listenAddress":"127.0.0.1","allowNetworkAccess":false,"port":4182},"configFiles":{"configPath":"[ROOT]/home/.private-ai-proxy/Config/config.toml","credentialsPath":"[ROOT]/home/.private-ai-proxy/Config/credentials.toml","warnings":[],"revision":4},"agentsRevision":0,"protection":{"phase":"profileRequired","title":"Not protected","tone":"neutral","action":{"operation":"setUpProfile","label":"Add Profile…","enabled":true}}}
 
 "#]]);
 
@@ -791,7 +791,7 @@ For more information, try '--help'.
         .assert()
         .success()
         .stdout_eq(str![[r#"
-{"backendInstance":"[..]","sequence":[..],"clientKeyRevision":0,"wakeMonitorAvailable":true,"status":"stopped","configurationVerification":false,"proxyUrl":"http://127.0.0.1:[PORT]","checks":[],"activity":[],"reconnecting":false,"verificationFailed":false,"sessionActive":false,"sessionUsage":{"requests":0,"inputTokens":0,"outputTokens":0,"cacheReadTokens":0,"cacheWriteTokens":0,"costUsd":0.0,"protected":0,"blockedLocally":0,"failedProof":0},"usageRevision":0,"config":{"remoteUrl":"https://tee.redpill.ai"},"profiles":[],"activeProfileId":"","localApi":{"listenAddress":"127.0.0.1","allowNetworkAccess":false,"port":[PORT]},"apiKeySaved":false,"webUi":{"enabled":false,"listenAddress":"127.0.0.1","allowNetworkAccess":false,"port":4182},"configFiles":{"configPath":"[ROOT]/home/.private-ai-proxy/Config/config.toml","credentialsPath":"[ROOT]/home/.private-ai-proxy/Config/credentials.toml","warnings":[],"revision":6},"agentsRevision":0,"protection":{"phase":"profileRequired","title":"Not protected","tone":"neutral","action":{"operation":"setUpProfile","label":"Set Up Profile…","enabled":true}}}
+{"backendInstance":"[..]","sequence":[..],"clientKeyRevision":0,"wakeMonitorAvailable":true,"status":"stopped","configurationVerification":false,"proxyUrl":"http://127.0.0.1:[PORT]","checks":[],"activity":[],"reconnecting":false,"verificationFailed":false,"sessionActive":false,"sessionUsage":{"requests":0,"inputTokens":0,"outputTokens":0,"cacheReadTokens":0,"cacheWriteTokens":0,"costUsd":0.0,"protected":0,"blockedLocally":0,"failedProof":0},"usageRevision":0,"config":{"remoteUrl":"https://tee.redpill.ai"},"profiles":[],"activeProfileId":"","localApi":{"listenAddress":"127.0.0.1","allowNetworkAccess":false,"port":[PORT]},"apiKeySaved":false,"webUi":{"enabled":false,"listenAddress":"127.0.0.1","allowNetworkAccess":false,"port":4182},"configFiles":{"configPath":"[ROOT]/home/.private-ai-proxy/Config/config.toml","credentialsPath":"[ROOT]/home/.private-ai-proxy/Config/credentials.toml","warnings":[],"revision":6},"agentsRevision":0,"protection":{"phase":"profileRequired","title":"Not protected","tone":"neutral","action":{"operation":"setUpProfile","label":"Add Profile…","enabled":true}}}
 
 "#]]);
 
@@ -845,7 +845,7 @@ error: Unknown agent ID. Supported IDs: claude-code, codex, dsh, hermes, pi, oh-
 
 "#]]);
     fails(1, &["stop", "--offline"]).stderr_eq(str![[r#"
-error: The backend is running; restore the agents through it with `stop` or `service stop`.
+error: The background service is running; restore the agents through it with `stop` or `service stop`.
 
 "#]]);
     fails(1, &["service", "stop"]).stderr_eq(str![[r#"
@@ -856,7 +856,7 @@ error: Confirmation required. Pass --yes for noninteractive changes.
         .assert()
         .success()
         .stdout_eq(str![[r#"
-Backend is already running.
+Background service is already running.
 
 "#]]);
     json(&["service", "stop", "--yes"]).stdout_eq(str![[r#"
@@ -871,7 +871,7 @@ Backend is already running.
         .assert()
         .success()
         .stdout_eq(str![[r#"
-Backend was not running.
+Background service was not running.
 
 "#]]);
 }

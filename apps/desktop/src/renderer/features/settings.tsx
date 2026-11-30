@@ -110,7 +110,7 @@ export function SettingsPage(): React.JSX.Element {
   const toggleBackgroundAtLogin = async () => {
     const enabled = !launch.preferences?.backgroundAtLogin;
     if (enabled || await confirm({
-      title: "Stop running in the background at login?",
+      title: "Turn off background service at login?",
       message: "Protection stops now, and managed agent configurations are restored.",
       confirmLabel: "Turn Off",
       destructive: true,
@@ -129,14 +129,14 @@ export function SettingsPage(): React.JSX.Element {
       </Alert>}
 
       <SettingsSection title="General">
-          {distribution.launchAtLogin && <SettingsToggle label="Open at Login" checked={launch.preferences?.openAtLogin ?? false} disabled={!launch.preferences || launch.saving} onToggle={() => launch.change("openAtLogin", !launch.preferences?.openAtLogin)} />}
-          {distribution.backgroundAtLogin && <SettingsToggle label="Run in background at login" checked={launch.preferences?.backgroundAtLogin ?? false} disabled={!launch.preferences || launch.saving || locked} onToggle={() => void toggleBackgroundAtLogin()} />}
+          {distribution.launchAtLogin && <SettingsToggle label="Open at login" checked={launch.preferences?.openAtLogin ?? false} disabled={!launch.preferences || launch.saving} onToggle={() => launch.change("openAtLogin", !launch.preferences?.openAtLogin)} />}
+          {distribution.backgroundAtLogin && <SettingsToggle label="Start background service at login" checked={launch.preferences?.backgroundAtLogin ?? false} disabled={!launch.preferences || launch.saving || locked} onToggle={() => void toggleBackgroundAtLogin()} />}
           <SettingsToggle label="Protect on launch" checked={launch.preferences?.connectOnLaunch ?? false} disabled={!launch.preferences || launch.saving} onToggle={() => launch.change("connectOnLaunch", !launch.preferences?.connectOnLaunch)} />
           <AppearanceControl />
           {distribution.notifications && <SettingsLink title="Notifications" aria-haspopup="dialog" onClick={() => shell.openDialog({ kind: "notifications" })} />}
       </SettingsSection>
       <SettingsSection title="Connections">
-          <SettingsLink title="Profiles" aria-haspopup="dialog" disabled={starting} onClick={shell.openProfiles} description={profile ? `${profile.name} · ${serviceHost(profile.remoteUrl)} · ${state.protection.phase === "protected" ? "Protected" : profileIsAvailable(profile, state) ? "Ready" : "Connect account or add an API key"}` : "No provider configured"} />
+          <SettingsLink title="Profiles" aria-haspopup="dialog" disabled={starting} onClick={shell.openProfiles} description={profile ? `${profile.name} · ${serviceHost(profile.remoteUrl)} · ${state.protection.phase === "protected" ? "Protected" : profileIsAvailable(profile, state) ? "Ready" : "Sign in or add an API key"}` : "No provider configured"} />
           <SettingsLink title="Local API" description="Listener and client access" aria-haspopup="dialog" onClick={() => shell.openDialog({ kind: "local-api" })} />
           {distribution.webUi && <SettingsLink title="Web UI" description={webUiSummary(state.webUi)} aria-haspopup="dialog" onClick={() => shell.openDialog({ kind: "web-ui" })} />}
           {session && <SignOutControl onSignOut={session.signOut} />}

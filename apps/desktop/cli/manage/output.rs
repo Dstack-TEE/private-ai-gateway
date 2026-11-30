@@ -42,16 +42,16 @@ pub(super) fn render(action: &Action, value: &Value) -> String {
         }
         Action::Stop { offline: true, .. } => agents(value),
         Action::Service { command } => match command {
-            Service::Start if value["alreadyRunning"] == true => "Backend is already running.".into(),
-            Service::Start => "Backend started.".into(),
-            Service::Stop if value["alreadyStopped"] == true => "Backend was not running.".into(),
-            Service::Stop => "Backend stopped.".into(),
-            Service::Restart => "Backend restarted.".into(),
-            Service::Enable => "Backend running. It also starts at login and after a crash using the service manager's environment.".into(),
+            Service::Start if value["alreadyRunning"] == true => "Background service is already running.".into(),
+            Service::Start => "Background service started.".into(),
+            Service::Stop if value["alreadyStopped"] == true => "Background service was not running.".into(),
+            Service::Stop => "Background service stopped.".into(),
+            Service::Restart => "Background service restarted.".into(),
+            Service::Enable => "Background service is running. It also starts at login and after a crash, using the service manager's environment.".into(),
             Service::Disable { .. } if value["supported"] == false => {
-                "Manage login startup through Open at Login in the desktop app.".into()
+                "Manage login startup through Open at login in the desktop app.".into()
             }
-            Service::Disable { .. } => "The backend no longer starts at login.".into(),
+            Service::Disable { .. } => "The background service no longer starts at login.".into(),
             Service::Run | Service::InstallerRestart { .. } => String::new(),
             Service::Status => status(value),
         },
@@ -114,7 +114,7 @@ pub(super) fn render(action: &Action, value: &Value) -> String {
         },
         Action::Settings { command } => match command {
             Settings::Reset => {
-                "Backend settings reset. Profiles, keys and usage kept; protection is off.".into()
+                "Background service settings reset. Profiles, keys and usage kept; protection is off.".into()
             }
             Settings::Set { key, .. } => format!("Updated {}.", safe(&key.to_string())),
             Settings::Show | Settings::Schema => details(value),
@@ -218,17 +218,19 @@ fn status(value: &Value) -> String {
     let login_service = value["loginService"]["detail"].as_str().map(safe);
     if value["status"] == "not_running" {
         let mut result =
-            "Backend not running. Agents connected through it cannot reach the Local API."
+            "Background service is not running. Agents connected through it cannot reach the Local API."
                 .to_string();
         if let Some(status) = login_service {
-            result.push_str(&format!("\nLogin service: {status}"));
+            result.push_str(&format!("\nStarts at login: {status}"));
         }
-        result.push_str("\nStart protection: pap start\nStart management backend (resumes saved protection): pap service start\nRestore agents without it: pap stop --offline");
+        result.push_str("\nStart protection: pap start\nStart background service (resumes saved protection): pap service start\nRestore agents without it: pap stop --offline");
         return result;
     }
     let state = value.get("gateway").unwrap_or(value);
     let status = match state["status"].as_str() {
-        _ if state["backendConnected"] == false => "Backend disconnected (protection unknown)",
+        _ if state["backendConnected"] == false => {
+            "Background service disconnected (protection unknown)"
+        }
         _ if state["configurationVerification"] == true => {
             "Verifying profile (not protecting traffic)"
         }
@@ -250,13 +252,13 @@ fn status(value: &Value) -> String {
     let backend = &value["backend"];
     if backend.is_object() {
         lines.push(format!(
-            "Backend: running (PID {}, version {})",
+            "Background service: running (PID {}, version {})",
             text(&backend["processId"]),
             text(&backend["version"])
         ));
     }
     if let Some(status) = login_service {
-        lines.push(format!("Login service: {status}"));
+        lines.push(format!("Starts at login: {status}"));
     }
     for warning in value["agentPathWarnings"].as_array().into_iter().flatten() {
         lines.push(format!("Warning: {}", text(warning)));
@@ -273,7 +275,7 @@ fn status(value: &Value) -> String {
             text(&profile["id"])
         ));
         lines.push(format!(
-            "Service: {} | {}",
+            "Provider: {} | {}",
             text(&profile["provider"]),
             text(&profile["remoteUrl"])
         ));
@@ -293,7 +295,7 @@ fn status(value: &Value) -> String {
     };
     let network = "Loopback only";
     lines.extend(flag(
-        "Service credential",
+        "Provider credential",
         &state["apiKeySaved"],
         "Saved (credentials.toml)",
         "Not saved",
@@ -393,7 +395,7 @@ fn status(value: &Value) -> String {
         let usage = &state["sessionUsage"];
         if usage.is_object() {
             lines.push(format!(
-                "Requests: {} total | {} protected | {} blocked locally | {} failed proof",
+                "Requests: {} total | {} protected | {} blocked locally | {} failed verification",
                 text(&usage["requests"]),
                 text(&usage["protected"]),
                 text(&usage["blockedLocally"]),
@@ -561,7 +563,7 @@ mod tests {
         });
         assert_eq!(
             render(&Action::Doctor, &value),
-            "Login service: Enabled (active)"
+            "Starts at login: Enabled (active)"
         );
     }
 

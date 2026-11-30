@@ -1,7 +1,7 @@
 # Private AI Proxy CLI
 
 `pap` is the command-line interface of Private AI Proxy. It manages the same
-per-user backend service as the desktop app, without an open window, and
+per-user background service as the desktop app, without an open window, and
 includes the ACI verification commands. Every installation keeps the
 `private-ai-proxy` executable, `private-ai-proxy-service` and the credential
 helper together; see [CLI distribution](cli-distribution.md).
@@ -26,18 +26,18 @@ pap agents connect codex       # route one through the Local API
 `pap agents connect` checks the agent ID before starting protection or saving
 the connection. When protection is off, the command starts it first and exits
 `1` if it cannot verify the service. `--dry-run` previews against the running
-backend without starting the backend or protection.
+background service without starting the background service or protection.
 
 With an API key instead of an account, replace the first step with
 `pap profiles add --id work --name Work`, which asks for
 the key at a hidden prompt. RedPill and Phala profiles always use their
-service URLs (`https://tee.redpill.ai` and `https://inference.phala.com`).
+preset endpoint URLs (`https://tee.redpill.ai` and `https://inference.phala.com`).
 Omitting `--provider` uses RedPill with no `--url` and a custom provider when
 `--url` is supplied. To explicitly select Phala, use `--provider phala`.
 `pap status` shows what protection is doing and why at any time.
 
 On supported Linux and macOS CLI installations, `pap start` registers the
-backend with systemd or launchd, as does `pap agents connect` when it starts
+background service with systemd or launchd, as does `pap agents connect` when it starts
 protection. Protection resumes after login and crashes. Both commands report
 automatic registration failures as advisory warnings once protection is
 verified. Automatic registration skips shells with HTTP proxy overrides, custom XDG
@@ -45,24 +45,24 @@ directories for PAP itself or settings that PAP cannot forward, such as
 inline OpenCode config.
 The first notice names the variables and gives the `pap service enable`
 command. Configure those variables in the service manager's environment
-first, then run `pap service enable`, which also starts the backend under the
+first, then run `pap service enable`, which also starts the background service under the
 service manager now. PAP path overrides keep automatic supervision
-off and require the default PAP paths for `pap service enable`. If the backend
+off and require the default PAP paths for `pap service enable`. If the background service
 started directly while the manager was unavailable, `pap start` or
 `pap service enable` can move it under its already enabled login service.
 `pap service disable` stops protection, restores agents, and turns off
 supervision. `pap service disable --for-uninstall` also removes provider
 entries PAP created while leaving pre-existing provider settings intact. The
 Linux and direct macOS app uses this same registration for
-**Run in background at login**. **Open at Login** opens the app in the tray.
+**Start background service at login**. **Open at login** opens the app in the tray.
 On Windows it starts on by default once, and opening the tray starts the
-backend. You can also run `pap start` to turn on protection after restarting
+background service. You can also run `pap start` to turn on protection after restarting
 the machine.
-`pap status` and `pap doctor` show the login service state and explain why
+`pap status` and `pap doctor` show whether the background service starts at login and explain why
 automatic registration is skipped when applicable.
 
 When you connect an agent, PAP uses your shell's PATH and the agent's
-configuration overrides, such as `CODEX_HOME`. The backend validates and
+configuration overrides, such as `CODEX_HOME`. The background service validates and
 saves them with that connection so it can resume after a restart or login.
 Reconnect from the environment you want to use if you change these settings.
 If the configuration file moves, disconnect first so PAP can restore the
@@ -75,7 +75,7 @@ PAP compares only the presence of `OPENCODE_CONFIG_CONTENT` and
 `PRIVATE_AI_PROXY_DSH_TOKEN`. A mismatch blocks connection. For a systemd
 user service, match the setting using `environment.d` and restart PAP.
 On macOS, `launchctl setenv` applies for the current login. For a detached
-backend, run `pap service restart` from a shell with the desired setting.
+background service, run `pap service restart` from a shell with the desired setting.
 
 See [Standalone CLI](cli-distribution.md#standalone-cli).
 
@@ -106,7 +106,7 @@ These commands are the relying party of the
 | `pap curl <https-url> -- [options]` | Verify the service, then run system curl for one request with the attested TLS key pinned. |
 | `pap serve <url>` | Run a [local verifying proxy](#local-verifying-proxy) that streams over the pinned channel and audits receipts after delivery. |
 
-`verify`, `audit`, `sessions`, `send` and `curl` do not start the backend
+`verify`, `audit`, `sessions`, `send` and `curl` do not start the background service
 service or read the settings files.
 
 Attestation, receipt, and session responses are size-bounded: 64 MiB for
@@ -327,7 +327,7 @@ Standalone `serve` also opens a control listener on `127.0.0.1:4183`
 store. `GET /receipts` lists recent exchanges, newest first.
 `POST /receipts/<id>/verify` runs that receipt's audit again and returns the
 verdict as JSON; send the service's `Authorization` header if the receipt fetch
-needs it. `pap start` runs the same verifier inside the backend service, which
+needs it. `pap start` runs the same verifier inside the background service, which
 opens neither listener: agents reach it through the Local API, and Usage keeps
 its receipt audits.
 
@@ -350,70 +350,70 @@ pap stop
 pap service stop --yes
 ```
 
-`service start` starts the management backend; Protect on launch
+`service start` starts the background service; Protect on launch
 (`connect-on-launch`) may also start protection, including at login when the
-backend login service is enabled. `start` waits for verified
+background service starts at login. `start` waits for verified
 protection. `stop` stops protection and restores managed agent configuration
 but keeps management available.
-`service stop` shuts down the backend. Closing the desktop app does not stop it.
-`service restart` restarts the backend without ending the protection session:
-agents stay pointed at the Local API, which answers again once the new backend
+`service stop` shuts down the background service. Closing the desktop app does not stop it.
+`service restart` restarts the background service without ending the protection session:
+agents stay pointed at the Local API, which answers again once the new background service
 has verified the service.
-When the backend has exited, `service stop` uses the same offline restoration
+When the background service has exited, `service stop` uses the same offline restoration
 as `stop --offline`. Both end the saved session and restore agents through the
 same journal and instance lock, including after a crash, supervised shutdown,
 or Windows sign-out. Each connection is kept for the next time you start
 protection.
 Uninstall cleanup records its intent in the connection journal, so a later
-`stop --offline --for-uninstall` completes the provider removal if the backend
+`stop --offline --for-uninstall` completes the provider removal if the background service
 exits first.
-Running it again changes nothing. It holds the backend's instance lock while it
-works and is refused while a backend runs; use `stop` or `service stop` then.
+Running it again changes nothing. It holds the background service's instance lock while it
+works and is refused while a background service runs; use `stop` or `service stop` then.
 The Windows uninstaller runs it after `service disable --for-uninstall` and
 `service stop`; if it fails, the
 uninstaller shows why and asks whether to uninstall anyway, keeping the restore
 data (a silent uninstall continues and logs why). If the app data was also
 to be deleted, it cancels instead, since the app data holds the restore data.
 On macOS and Linux, run `pap service disable --for-uninstall` before removing a supervised
-CLI or desktop installation, or turn off **Run in background at login** in
+CLI or desktop installation, or turn off **Start background service at login** in
 Settings and then choose Stop All and Quit. On Windows, uninstall removes the
-app's Open at Login entry. Mac App Store builds restore
+app's Open at login entry. Mac App Store builds restore
 agents through the app's Stop All and Quit.
 Stopping first restores the coding-agent configuration; if that fails, `service
 stop` is refused so agents are not left pointing at a stopped Local API: it
-reports that the backend keeps running, and the service log has the reason. Mac
-App Store builds stop anyway. SIGTERM and SIGINT always stop the backend.
-A supervised backend preserves its active protection session and agent
+reports that the background service keeps running, and the service log has the reason. Mac
+App Store builds stop anyway. SIGTERM and SIGINT always stop the background service.
+A supervised background service preserves its active protection session and agent
 routing so they resume after verification on the next launch. A standalone
-backend ends protection and restores agents on a signal. A failed restore is
+background service ends protection and restores agents on a signal. A failed restore is
 logged and retried when it next starts. A signal during `service stop` waits
 for that request and handles shutdown itself only if the request was refused.
 On Windows, signing out or shutting down ends the
-windowless backend without this sequence; the next start resumes the
+windowless background service without this sequence; the next start resumes the
 protection session it left, and until then agents stay pointed at the Local API.
 Shutdown is bounded: running commands get 10 seconds, then open connections and
 leftover background tasks 5 seconds each, and the process exits at the latest 30
 seconds after the shutdown began.
 
-Clients reach the backend through a socket in a per-user directory that does not
+Clients reach the background service through a socket in a per-user directory that does not
 depend on how the session was started: `XDG_RUNTIME_DIR`, else `/run/user/$UID`,
-on Linux, and the user's `/var/folders/…/T/` on macOS. A 0.2 beta backend
+on Linux, and the user's `/var/folders/…/T/` on macOS. A 0.2 beta background service
 started with a custom `TMPDIR`, or on Linux without `XDG_RUNTIME_DIR`, listens
-elsewhere: newer clients do not find it, and a new backend cannot start while it
+elsewhere: newer clients do not find it, and a new background service cannot start while it
 runs. Stop it with the old build's `pap service stop`, or sign out or restart.
 
-On Windows the backend starts detached from the console, like Node's `detached`
+On Windows the background service starts detached from the console, like Node's `detached`
 processes, but inside the caller's job object: a job that ends its processes
-when it closes, as some remote shells and CI runners use, ends the backend too.
+when it closes, as some remote shells and CI runners use, ends the background service too.
 
 The user session survives transport failures, retries and profile changes until
-protection is explicitly stopped. After an abnormal backend exit, its session ID
+protection is explicitly stopped. After an abnormal background service exit, its session ID
 and usage can be resumed; verification and forwarding permission are never
 restored from disk.
 
 ## Status
 
-Human `status` summarizes the backend PID/version, active profile and service,
+Human `status` summarizes the background service PID/version, active profile and provider,
 saved credential presence, a settings file error, Local API exposure, TEE
 identity/checks, catalog size and current-session usage. Retained
 catalogs are labeled cached when protection is inactive. Reported costs are
@@ -432,7 +432,7 @@ When the service answers but fails a verification check, such as a TLS key
 that is not in its attested keyset (id-6), protection stays off (fail closed).
 `start` exits `1` with code `service_verification_failed` and a message naming
 each failed check, its spec section and detail, and what to do. The protection
-session stays on, so the backend keeps retrying with backoff until `stop`.
+session stays on, so the background service keeps retrying with backoff until `stop`.
 `status` keeps the reason visible, also while a retry runs:
 
 ```text
@@ -457,9 +457,9 @@ names the verdict. The desktop app shows **Verification failed**, with
 **Retrying…** while it retries, the failed check and the start of its reason;
 the privacy dialog shows the full message.
 The service log records it at warn level. `pap verify URL` prints the full
-transcript without the backend.
+transcript without the background service.
 
-Read-only commands do not start a missing backend. A successful `status` means
+Read-only commands do not start a missing background service. A successful `status` means
 the query succeeded, not that protection is active: inspect `gateway.status`
 and `gateway.configurationVerification` in JSON. Connection and configuration
 states do not by themselves establish a verified inference session.
@@ -485,7 +485,7 @@ A `settings set` key is the setting's dotted path in `config.toml`, the way
 `local-api.client-host`, the same four under `web-ui.`, `web-ui.enabled` and
 `web-ui.password`. `settings show` prints the settings under the same names.
 
-`settings set` changes go through the backend like the desktop app's Settings
+`settings set` changes go through the background service like the desktop app's Settings
 page. Hand edits apply as soon as they are saved, and `settings show` reports
 invalid edits and unknown keys; see [Editing](configuration.md#editing).
 
@@ -494,15 +494,15 @@ invalid edits and unknown keys; see [Editing](configuration.md#editing).
 `pap settings reset --yes` stops protection, disconnects managed agents, and
 returns every setting in `config.toml` except the profiles and the active
 profile to its default (including the Local API listener), and replaces the
-web UI password with a new generated one. Profiles, their API keys, the local
-client key and usage history are kept.
+web UI password with a new generated one. Profiles, their API keys, the Local
+API token and usage history are kept.
 The same operation is available under Settings > Advanced in the desktop app, which
-also disables Open at Login. CLI installation and system notification permission
+also disables Open at login. CLI installation and system notification permission
 are unchanged. Failures are reported; retry after resolving the reported conflict.
 
 ## Web UI
 
-The backend service can also serve the desktop app's interface to a browser, like the
+The background service can also serve the desktop app's interface to a browser, like the
 web dashboards of other proxy tools. It is off by default, listens on
 `127.0.0.1` unless you allow network access, and is not available in the Mac
 App Store build. Set it up in the desktop app's Settings > Web UI, or with the
@@ -642,9 +642,9 @@ The browser UI degrades desktop-only integration:
 | --- | --- |
 | Profile import and exports | Browser file picker and downloads; browser paths are never sent to the service. |
 | Clipboard and external links | Browser clipboard and allowlisted HTTPS tabs. |
-| Open at Login, tray/menu state | Hidden. Protect on launch remains shared with the backend. |
+| Open at login, tray/menu state | Hidden. Protect on launch remains shared with the background service. |
 | OS notifications | Hidden. |
-| Software updates | Settings > About announces a newer release in the saved channel with the exact upgrade steps for the backend's installation; it never installs anything. |
+| Software updates | Settings > About announces a newer release in the saved channel with the exact upgrade steps for the background service's installation; it never installs anything. |
 | CLI registration | Hidden. |
 | Account sign-in | RedPill and Phala both use a device code, so the sign-in can be approved from any browser; no callback reaches the service machine. |
 
@@ -715,7 +715,7 @@ pap profiles export --output profiles.json
 pap profiles import profiles.json --yes
 ```
 
-Adding, editing and verifying a profile use the backend's verification and
+Adding, editing and verifying a profile use the background service's verification and
 credential-storage policy. `profiles add` requires an unused profile ID.
 Verification can change the active profile and
 restart protection; it is not a read-only probe. `profiles verify` on the
@@ -730,8 +730,8 @@ there, so a bad key first shows as `service_key_rejected` on a request.
 Replace a saved key with `pap profiles verify <id> --replace-key` (hidden
 prompt) or `--key-stdin`. To restore an account credential, run
 `pap profiles login <id>`. Credentials use a hidden prompt
-or explicit `--key-stdin`. Never pass a credential as an argument. Changing a
-service URL requires a credential for that destination, not implicit forwarding
+or explicit `--key-stdin`. Never pass a credential as an argument. Changing an
+endpoint URL requires a credential for that destination, not implicit forwarding
 of the old one. Exported profiles do not contain credentials.
 
 `pap profiles use ID` exits `0` once the switch is applied and prints the
@@ -751,7 +751,7 @@ one JSON snapshot per line: the current state, then one per change (0.1
 also repeated an unchanged snapshot every second). Human-readable output is
 not a parsing contract.
 
-`pap status --json` and `pap service start --json` report the backend as the
+`pap status --json` and `pap service start --json` report the background service as the
 management API's `GET /api/version` answers it: `apiVersion`, `product`,
 `version`, `instanceId`, `processId` and `executable` (0.1 named the first
 field `protocolVersion`). The local version response can also include
@@ -772,10 +772,10 @@ the service, both booleans are false and the reason explains why. The
 `pap agents connect --json` include `supervisionNotice` when they produce an
 automatic registration warning. A command that fails prints
 `{"error": {"code": "CODE", "message": "MESSAGE"}}` on stderr. `error.code` is
-the backend's stable error code, such as `invalid_state`, `busy` or
+the background service's stable error code, such as `invalid_state`, `busy` or
 `revision_conflict`, or `command_failed` for a failure the CLI reports itself;
 `error.message` is text for people. Human-readable errors start with `error:`.
-0.1 always reported `command_failed` and prefixed the message with the backend's code (`CODE: MESSAGE`). The desktop app
+0.1 always reported `command_failed` and prefixed the message with the background service's code (`CODE: MESSAGE`). The desktop app
 and the web UI receive the same `code` and `message`.
 
 For reviewed agent changes, obtain a preview first:
@@ -801,7 +801,7 @@ may have completed. Query state before deciding what to do next.
 Exit status is `0` for successful execution, `2` for invalid command arguments,
 and `1` for operation failures. With `--json`, failures have an `error` object
 with `code` and `message`. Argument errors use `invalid_arguments`; operation
-errors use the backend's code, or `command_failed`. Classify failures by
+errors use the background service's code, or `command_failed`. Classify failures by
 `code`, never by parsing message text, and do not assume all failures are
 retryable. `sessions --json` prints the service verification transcript on
 stdout when verification fails, while still exiting nonzero and reporting the
@@ -834,8 +834,8 @@ directory with the home directory shown as `~`.
 
 | Core capability | CLI |
 | --- | --- |
-| Backend and protection lifecycle | `service start/stop/restart/status`, `start`, `stop [--offline]`, `status --watch` |
-| Backend supervision on Linux and macOS | `service enable/disable` |
+| Background service and protection lifecycle | `service start/stop/restart/status`, `start`, `stop [--offline]`, `status --watch` |
+| Background service supervision on Linux and macOS | `service enable/disable` |
 | Browser management UI | `settings set web-ui.enabled true`, `web-ui password show`/`rotate`, `settings set web-ui.password --value-stdin`, `web-ui.listen-address`/`web-ui.allow-network-access`/`web-ui.client-host`, `app open --web` |
 | Profile sign-in, inspection, verification and selection | `profiles login/list/show/add/edit/verify/use/remove` |
 | Credential replacement and removal | `profiles verify --key-stdin`, `token clear-credential` |
@@ -863,21 +863,21 @@ reads at most 64 KiB of a receipt (the spec's test vector is under 1 KiB); a
 larger document fails the audit without being checked or saved, so `--receipt`
 reports that no receipt is saved, as it does before the audit finishes.
 
-On Linux and direct macOS installations, `service enable` starts the backend
+On Linux and direct macOS installations, `service enable` starts the background service
 under the user service manager and configures it to start at login and after
-crashes. On Windows, the desktop app manages **Open at Login**. Notification
+crashes. On Windows, the desktop app manages **Open at login**. Notification
 permissions and installer-based app updates are managed by the desktop app or
 the OS installer. `doctor` also reports whether the saved update
 channel (`settings set update-channel beta|stable`) has a newer release and shows
 upgrade steps for this installation. `pap update` updates installs from the
 official macOS, Linux, and Windows scripts. It verifies the target release's
-OpenPGP-signed `SHA256SUMS` and the installer before stopping the backend or
+OpenPGP-signed `SHA256SUMS` and the installer before stopping the background service or
 handing off to the Windows installer. For supported package installations it
 either performs the update or prints the package manager command. It directs
 desktop app and portable archive users to their update source.
 For updates performed by `pap` on macOS or Linux, connected agents stay
-pointed at the Local API while the backend is stopped. Protection resumes
-after the replacement, or the previous backend restarts if installation fails.
+pointed at the Local API while the background service is stopped. Protection resumes
+after the replacement, or the previous background service restarts if installation fails.
 See [Updates by installation](distribution.md#updates-by-installation).
 Shared notification preferences are available through `settings`. Grant
 notification permission separately in the OS.

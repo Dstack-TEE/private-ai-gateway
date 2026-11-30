@@ -8,7 +8,7 @@ Private AI Proxy is the local client for confidential AI services. It
 verifies an ACI service, exposes a machine-local API, and projects that API into
 supported coding agents without giving those agents the provider credential.
 It ships as a desktop app and the `pap` CLI, which both manage one per-user
-backend service. This directory holds all of them and their packaging.
+background service. This directory holds all of them and their packaging.
 
 For help with Private AI Proxy, email [support@redpill.ai](mailto:support@redpill.ai).
 
@@ -47,8 +47,8 @@ Working on it:
 | `src/renderer` | React UI and native-window content |
 | `src-tauri` | Tauri application, system integration, tray, menus, dialogs, updates |
 | [`cli`](cli/README.md) | The `pap` CLI, the only command-line surface (arguments, output, completions), ACI relying-party verifier, local streaming proxy, and the `private-ai-proxy-service` entry point |
-| `core` | Client side shared by the app, CLI and backend: contracts, the management API and its client, the local endpoint, the `config.toml` model, paths |
-| `runtime` | Persistent backend: controller, settings files, the management API server, verifier sessions, usage, account login, web UI |
+| `core` | Client side shared by the app, CLI and background service: contracts, the management API and its client, the local endpoint, the `config.toml` model, paths |
+| `runtime` | Persistent background service: controller, settings files, the management API server, verifier sessions, usage, account login, web UI |
 | `agent-bridge` | Coding-agent bridge: Local API proxy, agent tokens, catalog, reversible agent configuration, and the `private-ai-proxy-helper` binary |
 | `../../crates/aci-protocol` | Shared ACI wire types and deterministic encoding rules |
 | `../../crates/aci-verify` | Shared policy-neutral ACI verification mechanisms: report binding, dstack event-log replay and KMS custody chain, declared TLS selection |
@@ -72,7 +72,7 @@ Identity, policy, credential ownership, and model admission gate request
 delivery. Response bytes stream immediately. Signed receipts are fetched and
 audited afterward; an audit failure updates Usage but cannot retract bytes that
 were already delivered. Usage keeps each checked receipt, shown in the request's
-proof details and printed by [`pap usage show <id> --receipt`](docs/cli.md#coverage).
+receipt details and printed by [`pap usage show <id> --receipt`](docs/cli.md#coverage).
 
 The Local API exposes `GET /v1/models`, plus `POST /v1/chat/completions`,
 `POST /v1/messages`, `POST /v1/messages/count_tokens`, `POST /v1/responses`,
@@ -106,22 +106,22 @@ nominations of Content-Type or X-ACI-Provider.
 Only agents that are both linked and currently protected are authorized on the
 Local API. Stopping protection, Stop All and Quit, `pap service stop`, Reset
 settings, or disconnecting restores the owned configuration; quitting the app
-from the tray or menu leaves the backend running and the agents pointed at it.
+from the tray or menu leaves the background service running and the agents pointed at it.
 A verification failure or block, a network loss, and a restart for an update,
 a profile switch or a settings change keep linked agents pointed at the Local
 API, which refuses them until protection is verified again, so their requests
 never fall back to the original provider. A Local API address change during
 the session rewrites them to the new address from the last verified catalog;
-when this backend has not verified a catalog yet, they keep the previous address,
+when this background service has not verified a catalog yet, they keep the previous address,
 where the Local API no longer listens, until verification projects them again. If neither the new address nor the old
 one can be bound, agents stay pointed at an address with no listener, which
 refuses them. External edits are preserved and incomplete restoration is kept
 retryable.
 
-A backend that is not running restores nothing, so agents it left projected
+A background service that is not running restores nothing, so agents it left projected
 (for example after an update installed without relaunching the app) keep
 pointing at the Local API until `pap stop --offline` restores them without a
-backend. The Windows uninstaller and Linux package removal hooks attempt
+background service. The Windows uninstaller and Linux package removal hooks attempt
 cleanup automatically. Before moving the macOS app to the Trash, choose
 **Stop All and Quit** and turn off login supervision if enabled, or run these
 commands as the user who ran Private AI Proxy. If login supervision is
@@ -174,7 +174,7 @@ graph and reuse one build cache.
 
 The Tauri development server is only the renderer transport used by
 `tauri dev`. The same renderer, built with `npm run build:web`, is the web UI
-the backend service serves (see [the CLI guide](docs/cli.md#web-ui)); it talks
+the background service serves (see [the CLI guide](docs/cli.md#web-ui)); it talks
 to the real service, never to a mock desktop runtime, and there are no
 screenshot-specific production branches.
 
@@ -202,7 +202,7 @@ Tauri application; there is no in-page mock API or Playwright screenshot suite.
 
 ## Profiles And Credentials
 
-Profiles contain a name, provider, service endpoint, and authentication method.
+Profiles contain a name, provider, endpoint URL, and authentication method.
 [Settings files](docs/configuration.md) describes where profiles and their
 credentials are stored, and [Account login](docs/account-login.md) covers the
 Phala and RedPill sign-in flows. The renderer, `config.toml`, agent
@@ -242,7 +242,10 @@ Product identity is committed where each consumer reads it:
   credential namespace, so a mismatch would split user data.
 - `core/src/brand.rs` also holds the byline and the support link, and derives
   the default service from `ServiceProvider::DEFAULT`; the renderer receives
-  the byline and the providers as generated contracts.
+  the byline and the providers as generated contracts. Prose and the byline
+  write the brand as upstream does, lowercase `dstack` ("by dstack TEE", as in
+  the installer wordmark); "Dstack TEE" appears only as the publisher and
+  copyright holder, the organization's registered name.
 - `package.json` `bugs.email`: the support contact, used as the Linux package
   maintainer address.
 - Images: `src-tauri/icons/` (from `tauri icon`, plus the Icon Composer project

@@ -498,7 +498,7 @@ impl DesktopRuntime {
     pub fn instance_lock(&self) -> Result<&lock::InstanceLock, String> {
         self.instance
             .as_ref()
-            .ok_or_else(|| "The backend does not own its instance lock".to_string())
+            .ok_or_else(|| "The background service does not own its instance lock".to_string())
     }
 
     pub(crate) fn record_backend_lifecycle(
@@ -511,7 +511,7 @@ impl DesktopRuntime {
             &crate::api::version().instance_id,
             lifecycle,
         )
-        .map_err(|error| format!("Cannot record backend lifecycle: {error}"))
+        .map_err(|error| format!("Cannot record background service lifecycle: {error}"))
     }
 
     pub fn state(&self) -> AppState {

@@ -5,7 +5,7 @@ use clap_complete::Shell;
 
 #[derive(Subcommand)]
 pub enum Action {
-    /// Show backend and protection state. This does not start the backend.
+    /// Show background service and protection state. This does not start the background service.
     Status {
         /// Stream state changes: the current state, then each change. JSON is one snapshot per line.
         #[arg(long)]
@@ -13,34 +13,34 @@ pub enum Action {
     },
     /// Start protection and wait for a verified connection.
     #[command(
-        long_about = "Start the local backend if needed, optionally select a profile, then start protection and wait for verification. This may change the active profile and starts network activity toward the configured service."
+        long_about = "Start the local background service if needed, optionally select a profile, then start protection and wait for verification. This may change the active profile and starts network activity toward the configured service."
     )]
     Start {
         /// Select this saved profile before starting protection.
         #[arg(long)]
         profile: Option<String>,
-        /// Maximum verification wait in seconds. The backend may continue verifying after timeout.
+        /// Maximum verification wait in seconds. The background service may continue verifying after timeout.
         #[arg(long, default_value_t = 90, value_parser = clap::value_parser!(u64).range(1..=300))]
         timeout: u64,
     },
-    /// Stop protection and restore managed agent configurations. The backend keeps running;
-    /// with --offline, no backend is needed.
+    /// Stop protection and restore managed agent configurations. The background service keeps running;
+    /// with --offline, no background service is needed.
     Stop {
-        /// End the protection session and restore the agents while no backend is running,
+        /// End the protection session and restore the agents while no background service is running,
         /// for example before uninstalling after an update that was never relaunched.
-        /// Refused while a backend is running; use `stop` or `service stop` instead.
+        /// Refused while the background service is running; use `stop` or `service stop` instead.
         #[arg(long)]
         offline: bool,
         /// Purge PAP-created provider entries as part of uninstall cleanup.
         #[arg(long, requires = "offline", hide = true)]
         for_uninstall: bool,
     },
-    /// Manage the local backend process. Starting it may start protection when Protect on launch (`connect-on-launch`) is on.
+    /// Manage the background service. Starting it may start protection when Protect on launch (`connect-on-launch`) is on.
     Service {
         #[command(subcommand)]
         command: Service,
     },
-    /// Sign in, list, inspect, verify, import, export, select, or delete service profiles.
+    /// Sign in, list, inspect, verify, import, export, select, or delete provider profiles.
     Profiles {
         #[command(subcommand)]
         command: Profiles,
@@ -70,7 +70,7 @@ pub enum Action {
         #[command(subcommand)]
         command: Token,
     },
-    /// Manage the browser UI hosted by the backend.
+    /// Manage the browser UI hosted by the background service.
     #[command(name = "web-ui")]
     WebUi {
         #[command(subcommand)]
@@ -81,14 +81,14 @@ pub enum Action {
         #[command(subcommand)]
         command: Registration,
     },
-    /// Open the installed desktop app. Its backend may start protection when Protect on launch (`connect-on-launch`) is on.
+    /// Open the installed desktop app. Its background service may start protection when Protect on launch (`connect-on-launch`) is on.
     App {
         #[command(subcommand)]
         command: App,
     },
-    /// Report independent local installation and backend diagnostics without starting services.
+    /// Report independent local installation and background service diagnostics without starting services.
     Doctor,
-    /// Install the newer release of the saved update channel, if there is one. The backend restarts and resumes protection.
+    /// Install the newer release of the saved update channel, if there is one. The background service restarts and resumes protection.
     Update,
     /// Export a redacted diagnostics report to a new file.
     Diagnostics {
@@ -106,35 +106,35 @@ pub enum Action {
 
 #[derive(Subcommand)]
 pub enum Service {
-    /// Start the local backend. Protect on launch (`connect-on-launch`) may start protection afterward.
+    /// Start the local background service. Protect on launch (`connect-on-launch`) may start protection afterward.
     Start,
-    /// Stop the backend and restore managed agent configurations.
+    /// Stop the background service and restore managed agent configurations.
     Stop,
-    /// Restart the backend. Protection resumes and agents stay connected.
+    /// Restart the background service. Protection resumes and agents stay connected.
     Restart,
     #[command(hide = true)]
     InstallerRestart {
         #[arg(long)]
         install_dir: Option<PathBuf>,
     },
-    /// Start the backend under the service manager now, at login, and after a crash, using the service manager's environment (Linux and macOS).
+    /// Start the background service under the service manager now, at login, and after a crash, using the service manager's environment (Linux and macOS).
     Enable,
-    /// Stop the backend, restore agent configurations and turn off login supervision.
+    /// Stop the background service, restore agent configurations and turn off login supervision.
     Disable {
         /// Package removal clears the registration while preserving the user's preference.
         #[arg(long, hide = true)]
         for_uninstall: bool,
     },
-    /// Run the backend in the foreground, as the login service does.
+    /// Run the background service in the foreground, as the login service does.
     #[command(hide = true)]
     Run,
-    /// Show backend and protection state without starting the backend.
+    /// Show background service and protection state without starting the background service.
     Status,
 }
 
 #[derive(Subcommand)]
 pub enum App {
-    /// Open the installed desktop UI; its backend may start protection when Protect on launch (`connect-on-launch`) is on.
+    /// Open the installed desktop UI; its background service may start protection when Protect on launch (`connect-on-launch`) is on.
     /// Without a desktop app or graphical session, or with --web, open or print the
     /// service-hosted web UI address (offering to enable it).
     Open {
@@ -168,7 +168,7 @@ pub enum Token {
     Rotate,
     /// Print the Local API token to stdout. Treat output as a secret.
     Show,
-    /// Remove the active profile's stored service credential.
+    /// Remove the active profile's stored provider credential.
     ClearCredential,
 }
 
@@ -220,7 +220,7 @@ fn add_url_help() -> String {
     use desktop_core::contracts::ServiceProvider;
     let preset = |provider: ServiceProvider| provider.preset_url().unwrap_or_default();
     format!(
-        "ACI service endpoint URL; required for --provider custom. RedPill uses {} and Phala uses {}",
+        "Endpoint URL of an ACI service; required for --provider custom. RedPill uses {} and Phala uses {}",
         preset(ServiceProvider::Redpill),
         preset(ServiceProvider::Phala),
     )
@@ -323,11 +323,11 @@ pub enum Profiles {
         /// New display name.
         #[arg(long)]
         name: Option<String>,
-        /// New service endpoint URL. Omit to use the selected preset URL or keep
+        /// New endpoint URL. Omit to use the selected preset URL or keep
         /// the saved custom URL. Required when switching from a preset to custom.
         #[arg(long)]
         url: Option<String>,
-        /// New service provider type.
+        /// New provider.
         #[arg(long, value_enum)]
         provider: Option<Provider>,
         /// Read a replacement credential from stdin.
@@ -495,7 +495,7 @@ impl fmt::Display for SettingsKey {
 
 #[derive(Subcommand)]
 pub enum Settings {
-    /// Stop protection and reset backend settings, preserving profiles, keys and usage.
+    /// Stop protection and reset background service settings, preserving profiles, keys and usage.
     Reset,
     /// Show the settings in effect, the settings file paths and web UI status. Never shows secrets.
     Show,

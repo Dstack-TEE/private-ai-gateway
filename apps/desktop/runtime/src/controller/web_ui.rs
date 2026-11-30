@@ -2,7 +2,8 @@ use super::*;
 use crate::web_ui::password::{self, Secret};
 use desktop_core::{config::WebUiConfig, contracts::WebUiStatus};
 
-const PRIMARY_ONLY: &str = "Web UI settings can change only in the primary backend instance";
+const PRIMARY_ONLY: &str =
+    "Web UI settings can change only in the primary background service instance";
 
 impl DesktopRuntime {
     pub(crate) fn admission(&self) -> Arc<crate::server::Admission> {

@@ -126,9 +126,9 @@ function StatusSurface(): React.JSX.Element {
         <div className="col-span-full row-start-2 flex min-w-0 items-center gap-2 self-end">
         {backendDown ? <Button variant="outline" size="sm" disabled={shell.startingBackend} onClick={shell.startBackend}><RefreshCw className={shell.startingBackend ? "animate-control-spin" : undefined} aria-hidden="true" />{shell.startingBackend ? "Starting…" : "Start Background Service"}</Button> : <>
         {/* On the card's surface in both themes, without the outline button's light hover fill. */}
-        <Button id="overview-profile" variant="outline" size="sm" className="w-[min(140px,100%)] min-w-0 bg-card hover:bg-card dark:bg-card" aria-label={profile ? `Profiles: ${profile.name}` : "Set Up Profile"} aria-haspopup="dialog" onClick={shell.openProfiles}>
+        <Button id="overview-profile" variant="outline" size="sm" className="w-[min(140px,100%)] min-w-0 bg-card hover:bg-card dark:bg-card" aria-label={profile ? `Profiles: ${profile.name}` : "Add Profile…"} aria-haspopup="dialog" onClick={shell.openProfiles}>
           {profile ? <ServiceLogo provider={profile.provider} className="size-5" /> : <Plus aria-hidden="true" />}
-          <span className="min-w-0 flex-1 truncate text-left">{profile?.name ?? "Set Up"}</span>
+          <span className="min-w-0 flex-1 truncate text-left">{profile?.name ?? "Add Profile…"}</span>
           {profile && <ChevronDown aria-hidden="true" />}
         </Button>
         {profile?.auth.kind === "oauth" && <AccountBalanceValue provider={profile.provider} target={{ kind: "profile", profileId: profile.id }} credentialRef={profile.credentialRef} funding={profile.auth.funding} enabled={protectedNow} />}

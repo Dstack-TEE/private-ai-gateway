@@ -82,7 +82,7 @@ pub fn run(global: &Global, action: &Action) -> Result<(), CallError> {
         } => {
             if !client.is_running()? {
                 return Err(
-                    "Backend is not running. Run pap stop --offline to restore agents without it."
+                    "Background service is not running. Run pap stop --offline to restore agents without it."
                         .into(),
                 );
             }
@@ -99,7 +99,7 @@ pub fn run(global: &Global, action: &Action) -> Result<(), CallError> {
         } => {
             if !client.is_running()? {
                 return Err(
-                    "Backend is not running. Run pap start to verify the service and enable protection."
+                    "Background service is not running. Run pap start to verify the service and enable protection."
                         .into(),
                 );
             }
@@ -217,7 +217,7 @@ fn start_with_supervision(
                 None
             }
             Err(error) => Some(format!(
-                "Could not enable the login service: {error}. Protection is running."
+                "Could not make the background service start at login: {error}. Protection is running."
             )),
         },
         AutomaticBlockers::Environment(_) => notice_if_unowned(blockers, supervisor::enabled()),
@@ -243,7 +243,7 @@ fn watch_status(global: &Global) -> Result<(), CallError> {
             Watched::State(state) => *state,
             Watched::Busy => {
                 if !std::mem::replace(&mut waiting, true) {
-                    eprintln!("pap: every event stream of the backend is in use; waiting for one to close");
+                    eprintln!("pap: every event stream of the background service is in use; waiting for one to close");
                 }
                 return true;
             }
@@ -312,7 +312,7 @@ fn service(client: &Client, global: &Global, command: &Service) -> Result<Value,
             if running {
                 confirm(
                     global,
-                    "Stop the backend and restore managed agent configurations?",
+                    "Stop the background service and restore managed agent configurations?",
                 )?;
                 client.shutdown()?;
             } else if !cfg!(all(target_os = "macos", feature = "mac-app-store")) {
@@ -351,7 +351,7 @@ fn service(client: &Client, global: &Global, command: &Service) -> Result<Value,
             if cfg!(windows) && *for_uninstall {
                 confirm(
                     global,
-                    "Stop the backend and remove PAP-created agent providers?",
+                    "Stop the background service and remove PAP-created agent providers?",
                 )?;
                 uninstall_cleanup(client)?;
                 return Ok(json!({"startAtLogin": false}));
@@ -359,7 +359,7 @@ fn service(client: &Client, global: &Global, command: &Service) -> Result<Value,
             if *for_uninstall {
                 confirm(
                     global,
-                    "Stop the backend and remove PAP-created agent providers?",
+                    "Stop the background service and remove PAP-created agent providers?",
                 )?;
                 let cleanup = uninstall_cleanup(client);
                 let supervisor = supervisor::unregister();
@@ -448,7 +448,7 @@ fn start(client: &Client, profile: Option<&str>, timeout: u64) -> Result<Value, 
         return Err("Profile selection was changed by another client.".into());
     }
     if state.profiles.is_empty() {
-        return Err("No profile yet. Sign in with pap profiles login <id>, or add a service and key with pap profiles add.".into());
+        return Err("No profile yet. Sign in with pap profiles login <id>, or add a provider and API key with pap profiles add.".into());
     }
     if !state.api_key_saved {
         if let Some(profile) = state
@@ -497,7 +497,7 @@ fn start(client: &Client, profile: Option<&str>, timeout: u64) -> Result<Value, 
             _ => return Err(unverified(&state)),
         }
         if Instant::now() >= deadline {
-            return Err("Verification wait timed out; the backend may still be verifying. Inspect pap status before retrying.".into());
+            return Err("Verification wait timed out; the background service may still be verifying. Inspect pap status before retrying.".into());
         }
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -526,7 +526,7 @@ fn unverified(state: &AppState) -> CallError {
         if !message.ends_with('.') {
             message.push('.');
         }
-        message.push_str(" The backend retries in the background until pap stop.");
+        message.push_str(" The background service keeps retrying until pap stop.");
     }
     if state.verification_failed {
         CallError::Api(protocol::Error::new(
@@ -542,7 +542,7 @@ fn unverified(state: &AppState) -> CallError {
 /// as before uninstalling after an update that was not relaunched.
 fn restore_agents_offline(client: &Client, purge_provider: bool) -> Result<Value, CallError> {
     const RUNNING: &str =
-        "The backend is running; restore the agents through it with `stop` or `service stop`.";
+        "The background service is running; restore the agents through it with `stop` or `service stop`.";
     if client.is_running()? {
         return Err(RUNNING.into());
     }
@@ -733,7 +733,7 @@ fn profile_url(
     url.or_else(|| provider.preset_url().map(str::to_owned))
         .or(kept)
         .ok_or_else(|| {
-            "A custom provider needs --url. RedPill and Phala profiles use their service URL: pass --provider redpill or --provider phala.".into()
+            "A custom provider needs --url. RedPill and Phala profiles use their preset endpoint URL: pass --provider redpill or --provider phala.".into()
         })
 }
 
@@ -942,7 +942,7 @@ fn usage(client: &Client, global: &Global, command: &Usage) -> Result<Value, Cal
 fn settings(client: &Client, global: &Global, command: &Settings) -> Result<Value, CallError> {
     match command {
         Settings::Reset => {
-            confirm(global, "Stop protection, restore all agents, and reset backend settings, including turning off the web UI? Profiles, keys and usage are kept. Open at Login is managed by the desktop app.")?;
+            confirm(global, "Stop protection, restore all agents, and reset background service settings, including turning off the web UI? Profiles, keys and usage are kept. Open at login is managed by the desktop app.")?;
             value(client.call(rpc::ResetSettings)?)
         }
         Settings::Show => {
@@ -959,7 +959,7 @@ fn settings(client: &Client, global: &Global, command: &Settings) -> Result<Valu
                 "webUi": state.web_ui,
             }))
         }
-        Settings::Schema => unreachable!("printed without the backend"),
+        Settings::Schema => unreachable!("printed without the background service"),
         Settings::Set {
             key,
             value: input,
@@ -1105,7 +1105,7 @@ fn open_app(client: &Client, global: &Global, web: bool) -> Result<Value, CallEr
     let data = desktop_core::paths::app_data_dir()?;
     let startup = desktop_core::lock::startup_shared(&data)
         .map_err(|_| "Cannot acquire app startup lock")?
-        .ok_or("Backend startup or an update is already in progress.")?;
+        .ok_or("Background service startup or an update is already in progress.")?;
     if let Some(app) = desktop_app().filter(|_| !web && graphical_session()) {
         let mut child = desktop_core::launch::child_command(app)
             .stdin(std::process::Stdio::null())
@@ -1386,7 +1386,9 @@ fn update(client: &Client) -> Result<Value, CallError> {
         };
         let step = updates::step(&[&[command], resume].concat())?;
         updates::run(&[step]).map_err(|error| {
-            format!("Updated to {version}, but the backend did not start again: {error}.")
+            format!(
+                "Updated to {version}, but the background service did not start again: {error}."
+            )
         })?;
     }
     let mut updated = value(&notice)?;
@@ -1575,7 +1577,7 @@ mod tests {
         assert_eq!(error.code, protocol::ErrorCode::ServiceVerificationFailed);
         assert_eq!(
             error.message,
-            "Protection did not become verified. Service verification failed: id-6 … protection stays off. The backend retries in the background until pap stop."
+            "Protection did not become verified. Service verification failed: id-6 … protection stays off. The background service keeps retrying until pap stop."
         );
         // A connection failure is not a verification result.
         state.verification_failed = false;
