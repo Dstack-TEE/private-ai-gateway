@@ -56,7 +56,7 @@ async fn main() {
     private_ai_proxy::install_crypto_provider();
     legacy_alias_hint();
     if std::env::args_os().nth(1).is_none() {
-        if let Err(error) = Cli::command().print_help() {
+        if let Err(error) = invocation_command().0.print_help() {
             eprintln!("error: could not print help: {error}");
             std::process::exit(1);
         }
@@ -139,7 +139,7 @@ fn legacy_alias_hint() {
     }
 }
 
-/// Custom usage and completion scripts use the invoked alias.
+/// Build the command with the name used to invoke it.
 fn invocation_command() -> (clap::Command, &'static str) {
     let argv0 = std::env::args_os().next();
     let alias = std::env::var_os(desktop_core::launch::ALIAS_ENV);
