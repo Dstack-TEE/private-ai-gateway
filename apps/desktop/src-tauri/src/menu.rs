@@ -89,11 +89,11 @@ fn check_for_updates(app: &AppHandle) {
     let _ = app.emit(CHECK_FOR_UPDATES_EVENT, ());
 }
 
-/// Opens `url` in the default browser, reporting a failure in a notification.
+/// Opens `url` in the default browser, reporting a failure in the window.
 pub(crate) fn open_link(app: &AppHandle, url: &str) {
     use tauri_plugin_opener::OpenerExt;
     if app.opener().open_url(url, None::<&str>).is_err() {
-        crate::notifications::show_failure(
+        crate::window::report_failure(
             app,
             "Could not open the link",
             "Your default browser did not open it.",

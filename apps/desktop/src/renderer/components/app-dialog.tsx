@@ -52,9 +52,13 @@ export function AppDialog({ open, title, description, className, dismissible = t
   </Dialog>;
 }
 
-/** The part of an `AppDialog` that scrolls, out to the dialog's edges so its scrollbar sits there. */
-export function AppDialogBody({ className, children }: PropsWithChildren<{ className?: string }>): React.JSX.Element {
-  return <div className={cn("-mx-6 min-h-0 overflow-y-auto px-6", className)}>{children}</div>;
+/**
+ * The part of an `AppDialog` that scrolls, out to the dialog's edges so its
+ * scrollbar sits there. A body with no controls to focus has a `label`: it is
+ * then a focusable region, so the keyboard can scroll it (WCAG 2.1.1).
+ */
+export function AppDialogBody({ className, label, children }: PropsWithChildren<{ className?: string; label?: string }>): React.JSX.Element {
+  return <div className={cn("-mx-6 min-h-0 overflow-y-auto px-6", className)} {...label && { role: "region", tabIndex: 0, "aria-label": label }}>{children}</div>;
 }
 
 /** The footer of a dialog that only presents information. */

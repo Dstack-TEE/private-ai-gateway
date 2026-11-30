@@ -1,6 +1,7 @@
 // Backend DTOs and constants are generated from Rust; this file adds renderer-only shapes.
 import type {
   AboutLink,
+  ActionFailure,
   Appearance,
   ConfidentialProfileInput,
   AccountBalanceTarget,
@@ -84,6 +85,8 @@ export interface DesktopApi {
   onStateChange(listener: (state: AppState) => void): () => void;
   /** A request from the tray or the menu bar; one made before the window listened comes first. Desktop only. */
   onNavigate(listener: (target: NavigationTarget) => void): () => void;
+  /** A tray or menu action failed; one that failed before the window listened comes first. Desktop only. */
+  onActionFailure(listener: (failure: ActionFailure) => void): () => void;
   /** The menu bar's Check for Updates…; desktop only. */
   onCheckForUpdates(listener: () => void): () => void;
   onAgentsChange(listener: () => void): () => void;

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { RefreshCw, ShieldCheck, ShieldX } from "lucide-react";
 import { SwitchControl } from "./controls";
+import { Button } from "./ui/button";
 import type { AppState } from "../../shared/contracts";
 import { cn } from "../lib/utils";
 
@@ -43,7 +44,14 @@ export function ProtectionStatus({ state, variant }: { state: AppState; variant:
   );
 }
 
-/** The protection switch; its action is the tray's protection item. */
+/**
+ * The protection switch; its action is the tray's protection item. Its name
+ * stays "Protection" and its state says whether protection is on or being
+ * established, which turning it off stops or cancels (WAI-ARIA APG switch
+ * pattern). When protection needs a profile set up first there is nothing to
+ * switch on: the header offers the setup as a button, and the card leaves it
+ * to its profile button.
+ */
 export function ProtectedControl({
   state,
   pending,
@@ -57,16 +65,19 @@ export function ProtectedControl({
   variant: "card" | "header";
   className?: string;
   onToggle(): void;
-}): React.JSX.Element {
+}): React.JSX.Element | null {
   const { action } = state.protection;
   const card = variant === "card";
+  if (action.operation === "setUpProfile" && action.enabled) {
+    return card ? null : <Button variant="outline" size="sm" className={className} aria-haspopup="dialog" onClick={onToggle}>{action.label}</Button>;
+  }
   return (
     <div className={cn("flex items-center gap-2.5 text-xs font-semibold", !card && "max-[440px]:gap-1.5 max-[440px]:pl-1.75", className)}>
       <SwitchControl
         size="default"
         className={card ? "transition-colors duration-200 ease-out" : undefined}
         checked={action.operation === "stop"}
-        label={action.label}
+        label="Protection"
         disabled={!action.enabled || pending}
         aria-busy={pending}
         onToggle={onToggle}

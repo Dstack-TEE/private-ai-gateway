@@ -699,6 +699,14 @@ pub enum NavigationTarget {
     ConfirmCodexServiceStop,
 }
 
+/// An action the tray or the menu bar started that failed, which the main
+/// window reports.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+pub struct ActionFailure {
+    pub title: String,
+    pub message: String,
+}
+
 /// The system's permission to show this app's notifications.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -870,6 +878,7 @@ mod typescript {
             NotificationPermissionStatus,
             NotificationConfiguration,
             NavigationTarget,
+            ActionFailure,
             ProfileBackup,
             ProfileConfiguration,
             ImportResult,
@@ -946,6 +955,11 @@ mod typescript {
                 <()>::name(&config),
             ),
             (
+                "ACTION_FAILURE_EVENT",
+                ui_api::ACTION_FAILURE_EVENT,
+                <()>::name(&config),
+            ),
+            (
                 "CHECK_FOR_UPDATES_EVENT",
                 ui_api::CHECK_FOR_UPDATES_EVENT,
                 <()>::name(&config),
@@ -1005,10 +1019,16 @@ mod typescript {
             ServiceProvider::DEFAULT,
         ));
         output.push_str(&constant("BYLINE", "string", crate::brand::BYLINE));
+        // Before the window has read the state it shows the backend starting,
+        // so nothing offers an action the real state may not have.
+        let loading = AppState {
+            backend_connected: Some(false),
+            ..AppState::default()
+        };
         output.push_str(&constant(
-            "INITIAL_STATE",
+            "LOADING_STATE",
             "AppState",
-            AppStateWire::from(AppState::default()),
+            AppStateWire::from(loading),
         ));
         let mut unavailable = AppState::default();
         unavailable.disconnect("The background service is unavailable.".into());

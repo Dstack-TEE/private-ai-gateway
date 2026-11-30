@@ -1,9 +1,15 @@
-import { errorMessage } from "./error-message";
-import { UNAVAILABLE_STATE, type AppState, type ConfidentialProfile, type VerificationCheck } from "../../shared/contracts";
+// Node runs `npm run check` on this file as is, so a value import names its file.
+import { AuthoredError } from "./error-message.ts";
+import { UNAVAILABLE_STATE } from "../../shared/contracts.generated.ts";
+import type { AppState, ConfidentialProfile, VerificationCheck } from "../../shared/contracts";
 
-/** What the window shows when it cannot read the backend's state. */
+/**
+ * What the window shows when it cannot read the backend's state: an authored
+ * reason, or the backend's own. Not the generic fallback, whose advice the
+ * Overview card already gives.
+ */
 export function unavailableState(error: unknown): AppState {
-  return { ...UNAVAILABLE_STATE, error: errorMessage(error) };
+  return error instanceof AuthoredError && error.message ? { ...UNAVAILABLE_STATE, error: error.message } : UNAVAILABLE_STATE;
 }
 
 export function profileIsAvailable(profile: ConfidentialProfile | undefined, state: AppState): boolean {

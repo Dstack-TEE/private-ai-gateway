@@ -22,9 +22,10 @@
   --chart-10: var(--color-indigo-500);
 
   --sidebar-width: 196px;
-  /* Text tones; the primary green stays for fills, too light for text on light surfaces. */
+  /* Text tones; the primary green stays for fills, too light for text on light surfaces.
+     Amber 800 keeps warning text at 4.5:1 on its own 10% tint (WCAG 1.4.3). */
   --success: var(--color-lime-700);
-  --warning: var(--color-amber-700);
+  --warning: var(--color-amber-800);
 }
 :root.dark {
   color-scheme: dark;
@@ -56,7 +57,11 @@
   .animate-spin, .animate-control-spin { animation: none; }
 }
 /* High contrast: switches use the system's control colors, with the highlight
-   for on, and dialogs keep an outline where their ring (a shadow) is dropped. */
+   for on, and dialogs keep an outline where their ring (a shadow) is dropped.
+   Forced colors replace the fills that mark the current page, a pressed
+   toggle and the selected tab, so those take the system's selection colors,
+   and separators, which are fills, the text color (Microsoft Edge's "Styling
+   for Windows high contrast with forced colors"). */
 @media (forced-colors: active) {
   [data-slot="switch"] { forced-color-adjust: none; }
   [data-slot="switch"][data-checked] { border-color: Highlight; background-color: Highlight; }
@@ -67,4 +72,8 @@
   [data-slot="switch"][data-disabled] [data-slot="switch-thumb"] { background-color: GrayText; }
   [data-slot="input"] { border-color: ButtonBorder; }
   [data-slot="dialog-content"], [data-slot="alert-dialog-content"] { border: 1px solid CanvasText; }
+  [data-slot="sidebar-menu-button"][data-active],
+  [data-slot="toggle-group-item"][data-pressed],
+  [data-slot="tabs-trigger"][data-active] { forced-color-adjust: none; background-color: Highlight; color: HighlightText; }
+  [data-slot="separator"] { forced-color-adjust: none; background-color: CanvasText; }
 }
