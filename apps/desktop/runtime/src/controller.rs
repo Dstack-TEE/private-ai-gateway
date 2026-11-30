@@ -604,7 +604,7 @@ pub fn restore_agents_offline(
 ) -> Result<Option<Vec<AgentStatus>>, String> {
     if cfg!(all(target_os = "macos", feature = "mac-app-store")) {
         return Err(
-            "The Mac App Store build restores agents only through the app: choose Stop All and Quit"
+            "The Mac App Store build restores agents only through the app: choose Stop Background Service and Quit"
                 .into(),
         );
     }

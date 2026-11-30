@@ -20,10 +20,7 @@ mod window;
 #[cfg(target_os = "windows")]
 mod windows_window;
 
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc, Mutex,
-};
+use std::sync::{Arc, Mutex};
 
 use desktop_core::{
     client::Client,
@@ -101,7 +98,7 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building Tauri application")
         .run(|app, event| match event {
-            // Every quit, from the tray, the menu bar or Stop All and Quit,
+            // Every quit, from the tray, the menu bar or Stop Background Service and Quit,
             // asks to exit first.
             tauri::RunEvent::ExitRequested { code, api, .. } => {
                 updates::install_at_exit(app, code, &api)
@@ -249,9 +246,6 @@ fn follow_backend(app: &AppHandle, client: Arc<Client>) {
     tray::sync(&app, &initial);
     let mut alerts = notifications::Observer::default();
     let mut backend = BackendInstance::default();
-    // The notification permission is asked for once per launch, once a
-    // backend answers with its preferences.
-    let permission_asked = Arc::new(AtomicBool::new(!distribution::CAPABILITIES.notifications));
     // A backend that was already running may have answered before
     // this subscription: handle the current state as a change too.
     states.mark_changed();
@@ -266,12 +260,7 @@ fn follow_backend(app: &AppHandle, client: Arc<Client>) {
             if projection.settings_changed(&state) || connected {
                 // A backend that (re)connected, or an edit of
                 // config.toml, for example: reapply preferences.
-                tauri::async_runtime::spawn(refresh_preferences(
-                    app.clone(),
-                    client.clone(),
-                    host.clone(),
-                    permission_asked.clone(),
-                ));
+                tauri::async_runtime::spawn(refresh_preferences(client.clone(), host.clone()));
             }
             for event in projection.project(&state) {
                 let _ = host.emit(event);
@@ -282,19 +271,9 @@ fn follow_backend(app: &AppHandle, client: Arc<Client>) {
     });
 }
 
-async fn refresh_preferences(
-    app: AppHandle,
-    client: Arc<Client>,
-    host: ui_api::TauriHost,
-    permission_asked: Arc<AtomicBool>,
-) {
+async fn refresh_preferences(client: Arc<Client>, host: ui_api::TauriHost) {
     if let Err(error) = desktop_core::ui_api::refresh_preferences(&client, &host).await {
         tracing::warn!("Cannot refresh desktop preferences: {}", error);
-    } else if !permission_asked.swap(true, Ordering::SeqCst)
-        && !notifications::request_startup_permission(&app, &client).await
-    {
-        // The preferences were unavailable: ask after a later refresh.
-        permission_asked.store(false, Ordering::SeqCst);
     }
 }
 

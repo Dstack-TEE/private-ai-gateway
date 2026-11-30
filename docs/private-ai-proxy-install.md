@@ -396,7 +396,7 @@ pap --yes stop --offline --for-uninstall
 | Homebrew | Run `brew uninstall dstack-tee/private-ai/private-ai-proxy` for the CLI or add `--cask` for the app. |
 | WinGet CLI | Run `pap service stop` before `winget uninstall --id DstackTEE.PrivateAIProxy.CLI --exact`. The running background service keeps its executable open and prevents WinGet from removing the package. |
 | Windows PowerShell installer | Run `pap --yes cli uninstall` to remove its PATH registration, then delete the [CLI install directory](#windows). |
-| Desktop app | On Windows, use **Settings > Apps > Installed apps**. On macOS, choose **Stop All and Quit**, turn off login supervision as described in [CLI distribution](../apps/desktop/docs/cli-distribution.md) if enabled, then move the app to Trash. |
+| Desktop app | On Windows, use **Settings > Apps > Installed apps**. On macOS, choose **Stop Background Service and Quit**, turn off login supervision as described in [CLI distribution](../apps/desktop/docs/cli-distribution.md) if enabled, then move the app to Trash. |
 
 Linux package removal continues if a cleanup step fails. Package switches may
 trigger cleanup if the package manager removes the conflicting package. A dpkg

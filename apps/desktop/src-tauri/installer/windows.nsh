@@ -36,7 +36,7 @@ Var PapLockPath
 ; Squirrel.Mac's ShipIt likewise launches the app "regardless of whether
 ; installation succeeds or fails":
 ; https://github.com/Squirrel/Squirrel.Mac/blob/4ad097499fab49c34755981aefaa66ffcd608d71/Squirrel/ShipIt-main.m#L177-L178
-; Without /R, as when the app installs at Stop All and Quit, it stays closed.
+; Without /R, as when the app installs at Stop Background Service and Quit, it stays closed.
 ; Only Tauri's template defines MAINBINARYNAME, $UpdateMode and the
 ; nsis_tauri_utils plugin path; the startup-gate fixture compiles these hooks
 ; without them.

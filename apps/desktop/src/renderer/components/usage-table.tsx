@@ -1,8 +1,9 @@
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 import { rowPaginationFeature, tableFeatures, useTable, type ColumnDef } from "@tanstack/react-table";
 import type { RequestActivity } from "../../shared/contracts";
 import { agentName, currency, formatTokens, outcomeOf, usageTokens } from "../lib/usage-presentation";
 import { StateLabel } from "./state-label";
+import { EmptyState } from "./detail";
 import { Button } from "./ui/button";
 import { Hint, HoverDetails } from "./hint";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table";
@@ -21,8 +22,8 @@ function TokenDetails({ item }: { item: RequestActivity }) {
   </HoverDetails>;
 }
 
-export function UsageTable({ items, loading, pageIndex, pageSize, total, onInspect }: {
-  items: RequestActivity[]; loading: boolean; pageIndex: number; pageSize: number; total: number; onInspect(item: RequestActivity): void;
+export function UsageTable({ items, loading, pageIndex, pageSize, total, empty, onInspect }: {
+  items: RequestActivity[]; loading: boolean; pageIndex: number; pageSize: number; total: number; empty: ReactNode; onInspect(item: RequestActivity): void;
 }) {
   const columns = useMemo<ColumnDef<typeof features, RequestActivity>[]>(() => [
     { id: "time", header: "Time", cell: ({ row }) => {
@@ -36,12 +37,13 @@ export function UsageTable({ items, loading, pageIndex, pageSize, total, onInspe
     { id: "outcome", header: "Result", cell: ({ row }) => { const outcome = outcomeOf(row.original); return <StateLabel tone={outcome.tone} text={outcome.label} />; } },
   ], [onInspect]);
   const table = useTable({ features, data: items, columns, getRowId: (item) => item.id, manualPagination: true, rowCount: total, state: { pagination: { pageIndex, pageSize } } });
+  // Without rows, the placeholder stands in for the table (GNOME placeholder pages).
+  if (items.length === 0) return <div className="grid min-h-24 place-items-center" aria-busy={loading}>{loading ? <EmptyState text="Loading usage history…" /> : empty}</div>;
   return <Table aria-label="Usage history" aria-busy={loading}>
       <TableHeader>{table.getHeaderGroups().map((group) => <TableRow key={group.id}>{group.headers.map((header) => <TableHead key={header.id} className={header.id === "costUsd" || header.id === "tokens" ? "text-right" : undefined}><table.FlexRender header={header} /></TableHead>)}</TableRow>)}</TableHeader>
       <TableBody>
         {table.getRowModel().rows.map((row) => <TableRow key={row.id} onClick={() => onInspect(row.original)}>{row.getAllCells().map((cell) => <TableCell key={cell.id} className={cell.column.id === "tokens" ? "text-right" : undefined}
           onClick={CONTROL_COLUMNS.has(cell.column.id) ? (event) => event.stopPropagation() : undefined}><table.FlexRender cell={cell} /></TableCell>)}</TableRow>)}
-        {items.length === 0 && <TableRow><TableCell colSpan={columns.length} className="h-24 text-center text-muted-foreground">{loading ? "Loading usage history…" : "No saved usage matches these filters."}</TableCell></TableRow>}
       </TableBody>
     </Table>;
 }

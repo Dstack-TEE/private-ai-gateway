@@ -73,14 +73,15 @@ export function AgentsPage(): React.JSX.Element {
   );
 }
 
-function AgentAccessNotice({ status, busy, onAuthorize }: {
+export function AgentAccessNotice({ status, busy, onAuthorize, className = "mb-5" }: {
   status?: AgentAccessStatus;
   busy: boolean;
   onAuthorize(): void;
+  className?: string;
 }): React.JSX.Element | null {
   if (status === "authorized") return null;
   const again = status === "reauthorizationRequired";
-  return <Alert role="status" className="mb-5 rounded-xl border-border bg-muted/35 px-3.5 py-2.5">
+  return <Alert role="status" className={cn("rounded-xl border-border bg-muted/35 px-3.5 py-2.5", className)}>
     <FolderLock size={16} aria-hidden="true" />
     <AlertDescription className="col-start-2 flex flex-wrap items-center justify-between gap-3 text-xs leading-5">
       <span className="min-w-0 flex-1"><strong className="font-medium text-foreground">Home access required.</strong> Allow it to detect installed agents and manage the connections you choose. Workspace files are not read.</span>

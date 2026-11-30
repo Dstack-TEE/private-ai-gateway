@@ -10,8 +10,8 @@ import { desktopApi } from "../lib/environment";
 
 /**
  * The notification preferences and the system permission. The shell asks for
- * the permission once at startup while notifications are on; here it is asked
- * for again when the user turns notifications on or presses Allow.
+ * the permission when the user starts protection while notifications are on;
+ * here it is asked for when the user turns notifications on or presses Allow.
  */
 function useNotificationSettings() {
   const client = useQueryClient();

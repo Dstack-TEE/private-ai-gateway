@@ -321,7 +321,7 @@ helper's DACL may grant modification rights only to those principals.
   them to the new address, unless the background service has not verified a catalog since
   it started; then they keep the previous address, where the Local API no
   longer listens, until verification projects them again.
-  Stopping protection, Stop All and Quit, `pap service stop`, Reset settings,
+  Stopping protection, Stop Background Service and Quit, `pap service stop`, Reset settings,
   or disconnecting an agent restores its own configuration. Quitting the app
   from the tray or menu leaves the background service running and the agents pointed at
   it. A background service that is not running cannot restore agents;
@@ -329,8 +329,8 @@ helper's DACL may grant modification rights only to those principals.
   `pap stop --offline --for-uninstall`.
   Before removing a supervised app on macOS or Linux, turn off **Run in
   background at login** in Settings or run `pap service disable --for-uninstall`. If you
-  turned it off in Settings, choose Stop All and Quit to stop the detached
-  background service before removing the app. Mac App Store users can use Stop All and Quit.
+  turned it off in Settings, choose Stop Background Service and Quit to stop the detached
+  background service before removing the app. Mac App Store users can use Stop Background Service and Quit.
 
 ## Upgrading from 0.1 or a 0.2 prerelease
 
