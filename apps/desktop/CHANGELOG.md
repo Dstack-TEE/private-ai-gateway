@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.12.1](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.12.0...desktop-v0.12.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* **desktop:** rerunning the install script keeps protection running: it restarts the backend in place, as `pap update` does. Updating from 0.12.0 or earlier this way still needs `pap start` once afterwards ([e63e46d](https://github.com/Dstack-TEE/private-ai-gateway/commit/e63e46dbb7d721732f5b6c81fbf15d20b2412678))
+* **desktop:** bare `pap` prints help and exits 0, using the invoked command name ([da12e26](https://github.com/Dstack-TEE/private-ai-gateway/commit/da12e260f0ef45dc976e076e7b975f4130baeb77))
+* **desktop:** make WinGet installs and silent uninstalls reliable ([8b53b37](https://github.com/Dstack-TEE/private-ai-gateway/commit/8b53b3724642f4088bfdcc0fa368b7b34b09d2db))
+* **desktop:** reuse an editable Mac App Store version when submitting for review ([7a43bc7](https://github.com/Dstack-TEE/private-ai-gateway/commit/7a43bc742a199864fe96e65c2c40f377e79932f8))
+
 ## [0.12.0](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.11.1...desktop-v0.12.0) (2026-11-29)
 
 This release covers every change since 0.11.1, including 0.12.0-beta.1 and 0.12.0-beta.2.
