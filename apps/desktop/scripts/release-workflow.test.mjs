@@ -162,8 +162,11 @@ test("successful stable uploads call App Store review with the uploaded version 
   const job = review.jobs.review;
   assert.equal(job.environment, "app-store-review");
   assert.deepEqual(job.permissions, { contents: "read" });
-  assert.match(JSON.stringify(review.concurrency), /cancel-in-progress/);
-  assert.equal(review.concurrency.group, "desktop-mac-app-store-review-${{ inputs.version }}");
+  assert.deepEqual(review.concurrency, {
+    group: "desktop-mac-app-store-review",
+    "cancel-in-progress": false,
+    queue: "max",
+  });
   assert.ok(job["timeout-minutes"] > 45);
   const guard = job.steps.find((step) => step.name === "Require main or a stable Desktop release tag on main");
   assert.match(guard.run, /workflow_dispatch && "\$GITHUB_REF" == refs\/heads\/main/);
@@ -224,7 +227,13 @@ case "$2 $3" in
   'versions list') cat "$REVIEW_FIXTURES/target-version.json" ;;
   'review status') printf '{"version":{"state":"%s"},"reviewState":"%s"}\\n' "$VERSION_STATE" "$REVIEW_STATE" ;;
   'versions view') printf '{"buildId":"%s"}\\n' "$ATTACHED_BUILD_ID" ;;
-  'review doctor') printf '%s\\n' '{"summary":{"blocking":1,"errors":1,"warnings":0},"blockingChecks":[{"id":"review.details.required","severity":"error","message":"Add review contact details."}]}' ;;
+  'review doctor')
+    if [[ -n "$DOCTOR_FIXTURE" ]]; then
+      cat "$DOCTOR_FIXTURE"
+    else
+      printf '%s\\n' '{"summary":{"blocking":1,"errors":1,"warnings":0},"blockingChecks":[{"id":"review.details.required","severity":"error","message":"Add review contact details."}]}'
+    fi
+    ;;
   *) exit 1 ;;
 esac
 `, { mode: 0o700 });
@@ -243,10 +252,104 @@ esac
 
     for (const dryRun of ["true", "false"]) {
       await writeFile(env.GITHUB_STEP_SUMMARY, "");
-      if (dryRun === "true") run(doctor, { ASC_REVIEW_DRY_RUN: dryRun });
-      else assert.throws(() => run(doctor, { ASC_REVIEW_DRY_RUN: dryRun }), /reported blockers/);
+      const overrides = { ASC_REVIEW_DRY_RUN: dryRun, DOCTOR_FIXTURE: "" };
+      if (dryRun === "true") run(doctor, overrides);
+      else assert.throws(() => run(doctor, overrides), /reported blockers/);
       assert.match(await readFile(env.GITHUB_STEP_SUMMARY, "utf8"), /\*\*review\.details\.required \(error\)\*\* Add review contact details\./);
     }
+
+    const removedItems = path.join(reviewFixtureRoot, "review-doctor-removed-items.json");
+    await writeFile(env.GITHUB_STEP_SUMMARY, "");
+    run(doctor, { ASC_REVIEW_DRY_RUN: "false", DOCTOR_FIXTURE: removedItems });
+    assert.match(await readFile(env.GITHUB_STEP_SUMMARY, "utf8"), /Create a fresh review submission/);
+
+    const mixedReport = JSON.parse(await readFile(removedItems, "utf8"));
+    mixedReport.summary.blocking++;
+    mixedReport.summary.errors++;
+    mixedReport.blockingChecks.push({ id: "review.details.required", severity: "error" });
+    const mixedFixture = path.join(directory, "doctor-mixed.json");
+    await writeFile(mixedFixture, JSON.stringify(mixedReport));
+    assert.throws(() => run(doctor, { ASC_REVIEW_DRY_RUN: "false", DOCTOR_FIXTURE: mixedFixture }), /reported blockers/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("App Store staging reuses an editable Mac version and stops for active review", async () => {
+  const review = await readWorkflow("desktop-mac-app-store-review.yml");
+  const stage = review.jobs.review.steps.find((step) => step.name === "Stage the App Store version");
+  const directory = await mkdtemp(path.join(tmpdir(), "app-store-review-"));
+  const env = {
+    ...process.env,
+    PATH: `${directory}${path.delimiter}${process.env.PATH}`,
+    ASC_REVIEW_ROOT: directory,
+    ASC_REVIEW_APP_ID: "1234567890",
+    ASC_REVIEW_VERSION: "0.5.0",
+    ASC_REVIEW_BUILD_ID: "168c235e-f446-46fb-93ce-756dc6385675",
+    ASC_REVIEW_PREVIOUS_VERSION: "0.4.0",
+    GITHUB_STEP_SUMMARY: path.join(directory, "summary"),
+    JQ_UNRELEASED_VERSION: stage.env.JQ_UNRELEASED_VERSION,
+    REVIEW_FIXTURES: reviewFixtureRoot,
+  };
+  const calls = path.join(directory, "calls");
+  const target = path.join(directory, "target-versions.json");
+  const versions = path.join(directory, "all-versions.json");
+  const { data } = JSON.parse(await readFile(path.join(reviewFixtureRoot, "mac-versions.json"), "utf8"));
+  const [draft, live, ios] = data;
+  const list = "--read-only versions list --app 1234567890 --platform MAC_OS --paginate --output json";
+  const rename = `versions update --version-id ${draft.id} --version 0.5.0 --output json`;
+  const stageArgs = "release stage --platform MAC_OS --app 1234567890 --version 0.5.0 " +
+    "--build-id 168c235e-f446-46fb-93ce-756dc6385675 --copy-metadata-from 0.4.0";
+  const run = async (currentVersions, { dryRun = false, targetVersions = [] } = {}) => {
+    await Promise.all([
+      writeFile(calls, ""),
+      writeFile(env.GITHUB_STEP_SUMMARY, ""),
+      writeFile(target, JSON.stringify({ data: targetVersions })),
+      writeFile(versions, JSON.stringify({ data: currentVersions })),
+    ]);
+    execFileSync("bash", ["-c", stage.run], {
+      env: { ...env, ASC_REVIEW_DRY_RUN: String(dryRun) }, stdio: "pipe",
+    });
+  };
+  const commands = async () => (await readFile(calls, "utf8")).trim().split("\n");
+  try {
+    await writeFile(path.join(directory, "asc"), `#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\\n' "$*" >> "$ASC_REVIEW_ROOT/calls"
+case "$*" in
+  "${list}") cat "$ASC_REVIEW_ROOT/all-versions.json" ;;
+  "${rename}") cat "$REVIEW_FIXTURES/release-type-update.json" ;;
+  "${stageArgs} --confirm --output json"|"--read-only ${stageArgs} --dry-run --output json")
+    printf '{}\\n' ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+
+    await run(data);
+    assert.deepEqual(await commands(), [list, rename, `${stageArgs} --confirm --output json`]);
+    assert.match(await readFile(env.GITHUB_STEP_SUMMARY, "utf8"), /Renamed editable Mac App Store version 0\.4\.1 \(DEVELOPER_REJECTED\) to 0\.5\.0/);
+
+    await run(data, { dryRun: true });
+    assert.deepEqual(await commands(), [list]);
+    assert.match(await readFile(env.GITHUB_STEP_SUMMARY, "utf8"), /Would rename editable Mac App Store version 0\.4\.1/);
+
+    for (const state of ["WAITING_FOR_REVIEW", "IN_REVIEW"]) {
+      const active = { ...draft, attributes: { platform: "MAC_OS", versionString: "0.4.1", appStoreState: state } };
+      await assert.rejects(run([active, live, ios]), /Cancel its submission in App Store Connect or wait for review to finish, then use Re-run failed jobs/);
+      assert.deepEqual(await commands(), [list]);
+      assert.match(await readFile(env.GITHUB_STEP_SUMMARY, "utf8"), new RegExp(state));
+    }
+
+    const anotherDraft = { ...ios, attributes: { ...ios.attributes, platform: "MAC_OS" } };
+    await assert.rejects(run([draft, anotherDraft]), /Expected at most one editable Mac App Store version/);
+    assert.deepEqual(await commands(), [list]);
+
+    await run([live, ios], { dryRun: true });
+    assert.deepEqual(await commands(), [list, `--read-only ${stageArgs} --dry-run --output json`]);
+
+    const existing = JSON.parse(await readFile(path.join(reviewFixtureRoot, "target-version.json"), "utf8"));
+    await run([], { targetVersions: existing.data });
+    assert.deepEqual(await commands(), [`${stageArgs} --confirm --output json`]);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

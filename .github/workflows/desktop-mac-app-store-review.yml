@@ -38,8 +38,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: desktop-mac-app-store-review-${{ inputs.version }}
+  # Different releases can reuse the same editable Mac App Store version.
+  group: desktop-mac-app-store-review
   cancel-in-progress: false
+  queue: max
 
 jobs:
   review:
@@ -140,6 +142,16 @@ jobs:
             then error("Expected exactly one App Store version")
             else .data[0].id
             end
+          JQ_UNRELEASED_VERSION: |
+            if (.data | type) != "array" then error("Expected an App Store version list") else .data end
+            | map(select(.attributes.platform == "MAC_OS")
+              | {id, version: .attributes.versionString, state: (.attributes.appVersionState // .attributes.appStoreState)})
+            | map(select(.state | IN("WAITING_FOR_REVIEW", "IN_REVIEW"))) as $in_review
+            | if ($in_review | length) > 0 then $in_review[0]
+              else map(select(.state | IN("PREPARE_FOR_SUBMISSION", "READY_FOR_REVIEW", "DEVELOPER_REJECTED",
+                "REJECTED", "METADATA_REJECTED", "INVALID_BINARY")))
+                | if length > 1 then error("Expected at most one editable Mac App Store version") else .[0] end
+              end
           JQ_LOCALIZATIONS: |
             (.data | type) == "array" and (.data | length) > 0
             and ((.data | map(.id) | map(select(type == "string" and length > 0)) | length) == (.data | length))
@@ -148,7 +160,12 @@ jobs:
             (.data | type) == "array" and (.data | length) == 1
             and .data[0].id == $version_id
             and .data[0].attributes.releaseType == "AFTER_APPROVAL"
-          JQ_DOCTOR: '(.summary | type == "object") and (.summary.blocking == 0) and (.summary.errors == 0)'
+          JQ_DOCTOR: |
+            (.summary | type == "object") and (
+              (.summary.blocking == 0 and .summary.errors == 0)
+              or (.summary.blocking == 1 and .summary.errors == 1
+                and [.blockingChecks[]?.id] == ["review.submission.removed_items_only"])
+            )
         run: |
           set -euo pipefail
           bundle_id="$(jq -er '.identifier | select(type == "string" and length > 0)' apps/desktop/src-tauri/tauri.conf.json)"
@@ -307,6 +324,41 @@ jobs:
             asc_prefix=()
             stage_mode=(--confirm)
           fi
+
+          # asc release stage matches the version string. Follow fastlane deliver
+          # and asc's rename guidance when the Mac version is still editable.
+          if jq -e '.data == []' "$ASC_REVIEW_ROOT/target-versions.json" >/dev/null; then
+            versions="$ASC_REVIEW_ROOT/mac-versions.json"
+            asc --read-only versions list --app "$ASC_REVIEW_APP_ID" --platform MAC_OS \
+              --paginate --output json > "$versions"
+            candidate="$(jq -c "$JQ_UNRELEASED_VERSION" "$versions")"
+            if [[ "$candidate" != null ]]; then
+              state="$(jq -er '.state' <<< "$candidate")"
+              version="$(jq -er '.version | select(type == "string" and length > 0)' <<< "$candidate")"
+              if [[ "$state" == WAITING_FOR_REVIEW || "$state" == IN_REVIEW ]]; then
+                message="Mac App Store version $version is $state. Cancel its submission in App Store Connect or wait for review to finish, then use Re-run failed jobs."
+                printf '%s\n' "$message" >&2
+                printf '### App Store staging blocked\n\n%s\n' "$message" >> "$GITHUB_STEP_SUMMARY"
+                exit 1
+              fi
+              if [[ "$version" != "$ASC_REVIEW_VERSION" ]]; then
+                if [[ "$ASC_REVIEW_DRY_RUN" == true ]]; then
+                  printf '### App Store staging plan\n\nWould rename editable Mac App Store version %s (%s) to %s. Staging will continue after the rename in a live run.\n\nDry run complete; no App Store Connect mutations were made.\n' \
+                    "$version" "$state" "$ASC_REVIEW_VERSION" >> "$GITHUB_STEP_SUMMARY"
+                  exit 0
+                fi
+                version_id="$(jq -er '.id | select(type == "string" and length > 0)' <<< "$candidate")"
+                renamed="$ASC_REVIEW_ROOT/renamed-version.json"
+                asc versions update --version-id "$version_id" --version "$ASC_REVIEW_VERSION" \
+                  --output json > "$renamed"
+                jq -e --arg id "$version_id" --arg version "$ASC_REVIEW_VERSION" \
+                  '.id == $id and .versionString == $version and .platform == "MAC_OS"' "$renamed" >/dev/null
+                printf '### App Store version reused\n\nRenamed editable Mac App Store version %s (%s) to %s.\n\n' \
+                  "$version" "$state" "$ASC_REVIEW_VERSION" >> "$GITHUB_STEP_SUMMARY"
+              fi
+            fi
+          fi
+
           asc "${asc_prefix[@]}" release stage --platform MAC_OS --app "$ASC_REVIEW_APP_ID" \
             --version "$ASC_REVIEW_VERSION" --build-id "$ASC_REVIEW_BUILD_ID" \
             --copy-metadata-from "$ASC_REVIEW_PREVIOUS_VERSION" \
@@ -390,6 +442,7 @@ jobs:
               "\n\(.nextAction)"
             end
           ' "$doctor_output" >> "$GITHUB_STEP_SUMMARY"
+          # asc review submit creates a fresh submission when no draft can be reused.
           if [[ "$ASC_REVIEW_DRY_RUN" != true ]] && ! jq -e "$JQ_DOCTOR" "$doctor_output" >/dev/null; then
             echo 'App Store review doctor reported blockers. See the job summary for details.' >&2
             exit 1
