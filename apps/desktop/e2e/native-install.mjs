@@ -73,14 +73,14 @@ function assertPath(actual, expected, description) {
   assert.equal(canonical(actual), canonical(expected), description);
 }
 
-function nsis(executable, argumentsText, expectedExitCode = 0) {
+function nsis(executable, argumentsText, expectedExitCode = 0, extraEnv = {}) {
   // NSIS /D and _?= take the remaining raw command line, including spaces.
   run("pwsh.exe", ["-NoProfile", "-Command", [
     "$ErrorActionPreference = 'Stop'",
     "$p = Start-Process -FilePath $env:PAP_NSIS_EXE -ArgumentList $env:PAP_NSIS_ARGS -PassThru",
     "if (!$p.WaitForExit(90000)) { throw 'NSIS did not finish within 90 seconds' }",
     "exit $p.ExitCode",
-  ].join("; ")], { expectedExitCode, env: { ...env, PAP_NSIS_EXE: executable, PAP_NSIS_ARGS: argumentsText } });
+  ].join("; ")], { expectedExitCode, env: { ...env, ...extraEnv, PAP_NSIS_EXE: executable, PAP_NSIS_ARGS: argumentsText } });
 }
 
 function artifact(suffix, expectedTag = tag, packageDir = "pap-packages") {
@@ -253,6 +253,7 @@ async function upgradeNsis() {
   }
   await stopBackendForUpdate(previous);
   await stopApp();
+  if (!tag) await failUpdateBeforeInstall(installer, previous, expectedAgentConfig);
   console.log(`Upgrading ${fromTag} -> desktop-v${installer.version} with NSIS /UPDATE`);
   // /UPDATE selects Tauri's in-place installer path. Replay the captured
   // login registration to start the new app without rewriting the entry.
@@ -279,6 +280,26 @@ async function upgradeNsis() {
   } else {
     assert.ok(isDeepStrictEqual(agentConfig, expectedAgentConfig), "Upgrade changed the user's OpenCode config");
   }
+}
+
+// The in-app updater has stopped the backend and exited when its installer
+// runs with /UPDATE /R. A PREINSTALL check that fails then must relaunch the
+// installed app, which restarts the backend for the agents still pointed at
+// the Local API. A pap.exe on PATH is one such check.
+async function failUpdateBeforeInstall(installer, previous, expectedAgentConfig) {
+  const shadow = path.join(scratch, "shadow-pap");
+  mkdirSync(shadow, { recursive: true });
+  writeFileSync(path.join(shadow, "pap.exe"), "");
+  console.log("Failing NSIS /UPDATE /R in PREINSTALL with a pap.exe on PATH");
+  nsis(installer.file, "/S /UPDATE /R", 1, { PATH: [shadow, env.PATH].join(path.delimiter) });
+  const relaunched = await waitFor("the relaunched app to restart the backend after the failed update", () => status().backend, 90_000);
+  assert.equal(relaunched.version, previous.version, "The failed update changed the installed backend");
+  assert.notEqual(relaunched.instanceId, previous.instanceId, "The backend stopped for the update did not restart");
+  assert.ok(isDeepStrictEqual(JSON.parse(readFileSync(opencodeConfig, "utf8")), expectedAgentConfig),
+    "The failed update changed the OpenCode configuration");
+  // The installer started this app instance, not the test.
+  run("taskkill.exe", ["/IM", desktopName, "/F"]);
+  await stopBackendForUpdate(relaunched);
 }
 
 async function upgradeScript() {
