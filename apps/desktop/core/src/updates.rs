@@ -727,6 +727,22 @@ pub struct UpdateNotice {
     pub download_url: Option<String>,
 }
 
+/// The progress of the desktop app's update download, sent over a Tauri
+/// channel as the updater plugin's own `DownloadEvent` is.
+#[derive(Clone, Debug, Serialize, ts_rs::TS)]
+#[serde(tag = "event", content = "data")]
+pub enum DownloadEvent {
+    #[serde(rename_all = "camelCase")]
+    Started {
+        content_length: Option<u64>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Progress {
+        chunk_length: usize,
+    },
+    Finished,
+}
+
 /// The desktop app's update check result for the renderer.
 #[derive(Clone, Debug, Serialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]

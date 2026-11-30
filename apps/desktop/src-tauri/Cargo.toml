@@ -30,7 +30,8 @@ tauri-plugin-dialog = "2.8.1"
 tauri-plugin-opener = "2.7.0"
 tauri-plugin-single-instance = { version = "2.4", features = ["deep-link"] }
 tauri-plugin-deep-link = "2"
-tauri-plugin-updater = "2"
+# `configure_client` depends on the plugin's reqwest version; pin its minor.
+tauri-plugin-updater = "2.13"
 tauri-plugin-window-state = "2"
 tauri-plugin-notification = "2"
 tokio = { version = "1", features = ["io-util", "process", "sync", "time"] }
