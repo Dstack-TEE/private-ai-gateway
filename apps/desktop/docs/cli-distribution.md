@@ -186,7 +186,8 @@ choose another. Rerunning the install script for a release that supports
 installer restarts keeps the protection session and agent routing, as
 `pap update` does on macOS and Linux. The Unix script switches the command
 links before restarting the backend. If the restart fails, the new version
-is already installed. Run `pap start` to resume protection.
+is already installed. Run `pap start` if protection is down. If the old backend
+is still running, rerun the installer with the same options.
 
 The PowerShell script stops the backend in update mode before replacing its
 directory and starts the new backend afterward. An idle installation stays idle.

@@ -32,7 +32,7 @@ test("standalone installers and the Tauri CLI bundle match the distribution mani
 const unixPlatform = { darwin: "macos", linux: "linux" }[process.platform];
 const supportedUnix = unixPlatform && ["arm64", "x64"].includes(process.arch);
 
-test("Unix installer reports how to resume protection after a restart failure", { skip: !supportedUnix }, async (t) => {
+test("Unix installer preserves the previous version and reports recovery after a restart failure", { skip: !supportedUnix }, async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "pap-installer-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const installDir = path.join(root, "install");
@@ -74,10 +74,11 @@ esac
   });
   assert.ifError(result.error);
   assert.equal(result.status, 1, result.stderr);
+  assert.deepEqual((await readdir(versions)).sort(), ["0.0.1", version]);
   assert.match(result.stderr, /fixture restart error/);
-  assert.match(result.stderr, /Run 'pap start' to resume protection/);
+  assert.match(result.stderr, /Run 'pap start' if protection is down/);
+  assert.match(result.stderr, /If the old backend is still running, rerun this installer with the same options/);
   for (const name of ["private-ai-proxy", ...aliases]) {
     assert.equal(execFileSync(path.join(binDir, name), ["--version"], { encoding: "utf8" }).trim(), `private-ai-proxy ${version}`);
   }
-  assert.deepEqual(await readdir(versions), [version]);
 });

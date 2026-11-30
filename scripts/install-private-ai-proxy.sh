@@ -259,14 +259,12 @@ for command_name in $COMMANDS; do
   mv -f "$temporary_link" "$command_path"
 done
 
-restart_failed=false
 if [ "$restart_backend" = true ]; then
-  PATH="$BIN_DIR:$PATH" "$BIN_DIR/private-ai-proxy" service installer-restart || {
-    printf '%s\n' \
-      'private-ai-proxy installer: cannot restart the existing Private AI Proxy service.' \
-      "Private AI Proxy $VERSION is installed. Run 'pap start' to resume protection. The pap command is in $BIN_DIR." >&2
-    restart_failed=true
-  }
+  # A failed restart may leave the old backend running from its version directory.
+  PATH="$BIN_DIR:$PATH" "$BIN_DIR/private-ai-proxy" service installer-restart ||
+    fail "cannot restart the existing Private AI Proxy service. Version $VERSION is installed." \
+      "Run 'pap start' if protection is down." \
+      "If the old backend is still running, rerun this installer with the same options."
 fi
 
 if [ -n "$old_executable" ]; then
@@ -277,8 +275,6 @@ if [ -n "$old_executable" ]; then
       ;;
   esac
 fi
-
-[ "$restart_failed" = false ] || exit 1
 
 printf 'Installed Private AI Proxy %s\n' "$VERSION"
 printf 'Commands: %s/pap, %s/private-ai-proxy, %s/aci\n' "$BIN_DIR" "$BIN_DIR" "$BIN_DIR"
