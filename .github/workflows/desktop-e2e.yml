@@ -367,7 +367,7 @@ jobs:
             New-Item -Path $associations -Force | Out-Null
             New-ItemProperty -Path $associations -Name ModRiskFileTypes -PropertyType String -Value '.exe' -Force | Out-Null
           }
-          [Environment]::GetEnvironmentVariable('Path', 'User') | Set-Content (Join-Path $env:RUNNER_TEMP user-path.txt)
+          [IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP user-path.txt), [string][Environment]::GetEnvironmentVariable('Path', 'User'))
           $manifest = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP winget-manifest)
           foreach ($suffix in '.yaml', '.installer.yaml', '.locale.en-US.yaml') {
             $file = "$env:PACKAGE_ID$suffix"
@@ -534,10 +534,16 @@ jobs:
             Where-Object DisplayName -like 'Private AI Proxy*')
           Write-Host "Remaining Private AI Proxy uninstall registrations: $($registrations.Count)"
           if ($registrations) { $remaining += 'uninstall registration' }
-          $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-          $originalPath = Get-Content (Join-Path $env:RUNNER_TEMP user-path.txt)
-          Write-Host "User PATH restored: $($userPath -eq $originalPath)"
-          if ($userPath -ne $originalPath) { $remaining += 'user PATH change' }
+          $userPath = [string][Environment]::GetEnvironmentVariable('Path', 'User')
+          $originalPath = [IO.File]::ReadAllText((Join-Path $env:RUNNER_TEMP user-path.txt))
+          Write-Host "User PATH restored exactly: $($userPath -ceq $originalPath)"
+          $beforeEntries = ($originalPath.Split(';') | Where-Object { $_ }) -join ';'
+          $afterEntries = ($userPath.Split(';') | Where-Object { $_ }) -join ';'
+          Write-Host "User PATH nonempty entries restored in order: $($beforeEntries -ceq $afterEntries)"
+          Write-Host "User PATH trailing semicolon before/after: $($originalPath.EndsWith(';'))/$($userPath.EndsWith(';'))"
+          $ownedPath = Get-ItemPropertyValue 'HKCU:\Software\Private AI Proxy\CLI' OwnedPath -ErrorAction SilentlyContinue
+          Write-Host "PAP still owns a user PATH entry: $([bool]$ownedPath)"
+          if ($beforeEntries -cne $afterEntries -or $ownedPath) { $remaining += 'user PATH entries' }
           $state = Join-Path $env:APPDATA org.dstack.private-ai-proxy
           $config = Join-Path $env:USERPROFILE '.config\private-ai-proxy'
           Write-Host "App data exists after uninstall: $(Test-Path $state) ($state)"
