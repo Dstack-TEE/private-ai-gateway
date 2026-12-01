@@ -291,6 +291,31 @@ pub fn compressed_k256_public_key_hex(public_key_hex: &str) -> Result<String, St
 mod tests {
     use super::*;
 
+    #[test]
+    fn recovers_legacy_dstack_custody_signature() {
+        // Signed with k256 0.13.4 and SHA-3 0.10.9. The recovery byte is
+        // encoded as v=27 (0x1b), as accepted by the custody verifier.
+        const APP_ID: &str = "0404040404040404040404040404040404040404";
+        const APP_PUBLIC_KEY: &str =
+            "024d4b6cd1361032ca9bd2aeb9d900aa4d45d9ead80ac9423374c451a7254d0766";
+        const SIGNATURE: &str = concat!(
+            "e5dc84b50389f95eb1f783986bbcaffaa1e8f9b34f7b32c89b41cd3b6818a62b3b",
+            "ab7d52439ad6c1ffdb154687a9bef4998a76df810d7ca4ae035d0363e5db4c1b",
+        );
+        const ROOT_PUBLIC_KEY: &str =
+            "031b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f";
+
+        let message = [
+            b"dstack-kms-issued:".as_slice(),
+            &hex::decode(APP_ID).unwrap(),
+            &hex::decode(APP_PUBLIC_KEY).unwrap(),
+        ]
+        .concat();
+        let signature = hex::decode(SIGNATURE).unwrap();
+        let recovered = recover_k256_public_key(&message, &signature).unwrap();
+        assert_eq!(hex::encode(recovered.to_sec1_bytes()), ROOT_PUBLIC_KEY);
+    }
+
     fn signed_custody() -> (WorkloadKeyset, Value, Vec<u8>, String, String, String) {
         use aci_protocol::types::KeyedPublicKey;
         use k256::ecdsa::SigningKey;
