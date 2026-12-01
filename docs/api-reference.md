@@ -569,10 +569,14 @@ default `version=1`, `identity` is the legacy signing address only. With
 Neither form binds the workload keyset, so the report does not attest the
 receipt or E2EE keys. Verify `GET /v1/aci/attestation` for those.
 
-`GET /v1/attestation/report?model=<id>` may add upstream GPU evidence for
-supported providers. Chutes returns its own multi-instance legacy report. New
-ACI verifiers should use the canonical endpoints and follow the receipt's
-session reference.
+Without `model`, the route returns the gateway report on any host. With
+`model=<id>`, it answers only on a
+[TEE-only hostname](configuration-reference.md#tee-only-hostnames) whose
+`/v1/models` catalog lists that id. Any other host or model returns `404`, and
+a catalog that cannot be read returns `502`. An answered request may add
+upstream GPU evidence for supported providers, and Chutes returns its own
+multi-instance legacy report. New ACI verifiers should use the canonical
+endpoints and follow the receipt's session reference.
 
 ## Operations endpoints
 

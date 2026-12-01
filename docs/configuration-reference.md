@@ -201,7 +201,10 @@ On a hostname listed in `middleware.tee_only_domains`:
 - inference requires ACI verification as if the client sent
   `provider.aci_verified: true`, and a client `aci_verified: false` is ignored;
 - a listed model with no attested deployment fails closed with
-  `503 upstream_verification_failed`.
+  `503 upstream_verification_failed`;
+- the [legacy attestation report](api-reference.md#legacy-compatibility-endpoints)
+  answers a `model=<id>` request for models in this catalog. Other hostnames
+  refuse every `model=<id>` request.
 
 When the list is non-empty, an inference request whose `Host` is missing or
 malformed is treated as TEE-only. The component in front of the gateway must

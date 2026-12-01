@@ -1123,7 +1123,7 @@ async fn attestation_report_compat_query_params_are_service_scoped_noops() {
     let compat = h
         .requester
         .get(
-            "/v1/attestation/report?nonce=n&model=gpt-a&signing_public_key=abc&signing_address=0xabc&signing_algo=ecdsa",
+            "/v1/attestation/report?nonce=n&signing_public_key=abc&signing_address=0xabc&signing_algo=ecdsa",
             &[],
         )
         .await;

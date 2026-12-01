@@ -238,8 +238,13 @@ pub(super) async fn attestation_report(
 ) -> Response {
     let domain = request_host_domain(&headers);
     let model = q.model.as_deref().filter(|m| !m.is_empty());
+    if let Some(model) = model {
+        if let Err(response) = legacy_report_serves_model(&state, &headers, model).await {
+            return response;
+        }
+    }
 
-    // Resolve the upstream serving `model` (direct-upstream mode only).
+    // Resolve the configured upstream serving `model`.
     let target = model.and_then(|m| {
         state
             .upstream_config
@@ -311,6 +316,42 @@ pub(super) async fn attestation_report(
             | ServiceError::DownstreamTlsDomainUnknown(_)),
         ) => unknown_downstream_host_response(e),
         Err(e) => internal_error_response(e),
+    }
+}
+
+/// A model-scoped legacy report reads as "this model runs in a TEE", so it
+/// answers only on a TEE-only host whose catalog (the one `/v1/models` relays
+/// there) lists `model`. Anything else is a 404; a catalog failure is an error.
+async fn legacy_report_serves_model(
+    state: &AppState,
+    headers: &HeaderMap,
+    model: &str,
+) -> Result<(), Response> {
+    let middleware = match (state.middleware.as_deref(), request_host_domain(headers)) {
+        (Some(middleware), Some(host)) if middleware.is_tee_only_domain(&host) => middleware,
+        _ => {
+            return Err(error_response(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "model attestation is only available on a TEE-only host",
+            ))
+        }
+    };
+    let path = catalog_path(
+        "/v1/models",
+        tee_only_catalog_query(middleware, headers, None),
+    );
+    if middleware
+        .catalog_lists_model(&path, caller_key_hash(headers).as_deref(), model)
+        .await?
+    {
+        Ok(())
+    } else {
+        Err(error_response(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            format!("model {model} is not served on this host"),
+        ))
     }
 }
 
