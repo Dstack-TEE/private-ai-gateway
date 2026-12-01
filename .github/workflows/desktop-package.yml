@@ -244,7 +244,10 @@ jobs:
         if: runner.os == 'macOS' && env.RELEASE_CHANNEL != ''
         working-directory: apps/desktop
         env:
-          TAURI_BUNDLER_DMG_IGNORE_CI: 'true'
+          # Tauri skips its Finder AppleScript layout step when CI=true. The
+          # hosted runner has no reliable Finder Automation session, so keep
+          # that upstream-supported headless behavior enabled.
+          TAURI_BUNDLER_DMG_IGNORE_CI: 'false'
           TAURI_SIGNING_PRIVATE_KEY: ${{ inputs.channel && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ inputs.channel && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -257,7 +260,10 @@ jobs:
         if: runner.os == 'macOS' && env.RELEASE_CHANNEL == ''
         working-directory: apps/desktop
         env:
-          TAURI_BUNDLER_DMG_IGNORE_CI: 'true'
+          # Tauri skips its Finder AppleScript layout step when CI=true. The
+          # hosted runner has no reliable Finder Automation session, so keep
+          # that upstream-supported headless behavior enabled.
+          TAURI_BUNDLER_DMG_IGNORE_CI: 'false'
           APPLE_SIGNING_IDENTITY: '-'
         run: npm run dist -- --bundles ${{ matrix.bundles }}
 
