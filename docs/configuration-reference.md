@@ -422,11 +422,44 @@ Source provenance is not a JSON config field. The binary reads
 REPO_URL=https://github.com/Dstack-TEE/private-ai-gateway.git
 COMMIT_SHA=<full-40-or-64-character-hex-commit>
 WORK_DIR=/var/lib/git-launcher/private-ai-gateway
+LAUNCHER_SOURCE=https://<launcher-repository>@<40-character-hex-commit>
+SOURCE_SHA256=<64-character-hex-or-empty>
+BUILD_OUTPUT_SHA256=<64-character-hex>
 ```
 
 `REPO_URL` and `COMMIT_SHA` are required when the file exists. A branch, tag,
 short hash, or non-hex commit is rejected. When the launcher file is absent, the
 report omits source provenance.
+
+A launcher that builds the gateway also writes three optional keys:
+
+- `LAUNCHER_SOURCE` is the launcher's own source: an `https` URL ending in
+  `@` and a 40-character lowercase hex commit.
+- `SOURCE_SHA256` is the SHA-256 source pin of the gateway commit, which the
+  launcher checks before building. It is empty when the deployment sets no pin.
+- `BUILD_OUTPUT_SHA256` is the SHA-256 of the gateway binary the launcher built.
+
+A missing key is not reported. A present key with a malformed value, other than
+an empty `SOURCE_SHA256`, fails startup. The report carries them as:
+
+```json
+"source_provenance": {
+  "repo_url": "https://github.com/Dstack-TEE/private-ai-gateway.git",
+  "repo_commit": "<commit>",
+  "image_digest": null,
+  "image_provenance": {
+    "launcher_source": "<LAUNCHER_SOURCE>",
+    "source_sha256": "<SOURCE_SHA256 or null>"
+  },
+  "build_output_sha256": "<BUILD_OUTPUT_SHA256>"
+}
+```
+
+`image_provenance` is `null` when `LAUNCHER_SOURCE` is absent.
+`build_output_sha256` is a provenance extension field, so it is not part of
+renewal-family identity ([ACI §3.1](../spec/aci.md#31-workload-keyset)). Each
+replica builds its own binary, and two builds are not guaranteed to be
+byte-identical.
 
 The report's `source_provenance` field is the gateway's own statement of these
 values, not evidence. The evidence is the measured `app_compose` preimage that
@@ -434,7 +467,10 @@ the report also publishes. The native ACI-service verifier checks that it
 hashes to the RTMR3-bound `compose-hash` event. That integrity check does not
 decide whether the launcher, repository revision, image, compiler, or
 dependencies are approved. Verifier policy must make those acceptance
-decisions.
+decisions. `launcher_source` and `source_sha256` can be checked against that
+evidence: the launcher image digest is in the measured compose, the image's
+GitHub build attestation names `launcher_source`, and the source pin is a
+literal in the measured compose.
 
 ## Privatemode proxy
 

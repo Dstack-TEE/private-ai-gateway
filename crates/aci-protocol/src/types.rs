@@ -93,12 +93,26 @@ impl WorkloadKeyset {
 
 // ---------- §4 Attestation report ----------
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Eq, Default)]
 pub struct SourceProvenance {
     pub repo_url: Option<String>,
     pub repo_commit: Option<String>,
     pub image_digest: Option<String>,
     pub image_provenance: Option<Value>,
+    /// Provenance extension fields, served beside the protocol-defined ones.
+    #[serde(flatten)]
+    pub extensions: serde_json::Map<String, Value>,
+}
+
+/// Compares only the protocol-defined struct: extension fields are outside
+/// renewal-family identity (§3.1).
+impl PartialEq for SourceProvenance {
+    fn eq(&self, other: &Self) -> bool {
+        self.repo_url == other.repo_url
+            && self.repo_commit == other.repo_commit
+            && self.image_digest == other.image_digest
+            && self.image_provenance == other.image_provenance
+    }
 }
 
 impl SourceProvenance {
@@ -200,6 +214,7 @@ mod tests {
             repo_commit: Some("0123456789abcdef0123456789abcdef01234567".to_string()),
             image_digest: None,
             image_provenance: None,
+            extensions: Default::default(),
         }))
         .unwrap();
 

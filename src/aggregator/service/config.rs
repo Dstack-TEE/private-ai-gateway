@@ -77,6 +77,7 @@ impl AciServiceConfig {
                 repo_commit: Some("deadbeef".to_string()),
                 image_digest: None,
                 image_provenance: None,
+                extensions: Default::default(),
             },
             keyset_not_after: 2_000_000_000,
             subject: None,

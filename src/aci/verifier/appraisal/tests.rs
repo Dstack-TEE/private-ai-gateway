@@ -434,6 +434,7 @@ async fn compose_measurement_passes_and_an_allowlist_pins_the_measured_value() {
         repo_commit: Some("abc123".to_string()),
         image_digest: None,
         image_provenance: None,
+        extensions: Default::default(),
     };
 
     let report = provenance_report(evidence.clone(), provenance.clone());

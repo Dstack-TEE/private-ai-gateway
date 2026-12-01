@@ -318,6 +318,9 @@ fn source_provenance_from_git_launcher_config(
     };
     let mut repo_url = None;
     let mut repo_commit = None;
+    let mut launcher_source = None;
+    let mut source_sha256 = None;
+    let mut build_output_sha256 = None;
     for raw in text.lines() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -330,6 +333,10 @@ fn source_provenance_from_git_launcher_config(
         match key.trim() {
             "REPO_URL" if !value.is_empty() => repo_url = Some(value.to_string()),
             "COMMIT_SHA" if !value.is_empty() => repo_commit = Some(value.to_string()),
+            "LAUNCHER_SOURCE" => launcher_source = Some(value.to_string()),
+            // Empty when the deployment sets no source pin.
+            "SOURCE_SHA256" if !value.is_empty() => source_sha256 = Some(value.to_string()),
+            "BUILD_OUTPUT_SHA256" => build_output_sha256 = Some(value.to_string()),
             _ => {}
         }
     }
@@ -347,12 +354,71 @@ fn source_provenance_from_git_launcher_config(
             path.display()
         )
     })?;
+    let invalid = |key: &str, expected: &str| {
+        format!(
+            "git-launcher config {} has invalid {key}: expected {expected}",
+            path.display()
+        )
+    };
+    if launcher_source
+        .as_deref()
+        .is_some_and(|value| !is_launcher_source(value))
+    {
+        return Err(invalid(
+            "LAUNCHER_SOURCE",
+            "an https URL ending in @<40 lowercase hex commit>",
+        ));
+    }
+    for (key, value) in [
+        ("SOURCE_SHA256", &source_sha256),
+        ("BUILD_OUTPUT_SHA256", &build_output_sha256),
+    ] {
+        if value
+            .as_deref()
+            .is_some_and(|value| !is_lower_hex(value, 64))
+        {
+            return Err(invalid(key, "64 lowercase hex characters"));
+        }
+    }
+    // Same for every replica of a release, so it sits in the compared struct.
+    let image_provenance = launcher_source.map(|launcher_source| {
+        serde_json::json!({
+            "launcher_source": launcher_source,
+            "source_sha256": source_sha256,
+        })
+    });
+    // An extension field: builds on two machines need not be byte-identical,
+    // so the binary digest stays out of renewal-family identity (ACI §3.1).
+    let mut extensions = serde_json::Map::new();
+    if let Some(digest) = build_output_sha256 {
+        extensions.insert("build_output_sha256".to_string(), digest.into());
+    }
     Ok(Some(SourceProvenance {
         repo_url: Some(repo_url),
         repo_commit: Some(repo_commit),
         image_digest: None,
-        image_provenance: None,
+        image_provenance,
+        extensions,
     }))
+}
+
+fn is_lower_hex(value: &str, len: usize) -> bool {
+    value.len() == len
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// `https://<location>@<40-hex commit>`: the launcher's own source.
+fn is_launcher_source(value: &str) -> bool {
+    value
+        .strip_prefix("https://")
+        .and_then(|rest| rest.rsplit_once('@'))
+        .is_some_and(|(location, commit)| {
+            !location.is_empty()
+                && !location.contains(char::is_whitespace)
+                && is_lower_hex(commit, 40)
+        })
 }
 
 fn validate_git_launcher_commit_sha(value: &str) -> Result<(), String> {
@@ -940,7 +1006,7 @@ mod tests {
         load_gateway_config, parse_sha256_policy, resolve_state_dir, resolve_tls_public_keys,
         secret_file_non_empty, seed_upstream_config_if_empty, session_log_path,
         source_provenance_from_git_launcher_config, upstream_config_path,
-        validate_pull_token_separation, validate_sha256_secret_policy,
+        validate_pull_token_separation, validate_sha256_secret_policy, SourceProvenance,
         DEFAULT_ATTESTED_SESSION_TTL_SECONDS,
     };
 
@@ -1372,6 +1438,115 @@ kBH1U3IsAJyU8UbZqzFEUGG7Ro3vdOQ=
             Some("0123456789abcdef0123456789abcdef01234567")
         );
         assert!(provenance.image_digest.is_none());
+        assert!(provenance.image_provenance.is_none());
+        assert!(provenance.extensions.is_empty());
+    }
+
+    const LAUNCHER_PIN: &str = "REPO_URL=https://github.com/example/gateway.git\n\
+        COMMIT_SHA=0123456789abcdef0123456789abcdef01234567\n";
+    const LAUNCHER_SOURCE: &str =
+        "https://github.com/example/launcher@89abcdef0123456789abcdef0123456789abcdef";
+
+    fn parse_launcher_config(extra: &str) -> Result<SourceProvenance, String> {
+        let (_config_path_dir, config_path) = temp_path("git-launcher-config-build");
+        std::fs::write(&config_path, format!("{LAUNCHER_PIN}{extra}")).unwrap();
+        source_provenance_from_git_launcher_config(&config_path).map(Option::unwrap)
+    }
+
+    #[test]
+    fn source_provenance_reports_launcher_build_provenance() {
+        let provenance = parse_launcher_config(&format!(
+            "LAUNCHER_SOURCE={LAUNCHER_SOURCE}\nSOURCE_SHA256={}\nBUILD_OUTPUT_SHA256={}\n",
+            "a".repeat(64),
+            "b".repeat(64),
+        ))
+        .unwrap();
+
+        assert_eq!(
+            serde_json::to_value(&provenance).unwrap(),
+            serde_json::json!({
+                "repo_url": "https://github.com/example/gateway.git",
+                "repo_commit": "0123456789abcdef0123456789abcdef01234567",
+                "image_digest": null,
+                "image_provenance": {
+                    "launcher_source": LAUNCHER_SOURCE,
+                    "source_sha256": "a".repeat(64),
+                },
+                "build_output_sha256": "b".repeat(64),
+            })
+        );
+    }
+
+    #[test]
+    fn source_provenance_reports_unpinned_source_as_null() {
+        let provenance = parse_launcher_config(&format!(
+            "LAUNCHER_SOURCE={LAUNCHER_SOURCE}\nSOURCE_SHA256=\n"
+        ))
+        .unwrap();
+
+        assert_eq!(
+            provenance.image_provenance,
+            Some(serde_json::json!({
+                "launcher_source": LAUNCHER_SOURCE,
+                "source_sha256": null,
+            }))
+        );
+        assert!(provenance.extensions.is_empty());
+    }
+
+    #[test]
+    fn source_provenance_rejects_malformed_launcher_build_provenance() {
+        let upper = "A".repeat(64);
+        let short = "a".repeat(63);
+        for (key, value) in [
+            ("LAUNCHER_SOURCE", ""),
+            (
+                "LAUNCHER_SOURCE",
+                "http://github.com/example/launcher@89abcdef0123456789abcdef0123456789abcdef",
+            ),
+            ("LAUNCHER_SOURCE", "https://github.com/example/launcher"),
+            (
+                "LAUNCHER_SOURCE",
+                "https://github.com/example/launcher@main",
+            ),
+            (
+                "LAUNCHER_SOURCE",
+                "https://github.com/example/launcher@89ABCDEF0123456789abcdef0123456789abcdef",
+            ),
+            (
+                "LAUNCHER_SOURCE",
+                "https://@89abcdef0123456789abcdef0123456789abcdef",
+            ),
+            ("SOURCE_SHA256", upper.as_str()),
+            ("SOURCE_SHA256", short.as_str()),
+            ("BUILD_OUTPUT_SHA256", ""),
+            ("BUILD_OUTPUT_SHA256", upper.as_str()),
+            ("BUILD_OUTPUT_SHA256", short.as_str()),
+        ] {
+            let err = parse_launcher_config(&format!("{key}={value}\n"))
+                .expect_err("malformed launcher value must fail startup");
+            assert!(err.contains(key), "{key}={value}: {err}");
+        }
+    }
+
+    #[test]
+    fn build_output_digest_stays_out_of_renewal_family_identity() {
+        let config = |digest: &str| {
+            parse_launcher_config(&format!(
+                "LAUNCHER_SOURCE={LAUNCHER_SOURCE}\nBUILD_OUTPUT_SHA256={digest}\n"
+            ))
+            .unwrap()
+        };
+        let left = config(&"b".repeat(64));
+        let right = config(&"c".repeat(64));
+
+        // Verifiers compare the parsed struct, as served on the wire.
+        let served = |p: &SourceProvenance| serde_json::to_value(p).unwrap();
+        assert_ne!(served(&left), served(&right));
+        let parse = |p: &SourceProvenance| -> SourceProvenance {
+            serde_json::from_value(served(p)).unwrap()
+        };
+        assert_eq!(parse(&left), parse(&right));
     }
 
     #[test]
