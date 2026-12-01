@@ -629,12 +629,14 @@ fn service_init_rejects_partial_repo_provenance() {
             repo_commit: None,
             image_digest: None,
             image_provenance: None,
+            extensions: Default::default(),
         },
         SourceProvenance {
             repo_url: None,
             repo_commit: Some("deadbeef".to_string()),
             image_digest: None,
             image_provenance: None,
+            extensions: Default::default(),
         },
     ] {
         let keys = Arc::new(StaticKeyProvider::default());
@@ -664,6 +666,7 @@ fn service_init_accepts_image_digest_only_provenance() {
         repo_commit: None,
         image_digest: Some(format!("sha256:{}", "ab".repeat(32))),
         image_provenance: None,
+        extensions: Default::default(),
     };
     AciService::new(keys, quoter, upstream, store, cfg, Arc::new(FixedClock(0))).unwrap();
 }
