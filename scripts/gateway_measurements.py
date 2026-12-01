@@ -32,7 +32,7 @@ from eth_utils import ValidationError, keccak
 SCHEMA = "gateway-measurements/v2"
 LEGACY_SCHEMA = "gateway-measurements/v1"
 DEFAULT_REPO = "Dstack-TEE/private-ai-gateway"
-RELEASE_PATTERN = re.compile(r"gateway-prod-([0-9]{4}-[0-9]{2}-[0-9]{2})(?:-([1-9][0-9]*))?")
+RELEASE_PATTERN = re.compile(r"gateway-(stable|rapid|prod)-([0-9]{4}-[0-9]{2}-[0-9]{2})(?:-([1-9][0-9]*))?")
 CHECK_RETRY_DELAYS = (5, 15)
 FIELDS_BY_SCHEMA = {
     SCHEMA: {
@@ -408,7 +408,7 @@ def release_measurements(repo):
     if token:
         headers["Authorization"] = f"Bearer {token}"
     with requests.Session() as session:
-        releases = []
+        releases_by_channel = {}
         url = f"https://api.github.com/repos/{repo}/releases?per_page=100"
         while url:
             response = session.get(url, headers=headers, timeout=(10, 60))
@@ -421,25 +421,32 @@ def release_measurements(repo):
                     continue
                 tag = RELEASE_PATTERN.fullmatch(release["tag_name"])
                 if tag:
-                    day, sequence = tag.groups()
-                    releases.append(((day, int(sequence or 1)), release))
+                    prefix, day, sequence = tag.groups()
+                    channel = "stable" if prefix == "prod" else prefix
+                    key = (day, int(sequence or 1), prefix == "stable")
+                    releases_by_channel.setdefault(channel, []).append((key, release))
             url = response.links.get("next", {}).get("url")
-        published = [(key, release) for key, release in releases if not release["prerelease"]]
-        require(published, "no published gateway-prod release found")
-        latest_key, latest = max(published, key=lambda item: item[0])
-        accepted = [latest] + [release for key, release in releases if release["prerelease"] and key > latest_key]
-        snapshots = []
-        for release in accepted:
-            assets = [asset for asset in release["assets"] if asset["name"] == "measurements.json"]
-            require(len(assets) == 1, f"{release['tag_name']}: missing or duplicate measurements.json release asset")
-            # Do not send the API token to release-download hosts.
-            asset_response = session.get(assets[0]["browser_download_url"], timeout=(10, 60))
-            asset_response.raise_for_status()
-            measurements = asset_response.json()
-            validate(measurements)
-            require(measurements["release"] == release["tag_name"], "asset release != release tag")
-            snapshots.append(measurements)
-    return snapshots
+        snapshots_by_channel = {}
+        for channel, releases in releases_by_channel.items():
+            published = [(key, release) for key, release in releases if not release["prerelease"]]
+            if not published:
+                continue
+            latest_key, latest = max(published, key=lambda item: item[0])
+            accepted = [latest] + [release for key, release in releases if release["prerelease"] and key > latest_key]
+            snapshots = []
+            for release in accepted:
+                assets = [asset for asset in release["assets"] if asset["name"] == "measurements.json"]
+                require(len(assets) == 1, f"{release['tag_name']}: missing or duplicate measurements.json release asset")
+                # Do not send the API token to release-download hosts.
+                asset_response = session.get(assets[0]["browser_download_url"], timeout=(10, 60))
+                asset_response.raise_for_status()
+                measurements = asset_response.json()
+                validate(measurements)
+                require(measurements["release"] == release["tag_name"], "asset release != release tag")
+                snapshots.append(measurements)
+            snapshots_by_channel[channel] = snapshots
+    require(snapshots_by_channel, "no published gateway release found in either channel")
+    return snapshots_by_channel
 
 
 def stable(measurements):
@@ -455,11 +462,17 @@ def as_schema(measurements, schema):
 
 
 def check(repo, *, summary=False):
-    snapshots = release_measurements(repo)
+    candidates_by_domain = {}
+    for channel, snapshots in release_measurements(repo).items():
+        for snapshot in snapshots:
+            for hostname in snapshot["domains"]:
+                domain_channel, candidates = candidates_by_domain.setdefault(hostname, (channel, []))
+                if domain_channel != channel:
+                    print(f"error: {hostname} appears in both Stable and Rapid release measurements", file=sys.stderr)
+                    return 1
+                candidates.append(snapshot)
     failures = []
-    domains = sorted({hostname for snapshot in snapshots for hostname in snapshot["domains"]})
-    for hostname in domains:
-        candidates = [snapshot for snapshot in snapshots if hostname in snapshot["domains"]]
+    for hostname, (_, candidates) in sorted(candidates_by_domain.items()):
         try:
             report, served_spki = fetch_attestation_for_check(f"https://{hostname}")
             live, _, _ = extract(report, candidates[0]["release"])
@@ -502,7 +515,9 @@ def main(argv=None):
     source.add_argument("--url", help="HTTPS gateway base URL")
     source.add_argument("--attestation", type=Path, help="captured public attestation JSON")
     extraction.add_argument("--resolve", help="host:ip (direct connection, retaining SNI and certificate validation)")
-    extraction.add_argument("--release", required=True, help="gateway-prod-YYYY-MM-DD[-N]")
+    extraction.add_argument("--release", required=True,
+                            help="gateway-stable-YYYY-MM-DD[-N] or gateway-rapid-YYYY-MM-DD[-N] "
+                                 "(earlier Stable tags use gateway-prod-YYYY-MM-DD[-N])")
     extraction.add_argument("--compose", type=Path, help="predict compose/source/image from new Docker Compose YAML")
     extraction.add_argument("--out", type=Path, default=Path("."))
     rendering = commands.add_parser("render", help="render a release-note Markdown values table")
