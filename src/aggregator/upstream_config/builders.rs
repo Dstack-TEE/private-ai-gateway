@@ -356,7 +356,8 @@ pub(super) fn build_verifier(
                     request_timeout_seconds,
                     cache_seconds,
                 )
-                .with_accepted_subjects(cfg.accepted_subjects.clone().unwrap_or_default());
+                .with_accepted_subjects(cfg.accepted_subjects.clone().unwrap_or_default())
+                .with_allow_stale_tcb(options.allow_stale_tcb);
                 if let Some(token) = &cfg.bearer_token {
                     verifier = verifier.with_bearer_token(token.clone());
                 }

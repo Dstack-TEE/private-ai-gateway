@@ -349,6 +349,90 @@ printf '%s' '{"result":"failed","failure":"provenance_not_accepted"}'
     );
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn static_allow_stale_tcb_reaches_phala_direct_bridge() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    const TEST_DIR: &str = "ACI_STALE_TCB_TEST_DIR";
+    const ALLOW: &str = "ACI_STALE_TCB_TEST_ALLOW";
+    if let Some(directory) = std::env::var_os(TEST_DIR) {
+        let mut options = runtime_options(UpstreamVerifierMode::None);
+        options.allow_stale_tcb = std::env::var(ALLOW).unwrap() == "true";
+        let manager =
+            UpstreamConfigManager::load(PathBuf::from(directory).join("upstreams.json"), options)
+                .unwrap();
+        manager
+            .verifier()
+            .verify(UpstreamVerificationRequest {
+                upstream_name: "phala".into(),
+                url_origin: Some("https://phala.example".into()),
+                model_id: "upstream".into(),
+                forwarded_body_hash: crate::aci::digest::sha256_hex(b""),
+                required: true,
+            })
+            .await;
+        return;
+    }
+
+    for allow in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let config =
+            test_upstream_config("phala", UpstreamProvider::PhalaDirect, "public", "upstream");
+        fs::write(
+            directory.path().join("upstreams.json"),
+            serde_json::to_vec(&[config]).unwrap(),
+        )
+        .unwrap();
+        let uv = directory.path().join("uv");
+        fs::write(
+            &uv,
+            r#"#!/bin/sh
+set -e
+/bin/cat > "$ACI_STALE_TCB_TEST_DIR/bridge-request.json"
+printf '%s' '{"result":"failed","failure":"policy_rejected"}'
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&uv, fs::Permissions::from_mode(0o700)).unwrap();
+
+        // Isolate PATH so parallel tests still use the real bridge command.
+        let output = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .env(TEST_DIR, directory.path())
+            .env(ALLOW, allow.to_string())
+            .env("PATH", directory.path())
+            .args([
+                "--exact",
+                "aggregator::upstream_config::tests::static_allow_stale_tcb_reaches_phala_direct_bridge",
+            ])
+            .kill_on_drop(true)
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+
+        let request: serde_json::Value = serde_json::from_slice(
+            &fs::read(directory.path().join("bridge-request.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(request["provider"], "phala-direct");
+        let expected = if allow {
+            serde_json::json!("true")
+        } else {
+            serde_json::Value::Null
+        };
+        assert_eq!(
+            request["provider_options"]["allow_stale_tcb"], expected,
+            "allow={allow}"
+        );
+    }
+}
+
 #[test]
 fn parse_secret_ai_allows_an_unpinned_workload() {
     let config = parse_config_text(
@@ -528,6 +612,7 @@ fn runtime_options(verifier_mode: UpstreamVerifierMode) -> UpstreamRuntimeOption
         read_timeout_seconds: 600,
         verifier_request_timeout_seconds: 60,
         privatemode_proxy: None,
+        allow_stale_tcb: false,
     }
 }
 

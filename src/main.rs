@@ -138,6 +138,9 @@ struct GatewayConfigFile {
     /// this is static so the admin API cannot redirect plaintext to another
     /// proxy or change the measured proxy-image pin.
     privatemode_proxy: Option<PrivatemodeProxyConfig>,
+    /// Admit PhalaDirect upstreams whose platform TCB is stale but not revoked.
+    /// Static so the attested config, not the mutable upstream table, sets it.
+    allow_stale_tcb: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -171,6 +174,7 @@ impl Default for GatewayConfigFile {
             max_buffered_response_bytes:
                 private_ai_gateway::aci::upstream::MAX_BUFFERED_UPSTREAM_RESPONSE_BYTES,
             privatemode_proxy: None,
+            allow_stale_tcb: false,
         }
     }
 }
@@ -532,6 +536,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             read_timeout_seconds: DEFAULT_UPSTREAM_READ_TIMEOUT_SECONDS,
             verifier_request_timeout_seconds: DEFAULT_VERIFIER_REQUEST_TIMEOUT_SECONDS,
             privatemode_proxy,
+            allow_stale_tcb: gateway_config.allow_stale_tcb,
         },
     )?);
     let upstream_puller = match upstream_pull_config {
@@ -967,6 +972,17 @@ kBH1U3IsAJyU8UbZqzFEUGG7Ro3vdOQ=
         let config = load_gateway_config(config_path.to_str().unwrap()).unwrap();
 
         assert_eq!(config.state_dir.as_deref(), Some("/gateway/state"));
+        assert!(!config.allow_stale_tcb, "TCB policy is strict by default");
+    }
+
+    #[test]
+    fn gateway_config_parses_allow_stale_tcb() {
+        let (_config_path_dir, config_path) = temp_path("gateway-config-allow-stale-tcb");
+        std::fs::write(&config_path, r#"{"allow_stale_tcb": true}"#).unwrap();
+
+        let config = load_gateway_config(config_path.to_str().unwrap()).unwrap();
+
+        assert!(config.allow_stale_tcb);
     }
 
     #[test]

@@ -1028,6 +1028,7 @@ fn upstream_runtime_options() -> UpstreamRuntimeOptions {
         read_timeout_seconds: 30,
         verifier_request_timeout_seconds: 30,
         privatemode_proxy: None,
+        allow_stale_tcb: false,
     }
 }
 
