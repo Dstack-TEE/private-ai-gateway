@@ -351,15 +351,24 @@ printf '%s' '{"result":"failed","failure":"provenance_not_accepted"}'
 
 #[cfg(unix)]
 #[tokio::test]
-async fn static_allow_stale_tcb_reaches_phala_direct_bridge() {
+async fn static_phala_direct_policy_reaches_bridge() {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
 
     const TEST_DIR: &str = "ACI_STALE_TCB_TEST_DIR";
     const ALLOW: &str = "ACI_STALE_TCB_TEST_ALLOW";
+    const KMS: &str = "ACI_KMS_ROOT_CA_TEST_KEYS";
+    const PHALA_KMS_CA: &str = "3059301306072a8648ce3d020106082a8648ce3d03010703420004e8e325a477b0bf22800dc927a46c68638938d283fe73d1f9028eeac7028193f3470122193875f598b7addc503e534712ab437b4120776bbac32ddf8897f844ee";
+    const BASE_KMS_CA: &str = "3059301306072a8648ce3d020106082a8648ce3d030107034200048bf84f52911056474c207cb50b4e8010d984f8975ea57b8f0c8b17502181c283e93a68a9864ad19f629508cc699f125be3871ec2e26ab0597e5bca4e29b7425f";
     if let Some(directory) = std::env::var_os(TEST_DIR) {
         let mut options = runtime_options(UpstreamVerifierMode::None);
         options.allow_stale_tcb = std::env::var(ALLOW).unwrap() == "true";
+        options.accepted_dstack_kms_root_ca_public_keys = std::env::var(KMS)
+            .unwrap()
+            .split(',')
+            .filter(|key| !key.is_empty())
+            .map(str::to_owned)
+            .collect();
         let manager =
             UpstreamConfigManager::load(PathBuf::from(directory).join("upstreams.json"), options)
                 .unwrap();
@@ -376,7 +385,7 @@ async fn static_allow_stale_tcb_reaches_phala_direct_bridge() {
         return;
     }
 
-    for allow in [false, true] {
+    for (allow, kms_keys) in [(false, vec![]), (true, vec![PHALA_KMS_CA, BASE_KMS_CA])] {
         let directory = tempfile::tempdir().unwrap();
         let config =
             test_upstream_config("phala", UpstreamProvider::PhalaDirect, "public", "upstream");
@@ -401,10 +410,11 @@ printf '%s' '{"result":"failed","failure":"policy_rejected"}'
         let output = tokio::process::Command::new(std::env::current_exe().unwrap())
             .env(TEST_DIR, directory.path())
             .env(ALLOW, allow.to_string())
+            .env(KMS, kms_keys.join(","))
             .env("PATH", directory.path())
             .args([
                 "--exact",
-                "aggregator::upstream_config::tests::static_allow_stale_tcb_reaches_phala_direct_bridge",
+                "aggregator::upstream_config::tests::static_phala_direct_policy_reaches_bridge",
             ])
             .kill_on_drop(true)
             .output()
@@ -430,6 +440,23 @@ printf '%s' '{"result":"failed","failure":"policy_rejected"}'
             request["provider_options"]["allow_stale_tcb"], expected,
             "allow={allow}"
         );
+        let kms_options: std::collections::BTreeMap<_, _> = request["provider_options"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(key, _)| key.starts_with("accepted_dstack_kms_root_ca_public_key:"))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        let expected_kms: std::collections::BTreeMap<_, _> = kms_keys
+            .iter()
+            .map(|key| {
+                (
+                    format!("accepted_dstack_kms_root_ca_public_key:{key}"),
+                    serde_json::json!("true"),
+                )
+            })
+            .collect();
+        assert_eq!(kms_options, expected_kms, "kms={kms_keys:?}");
     }
 }
 
@@ -613,6 +640,7 @@ fn runtime_options(verifier_mode: UpstreamVerifierMode) -> UpstreamRuntimeOption
         verifier_request_timeout_seconds: 60,
         privatemode_proxy: None,
         allow_stale_tcb: false,
+        accepted_dstack_kms_root_ca_public_keys: Vec::new(),
     }
 }
 

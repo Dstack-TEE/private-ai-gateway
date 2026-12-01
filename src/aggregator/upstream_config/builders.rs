@@ -357,7 +357,13 @@ pub(super) fn build_verifier(
                     cache_seconds,
                 )
                 .with_accepted_subjects(cfg.accepted_subjects.clone().unwrap_or_default())
-                .with_allow_stale_tcb(options.allow_stale_tcb);
+                .with_allow_stale_tcb(options.allow_stale_tcb)
+                .with_accepted_kms_root_ca_public_keys(
+                    options
+                        .accepted_dstack_kms_root_ca_public_keys
+                        .iter()
+                        .cloned(),
+                );
                 if let Some(token) = &cfg.bearer_token {
                     verifier = verifier.with_bearer_token(token.clone());
                 }

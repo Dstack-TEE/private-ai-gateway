@@ -303,6 +303,9 @@ pub struct UpstreamRuntimeOptions {
     /// Static gateway policy: admit a stale, non-revoked platform TCB. Upstream
     /// config cannot set it, so TCB policy stays in the attested config.
     pub allow_stale_tcb: bool,
+    /// Static gateway policy: dstack KMS root CA public keys (DER SPKI hex) a
+    /// PhalaDirect upstream may boot from. Empty rejects every PhalaDirect upstream.
+    pub accepted_dstack_kms_root_ca_public_keys: Vec<String>,
 }
 
 /// Connection details for fetching a model's attestation report from its
