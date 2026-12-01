@@ -49,6 +49,7 @@ FIELDS_BY_SCHEMA = {
 }
 FIELDS = FIELDS_BY_SCHEMA[SCHEMA]
 CUSTODY_PURPOSE = "aci.receipt.ed25519.v1"
+DSTACK_RUNTIME_EVENT_TYPE = 0x08000001
 
 
 def require(condition, message):
@@ -230,19 +231,39 @@ def measured_evidence(report):
         require(isinstance(event, dict), "event must be an object")
         imr = event["imr"]
         require(type(imr) is int and 0 <= imr < 4, "invalid event IMR")
-        digest = hex_bytes(event["digest"], 48)
+        if imr != 3:
+            digest = hex_bytes(event["digest"], 48)
+            registers[imr] = hashlib.sha384(registers[imr] + digest).digest()
+            continue
+
+        event_type = event["event_type"]
+        require(type(event_type) is int and event_type == DSTACK_RUNTIME_EVENT_TYPE,
+                "RTMR3 event is not a dstack runtime event")
+        name = event["event"]
+        require(isinstance(name, str), "runtime event name must be a string")
+        payload_hex = event["event_payload"]
+        payload = b"" if payload_hex == "" else hex_bytes(payload_hex)
+        version = event.get("version", 1)
+        require(type(version) is int and version in (1, 2), "unknown dstack event log version")
+        if version == 1:
+            require(":" not in name, "V1 runtime event name must not contain ':'")
+            preimage = struct.pack("<I", event_type) + b":" + name.encode() + b":" + payload
+        else:
+            # The fixed ASCII keys, strings and event type serialize as canonical JSON.
+            preimage = json.dumps({"name": name, "payload": payload.hex(), "type": event_type},
+                                  sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+        digest = hashlib.sha384(preimage).digest()
+        supplied_digest = event.get("digest", "")
+        if supplied_digest != "":
+            require(hex_bytes(supplied_digest, 48) == digest, f"event payload digest mismatch: {name}")
         registers[imr] = hashlib.sha384(registers[imr] + digest).digest()
-        name = event.get("event")
-        if imr != 3 or ready:
+
+        if ready:
             continue
         if name == "system-ready":
             ready = True
         if name in ("app-id", "compose-hash", "os-image-hash", "key-provider", "system-ready"):
             require(name not in boot, f"duplicate boot event: {name}")
-            payload = bytes.fromhex(event["event_payload"])
-            expected = hashlib.sha384(struct.pack("<I", event["event_type"])
-                                      + b":" + name.encode() + b":" + payload).digest()
-            require(digest == expected, f"event payload digest mismatch: {name}")
             boot[name] = payload
     for i, register in enumerate(registers):
         require(register == body[328 + i * 48:376 + i * 48], f"event log RTMR{i} != quote RTMR{i}")

@@ -70,6 +70,8 @@ and public keys use hex.
 
 RTMR3 is replayed during extraction but is omitted from the stable schema:
 the asset records its relevant application, OS image, and KMS root identities.
+For stripped dstack GetQuote logs, extraction recomputes RTMR3 digests from
+each runtime event and uses the supplied digests for RTMR0 through RTMR2.
 
 Releases published before the v2 schema carry `gateway-measurements/v1`, whose
 `kms` object has only `root_key`. That value is the same P-256 key that v2 names

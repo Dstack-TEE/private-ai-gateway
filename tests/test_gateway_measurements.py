@@ -1,8 +1,9 @@
 """Sanitized public evidence and offline release/HTTP regression tests.
 
 The fixture is based on a report captured from tee.redpill.ai on 2026-11-05.
-It contains an example Compose, a recomputed compose event, and an unsigned
-quote header and body with the corresponding replay results.
+It contains an example Compose, only the runtime events needed for extraction
+plus a synthetic event after system-ready, and an unsigned quote header and
+body with the corresponding replay results.
 """
 
 import copy
@@ -83,6 +84,23 @@ class MeasurementsTests(unittest.TestCase):
         evidence["vm_config"] = json.loads(evidence["vm_config"])
         self.assertEqual(gm.extract(report, RELEASE)[0], EXPECTED)
 
+    def test_stripped_event_log_extracts_the_same_measurements(self):
+        report = copy.deepcopy(REPORT)
+        for event in report["attestation"]["evidence"]["event_log"]:
+            if event["imr"] == 3:
+                event["digest"] = ""
+            else:
+                event["event_payload"] = ""
+        self.assertEqual(gm.extract(report, RELEASE)[0], EXPECTED)
+
+    def test_rejects_wrong_runtime_digest_even_if_replay_matches(self):
+        report = copy.deepcopy(REPORT)
+        event = report["attestation"]["evidence"]["event_log"][-1]
+        event["digest"] = "00" * 48
+        update_quote_replay(report)
+        with self.assertRaisesRegex(ValueError, "event payload digest mismatch"):
+            gm.extract(report, RELEASE)
+
     def test_rejects_replay_mismatch_for_each_register(self):
         for imr in range(4):
             with self.subTest(imr=imr):
@@ -108,7 +126,8 @@ class MeasurementsTests(unittest.TestCase):
     def test_rejects_duplicate_boot_event_even_if_replay_matches(self):
         report = copy.deepcopy(REPORT)
         events = report["attestation"]["evidence"]["event_log"]
-        events.insert(-1, copy.deepcopy(next(event for event in events if event.get("event") == "compose-hash")))
+        compose_event = next(event for event in events if event.get("event") == "compose-hash")
+        events.insert(events.index(compose_event), copy.deepcopy(compose_event))
         update_quote_replay(report)
         with self.assertRaisesRegex(ValueError, "duplicate boot event"):
             gm.extract(report, RELEASE)
