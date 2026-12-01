@@ -52,22 +52,12 @@ At boot, dstack OS records where the CVM got its keys as the RTMR3 runtime event
 
 The dstack verifier replays this event against the quote and returns the payload, hex-encoded, as `app_info.key_provider_info`. The adapter reads it only from there. It requires `name` `kms` and an `id` listed in the gateway's static [`accepted_dstack_kms_root_ca_public_keys`](../../configuration-reference.md#static-fields). A missing or unreadable key provider, a non-KMS provider, an unlisted key, and an empty list all fail verification.
 
-The published dstack KMSes, from [cloud.phala.com/reference-values](https://cloud.phala.com/reference-values):
-
-| KMS | Contract | Root CA public key |
-| --- | --- | --- |
-| Phala | `0xEd62D54f09ED23aAFA9A62a6D7E8A7e3c74b4CcE` | `3059301306072a8648ce3d020106082a8648ce3d03010703420004e8e325a477b0bf22800dc927a46c68638938d283fe73d1f9028eeac7028193f3470122193875f598b7addc503e534712ab437b4120776bbac32ddf8897f844ee` |
-| Base | `0x2f83172A49584C017F2B256F0FB2Dca14126Ba9C` on chain 8453 | `3059301306072a8648ce3d020106082a8648ce3d030107034200048bf84f52911056474c207cb50b4e8010d984f8975ea57b8f0c8b17502181c283e93a68a9864ad19f629508cc699f125be3871ec2e26ab0597e5bca4e29b7425f` |
-| Ethereum | `0xd343a3f5593b93D8056aB5D60c433622d7D65a80` on chain 1 | `3059301306072a8648ce3d020106082a8648ce3d03010703420004daad2c8833eae6d5912fdc9b1d088caa771120fab387a019acced35f40951561a97621078a66008aaa15c51420086960be14b24dc326b5c012038fdd68812710` |
-
-A gateway that accepts all three sets:
+Phala Cloud publishes the root CA public key of each of its KMSes at [cloud.phala.com/reference-values](https://cloud.phala.com/reference-values). For example, a gateway that accepts the Phala KMS sets:
 
 ```json
 {
   "accepted_dstack_kms_root_ca_public_keys": [
-    "3059301306072a8648ce3d020106082a8648ce3d03010703420004e8e325a477b0bf22800dc927a46c68638938d283fe73d1f9028eeac7028193f3470122193875f598b7addc503e534712ab437b4120776bbac32ddf8897f844ee",
-    "3059301306072a8648ce3d020106082a8648ce3d030107034200048bf84f52911056474c207cb50b4e8010d984f8975ea57b8f0c8b17502181c283e93a68a9864ad19f629508cc699f125be3871ec2e26ab0597e5bca4e29b7425f",
-    "3059301306072a8648ce3d020106082a8648ce3d03010703420004daad2c8833eae6d5912fdc9b1d088caa771120fab387a019acced35f40951561a97621078a66008aaa15c51420086960be14b24dc326b5c012038fdd68812710"
+    "3059301306072a8648ce3d020106082a8648ce3d03010703420004e8e325a477b0bf22800dc927a46c68638938d283fe73d1f9028eeac7028193f3470122193875f598b7addc503e534712ab437b4120776bbac32ddf8897f844ee"
   ]
 }
 ```

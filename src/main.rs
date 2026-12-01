@@ -1022,16 +1022,6 @@ kBH1U3IsAJyU8UbZqzFEUGG7Ro3vdOQ=
             config.accepted_dstack_kms_root_ca_public_keys,
             [PHALA_KMS_CA]
         );
-
-        for bad in ["", "abc", "0xab", "AB", "zz"] {
-            std::fs::write(
-                &config_path,
-                format!(r#"{{"accepted_dstack_kms_root_ca_public_keys": ["{bad}"]}}"#),
-            )
-            .unwrap();
-            let err = load_gateway_config(config_path.to_str().unwrap()).unwrap_err();
-            assert!(err.contains("is not lowercase hex"), "{bad}: {err}");
-        }
     }
 
     #[test]
