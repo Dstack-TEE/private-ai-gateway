@@ -22,22 +22,31 @@ P-256 key, and `pap` rejects it as an invalid secp256k1 key. See
 
 ## Extract and render
 
-Use the repository's locked Python environment:
+Use the repository's locked Python environment. For a Stable release, run the
+following commands.
 
 ```sh
 uv sync --locked
 uv run --locked python scripts/gateway_measurements.py extract \
   --url https://tee.redpill.ai --release gateway-stable-YYYY-MM-DD \
+  --domains api.redpill.ai,tee.redpill.ai,inference.phala.com \
   --out /tmp/gateway-release
 uv run --locked python scripts/gateway_measurements.py render \
   /tmp/gateway-release/measurements.json
 ```
 
-Use the release tag and gateway URL for your channel. `extract` writes
-the three assets to `--out` (default: the current directory) and prints the
-measurements JSON. `render` prints a Markdown values table. A maintainer reviews
-the assets and attaches them to the matching release; the script does not upload
-or publish releases.
+For a Rapid release, use `--url https://rapid.api.redpill.ai`,
+`--release gateway-rapid-YYYY-MM-DD`, and
+`--domains rapid.api.redpill.ai,rapid.inference.phala.com`.
+
+Pass your channel's public hostname list for every release extraction. Each
+listed hostname must appear in the attested TLS keyset. `measurements.json` and
+the rendered notes include TLS pins for exactly those hostnames. Omitting
+`--domains` includes every hostname in the attested keyset.
+
+`extract` writes the three assets to `--out` (default: the current directory)
+and prints the measurements JSON. `render` prints a Markdown values table.
+A maintainer reviews the assets and attaches them to the matching release.
 
 For captured public evidence, replace `--url` with `--attestation report.json`.
 For a specific replica, add `--resolve tee.redpill.ai:IP_ADDRESS` to `--url`.
@@ -113,6 +122,7 @@ To prepare a Stable compose change before rollout:
 ```sh
 uv run --locked python scripts/gateway_measurements.py extract \
   --attestation report.json --compose new-docker-compose.yml \
+  --domains api.redpill.ai,tee.redpill.ai,inference.phala.com \
   --release gateway-stable-YYYY-MM-DD --out /tmp/gateway-scheduled
 ```
 
@@ -140,7 +150,8 @@ release overall. It loads each `measurements.json`, then fetches public
 `/v1/aci/attestation` evidence from every domain in those assets. Each domain
 must appear in only one channel's accepted snapshots and match one complete
 snapshot from that channel. The check compares every schema field except
-`release` and ignores domain ordering. The SPKI observed in the TLS handshake on
+`release` and compares TLS pins for the domains listed in that snapshot.
+It ignores domain ordering. The SPKI observed in the TLS handshake on
 that same connection must also match that snapshot's value for
 the domain. Missing peer-certificate evidence fails closed. A rollout can serve the old
 snapshot on one domain and a prerelease snapshot on another. Individual fields

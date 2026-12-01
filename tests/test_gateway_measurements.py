@@ -78,6 +78,25 @@ class MeasurementsTests(unittest.TestCase):
                 self.assertEqual((Path(out) / "app_compose.json").read_text(), app)
                 self.assertEqual((Path(out) / "docker-compose.yml").read_text(), compose)
 
+    def test_extract_and_render_only_selected_domains(self):
+        with tempfile.TemporaryDirectory(prefix="extract-") as out, redirect_stdout(io.StringIO()):
+            args = ["extract", "--attestation", str(FIXTURES / "gateway-attestation.json"),
+                    "--release", RELEASE, "--domains", "tee.redpill.ai,api.redpill.ai", "--out", out]
+            self.assertEqual(gm.main(args), 0)
+            snapshot = gm.read_json(Path(out) / "measurements.json")
+        domains = ["api.redpill.ai", "tee.redpill.ai"]
+        self.assertEqual(snapshot, {**EXPECTED, "domains": domains,
+                                    "tls": {hostname: EXPECTED["tls"][hostname] for hostname in domains}})
+        self.assertNotIn("inference.phala.com", gm.render(snapshot))
+
+    def test_extract_rejects_domain_absent_from_keyset(self):
+        with tempfile.TemporaryDirectory(prefix="extract-") as out, redirect_stderr(io.StringIO()) as error:
+            args = ["extract", "--attestation", str(FIXTURES / "gateway-attestation.json"),
+                    "--release", RELEASE, "--domains", "tee.redpill.ai,missing.example.com", "--out", out]
+            self.assertEqual(gm.main(args), 1)
+            self.assertIn("domain absent from attested TLS keyset: missing.example.com", error.getvalue())
+            self.assertEqual(list(Path(out).iterdir()), [])
+
     def test_extract_rejects_invalid_release_tags(self):
         for tag in ("gateway-beta-2026-11-04", "gateway-rapid-2026-11-04-0"):
             with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, "invalid gateway release tag"):
@@ -413,6 +432,32 @@ class CheckTests(unittest.TestCase):
         for hostname in EXPECTED["domains"]:
             self.assertIn(f"{hostname}: matches {RELEASE}", output)
             self.assertIn(f"https://{hostname}/v1/aci/attestation", calls)
+
+    def test_checks_only_published_domains_from_both_channels(self):
+        stable_domains = EXPECTED["domains"]
+        rapid_domains = ["rapid.api.redpill.ai", "rapid.inference.phala.com"]
+        stable_report = copy.deepcopy(REPORT)
+        rapid_report = copy.deepcopy(REPORT)
+        unpublished = {"domain": "unpublished.example.com", "spki_sha256": "ee" * 32}
+        stable_report["attestation"]["workload_keyset"]["tls_public_keys"].append(unpublished)
+        rapid_report["attestation"]["workload_keyset"]["tls_public_keys"] = [
+            {"domain": rapid_domains[0], "spki_sha256": "aa" * 32},
+            {"domain": rapid_domains[1], "spki_sha256": "bb" * 32},
+            unpublished,
+        ]
+        stable = {**EXPECTED, "release": "gateway-stable-2026-11-04"}
+        rapid, _, _ = gm.extract(rapid_report, "gateway-rapid-2026-11-04", domains=rapid_domains)
+        result, output, error, calls = self.run_check(
+            releases=[release(stable), release(rapid)],
+            assets={snapshot["release"]: snapshot for snapshot in (stable, rapid)},
+            reports={**dict.fromkeys(stable_domains, stable_report), **dict.fromkeys(rapid_domains, rapid_report)},
+        )
+        self.assertEqual((result, error), (0, ""))
+        for snapshot in (stable, rapid):
+            for hostname in snapshot["domains"]:
+                self.assertIn(f"{hostname}: matches {snapshot['release']}", output)
+        self.assertCountEqual([url for url in calls if url.endswith("/v1/aci/attestation")],
+                              [f"https://{hostname}/v1/aci/attestation" for hostname in stable_domains + rapid_domains])
 
     def test_published_v1_asset_still_matches_live_v2_measurements(self):
         result, output, error, _ = self.run_check(assets={RELEASE: LEGACY})
