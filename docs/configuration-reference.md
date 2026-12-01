@@ -431,21 +431,16 @@ BUILD_OUTPUT_SHA256=<64-character-hex>
 short hash, or non-hex commit is rejected. When the launcher file is absent, the
 report omits source provenance.
 
-A launcher that builds the gateway also writes three optional keys:
-
-- `LAUNCHER_SOURCE` is the launcher's own source: an `https` URL ending in
-  `@` and a 40-character lowercase hex commit.
-- `SOURCE_SHA256` is the SHA-256 source pin of the gateway commit, which the
-  launcher checks before building. It is empty when the deployment sets no pin.
-- `BUILD_OUTPUT_SHA256` is the SHA-256 of the gateway binary the launcher built.
-
-A missing key is not reported. A present key with a malformed value, other than
-an empty `SOURCE_SHA256`, fails startup. The report carries them as:
+A launcher that builds the gateway may also write `LAUNCHER_SOURCE` (its own
+source, `https://…@<40-hex commit>`), `SOURCE_SHA256` (the gateway source pin it
+checked, empty when unset) and `BUILD_OUTPUT_SHA256` (the built binary's
+SHA-256). Missing keys are not reported; malformed values fail startup. The
+report carries them as:
 
 ```json
 "source_provenance": {
-  "repo_url": "https://github.com/Dstack-TEE/private-ai-gateway.git",
-  "repo_commit": "<commit>",
+  "repo_url": "…",
+  "repo_commit": "…",
   "image_digest": null,
   "image_provenance": {
     "launcher_source": "<LAUNCHER_SOURCE>",
@@ -455,11 +450,9 @@ an empty `SOURCE_SHA256`, fails startup. The report carries them as:
 }
 ```
 
-`image_provenance` is `null` when `LAUNCHER_SOURCE` is absent.
-`build_output_sha256` is a provenance extension field, so it is not part of
-renewal-family identity ([ACI §3.1](../spec/aci.md#31-workload-keyset)). Each
-replica builds its own binary, and two builds are not guaranteed to be
-byte-identical.
+`build_output_sha256` is a provenance extension field, outside renewal-family
+identity ([ACI §3.1](../spec/aci.md#31-workload-keyset)), because two replicas'
+builds are not guaranteed to be byte-identical.
 
 The report's `source_provenance` field is the gateway's own statement of these
 values, not evidence. The evidence is the measured `app_compose` preimage that

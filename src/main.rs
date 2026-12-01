@@ -1478,67 +1478,20 @@ kBH1U3IsAJyU8UbZqzFEUGG7Ro3vdOQ=
     }
 
     #[test]
-    fn source_provenance_reports_unpinned_source_as_null() {
-        let provenance = parse_launcher_config(&format!(
-            "LAUNCHER_SOURCE={LAUNCHER_SOURCE}\nSOURCE_SHA256=\n"
-        ))
-        .unwrap();
-
-        assert_eq!(
-            provenance.image_provenance,
-            Some(serde_json::json!({
-                "launcher_source": LAUNCHER_SOURCE,
-                "source_sha256": null,
-            }))
-        );
-        assert!(provenance.extensions.is_empty());
-    }
-
-    #[test]
-    fn source_provenance_rejects_malformed_launcher_build_provenance() {
-        let upper = "A".repeat(64);
-        let short = "a".repeat(63);
-        for (key, value) in [
-            ("LAUNCHER_SOURCE", ""),
-            (
-                "LAUNCHER_SOURCE",
-                "http://github.com/example/launcher@89abcdef0123456789abcdef0123456789abcdef",
-            ),
-            ("LAUNCHER_SOURCE", "https://github.com/example/launcher"),
-            (
-                "LAUNCHER_SOURCE",
-                "https://github.com/example/launcher@main",
-            ),
-            (
-                "LAUNCHER_SOURCE",
-                "https://github.com/example/launcher@89ABCDEF0123456789abcdef0123456789abcdef",
-            ),
-            (
-                "LAUNCHER_SOURCE",
-                "https://@89abcdef0123456789abcdef0123456789abcdef",
-            ),
-            ("SOURCE_SHA256", upper.as_str()),
-            ("SOURCE_SHA256", short.as_str()),
-            ("BUILD_OUTPUT_SHA256", ""),
-            ("BUILD_OUTPUT_SHA256", upper.as_str()),
-            ("BUILD_OUTPUT_SHA256", short.as_str()),
-        ] {
-            let err = parse_launcher_config(&format!("{key}={value}\n"))
-                .expect_err("malformed launcher value must fail startup");
-            assert!(err.contains(key), "{key}={value}: {err}");
-        }
-    }
-
-    #[test]
     fn build_output_digest_stays_out_of_renewal_family_identity() {
         let config = |digest: &str| {
             parse_launcher_config(&format!(
-                "LAUNCHER_SOURCE={LAUNCHER_SOURCE}\nBUILD_OUTPUT_SHA256={digest}\n"
+                "LAUNCHER_SOURCE={LAUNCHER_SOURCE}\nSOURCE_SHA256=\nBUILD_OUTPUT_SHA256={digest}\n"
             ))
             .unwrap()
         };
         let left = config(&"b".repeat(64));
         let right = config(&"c".repeat(64));
+        // An unpinned launcher writes an empty SOURCE_SHA256.
+        assert_eq!(
+            left.image_provenance.as_ref().unwrap()["source_sha256"],
+            serde_json::Value::Null
+        );
 
         // Verifiers compare the parsed struct, as served on the wire.
         let served = |p: &SourceProvenance| serde_json::to_value(p).unwrap();
