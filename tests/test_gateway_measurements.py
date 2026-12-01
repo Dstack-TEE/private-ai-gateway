@@ -68,14 +68,20 @@ class MeasurementsTests(unittest.TestCase):
         self.assertEqual(actual, EXPECTED)
         self.assertEqual(hashlib.sha256(app.encode()).hexdigest(), EXPECTED["app"]["compose_hash"])
         self.assertEqual(json.loads(app)["docker_compose_file"], compose)
-        with tempfile.TemporaryDirectory(prefix="extract-") as out:
-            with redirect_stdout(io.StringIO()):
-                result = gm.main(["extract", "--attestation", str(FIXTURES / "gateway-attestation.json"),
-                                  "--release", RELEASE, "--out", out])
-            self.assertEqual(result, 0)
-            self.assertEqual(gm.read_json(Path(out) / "measurements.json"), EXPECTED)
-            self.assertEqual((Path(out) / "app_compose.json").read_text(), app)
-            self.assertEqual((Path(out) / "docker-compose.yml").read_text(), compose)
+        for tag in (RELEASE, "gateway-rapid-2026-11-04-2"):
+            with self.subTest(tag=tag), tempfile.TemporaryDirectory(prefix="extract-") as out:
+                with redirect_stdout(io.StringIO()):
+                    result = gm.main(["extract", "--attestation", str(FIXTURES / "gateway-attestation.json"),
+                                      "--release", tag, "--out", out])
+                self.assertEqual(result, 0)
+                self.assertEqual(gm.read_json(Path(out) / "measurements.json"), {**EXPECTED, "release": tag})
+                self.assertEqual((Path(out) / "app_compose.json").read_text(), app)
+                self.assertEqual((Path(out) / "docker-compose.yml").read_text(), compose)
+
+    def test_extract_rejects_invalid_release_tags(self):
+        for tag in ("gateway-beta-2026-11-04", "gateway-rapid-2026-11-04-0"):
+            with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, "invalid gateway release tag"):
+                gm.extract(REPORT, tag)
 
     def test_event_log_and_vm_json_strings(self):
         report = copy.deepcopy(REPORT)
@@ -540,6 +546,52 @@ class CheckTests(unittest.TestCase):
         result, _, error, _ = self.run_check(releases=[release(old, published_at="2026-11-04T00:00:00Z"),
                                                      draft, desktop, release()])
         self.assertEqual((result, error), (0, ""))
+
+    def test_latest_full_release_and_newer_prereleases_are_selected_per_channel(self):
+        stable = {**EXPECTED, "kms": {**EXPECTED["kms"], "k256_public_key": OTHER_K256_ROOT}}
+        stable_next = {**EXPECTED, "release": "gateway-prod-2026-11-06"}
+        rapid_hostname = "rapid.api.redpill.ai"
+        rapid_report = copy.deepcopy(REPORT)
+        keyset = rapid_report["attestation"]["workload_keyset"]
+        keyset["tls_public_keys"] = [{**keyset["tls_public_keys"][0], "domain": rapid_hostname}]
+        rapid, _, _ = gm.extract(rapid_report, "gateway-rapid-2026-11-10")
+        rapid_next = {**rapid, "release": "gateway-rapid-2026-11-12"}
+        rapid_old = {**rapid, "release": "gateway-rapid-2026-11-09"}
+        assets = {snapshot["release"]: snapshot for snapshot in (stable, stable_next, rapid, rapid_next)}
+        result, output, error, calls = self.run_check(
+            releases=[release(rapid_next, prerelease=True), release(rapid), release(rapid_old, prerelease=True),
+                      release(stable_next, prerelease=True), release(stable)],
+            assets=assets, reports={rapid_hostname: rapid_report},
+        )
+        self.assertEqual((result, error), (0, ""))
+        self.assertIn(f"tee.redpill.ai: matches {stable_next['release']}", output)
+        self.assertIn(f"{rapid_hostname}: matches {rapid['release']}", output)
+        self.assertCountEqual([url for url in calls if url.startswith("https://fixture.invalid/")],
+                              [f"https://fixture.invalid/{tag}.json" for tag in assets])
+
+    def test_channel_without_a_full_release_does_not_contribute_prereleases(self):
+        rapid = {**EXPECTED, "release": "gateway-rapid-2026-11-06"}
+        prerelease = release(prerelease=True)
+        result, output, error, calls = self.run_check(
+            releases=[prerelease, release(rapid)], assets={rapid["release"]: rapid},
+        )
+        self.assertEqual((result, error), (0, ""))
+        self.assertIn(f"tee.redpill.ai: matches {rapid['release']}", output)
+        self.assertNotIn(f"https://fixture.invalid/{RELEASE}.json", calls)
+
+        result, _, error, calls = self.run_check(releases=[prerelease, release(rapid, prerelease=True)])
+        self.assertEqual(result, 1)
+        self.assertIn("no published gateway release found in either channel", error)
+        self.assertEqual(len(calls), 1)
+
+    def test_hostname_in_both_channels_fails_before_live_requests(self):
+        rapid = {**EXPECTED, "release": "gateway-rapid-2026-11-06"}
+        result, _, error, calls = self.run_check(
+            releases=[release(), release(rapid)], assets={RELEASE: EXPECTED, rapid["release"]: rapid}, summary=True,
+        )
+        self.assertEqual(result, 1)
+        self.assertIn("api.redpill.ai appears in both Stable and Rapid release measurements", error)
+        self.assertFalse(any("/v1/aci/attestation" in url for url in calls))
 
     def test_missing_release_asset_is_clear_error_before_live_requests(self):
         result, _, error, calls = self.run_check(releases=[{**release(), "assets": []}])

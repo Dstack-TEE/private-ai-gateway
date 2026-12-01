@@ -1,8 +1,13 @@
 # Gateway release measurements
 
-Production deployment releases use `gateway-prod-YYYY-MM-DD` tags (with a `-N` suffix for a second
-release on the same date) in
+Gateway deployment releases are listed in
 [Dstack-TEE/private-ai-gateway](https://github.com/Dstack-TEE/private-ai-gateway/releases).
+Stable releases use `gateway-prod-YYYY-MM-DD` tags and are announced as
+prereleases three days before rollout. Rapid releases use
+`gateway-rapid-YYYY-MM-DD` tags and are published as full releases at rollout,
+without advance notice. Both channels use a `-N` suffix for additional releases
+on the same date.
+
 Each release carries `measurements.json`, `app_compose.json`, and
 `docker-compose.yml` assets. The JSON asset is the source of release measurement
 values for release notes, documentation, and the live drift monitor. Older
@@ -27,7 +32,7 @@ uv run --locked python scripts/gateway_measurements.py render \
   /tmp/gateway-release/measurements.json
 ```
 
-Replace the release date with the deployment's release tag. `extract` writes
+Use the release tag and gateway URL for your channel. `extract` writes
 the three assets to `--out` (default: the current directory) and prints the
 measurements JSON. `render` prints a Markdown values table. A maintainer reviews
 the assets and attaches them to the matching release; the script does not upload
@@ -102,7 +107,7 @@ pap verify https://tee.redpill.ai \
   --accept-dstack-kms-root-public-key <kms.k256_public_key>
 ```
 
-To prepare a compose change before rollout:
+To prepare a Stable compose change before rollout:
 
 ```sh
 uv run --locked python scripts/gateway_measurements.py extract \
@@ -124,15 +129,17 @@ uv run --locked python scripts/gateway_measurements.py check
 # Optional: --repo owner/repo (defaults to Dstack-TEE/private-ai-gateway)
 ```
 
-The check selects the full production release with the highest rollout tag and
-accepts production prereleases with higher tags. It sorts tags by date, then by
-the numeric suffix, which defaults to 1. GitHub's publication timestamp can
-reflect the prerelease announcement before promotion. Older tags cannot extend
-acceptance of an earlier deployment. The check loads each `measurements.json`,
-then fetches public `/v1/aci/attestation` evidence from every domain in those assets.
-Each domain must match one complete accepted snapshot, comparing every schema
-field except `release`; domain ordering is ignored. The SPKI observed in the TLS
-handshake on that same connection must also match that snapshot's value for
+For each channel, the check selects the full release with the highest rollout
+tag and accepts that channel's prereleases with higher tags. It sorts tags by
+date, then by the numeric suffix, which defaults to 1. GitHub's publication
+timestamp can reflect the prerelease announcement before promotion. The check
+skips a channel until its first full release and requires at least one full
+release overall. It loads each `measurements.json`, then fetches public
+`/v1/aci/attestation` evidence from every domain in those assets. Each domain
+must appear in only one channel's accepted snapshots and match one complete
+snapshot from that channel. The check compares every schema field except
+`release` and ignores domain ordering. The SPKI observed in the TLS handshake on
+that same connection must also match that snapshot's value for
 the domain. Missing peer-certificate evidence fails closed. A rollout can serve the old
 snapshot on one domain and a prerelease snapshot on another. Individual fields
 from different releases cannot be combined to pass. Promoting the new release
