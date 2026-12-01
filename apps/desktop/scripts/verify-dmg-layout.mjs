@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, readdir, rmdir, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rmdir, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import path from "node:path";
@@ -17,19 +17,10 @@ let mounted = false;
 try {
   execFileSync("hdiutil", ["attach", "-readonly", "-nobrowse", "-mountpoint", mount, path.resolve(dmg)], { timeout: 30_000, stdio: "pipe" });
   mounted = true;
-  const entries = await readdir(mount);
-  assert.ok(entries.includes(`${config.productName}.app`), "DMG does not contain the application bundle");
-  assert.ok(entries.includes("Applications"), "DMG does not contain the Applications link");
-
-  const background = path.join(mount, ".background", path.basename(layout.background));
-  assert.deepEqual(await readFile(background), await readFile(path.join(appRoot, "src-tauri", layout.background)));
-
-  const hasFinderLayout = await stat(path.join(mount, ".DS_STORE")).then(() => true).catch(() => false);
-  if (hasFinderLayout) {
-    const output = execFileSync("osascript", ["-", mount, `${config.productName}.app`], {
-      encoding: "utf8",
-      timeout: 20_000,
-      input: `on run argv
+  const output = execFileSync("osascript", ["-", mount, `${config.productName}.app`], {
+    encoding: "utf8",
+    timeout: 20_000,
+    input: `on run argv
       set volumeFolder to POSIX file (item 1 of argv) as alias
       set appName to item 2 of argv
       tell application "Finder"
@@ -51,14 +42,13 @@ try {
       end tell
       return (item 1 of appPoint as text) & "," & (item 2 of appPoint as text) & "," & (item 1 of folderPoint as text) & "," & (item 2 of folderPoint as text) & "," & (viewWidth as text) & "," & (viewHeight as text) & "," & (iconSize as text)
     end run`,
-    });
-    const coordinates = output.trim();
-    const expected = [layout.appPosition.x, layout.appPosition.y, layout.applicationFolderPosition.x, layout.applicationFolderPosition.y, layout.windowSize.width, layout.windowSize.height, 128];
-    assert.deepEqual(coordinates.split(",").map(Number), expected, "Finder layout differs from the Tauri configuration");
-    console.log(`Verified DMG app/Applications centers, window and icon size: ${coordinates}`);
-  } else {
-    console.log("Verified DMG contents and background. Finder layout is skipped in CI by Tauri.");
-  }
+  });
+  const coordinates = output.trim();
+  const expected = [layout.appPosition.x, layout.appPosition.y, layout.applicationFolderPosition.x, layout.applicationFolderPosition.y, layout.windowSize.width, layout.windowSize.height, 128];
+  assert.deepEqual(coordinates.split(",").map(Number), expected, "Finder layout differs from the Tauri configuration");
+  const background = path.join(mount, ".background", path.basename(layout.background));
+  assert.deepEqual(await readFile(background), await readFile(path.join(appRoot, "src-tauri", layout.background)));
+  console.log(`Verified DMG app/Applications centers, window and icon size: ${coordinates}`);
 } finally {
   if (mounted) await detach(mount);
   await rmdir(mount).catch((error) => { if (error.code !== "ENOENT") throw error; });
