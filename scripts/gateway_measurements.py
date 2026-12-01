@@ -26,7 +26,8 @@ import yaml
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from eth_keys import keys as secp256k1
-from eth_utils import keccak
+from eth_keys.exceptions import BadSignature
+from eth_utils import ValidationError, keccak
 
 SCHEMA = "gateway-measurements/v2"
 LEGACY_SCHEMA = "gateway-measurements/v1"
@@ -158,10 +159,13 @@ def fetch_attestation_for_check(url):
 
 def compressed_k256(value):
     raw = hex_bytes(value)
-    if len(raw) == 65 and raw[0] == 4:
-        return secp256k1.PublicKey(raw[1:]).to_compressed_bytes().hex()
-    require(len(raw) == 33, "expected a secp256k1 public key")
-    return secp256k1.PublicKey.from_compressed_bytes(raw).to_compressed_bytes().hex()
+    try:
+        if len(raw) == 65 and raw[0] == 4:
+            return secp256k1.PublicKey(raw[1:]).to_compressed_bytes().hex()
+        require(len(raw) == 33, "expected a secp256k1 public key")
+        return secp256k1.PublicKey.from_compressed_bytes(raw).to_compressed_bytes().hex()
+    except ValidationError as exc:
+        raise ValueError("invalid KMS custody public key") from exc
 
 
 def recover_k256(message, signature):
@@ -169,9 +173,12 @@ def recover_k256(message, signature):
     raw = hex_bytes(signature, 65)
     recovery = raw[64] - 27 if 27 <= raw[64] <= 30 else raw[64]
     require(recovery in (0, 1), "invalid signature recovery id")
-    sig = secp256k1.Signature(vrs=(recovery, int.from_bytes(raw[:32], "big"),
-                                   int.from_bytes(raw[32:64], "big")))
-    return sig.recover_public_key_from_msg_hash(keccak(message)).to_compressed_bytes()
+    try:
+        sig = secp256k1.Signature(vrs=(recovery, int.from_bytes(raw[:32], "big"),
+                                     int.from_bytes(raw[32:64], "big")))
+        return sig.recover_public_key_from_msg_hash(keccak(message)).to_compressed_bytes()
+    except (BadSignature, ValidationError) as exc:
+        raise ValueError("invalid KMS custody signature") from exc
 
 
 def kms_k256_root(evidence, app_id):

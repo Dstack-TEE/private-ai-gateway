@@ -292,6 +292,19 @@ class KmsRootTests(unittest.TestCase):
                 self.assertEqual(gm.main(["extract", "--attestation", str(path), "--release", RELEASE, "--out", out]), 1)
         self.assertIn("key custody", error.getvalue())
 
+    def test_cli_error_is_clean_with_an_invalid_custody_signature(self):
+        report = copy.deepcopy(REPORT)
+        chain = report["attestation"]["evidence"]["key_custody"]["keys"][0]["signature_chain"]
+        chain[0] = "00" * 32 + chain[0][64:]
+        with tempfile.TemporaryDirectory() as out:
+            path = Path(out) / "invalid-custody-signature.json"
+            path.write_text(json.dumps(report))
+            error = io.StringIO()
+            with redirect_stderr(error):
+                self.assertEqual(gm.main(["extract", "--attestation", str(path), "--release", RELEASE, "--out", out]), 1)
+        self.assertIn("error: invalid KMS custody signature", error.getvalue())
+        self.assertNotIn("Traceback", error.getvalue())
+
     def test_render_labels_both_kms_keys(self):
         rendered = gm.render(EXPECTED)
         self.assertIn(f"| kms.k256_public_key | `{FIXTURE_K256_ROOT}` |", rendered)
