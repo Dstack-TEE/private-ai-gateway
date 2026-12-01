@@ -298,6 +298,43 @@ async fn redpill_does_not_retry_balance_without_funding_for_other_key_errors() {
 }
 
 #[tokio::test]
+async fn redpill_subscription_key_errors_explain_how_to_continue() {
+    let cases = [
+        (
+            StatusCode::FORBIDDEN,
+            "subscription_personal_org_only",
+            "Account: Subscriptions work only in your personal organization. Choose Balance or switch to your personal organization.",
+        ),
+        (
+            StatusCode::CONFLICT,
+            "no_active_subscription",
+            "Account: This account has no active API subscription. Choose Balance or renew your subscription.",
+        ),
+    ];
+    let client = client().unwrap();
+    let installation_id = Uuid::new_v4().to_string();
+    for (status, code, message) in cases {
+        let (base, _server) = serve_test_app(Router::new().route(
+            "/key",
+            post(move |Json(request): Json<Value>| async move {
+                assert_eq!(request["funding"], "subscription");
+                (status, Json(json!({"detail": {"error": code}})))
+            }),
+        ))
+        .await;
+        let error = issue_redpill_key(
+            &client,
+            &format!("{base}/key"),
+            "test-token",
+            key_request(&installation_id, Some(AccountFunding::Subscription)),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, Error::account(message));
+    }
+}
+
+#[tokio::test]
 async fn failed_authorization_is_terminal_and_repeatable() {
     let profile = ConfidentialProfileInput {
         id: "profile-test".into(),
