@@ -12,10 +12,13 @@ import sys
 from typing import Any
 
 from .common import (
+    allow_stale_tcb,
     emit,
     failed,
     json_evidence_bundle,
     provider_options,
+    require_production_os_image,
+    require_tcb_status,
     tdx_debug_enabled,
     verifier_id_for,
     tdx_session_material,
@@ -120,18 +123,17 @@ async def verify_phala_direct(request: dict[str, Any]) -> None:
     """Verify a Phala Inference Guard or dstack-vllm-proxy endpoint directly.
 
     Verify the version 2 report's TDX quote, report_data binding (signing
-    address, request nonce and custom-domain TLS SPKI), measured compose, and
-    GPUs: dstack's boot-time attestation of every attested GPU, or no GPU
-    evidence from a CPU-only CVM. Return the attested TLS SPKI
-    for the forwarding backend to pin. Record the runtime GPU evidence, TCB
-    status and OS classification as supplemental claims.
+    address, request nonce and custom-domain TLS SPKI), measured compose, an
+    UpToDate TCB, a production dstack OS image, and GPUs: dstack's boot-time
+    attestation of every attested GPU, or no GPU evidence from a CPU-only CVM.
+    Return the attested TLS SPKI for the forwarding backend to pin. Record the
+    runtime GPU evidence as a supplemental claim.
     """
     import requests
 
     from confidential_verifier.verifiers.dstack import DstackVerifier, verify_report_data
     from confidential_verifier.verifiers.nearai import _tdx_report_data_hex
     from confidential_verifier.verifiers.nvidia import NvidiaGpuVerifier
-    from dstack_os_image import resolve_os_image
 
     provider = "phala-direct"
     verifier_id = verifier_id_for(provider)
@@ -317,7 +319,25 @@ async def verify_phala_direct(request: dict[str, Any]) -> None:
         )
         return
 
-    # 3. GPUs, keyed off the attested GPU count.
+    # 3. Platform: the TCB status and OS image hash come from the quote and boot
+    # measurements the dstack verifier just checked.
+    os_image_hash = app_info.get("os_image_hash") or dstack_details.get("os_image_hash")
+    try:
+        tcb_status = require_tcb_status(
+            dstack_details.get("tcb_status"), allow_stale_tcb(options)
+        )
+        os_image = require_production_os_image(os_image_hash)
+    except ValueError as exc:
+        failed(
+            provider,
+            f"PhalaDirect {exc}",
+            failure="policy_rejected",
+            evidence=evidence,
+            verifier_id=verifier_id,
+        )
+        return
+
+    # 4. GPUs, keyed off the attested GPU count.
     num_gpus = _attested_gpu_count(vm_config)
     if num_gpus is None:
         failed(
@@ -339,7 +359,7 @@ async def verify_phala_direct(request: dict[str, Any]) -> None:
         )
         return
 
-    # 4. report_data binding: nonce + signing address + TLS SPKI. Parse
+    # 5. report_data binding: nonce + signing address + TLS SPKI. Parse
     # report_data from the quote bytes the dstack verifier just proved authentic
     # (it does not surface report_data itself).
     report_data_hex = dstack_result.get("report_data") or _tdx_report_data_hex(intel_quote)
@@ -368,7 +388,7 @@ async def verify_phala_direct(request: dict[str, Any]) -> None:
         )
         return
 
-    # 5. Runtime GPU evidence — supplemental to the boot-time gate above. NRAS
+    # 6. Runtime GPU evidence — supplemental to the boot-time gate above. NRAS
     # is called directly over TLS, so its verdict is NVIDIA's; the per-request
     # nonce shows the evidence is fresh but not which machine it came from.
     gpu_evidence_present = False
@@ -392,21 +412,6 @@ async def verify_phala_direct(request: dict[str, Any]) -> None:
             gpu_attested = bool(gpu_result.model_verified) and bool(gpu_evidence_nonce_matched)
         except Exception:  # noqa: BLE001 - supplemental; a GPU error is never fatal
             gpu_attested = False
-
-    # The verified OS image hash binds the published metadata, including is_dev.
-    # Known hashes resolve offline. Unresolved hashes leave the OS claim unknown.
-    tcb_status = dstack_details.get("tcb_status")
-    os_image_hash = app_info.get("os_image_hash") or dstack_details.get("os_image_hash")
-
-    os_image = resolve_os_image(os_image_hash) if os_image_hash else None
-    if os_image is not None:
-        os_image_is_dev = bool(os_image.get("is_dev"))
-        os_image_version = os_image.get("version")
-        production_os_image = not os_image_is_dev
-    else:
-        os_image_is_dev = None
-        os_image_version = None
-        production_os_image = None
 
     material = tdx_session_material(intel_quote)
     if material:
@@ -437,12 +442,11 @@ async def verify_phala_direct(request: dict[str, Any]) -> None:
                 "compose_hash_verified": True,
                 "tdx_debug_mode": False,
                 # OS-image provenance, resolved from dstack's published image and
-                # bound to the attested os_image_hash. production_os_image is the
-                # prod-vs-dev decision (None only if the hash could not be resolved).
+                # bound to the attested os_image_hash. Only production images pass.
                 "os_image_hash": os_image_hash,
-                "os_image_version": os_image_version,
-                "os_image_is_dev": os_image_is_dev,
-                "production_os_image": production_os_image,
+                "os_image_version": os_image.get("version"),
+                "os_image_is_dev": False,
+                "production_os_image": True,
                 # The attested GPU count and boot-time GPU attestation are the
                 # gate; the runtime NRAS outcome below is supplemental.
                 "num_gpus": num_gpus,

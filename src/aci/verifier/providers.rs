@@ -423,6 +423,14 @@ impl PhalaDirectProviderVerifier {
         self
     }
 
+    /// Admit a stale, non-revoked platform TCB. The bridge otherwise requires `UpToDate`.
+    pub fn with_allow_stale_tcb(mut self, allow_stale: bool) -> Self {
+        if allow_stale {
+            self.verifier = self.verifier.with_option("allow_stale_tcb", "true");
+        }
+        self
+    }
+
     #[cfg(test)]
     pub(super) fn with_command(
         command: Vec<String>,

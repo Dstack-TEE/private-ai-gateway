@@ -16,6 +16,9 @@ Pins:
     fingerprint), an app_compose that is not the RTMR3-measured compose (even with
     a self-consistent info.compose_hash), a missing measured compose hash, and a
     dstack failure are each rejected;
+  - the platform must run a production dstack OS image with an UpToDate TCB: a
+    dev or unresolvable image, a missing TCB status, and a Revoked TCB are always
+    rejected; an OutOfDate TCB passes only with the gateway's allow_stale_tcb;
   - GPUs follow the attested num_gpus: a CVM with GPUs needs the measured
     boot-time GPU attestation in CC or Protected PCIe mode (a missing event,
     a bad outcome, a device count other than num_gpus, or an event emitted
@@ -51,8 +54,9 @@ from confidential_verifier.verifiers import nvidia as nvidia_mod  # noqa: E402
 ADDR = "11" * 20  # 20-byte ECDSA signing address (no 0x)
 FP = "ab" * 32  # genuine custom-domain SPKI fingerprint
 URL_ORIGIN = "https://model-a.phala.example"
-# A real seeded dstack OS image hash (dev image 0.5.9) so the genuine path resolves
-# production_os_image offline from dstack_os_image.KNOWN_OS_IMAGES.
+# Real seeded dstack OS image hashes, so OS resolution stays offline via
+# dstack_os_image.KNOWN_OS_IMAGES: production 0.6.5 and dev 0.5.9.
+SEED_PROD_HASH = "4771a29e03e93f0e2d5e37174cd8bb1112942c9689deb36b16c5df9e183d8623"
 SEED_DEV_HASH = "0e09f2bcb510c682b461d16b97192c710886db582852991e05146291063f890b"
 APP_COMPOSE = "services: []"
 # The compose-hash event the stub dstack verifier reports as replayed into RTMR3.
@@ -142,10 +146,19 @@ def _make_requests_get(report_builder):
 
 
 class _StubDstack:
-    def __init__(self, url=None, *, is_valid=True, os_image_hash=SEED_DEV_HASH, compose_hash=MEASURED_COMPOSE_HASH):
+    def __init__(
+        self,
+        url=None,
+        *,
+        is_valid=True,
+        os_image_hash=SEED_PROD_HASH,
+        compose_hash=MEASURED_COMPOSE_HASH,
+        tcb_status="UpToDate",
+    ):
         self._is_valid = is_valid
         self._os_image_hash = os_image_hash
         self._compose_hash = compose_hash
+        self._tcb_status = tcb_status
 
     def verify(self, quote, event_log, vm_config):
         if not self._is_valid:
@@ -159,7 +172,10 @@ class _StubDstack:
             app_info["os_image_hash"] = self._os_image_hash
         if self._compose_hash is not None:
             app_info["compose_hash"] = self._compose_hash
-        return {"is_valid": True, "details": {"tcb_status": "UpToDate", "app_info": app_info}}
+        details = {"app_info": app_info}
+        if self._tcb_status is not None:
+            details["tcb_status"] = self._tcb_status
+        return {"is_valid": True, "details": details}
 
 
 def _stub_gpu(ok=True):
@@ -177,15 +193,17 @@ def _run(
     report_builder,
     dstack_valid=True,
     gpu_ok=True,
-    os_image_hash=SEED_DEV_HASH,
+    os_image_hash=SEED_PROD_HASH,
     compose_hash=MEASURED_COMPOSE_HASH,
     accepted_subjects=(),
+    tcb_status="UpToDate",
+    allow_stale_tcb=False,
 ) -> dict:
     """Run verify_phala_direct with stubs and return the emitted JSON result.
 
     OS-image resolution stays offline: seeded hashes resolve from
     KNOWN_OS_IMAGES, and DSTACK_OS_IMAGE_OFFLINE blocks any network for unseeded
-    ones (so an unknown hash yields production_os_image=None).
+    ones (so an unknown hash cannot resolve).
     """
     orig_get = requests_mod.get
     orig_dstack = dstack_mod.DstackVerifier
@@ -193,7 +211,11 @@ def _run(
     orig_offline = os.environ.get("DSTACK_OS_IMAGE_OFFLINE")
     requests_mod.get = _make_requests_get(report_builder)
     dstack_mod.DstackVerifier = lambda url=None: _StubDstack(
-        url, is_valid=dstack_valid, os_image_hash=os_image_hash, compose_hash=compose_hash
+        url,
+        is_valid=dstack_valid,
+        os_image_hash=os_image_hash,
+        compose_hash=compose_hash,
+        tcb_status=tcb_status,
     )
     nvidia_mod.NvidiaGpuVerifier = _stub_gpu(gpu_ok)
     os.environ["DSTACK_OS_IMAGE_OFFLINE"] = "1"
@@ -205,6 +227,7 @@ def _run(
         "provider_options": {
             "phala_direct_bearer_token": "tok",
             **{f"phala_direct_accepted_subject:{subject}": "true" for subject in accepted_subjects},
+            **({"allow_stale_tcb": "true"} if allow_stale_tcb else {}),
         },
         "timeout_seconds": 5,
     }
@@ -244,15 +267,14 @@ def check() -> list[str]:
         if claims.get("gpu_verified") is not True:
             f.append("genuine: expected gpu_verified true for a fresh GPU pass")
         # OS-image provenance: the attested os_image_hash resolves (offline, from the
-        # seed map) to a known dev image, so production_os_image must be False — not
-        # None, and never a fake True.
-        if claims.get("os_image_hash") != SEED_DEV_HASH:
+        # seed map) to a production image.
+        if claims.get("os_image_hash") != SEED_PROD_HASH:
             f.append(f"genuine: os_image_hash not surfaced ({claims.get('os_image_hash')!r})")
-        if claims.get("os_image_is_dev") is not True:
-            f.append("genuine: seeded dev image must surface os_image_is_dev=true")
-        if claims.get("production_os_image") is not False:
-            f.append("genuine: a dev image must yield production_os_image=false")
-        if claims.get("os_image_version") != "0.5.9":
+        if claims.get("os_image_is_dev") is not False:
+            f.append("genuine: production image must surface os_image_is_dev=false")
+        if claims.get("production_os_image") is not True:
+            f.append("genuine: production image must yield production_os_image=true")
+        if claims.get("os_image_version") != "0.6.5":
             f.append("genuine: os_image_version not surfaced from resolved metadata")
         if out.get("verifier_id") != "private-ai-verifier/phala-direct/v1":
             f.append(f"genuine: unexpected verifier_id {out.get('verifier_id')!r}")
@@ -347,13 +369,40 @@ def check() -> list[str]:
         ):
             f.append(f"prod-image-{version}: expected verified with production OS, got {out!r}")
 
-    # --- an unresolvable os_image_hash (unknown + offline) stays undecided (None) ---
-    out = _run(report_builder=lambda n: _report(n), os_image_hash="ff" * 32)
-    claims = out.get("provider_claims") or {}
-    if out.get("result") != "verified":
-        f.append(f"unknown-image: GPU/OS are not gates, expected verified, got {out!r}")
-    elif claims.get("production_os_image") is not None or claims.get("os_image_is_dev") is not None:
-        f.append(f"unknown-image: unresolved hash must be undecided None, got {claims!r}")
+    # --- a dev OS image, an unresolvable one (unknown + offline), and none are rejected ---
+    for label, image_hash, reason in [
+        ("dev-image", SEED_DEV_HASH, "dev build"),
+        ("unknown-image", "ff" * 32, "does not resolve"),
+        ("no-image", None, "does not resolve"),
+    ]:
+        out = _run(report_builder=lambda n: _report(n), os_image_hash=image_hash)
+        if (
+            out.get("result") != "failed"
+            or out.get("failure") != "policy_rejected"
+            or reason not in (out.get("reason") or "")
+        ):
+            f.append(f"{label}: expected policy rejection citing {reason!r}, got {out!r}")
+
+    # --- only UpToDate passes; allow_stale_tcb admits a stale TCB but never a
+    # revoked or missing one ---
+    tcb_cases = [
+        ("tcb-out-of-date", "OutOfDate", False, None),
+        ("tcb-revoked", "Revoked", False, None),
+        ("tcb-missing", None, False, None),
+        ("tcb-out-of-date-allowed", "OutOfDate", True, "OutOfDate"),
+        ("tcb-revoked-allowed", "Revoked", True, None),
+        ("tcb-missing-allowed", None, True, None),
+    ]
+    for label, status, allow, recorded in tcb_cases:
+        out = _run(report_builder=lambda n: _report(n), tcb_status=status, allow_stale_tcb=allow)
+        if recorded is None:
+            if out.get("result") != "failed" or out.get("failure") != "policy_rejected":
+                f.append(f"{label}: expected policy rejection, got {out!r}")
+        elif (
+            out.get("result") != "verified"
+            or (out.get("provider_claims") or {}).get("tcb_status") != recorded
+        ):
+            f.append(f"{label}: expected verified with tcb_status {recorded!r}, got {out!r}")
 
     # --- missing tls_cert_fingerprint (old proxy that ignored version=2) ---
     out = _run(report_builder=lambda n: _report(n, report_fp=None))

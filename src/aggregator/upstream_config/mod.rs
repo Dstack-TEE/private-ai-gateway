@@ -300,6 +300,9 @@ pub struct UpstreamRuntimeOptions {
     /// Statically measured Privatemode sidecar policy. Dynamic upstream config
     /// may select this deployment but cannot replace its endpoint or pins.
     pub privatemode_proxy: Option<Arc<PrivatemodeProxyDeployment>>,
+    /// Static gateway policy: admit a stale, non-revoked platform TCB. Upstream
+    /// config cannot set it, so TCB policy stays in the attested config.
+    pub allow_stale_tcb: bool,
 }
 
 /// Connection details for fetching a model's attestation report from its

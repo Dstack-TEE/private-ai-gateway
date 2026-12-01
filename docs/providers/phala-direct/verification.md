@@ -32,13 +32,14 @@ For each verification, the adapter:
 3. Rejects a debug TD: the TUD byte of `TD_ATTRIBUTES` (quote offset 168) must be zero.
 4. Sends the quote, event log, and VM configuration to the dstack verifier and requires `is_valid: true`. The dstack verifier replays the event log against the quote's RTMRs.
 5. Requires `app_compose` and checks that `SHA256(UTF8(app_compose))` equals the `compose-hash` event in the verified event log. If configured, also requires the hash to match a [compose pin](#compose-pins).
-6. Checks the CVM's [GPUs](#gpus) against its attested GPU count.
-7. Parses `report_data` from the verified quote and checks the signing-address, TLS-fingerprint, and nonce layout above.
-8. Sends available NVIDIA evidence to NRAS and records the nonce-matched result as supplemental metadata.
-9. Resolves the attested dstack OS-image hash as described in [How the OS image is classified](#how-the-os-image-is-classified).
-10. Emits the report's TLS fingerprint as the channel binding.
+6. Requires the dstack verifier's TCB status to be `UpToDate`. When the gateway's static config sets [`allow_stale_tcb`](../../configuration-reference.md#static-fields), any reported status except `Revoked` passes.
+7. Resolves the attested dstack OS-image hash as described in [How the OS image is checked](#how-the-os-image-is-checked) and rejects a development image or a hash that does not resolve.
+8. Checks the CVM's [GPUs](#gpus) against its attested GPU count.
+9. Parses `report_data` from the verified quote and checks the signing-address, TLS-fingerprint, and nonce layout above.
+10. Sends available NVIDIA evidence to NRAS and records the nonce-matched result as supplemental metadata.
+11. Emits the report's TLS fingerprint as the channel binding.
 
-Steps 1 through 7 and 10 gate the result. The bridge records the runtime GPU check, TCB status, and OS classification as supplemental evidence.
+Every step except 10 gates the result. The runtime GPU check is supplemental evidence.
 
 ## GPUs
 
@@ -88,11 +89,11 @@ The attested-session layer reads these `provider_claims` keys, so their names an
 | `compose_hash` | The RTMR3-verified dstack compose hash. |
 | `compose_hash_verified` | `true` |
 | `tdx_debug_mode` | `false`, because debug TDs are rejected. |
-| `tcb_status` | The dstack verifier's TCB status, such as `UpToDate`. |
+| `tcb_status` | The dstack verifier's TCB status: `UpToDate`, or a stale status admitted by `allow_stale_tcb`. |
 | `os_image_hash` | The attested dstack OS-image hash. |
-| `os_image_version` | The resolved image version, or `null`. |
-| `os_image_is_dev` | The resolved `is_dev` flag, or `null`. |
-| `production_os_image` | `true` for a production image, `false` for a development image, `null` when the hash cannot be resolved. |
+| `os_image_version` | The resolved image version. |
+| `os_image_is_dev` | `false`, because development images are rejected. |
+| `production_os_image` | `true`, because only production images pass. |
 | `num_gpus` | The attested GPU count. |
 | `gpu_boot_attestation` | The accepted boot-time result (`devices`, `cc_mode`, `devtools`, `dbgstat`, `secboot`, `evidence_sha256`), or `null` for a CPU-only CVM. |
 | `gpu_verified` | `true` only when NRAS accepts the runtime evidence and the GPU nonce matches. |
@@ -105,20 +106,20 @@ The attested-session layer reads these `provider_claims` keys, so their names an
 | Claim | Mapping |
 | --- | --- |
 | `tee_attested` | Asserted as hardware-proven from the verified TDX quote and bound TLS channel. |
-| `tcb_up_to_date` | Hardware-proven from the dstack verifier's TCB status: asserted for `UpToDate`, refuted for any other reported status, unknown when absent. |
-| `os_known_good` | Verifier-derived: asserted for a resolved production dstack image, refuted for a resolved development image, unknown when resolution fails. |
+| `tcb_up_to_date` | Hardware-proven from the dstack verifier's TCB status: asserted for `UpToDate`, refuted for a stale status admitted by `allow_stale_tcb`. |
+| `os_known_good` | Asserted as verifier-derived: the attested image resolved to a production dstack release. |
 | `gpu_attested` | Hardware-proven: asserted from the boot-time GPU attestation, which the quote binds to the serving CVM, and refuted for a CPU-only CVM. It does not show which GPU served a request. |
 | `serving_software_known_good` | Unknown. Compose pins identify the measured compose bytes. A pinned compose can still refer to mutable image tags. |
 | `model_weights_provenance` | Unknown. |
 
-## How the OS image is classified
+## How the OS image is checked
 
-The classification is bound to the attestation, so the image download server cannot change it:
+The check is bound to the attestation, so the image download server cannot change it:
 
 1. The dstack verifier returns `app_info.os_image_hash` and reports `is_valid` only after it reproduces MRTD and the RTMRs from that exact image.
 2. dstack defines `os_image_hash` as `SHA256(sha256sum.txt)`, and that manifest pins `SHA256(metadata.json)`. Flipping the `is_dev` flag in `metadata.json` would change the manifest and therefore the attested hash.
 3. `resolve_os_image` in `scripts/dstack_os_image.py` looks the hash up in the reviewed `KNOWN_OS_IMAGES` map, then in an on-disk cache, and otherwise downloads `https://download.dstack.org/os-images/mr_<os_image_hash>.tar.gz`. It checks both digest equalities before it reads `is_dev`.
-4. `production_os_image` is `not is_dev`. A hash that cannot be resolved stays `null`; it is never treated as production.
+4. A development image (`is_dev: true`, with SSH and a serial console) is rejected. A hash that cannot be resolved, for example because the download fails, is rejected too.
 
 Production dstack versions 0.6.6, 0.6.5, 0.6.3, and 0.5.15 resolve locally by their verified hashes.
 
@@ -128,13 +129,10 @@ Check an image, or produce a new `KNOWN_OS_IMAGES` entry, with:
 uv run python scripts/dstack_os_image.py <os_image_hash>
 ```
 
-The adapter records the classification and does not enforce it. A relying party that requires a production image must apply a claims policy.
-
 ## Limitations
 
 - Middleware injects a per-user `cache_salt`: PIG/vllm-router pass it through to SGLang/vLLM for engine-enforced isolation; SGLang storage tiers (HiCache/Mooncake) require ≥ 0.5.20 so storage keys include the salt. See [Prefix-cache isolation](../../prefix-cache-isolation.md).
-- A non-current TCB state is recorded rather than rejected by the bridge.
-- Production-versus-development OS classification is recorded rather than enforced, so a verified channel can carry a session that refutes `os_known_good`.
+- A dstack release missing from `KNOWN_OS_IMAGES` and the on-disk cache is resolved by downloading its image archive during verification. If the download fails, verification fails.
 - Compose pins cover the measured compose bytes. Individual container images are outside the pin check.
 - The measured production Compose exports container and kernel logs outside the CVM with credential-only redaction. Whether the exported logs carry request content is outside the scope of adapter verification.
 - The boot-time GPU attestation describes the GPUs at boot. The runtime NRAS check is an online existence and nonce check that is not bound to the serving CVM. Neither proves which GPU served a request.
@@ -170,7 +168,10 @@ It runs `scripts/soundness_phala_direct.py`, which stubs the HTTP fetch, dstack 
 | CPU-only CVM with `nvidia_payload` | Rejected. |
 | GPU nonce mismatch | Verified with `gpu_evidence_nonce_matched: false` and `gpu_verified: false`. |
 | NRAS failure | Verified with `gpu_verified: false`. |
-| Unresolvable OS image | Verified with `production_os_image: null`. |
+| TCB status `OutOfDate` | Rejected; verified with `tcb_status: OutOfDate` when `allow_stale_tcb` is set. |
+| TCB status `Revoked` or missing | Rejected, even when `allow_stale_tcb` is set. |
+| Development OS image | Rejected. |
+| Unresolvable or missing OS image hash | Rejected. |
 | Seeded production OS image | Verified with `production_os_image: true` and its version from the seed. |
 | OS-image archive with a flipped `is_dev` or a wrong hash | Rejected by `resolve_os_image`. |
 
