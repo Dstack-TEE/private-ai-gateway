@@ -127,8 +127,8 @@ fn recover_k256_public_key(message: &[u8], signature_hex: &str) -> K256Verifying
     }
     let recid = RecoveryId::from_byte(recovery_byte).unwrap();
     let sig = K256Signature::from_slice(&signature[..64]).unwrap();
-    let digest = Keccak256::new_with_prefix(message);
-    K256VerifyingKey::recover_from_digest(digest, &sig, recid).unwrap()
+    let digest = Keccak256::digest(message);
+    K256VerifyingKey::recover_from_prehash(&digest, &sig, recid).unwrap()
 }
 
 /// Recover the KMS root from the receipt-key custody chain: the chain covers

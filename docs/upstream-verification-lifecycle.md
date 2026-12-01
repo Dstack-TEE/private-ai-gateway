@@ -35,6 +35,17 @@ A request fails closed only when it requires ACI verification, as defined in
 
 For a required request, the gateway does not forward the prompt unless a verifier returns `verified` and the current request can be sent through an enforced channel binding. An unconstrained request can still run the configured verifier and record its result, but a failed or missing result does not by itself block forwarding.
 
+The native ACI-service and 0G verifiers use Intel DCAP quote and collateral
+validation. DCAP rejects revoked TCBs, including a revoked current TCB in a
+TDX 1.5 quote. Other verified TCB statuses are reported as evidence, including
+the TDX 1.5 relaunch statuses. ACI-service also records the advisory IDs from
+the verified report. The gateway accepts SGX and the supported TDX 1.0 and
+1.5 quote formats on the ACI-service path. The 0G path requires TDX.
+
+The configured `pccs_url` overrides the default `https://pccs.phala.network`.
+The DCAP collateral client uses Hickory DNS and the platform TLS verifier.
+The gateway's reqwest 0.12 clients use the operating system's resolver.
+
 ## Verification keys and scope
 
 The verifier input contains the upstream config name, origin, upstream model identifier, hash of the body that will be forwarded, and whether verification is required.

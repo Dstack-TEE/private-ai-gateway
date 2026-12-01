@@ -1302,7 +1302,7 @@ async fn aci_service_models_share_one_verification_per_period() {
     cfg.accepted_subjects = Some(vec!["test-subject".to_string()]);
     let root = k256::ecdsa::SigningKey::from_slice(&[1; 32]).unwrap();
     cfg.accepted_dstack_kms_root_public_keys = Some(vec![hex::encode(
-        root.verifying_key().to_encoded_point(false).as_bytes(),
+        root.verifying_key().to_sec1_point(false).as_bytes(),
     )]);
     cfg.models.extend([
         ("b".to_string(), "y".to_string()),

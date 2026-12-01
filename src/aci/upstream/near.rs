@@ -6,6 +6,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use k256::ecdsa::signature::hazmat::PrehashVerifier;
 use k256::ecdsa::{RecoveryId, Signature as K256Signature, VerifyingKey as K256VerifyingKey};
 use serde::Deserialize;
 use serde_json::json;
@@ -114,10 +115,14 @@ pub fn recover_eip191_signer(message: &str, signature_hex: &str) -> Result<Strin
     let signature =
         K256Signature::from_slice(&raw[..64]).map_err(|e| format!("invalid signature: {e}"))?;
     let prefix = format!("\x19Ethereum Signed Message:\n{}", message.len());
-    let digest = Keccak256::new_with_prefix(prefix.as_bytes()).chain_update(message.as_bytes());
-    let key = K256VerifyingKey::recover_from_digest(digest, &signature, recid)
+    let digest = Keccak256::new_with_prefix(prefix.as_bytes())
+        .chain_update(message.as_bytes())
+        .finalize();
+    let key = K256VerifyingKey::recover_from_prehash(&digest, &signature, recid)
         .map_err(|e| format!("signer recovery failed: {e}"))?;
-    let uncompressed = key.to_encoded_point(false);
+    key.verify_prehash(&digest, &signature)
+        .map_err(|e| format!("signer recovery failed: {e}"))?;
+    let uncompressed = key.to_sec1_point(false);
     let hash = Keccak256::digest(&uncompressed.as_bytes()[1..]);
     Ok(format!("0x{}", hex::encode(&hash[12..])))
 }
@@ -358,18 +363,21 @@ impl UpstreamBackend for NearAiBackend {
 mod tests {
     use super::*;
     use k256::ecdsa::SigningKey;
+    use k256::elliptic_curve::Generate;
 
     fn eip191_sign(key: &SigningKey, message: &str) -> String {
         let prefix = format!("\x19Ethereum Signed Message:\n{}", message.len());
-        let digest = Keccak256::new_with_prefix(prefix.as_bytes()).chain_update(message.as_bytes());
-        let (sig, recid) = key.sign_digest_recoverable(digest).unwrap();
+        let digest = Keccak256::new_with_prefix(prefix.as_bytes())
+            .chain_update(message.as_bytes())
+            .finalize();
+        let (sig, recid) = key.sign_prehash_recoverable(&digest);
         let mut raw = sig.to_bytes().to_vec();
         raw.push(27 + recid.to_byte());
         format!("0x{}", hex::encode(raw))
     }
 
     fn address(key: &SigningKey) -> String {
-        let point = key.verifying_key().to_encoded_point(false);
+        let point = key.verifying_key().to_sec1_point(false);
         format!(
             "0x{}",
             hex::encode(&Keccak256::digest(&point.as_bytes()[1..])[12..])
@@ -429,7 +437,7 @@ mod tests {
 
     #[test]
     fn provider_tee_signature_over_the_exchanged_bytes_binds() {
-        let key = SigningKey::random(&mut rand::rngs::OsRng);
+        let key = SigningKey::generate();
         let sig = signed(
             &key,
             "provider_tee",
@@ -443,7 +451,7 @@ mod tests {
 
     #[test]
     fn gateway_signatures_do_not_bind_an_enclave() {
-        let key = SigningKey::random(&mut rand::rngs::OsRng);
+        let key = SigningKey::generate();
         let sig = signed(
             &key,
             "gateway",
@@ -458,7 +466,7 @@ mod tests {
 
     #[test]
     fn altered_bytes_or_model_do_not_bind() {
-        let key = SigningKey::random(&mut rand::rngs::OsRng);
+        let key = SigningKey::generate();
         let sig = signed(
             &key,
             "provider_tee",
@@ -471,8 +479,8 @@ mod tests {
 
     #[test]
     fn a_signature_from_another_key_does_not_bind() {
-        let key = SigningKey::random(&mut rand::rngs::OsRng);
-        let other = SigningKey::random(&mut rand::rngs::OsRng);
+        let key = SigningKey::generate();
+        let other = SigningKey::generate();
         let mut sig = signed(
             &key,
             "provider_tee",
@@ -511,7 +519,7 @@ mod tests {
 
         let lookups = Arc::new(AtomicUsize::new(0));
         let seen = lookups.clone();
-        let key = SigningKey::random(&mut rand::rngs::OsRng);
+        let key = SigningKey::generate();
         let signature = signed(
             &key,
             "provider_tee",

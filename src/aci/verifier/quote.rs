@@ -6,6 +6,7 @@
 
 use aci_verify::quote::quote_bytes;
 pub use aci_verify::quote::QuoteStepError;
+use dcap_qvl::collateral::CollateralClient;
 use dcap_qvl::quote::Quote;
 use serde_json::Value;
 
@@ -20,6 +21,12 @@ pub(super) struct VerifiedQuote {
 pub(super) fn parse_quote_evidence(evidence: &Value) -> Result<(Vec<u8>, Quote), QuoteStepError> {
     let raw = quote_bytes(evidence)?;
     let quote = Quote::parse(&raw).map_err(|e| QuoteStepError::UnparsableQuote(e.to_string()))?;
+    // Keep the accepted quote formats aligned with the session material schema.
+    if quote.report.as_td15_ex().is_some() {
+        return Err(QuoteStepError::UnparsableQuote(
+            "TD 1.5ex quotes are unsupported".into(),
+        ));
+    }
     Ok((raw, quote))
 }
 
@@ -31,12 +38,16 @@ pub(super) async fn verify_quote_to_root(
     now_secs: u64,
     claimed_tee_type: &str,
 ) -> Result<VerifiedQuote, QuoteStepError> {
-    let collateral = dcap_qvl::collateral::get_collateral(pccs_url, raw_quote)
-        .await
-        .map_err(|e| QuoteStepError::Collateral {
-            url: pccs_url.to_string(),
-            reason: e.to_string(),
-        })?;
+    let collateral = async {
+        CollateralClient::with_default_http(pccs_url)?
+            .fetch(raw_quote)
+            .await
+    }
+    .await
+    .map_err(|e| QuoteStepError::Collateral {
+        url: pccs_url.to_string(),
+        reason: e.to_string(),
+    })?;
     let verified = dcap_qvl::verify::rustcrypto::verify(raw_quote, &collateral, now_secs)
         .map_err(|e| QuoteStepError::Verification(e.to_string()))?;
     let tee_type = if verified.report.is_sgx() {
