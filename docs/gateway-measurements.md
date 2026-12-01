@@ -45,8 +45,8 @@ the rendered notes include TLS pins for exactly those hostnames. Omitting
 `--domains` includes every hostname in the attested keyset.
 
 `extract` writes the three assets to `--out` (default: the current directory)
-and prints the measurements JSON. `render` prints a Markdown values table.
-A maintainer reviews the assets and attaches them to the matching release.
+and prints the measurements JSON. By default, `render` prints a Markdown values
+table. A maintainer reviews the assets and attaches them to the matching release.
 
 For captured public evidence, replace `--url` with `--attestation report.json`.
 For a specific replica, add `--resolve tee.redpill.ai:IP_ADDRESS` to `--url`.
@@ -69,6 +69,67 @@ does not independently authenticate their hardware binding. The live check
 compares the peer certificate's SPKI on the attestation HTTPS connection with
 the matching release snapshot's TLS fingerprint. This establishes the served
 key's identity; key custody remains part of deployment review.
+
+## Render release notes
+
+Put the public Markdown for **What changes** in `changes.md`, including any
+release-specific paragraphs that follow the bullets. Use the preceding
+release's `measurements.json` for `--previous`. Pass the raw Compose asset
+with `--docker-compose` or its known SHA-256 with `--docker-compose-sha256`.
+Timestamps accept ISO 8601 with an explicit UTC offset or `Z`.
+
+For a scheduled Stable rollout, pass the start and end of the notice window.
+The notes show the window in Pacific time and UTC and compare the current
+values with the new ones.
+
+```sh
+uv run --locked python scripts/gateway_measurements.py render measurements.json \
+  --format stable-notice --previous previous.json --changes-file changes.md \
+  --docker-compose docker-compose.yml \
+  --window-start 2026-12-01T07:00:00-08:00 --window-end 2026-12-01T11:00:00-08:00
+```
+
+For a shortened notice, pass the full public explanation as
+`--shortened-notice-reason "This rollout has a shortened notice period to apply security fixes sooner."`
+
+After a Stable rollout, use `--format stable-release` with the actual rollout
+time and the previous compose hash's on-chain state. Keep both window
+timestamps to show the announced window in the status line.
+
+For Rapid, use measurements extracted from live attestation and verified
+against every listed hostname. Supply the actual rollout time and the previous
+compose hash's on-chain state.
+
+```sh
+uv run --locked python scripts/gateway_measurements.py render measurements.json \
+  --format rapid-release --previous previous.json --changes-file changes.md \
+  --docker-compose docker-compose.yml \
+  --rolled-out-at 2026-12-01T05:59:00-08:00 --previous-hash-state rollback
+```
+
+Use `rollback` while the previous hash stays allowed for rollback and
+`removed` once it is no longer allowed on-chain.
+
+Generate a replacement status line after rollout. Pass `--window-start` and
+`--window-end` together to include the originally announced window.
+
+```sh
+uv run --locked python scripts/gateway_measurements.py status \
+  --previous previous.json --rolled-out-at 2026-12-01T09:47:00-08:00 \
+  --window-start 2026-12-01T07:00:00-08:00 --window-end 2026-12-01T11:00:00-08:00 \
+  --previous-hash-state rollback
+```
+
+Generate a banner for the preceding release with the new release's tag.
+
+```sh
+uv run --locked python scripts/gateway_measurements.py superseded \
+  --release gateway-stable-2026-12-01 --rolled-out-at 2026-12-01T09:47:00-08:00 \
+  --previous-hash-state removed
+```
+
+These commands print Markdown to stdout. Full notes include a read-only
+allowlist check using `curl` against the public Base RPC endpoint.
 
 ## Asset schema
 

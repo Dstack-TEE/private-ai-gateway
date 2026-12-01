@@ -276,6 +276,129 @@ class MeasurementsTests(unittest.TestCase):
             self.assertNotIn("Traceback", error.getvalue())
 
 
+class ReleaseNotesTests(unittest.TestCase):
+    maxDiff = None
+
+    def render_cli(self, *args):
+        with redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()) as error:
+            result = gm.main(list(args))
+        self.assertEqual(result, 0, error.getvalue())
+        return output.getvalue()
+
+    def test_stable_notice_compares_legacy_values_and_formats_the_window(self):
+        old = copy.deepcopy(LEGACY)
+        old["release"] = "gateway-prod-2026-05-31"
+        new = copy.deepcopy(EXPECTED)
+        new["release"] = "gateway-stable-2026-06-01"
+        new["app"]["compose_hash"] = "ab" * 32
+        removed_domain = "inference.phala.com"
+        new["domains"].remove(removed_domain)
+        del new["tls"][removed_domain]
+        changes = "- Update the gateway.\n- Keep existing clients supported.\n"
+        reason = "This release has a shortened notice period to apply security fixes sooner."
+        raw_compose = b"services: {}\r\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            previous = Path(tmp) / "previous.json"
+            current = Path(tmp) / "measurements.json"
+            changes_file = Path(tmp) / "changes.md"
+            compose_file = Path(tmp) / "docker-compose.yml"
+            previous.write_text(gm.json_text(old), encoding="utf-8")
+            current.write_text(gm.json_text(new), encoding="utf-8")
+            changes_file.write_text(changes, encoding="utf-8")
+            compose_file.write_bytes(raw_compose)
+            args = (
+                "render", str(current), "--format", "stable-notice", "--previous", str(previous),
+                "--changes-file", str(changes_file), "--docker-compose", str(compose_file),
+                "--window-start", "2026-06-01T23:00:00Z", "--window-end", "2026-06-02T02:00:00Z",
+            )
+            notice = self.render_cli(*args, "--shortened-notice-reason", reason)
+            self.assertNotIn("shortened notice period", self.render_cli(*args))
+        self.assertIn("Stable channel measurements for the RedPill gateway (`api.redpill.ai`, `tee.redpill.ai`).", notice)
+        self.assertIn("scheduled for 2026-06-01 16:00–19:00 PDT (2026-06-01 23:00 UTC–2026-06-02 02:00 UTC)", notice)
+        self.assertIn(f"[{old['release']}](https://github.com/Dstack-TEE/private-ai-gateway/releases/tag/{old['release']})",
+                      notice)
+        self.assertIn(f"\n\n{reason}\n\n", notice)
+        self.assertIn(f"### What changes\n\n{changes}\n### Measurements", notice)
+        self.assertIn(f"| Value | Current ([{old['release']}]", notice)
+        self.assertIn(") | Scheduled |\n", notice)
+        self.assertIn(
+            f"| Compose hash `sha256(app_compose)` | `{old['app']['compose_hash']}` | "
+            f"`{new['app']['compose_hash']}` (**new**) |", notice,
+        )
+        self.assertIn(f"| KMS CA public key (P-256) | `{old['kms']['root_key']}` | Unchanged |", notice)
+        self.assertIn(f"| KMS root public key (secp256k1) | — | `{new['kms']['k256_public_key']}` |", notice)
+        self.assertIn(f"| TLS SPKI SHA-256 · {removed_domain} | `{old['tls'][removed_domain]}` | — |", notice)
+        self.assertIn(f"The raw compose file's SHA-256 is `{hashlib.sha256(raw_compose).hexdigest()}`", notice)
+
+    def assert_published_notes(self, tag, previous, note_format, rolled_out_at, raw_compose_hash,
+                               *, short_notice=False, extra=()):
+        fixtures = FIXTURES / "gateway-release-notes"
+        published = (fixtures / f"{tag}.md.txt").read_text(encoding="utf-8")
+        introduction, _, body = published.partition("### What changes\n\n")
+        changes, _, _ = body.partition("\n\n### Measurements")
+        if short_notice:
+            reason = introduction.split("\n\n")[2]
+            extra = (*extra, "--shortened-notice-reason", reason)
+        with tempfile.TemporaryDirectory() as tmp:
+            changes_file = Path(tmp) / "changes.md"
+            changes_file.write_text(changes + "\n", encoding="utf-8")
+            notes = self.render_cli(
+                "render", str(fixtures / f"{tag}.json"), "--format", note_format,
+                "--previous", str(fixtures / f"{previous}.json"), "--changes-file", str(changes_file),
+                "--rolled-out-at", rolled_out_at, "--previous-hash-state", "rollback",
+                "--docker-compose-sha256", raw_compose_hash, *extra,
+            )
+        self.assertEqual(notes.rstrip(), published.rstrip())
+
+    def test_rolled_out_stable_notes_match_published_release(self):
+        self.assert_published_notes(
+            "gateway-stable-2026-12-01", "gateway-prod-2026-11-23", "stable-release", "2026-12-01T09:47:00-08:00",
+            "2c5c1848dbda792b0212f80c46beb35a1fa40b3883d1cfbd60d6dcb9fde030e4", short_notice=True,
+            extra=("--window-start", "2026-12-01T07:00:00-08:00", "--window-end", "2026-12-01T11:00:00-08:00"),
+        )
+
+    def test_rapid_notes_match_published_release(self):
+        self.assert_published_notes(
+            "gateway-rapid-2026-12-01-3", "gateway-rapid-2026-12-01-2", "rapid-release", "2026-12-01T05:59:00-08:00",
+            "4c730d7177e89262d71b1cdbb6140eafc05c183cbc1e15a256e3f8ca9a451648",
+        )
+
+    def test_status_reports_the_window_and_removed_previous_hash(self):
+        status = self.render_cli(
+            "status", "--previous", str(FIXTURES / "gateway-measurements.json"),
+            "--rolled-out-at", "2026-12-01T09:47:00-08:00", "--previous-hash-state", "removed",
+            "--window-start", "2026-12-01T15:00:00Z", "--window-end", "2026-12-01T19:00:00Z",
+        )
+        self.assertIn("rolled out on 2026-12-01 09:47 PST (rollout window 07:00–11:00 PST).", status)
+        self.assertTrue(status.endswith(
+            f"You can remove its compose hash `{EXPECTED['app']['compose_hash']}` from your allowlist; "
+            "it is no longer allowed on-chain.\n"
+        ))
+
+    def test_superseded_banner_supports_both_hash_states(self):
+        tag = "gateway-stable-2026-12-01"
+        for state, wording in (("rollback", "stays allowed on-chain for a short rollback period"),
+                               ("removed", "is no longer allowed on-chain")):
+            with self.subTest(state=state):
+                banner = self.render_cli("superseded", "--release", tag, "--rolled-out-at", "2026-12-01T17:47:00Z",
+                                         "--previous-hash-state", state)
+                self.assertEqual(
+                    banner, f"**Superseded** by [{tag}](https://github.com/Dstack-TEE/private-ai-gateway/releases/tag/{tag}), "
+                    f"rolled out on 2026-12-01 09:47 PST. The compose hash below {wording}.\n",
+                )
+
+    def test_status_rejects_incomplete_and_reversed_windows(self):
+        args = ("status", "--previous", str(FIXTURES / "gateway-measurements.json"),
+                "--rolled-out-at", "2026-12-01T17:47:00Z", "--previous-hash-state", "rollback",
+                "--window-start", "2026-12-01T17:00:00Z")
+        for extra, message in (((), "provide both --window-start and --window-end"),
+                               (("--window-end", "2026-12-01T16:00:00Z"), "must be later")):
+            with self.subTest(extra=extra), redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()) as error:
+                self.assertEqual(gm.main([*args, *extra]), 1)
+                self.assertEqual(output.getvalue(), "")
+                self.assertIn(message, error.getvalue())
+
+
 class KmsRootTests(unittest.TestCase):
     def test_k256_root_is_recovered_from_custody_chain_not_the_ca_key(self):
         measurements = gm.extract(REPORT, RELEASE)[0]

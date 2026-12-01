@@ -1,0 +1,52 @@
+Stable channel measurements for the RedPill gateway (`api.redpill.ai`, `tee.redpill.ai`, `inference.phala.com`).
+
+**Status:** rolled out on 2026-12-01 09:47 PST (rollout window 07:00–11:00 PST). Previous release: [gateway-prod-2026-11-23](https://github.com/Dstack-TEE/private-ai-gateway/releases/tag/gateway-prod-2026-11-23). Its compose hash `f7136328f40a78a102ecebf9ccdbfd5cdf7f446fb42ddfe0b41e3dc8ddd7ace1` stays allowed on-chain for a short rollback period; this note will say when it is removed.
+
+This is a security update released with a shortened notice period. The rollout is moved earlier to apply the security fixes sooner. It replaces the scheduled `gateway-stable-2026-12-02` release, published December 1, 2026 at 04:06 PST, which replaced `gateway-prod-2026-12-02`, published November 29, 2026 at 07:43 PST. The measurements are unchanged. Stable releases are now tagged `gateway-stable-<date>`; earlier Stable releases used `gateway-prod-<date>`.
+
+If you pin gateway measurements, use the new values below.
+
+### What changes
+
+- The gateway completes authenticated time synchronization before it obtains its keys.
+- Public access to gateway logs is disabled.
+- The measured app compose no longer includes a pre-launch script, and the ingress DNS target is part of the measured compose.
+- `api.redpill.ai` becomes TEE-only. Its model list shows only models served from attested upstreams, and other model requests return HTTP 404.
+- E2EE v2.1 is available for compatible clients. Existing E2EE versions remain supported.
+- Attestation compatibility and provider verification are improved. Eligible buffered NEAR AI chat responses include additional model evidence.
+
+The same gateway version is already available on the [Rapid channel](https://docs.redpill.ai/guides/release-measurements).
+
+### Measurements
+
+
+The attached `measurements.json`, `app_compose.json`, and `docker-compose.yml` provide the measurements and measured compose. The gateway OS updates to dstack-0.5.15.
+
+| Value | Previous ([gateway-prod-2026-11-23](https://github.com/Dstack-TEE/private-ai-gateway/releases/tag/gateway-prod-2026-11-23)) | New |
+| --- | --- | --- |
+| Compose hash `sha256(app_compose)` | `f7136328f40a78a102ecebf9ccdbfd5cdf7f446fb42ddfe0b41e3dc8ddd7ace1` | `e5b009c0d5c3dd7bb543d890b935463f49d892deadc6bda341c80ba9e1ae2e08` (**new**) |
+| Gateway source commit | `9f3e693befca172c0672fc3af551cab253570540` | `65ee9f24bda3f9ea2b525f3d5081cc780e848d6f` |
+| App ID (Base app contract, chain 8453) | `89c51ab856bee41efe78c40309a4deb277a02a0f` | Unchanged |
+| Launcher image | `ghcr.io/redpill-ai/private-ai-launcher@sha256:c083ff9e6a5ddf10f6c9e9bb1f74cc618deebecfea5208b563c574399db4637c` | Unchanged |
+| OS image | `dstack-0.5.12` | `dstack-0.5.15` (**new**) |
+| OS image hash | `8db40cb23008d6213668b5816702d100b37b859a8a5bfd18d938ae3a1b3715bd` | `4597735f1a38ad8ec9f781356b88737fc052062deb7c9aaa4be89bf1b35643ca` (**new**) |
+| MRTD | `7fe60787222bd394cb516abca2435f22f035ab2cc9c0a4b4b3b148e46297f3d931a237b72f359052c6e657d8c1409173` | `20038376b145055508e1a8538a864857e8180f989ea8aac4954d432c494872aa48e6946b381fe6bb28d8b9e703ed65d3` (**new**) |
+| RTMR0 (16 vCPU, 32 GiB) | `d6118f0eeb30e9d9178d2b9106dddd002d979b6fa79bdec415051afae2021384c29a32d2f6454fa369617598378ffb5e` | Unchanged |
+| RTMR1 | `4ae609807c765916a31d724786ed74bcb97e168a9d937b04936aeef2015c907eba5ac352c6bcd749c246fd62ffb659ec` | `786417fa26b5d90d1289025506055e511ff09fd608f4727bb3cf159279a52af23117b6248024d0b186aceabebf6f86ec` (**new**) |
+| RTMR2 | `764489f277a8540189761e72b4238ba36d4d647e11bd958d8ab5522af2a4867b0ff63e06b0c4967f1857236244040a5d` | `255b32bf5ea23ac7f1d2b94926a500abb532d6f640d26dd5c07eff7011bac2f271420a433a4c0041cad889009296ffae` (**new**) |
+| KMS CA public key (P-256) | `3059301306072a8648ce3d020106082a8648ce3d030107034200048bf84f52911056474c207cb50b4e8010d984f8975ea57b8f0c8b17502181c283e93a68a9864ad19f629508cc699f125be3871ec2e26ab0597e5bca4e29b7425f` | Unchanged |
+| KMS root public key (secp256k1) | — | `02a335aea3df11d46ae0a373d3f26fbd1d208572ecc87e630e618dac693b7af721` |
+| TLS SPKI SHA-256 · api.redpill.ai | `08ef73dce9d18eeec450dc0e5dabe1a3da2b1d8f06be83e9f8329574fe507e59` | Unchanged |
+| TLS SPKI SHA-256 · inference.phala.com | `506c4c558fb9e1c9555c773777838196f04ccdaab012709306eddeee85e17775` | Unchanged |
+| TLS SPKI SHA-256 · tee.redpill.ai | `dd7451eed78f36e8e230047e0e1e91955810f802fea052996fa83add370a00ce` | Unchanged |
+
+`measurements.json` is the machine-readable pin set. `app_compose.json` is the exact compact JSON whose SHA-256 is `e5b009c0d5c3dd7bb543d890b935463f49d892deadc6bda341c80ba9e1ae2e08`; it embeds the attached `docker-compose.yml` byte for byte. The raw compose file's SHA-256 is `2c5c1848dbda792b0212f80c46beb35a1fa40b3883d1cfbd60d6dcb9fde030e4`; it is a separate file digest, not the compose measurement.
+
+Check the on-chain allowlist on Base:
+
+```bash
+curl -s https://mainnet.base.org -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"eth_call","params":[{"to":"0x89c51ab856bee41efe78c40309a4deb277a02a0f","data":"0x2f6622e5e5b009c0d5c3dd7bb543d890b935463f49d892deadc6bda341c80ba9e1ae2e08"},"latest"]}'
+# "result" ends in ...0001 when the hash is allowed.
+```
+
+Do not pin `instance-id`, `report_data`, RTMR3 or `workload_keyset_digest`; they vary per instance or change at keyset renewal.
