@@ -42,7 +42,7 @@ use private_ai_gateway::aci::upstream::{
 };
 use private_ai_gateway::aggregator::service::{
     AciService, AciServiceConfig, Clock, FixedClock, InMemoryReceiptStore,
-    UpstreamVerificationRequest, UpstreamVerifier,
+    UpstreamVerificationRequest, UpstreamVerifier, TEST_NON_TEE_HOST,
 };
 use private_ai_gateway::aggregator::session::EvidenceRef;
 use private_ai_gateway::http::{build_router, build_router_with_admin};
@@ -108,7 +108,10 @@ impl Requester {
             .await
     }
 
-    async fn call(&self, req: Request<Body>) -> HttpResult {
+    async fn call(&self, mut req: Request<Body>) -> HttpResult {
+        req.headers_mut()
+            .entry("host")
+            .or_insert(TEST_NON_TEE_HOST.parse().unwrap());
         let resp = self.app.clone().oneshot(req).await.unwrap();
         let status = resp.status();
         let headers = resp.headers().clone();
@@ -454,6 +457,7 @@ fn harness_with_clock(
             vec![]
         },
         serving: "aggregator".to_string(),
+        ..Default::default()
     };
     // Configured TLS SPKI for the keyset, instead of the test provider default.
     cfg.tls_public_keys = Some(vec![TlsSpki {

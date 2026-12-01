@@ -27,12 +27,14 @@ use private_ai_gateway::aci::upstream::{
     UpstreamStreamResponse,
 };
 use private_ai_gateway::aggregator::service::{
-    AciService, AciServiceConfig, FixedClock, InMemoryReceiptStore,
+    AciService, AciServiceConfig, FixedClock, InMemoryReceiptStore, TEST_NON_TEE_HOST,
 };
 use private_ai_gateway::aggregator::upstream_config::{
     UpstreamConfigManager, UpstreamRuntimeOptions, UpstreamVerifierMode,
 };
-use private_ai_gateway::http::{build_router, build_router_with_admin_and_middleware};
+use private_ai_gateway::http::{
+    build_router, build_router_with_admin, build_router_with_admin_and_middleware,
+};
 use private_ai_gateway::middleware::{CacheSaltKey, Middleware, MiddlewareConfig, PrefixHashKey};
 use serde_json::Value;
 use tower::ServiceExt;
@@ -569,6 +571,7 @@ async fn direct_messages_image_fetch_5xx_returns_anthropic_400() {
     let resp = app
         .oneshot(
             Request::builder()
+                .header("host", TEST_NON_TEE_HOST)
                 .method("POST")
                 .uri("/v1/messages")
                 .header("content-type", "application/json")
@@ -635,6 +638,7 @@ async fn post_chat(h: &TestHarness, body: &str) -> (StatusCode, bool, serde_json
     let resp = build_router(h.service.clone())
         .oneshot(
             Request::builder()
+                .header("host", TEST_NON_TEE_HOST)
                 .method("POST")
                 .uri("/v1/chat/completions")
                 .header("content-type", "application/json")
@@ -707,6 +711,7 @@ async fn chat_optional_verification_forwards_and_signs_receipt_with_failed_event
         .clone()
         .oneshot(
             Request::builder()
+                .header("host", TEST_NON_TEE_HOST)
                 .method("POST")
                 .uri("/v1/chat/completions")
                 .header("content-type", "application/json")
@@ -767,6 +772,7 @@ async fn chat_x_request_hash_is_ignored() {
     let resp = app
         .oneshot(
             Request::builder()
+                .header("host", TEST_NON_TEE_HOST)
                 .method("POST")
                 .uri("/v1/chat/completions")
                 .header("content-type", "application/json")
@@ -958,6 +964,7 @@ async fn receipt_lookup_by_chat_id() {
     app.clone()
         .oneshot(
             Request::builder()
+                .header("host", TEST_NON_TEE_HOST)
                 .method("POST")
                 .uri("/v1/chat/completions")
                 .header("content-type", "application/json")
@@ -970,6 +977,7 @@ async fn receipt_lookup_by_chat_id() {
     let resp = app
         .oneshot(
             Request::builder()
+                .header("host", TEST_NON_TEE_HOST)
                 .uri("/v1/signature/chat-xyz")
                 .body(Body::empty())
                 .unwrap(),
@@ -1037,8 +1045,8 @@ fn upstream_runtime_options() -> UpstreamRuntimeOptions {
 
 const TEE_HOST: &str = "tee.example.com";
 
-/// A router in middleware mode with `TEE_HOST` as its TEE-only host, backed by
-/// a stub control plane whose TEE catalog lists the test models.
+/// A router in middleware mode, backed by a stub control plane whose TEE
+/// catalog lists the test models.
 async fn setup_with_config(config_json: &str) -> (tempfile::TempDir, Arc<AciService>, Router) {
     let catalog = Router::new().route(
         "/models",
@@ -1060,18 +1068,21 @@ async fn setup_with_config(config_json: &str) -> (tempfile::TempDir, Arc<AciServ
     setup_with_control(config_json, format!("http://{addr}"))
 }
 
-fn setup_with_control(
+/// A service routing by `config_json`, and the upstream manager behind it.
+fn service_with_config(
     config_json: &str,
-    control_url: String,
-) -> (tempfile::TempDir, Arc<AciService>, Router) {
+) -> (
+    tempfile::TempDir,
+    Arc<UpstreamConfigManager>,
+    Arc<AciService>,
+) {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("upstreams.json");
     std::fs::write(&path, config_json).unwrap();
     let manager = Arc::new(UpstreamConfigManager::load(&path, upstream_runtime_options()).unwrap());
-    let keys = Arc::new(StaticKeyProvider::default());
     let service = Arc::new(
         AciService::new_with_upstream_verifier(
-            keys,
+            Arc::new(StaticKeyProvider::default()),
             Arc::new(StubQuoter::default()),
             manager.backend(),
             manager.verifier(),
@@ -1081,6 +1092,14 @@ fn setup_with_control(
         )
         .unwrap(),
     );
+    (directory, manager, service)
+}
+
+fn setup_with_control(
+    config_json: &str,
+    control_url: String,
+) -> (tempfile::TempDir, Arc<AciService>, Router) {
+    let (directory, manager, service) = service_with_config(config_json);
     let middleware = Middleware::new(
         PrefixHashKey::new([7; 32]),
         CacheSaltKey::new([8; 32]),
@@ -1091,7 +1110,6 @@ fn setup_with_control(
             control_post_timeout_ms: Some(2_000),
             sse_keepalive_ms: None,
             send_request_features: None,
-            tee_only_domains: vec![TEE_HOST.to_string()],
         },
     )
     .unwrap();
@@ -1515,9 +1533,9 @@ async fn attestation_report_refuses_models_the_tee_host_does_not_serve() {
         let body: Value = serde_json::from_slice(&body_bytes(resp.into_body()).await).unwrap();
         assert_eq!(body["error"]["type"], "not_found");
     }
-    // A served model on a host that is not TEE-only.
+    // A served model on a host that allows non-TEE.
     let resp = app
-        .oneshot(request("api.example.com", "phala/gemma"))
+        .oneshot(request(TEST_NON_TEE_HOST, "phala/gemma"))
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
@@ -1526,6 +1544,59 @@ async fn attestation_report_refuses_models_the_tee_host_does_not_serve() {
     let (_directory, _svc, app) = setup_with_control(config, "http://127.0.0.1:1".into());
     let resp = app.oneshot(request(TEE_HOST, "phala/gemma")).await.unwrap();
     assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+}
+
+// Without middleware, a TEE-only host's catalog keeps only models whose upstream
+// has a TEE verifier, the legacy report follows that catalog, and the ACI report
+// states the host's policy.
+#[tokio::test]
+async fn direct_mode_tee_only_host_serves_only_tee_models() {
+    let config = r#"[
+        {"name":"plain","provider":"openai-compatible","base_url":"http://127.0.0.1:1","models":{"plain/model":"m"}},
+        {"name":"phala-a","provider":"phala-direct","base_url":"http://127.0.0.1:1","models":{"phala/gemma":"gemma-up"}}
+    ]"#;
+    let (_directory, manager, service) = service_with_config(config);
+    let app = build_router_with_admin(service, manager, None);
+    let get = |host: &str, uri: &str| {
+        let request = Request::builder()
+            .header("host", host)
+            .uri(uri)
+            .body(Body::empty())
+            .unwrap();
+        let app = app.clone();
+        async move {
+            let resp = app.oneshot(request).await.unwrap();
+            let status = resp.status();
+            let body = body_bytes(resp.into_body()).await;
+            (status, serde_json::from_slice::<Value>(&body).unwrap())
+        }
+    };
+    let ids = |catalog: Value| -> Vec<String> {
+        catalog["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    let (_, catalog) = get(TEE_HOST, "/v1/models").await;
+    assert_eq!(ids(catalog), ["phala/gemma"]);
+    let (_, catalog) = get(TEST_NON_TEE_HOST, "/v1/models").await;
+    assert_eq!(ids(catalog), ["plain/model", "phala/gemma"]);
+
+    let (status, _) = get(TEE_HOST, "/v1/attestation/report?model=plain/model").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = get(TEE_HOST, "/v1/attestation/report?model=phala/gemma").await;
+    assert_eq!(status, StatusCode::OK);
+
+    for (host, tee_only) in [(TEE_HOST, true), (TEST_NON_TEE_HOST, false)] {
+        let (_, report) = get(host, "/v1/aci/attestation").await;
+        assert_eq!(
+            report["service_capabilities"]["tee_only"], tee_only,
+            "{host}"
+        );
+    }
 }
 
 #[test]
@@ -1613,6 +1684,7 @@ async fn provider_aci_block_is_validated_fail_closed_and_not_forwarded() {
         .clone()
         .oneshot(
             Request::builder()
+                .header("host", TEST_NON_TEE_HOST)
                 .method("POST")
                 .uri("/v1/chat/completions")
                 .header("content-type", "application/json")
@@ -1636,7 +1708,7 @@ async fn provider_aci_block_is_validated_fail_closed_and_not_forwarded() {
         let resp = app
             .clone()
             .oneshot(
-                Request::builder()
+                Request::builder().header("host", TEST_NON_TEE_HOST)
                     .method("POST")
                     .uri("/v1/chat/completions")
                     .header("content-type", "application/json")
@@ -1654,7 +1726,7 @@ async fn provider_aci_block_is_validated_fail_closed_and_not_forwarded() {
     // are preserved for a direct upstream.
     let resp = app
         .oneshot(
-            Request::builder()
+            Request::builder().header("host", TEST_NON_TEE_HOST)
                 .method("POST")
                 .uri("/v1/chat/completions")
                 .header("content-type", "application/json")
@@ -1688,6 +1760,7 @@ async fn chat_unconstrained_forwards_and_signs_receipt_with_failed_event() {
         .clone()
         .oneshot(
             Request::builder()
+                .header("host", TEST_NON_TEE_HOST)
                 .method("POST")
                 .uri("/v1/chat/completions")
                 .header("content-type", "application/json")
@@ -1828,6 +1901,7 @@ async fn direct_messages_timeout_is_an_anthropic_504() {
     let resp = app
         .oneshot(
             Request::builder()
+                .header("host", TEST_NON_TEE_HOST)
                 .method("POST")
                 .uri("/v1/messages")
                 .header("content-type", "application/json")
@@ -1942,7 +2016,6 @@ async fn configured_backend_terminal_receipt(content_type: &'static str, early: 
                 control_post_timeout_ms: Some(2_000),
                 sse_keepalive_ms: Some(if early { 1 } else { 0 }),
                 send_request_features: Some(false),
-                tee_only_domains: vec![],
             },
         )
         .unwrap(),
@@ -1952,6 +2025,7 @@ async fn configured_backend_terminal_receipt(content_type: &'static str, early: 
         .clone()
         .oneshot(
             Request::builder()
+                .header("host", TEST_NON_TEE_HOST)
                 .method("POST")
                 .uri("/v1/chat/completions")
                 .header("content-type", "application/json")
@@ -2006,6 +2080,7 @@ async fn configured_backend_terminal_receipt(content_type: &'static str, early: 
     let receipt = app
         .oneshot(
             Request::builder()
+                .header("host", TEST_NON_TEE_HOST)
                 .uri(format!("/v1/aci/receipts/{receipt_id}"))
                 .header("authorization", "Bearer fixture-key")
                 .body(Body::empty())

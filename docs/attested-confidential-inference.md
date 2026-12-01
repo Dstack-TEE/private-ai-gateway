@@ -47,16 +47,16 @@ hardware evidence, measured software, attested keys, and enforced channels that
 the relying party checks independently.
 
 > [!IMPORTANT]
-> Provider verification is a request constraint, not a global gateway mode. A
-> request fails closed only under the constraints in
+> Every hostname is [TEE-only](configuration-reference.md#tee-only-hostnames)
+> unless the operator lists it in `allow_non_tee_domains`. On a hostname that
+> allows non-TEE, a request fails closed only under the constraints in
 > [Require ACI verification](api-reference.md#require-aci-verification).
 > Without one, the gateway may route the request to a non-TEE upstream, such as
 > an `openai-compatible` or `anthropic` route, which receives the plaintext
 > outside any TEE. Only verified TEE routes serve a request that sends
 > `provider.aci_verified: true` or `provider.aci_session_ids`, or that arrives
-> on a [TEE-only hostname](configuration-reference.md#tee-only-hostnames). The
-> receipt's `upstream.verified` event records `required: false` for a
-> best-effort request.
+> on a TEE-only hostname. The receipt's `upstream.verified` event records
+> `required: false` for a best-effort request.
 
 ### What the key policy admits
 

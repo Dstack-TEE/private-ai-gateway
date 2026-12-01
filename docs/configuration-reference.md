@@ -48,6 +48,7 @@ Minimal container configuration:
 | `allow_stale_tcb` | boolean | `false` | Admit a `phala-direct` upstream whose platform TCB status is not `UpToDate`, as long as it is not `Revoked`. The session records the stale status and refutes `tcb_up_to_date`. When false, any status other than `UpToDate` fails verification. Upstream config cannot set this. See [Phala direct verification](providers/phala-direct/verification.md#verification-algorithm). |
 | `accepted_dstack_kms_root_ca_public_keys` | string array | The Phala, Base and Ethereum KMSes published at [cloud.phala.com/reference-values](https://cloud.phala.com/reference-values) | Root CA public keys, as lowercase hex of the DER SubjectPublicKeyInfo, of the dstack KMSes a `phala-direct` upstream may boot its keys from. An upstream that booted from any other key provider fails verification. Setting it replaces the default; an empty list rejects every `phala-direct` upstream. Upstream config cannot set this. Not the same as the per-upstream `accepted_dstack_kms_root_public_keys`, which holds KMS root signing keys for `aci-service`. See [Phala direct verification](providers/phala-direct/verification.md#kms). |
 | `accepted_dstack_app_ids` | object | unset | dstack app IDs a `phala-direct` upstream may run as, keyed by the root CA public key of the KMS that serves them. Each key must also be in `accepted_dstack_kms_root_ca_public_keys`; each value is a list of 20-byte app IDs as 40 lowercase hex characters without `0x`. When set, the RTMR3-measured app ID must be listed under the attested KMS. Unset leaves the app ID unchecked, and the gateway logs a warning at startup. An empty object rejects every `phala-direct` upstream. Upstream config cannot set this, and per-upstream `app-id:` subjects do not widen it. See [Phala direct verification](providers/phala-direct/verification.md#app-id). |
+| `allow_non_tee_domains` | string array | `[]` | Hostnames whose requests may reach non-TEE upstreams. Every other hostname is TEE-only. Entries are hostnames without a scheme, port, or path, matched lowercase; an invalid entry is a startup error. See [TEE-only hostnames](#tee-only-hostnames). |
 | `upstream_verification_concurrency` | positive integer | `4` | Maximum concurrent background verifier-cache refreshes, including initial verification. Limits pressure on the shared verifier sidecar; request-time verification is independent. |
 | `max_buffered_response_bytes` | positive integer | `67108864` (64 MiB) | Operator resource limit for each buffered upstream response, including error bodies, metadata/attestation reads, and decrypted Chutes gzip output. Streaming success responses are not collected under this limit. See [Buffered response memory](#buffered-response-memory). |
 
@@ -163,6 +164,32 @@ The TLS terminator that holds these certificates' private keys runs inside the
 attested workload; [Bind public TLS identities](../deploy/README.md#bind-public-tls-identities)
 covers its setup and key custody.
 
+## TEE-only hostnames
+
+Every hostname is TEE-only unless the static `allow_non_tee_domains` field
+lists it. The gateway matches the request's `Host` header, lowercased and
+without a port. A request whose `Host` is missing or malformed is TEE-only, so
+the component in front of the gateway must forward the original `Host`.
+
+On a TEE-only hostname:
+
+- inference requires ACI verification as if the client sent
+  `provider.aci_verified: true`, and a client `aci_verified: false` is ignored;
+- a model with no attested route fails closed with
+  `503 upstream_verification_failed`;
+- `/v1/models` lists only TEE models. With middleware, the catalog relay
+  replaces any client `tee` query parameter with `tee=true`, and the
+  pre-consult carries `tee: true` so the control plane can deny a non-TEE
+  model, normally with `404`. Without middleware, the gateway lists only
+  models whose configured upstream has a TEE
+  [provider value](#provider-values);
+- the [legacy attestation report](api-reference.md#legacy-compatibility-endpoints)
+  answers a `model=<id>` request for models in that catalog. A hostname that
+  allows non-TEE refuses every `model=<id>` request.
+
+Attestation reports state the policy of the hostname they were requested
+through in `service_capabilities.tee_only`.
+
 ## Middleware fields
 
 The optional middleware runs in the gateway process. It calls an external
@@ -172,8 +199,7 @@ control plane over HTTP or HTTPS and then calls the ACI service in-process.
 {
   "middleware": {
     "control_url": "https://control.example",
-    "control_token": "<control-plane-bearer-token>",
-    "tee_only_domains": ["confidential.example.com"]
+    "control_token": "<control-plane-bearer-token>"
   }
 }
 ```
@@ -186,29 +212,9 @@ control plane over HTTP or HTTPS and then calls the ACI service in-process.
 | `middleware.control_post_timeout_ms` | integer | `10000` | Timeout for post-request usage reports. Failure does not change a served response. |
 | `middleware.sse_keepalive_ms` | integer | `5000` | Interval for pre-header processing comments and post-header idle heartbeats. Zero disables both. See [Streaming keepalives and early commit](#streaming-keepalives-and-early-commit). |
 | `middleware.send_request_features` | boolean | `true` | Send content-derived features in pre-consult: a low-biased token estimate, closed-enum modalities, tool and response-format flags, reasoning intent, and an optional cache-affinity key (`prefixHash` with `sessionKind`): an HMAC, under a gateway key derived from dstack KMS, of the client's `prompt_cache_key` or of the conversation's opening two messages. No prompt text is sent. Set false to omit the `request` block. |
-| `middleware.tee_only_domains` | string array | `[]` | Hostnames that serve TEE models only, matched against the normalized HTTP `Host`. See [TEE-only hostnames](#tee-only-hostnames). |
 
 The control plane must implement the
 [control-plane contract](control-plane-contract.md).
-
-### TEE-only hostnames
-
-On a hostname listed in `middleware.tee_only_domains`:
-
-- the catalog relay replaces any client `tee` query parameter with `tee=true`;
-- the pre-consult carries `tee: true`, and the control plane should deny a
-  non-TEE model, normally with `404`;
-- inference requires ACI verification as if the client sent
-  `provider.aci_verified: true`, and a client `aci_verified: false` is ignored;
-- a listed model with no attested deployment fails closed with
-  `503 upstream_verification_failed`;
-- the [legacy attestation report](api-reference.md#legacy-compatibility-endpoints)
-  answers a `model=<id>` request for models in this catalog. Other hostnames
-  refuse every `model=<id>` request.
-
-When the list is non-empty, an inference request whose `Host` is missing or
-malformed is treated as TEE-only. The component in front of the gateway must
-forward the original `Host`.
 
 ### Streaming keepalives and early commit
 

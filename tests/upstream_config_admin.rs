@@ -9,7 +9,7 @@ use axum::{
     http::{Request, StatusCode},
 };
 use private_ai_gateway::aggregator::service::{
-    AciService, AciServiceConfig, FixedClock, InMemoryReceiptStore,
+    AciService, AciServiceConfig, FixedClock, InMemoryReceiptStore, TEST_NON_TEE_HOST,
 };
 use private_ai_gateway::aggregator::upstream_config::{
     UpstreamConfigManager, UpstreamRuntimeOptions, UpstreamVerifierMode,
@@ -50,6 +50,7 @@ async fn call(
     let mut req = Request::builder()
         .method(method)
         .uri(uri)
+        .header("host", TEST_NON_TEE_HOST)
         .header("content-type", "application/json");
     if let Some(token) = auth {
         req = req.header("authorization", format!("Bearer {token}"));

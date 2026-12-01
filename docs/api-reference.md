@@ -463,7 +463,7 @@ A rejection carries `X-Receipt-Id` for a signed refusal receipt:
 | `412` | `session_not_accepted` | None of the pinned `aci_session_ids` is current. Sessions rotate on re-verification; re-list `/v1/aci/sessions` and retry once. |
 | `503` | `upstream_verification_failed` | No eligible route passed verification with an enforceable binding. |
 
-In middleware mode, a request on a
+A request on a
 [TEE-only hostname](configuration-reference.md#tee-only-hostnames) requires ACI
 verification even when it sends `aci_verified: false`.
 
@@ -514,16 +514,17 @@ See [Tinfoil verification](providers/tinfoil/verification.md#channel-binding-and
 | `GET /v1/embeddings/models` | `404` | Relays `/embeddings/models` and the query string to the control plane. |
 
 On a [TEE-only hostname](configuration-reference.md#tee-only-hostnames), the
-gateway relays `tee=true` in place of any client-supplied `tee` parameter.
-In middleware mode, a request with a bearer key also relays the key's SHA-256
-as `x-api-key-hash`; see the
+catalog lists only TEE models. Direct mode keeps the models whose configured
+upstream has a TEE provider value; middleware mode relays `tee=true` in place
+of any client-supplied `tee` parameter. In middleware mode, a request with a
+bearer key also relays the key's SHA-256 as `x-api-key-hash`; see the
 [control-plane contract](control-plane-contract.md#catalog-endpoints).
 
 ## Canonical ACI endpoints
 
 | Method and path | Authentication | Response |
 | --- | --- | --- |
-| `GET /v1/aci/attestation?nonce=<value>` | Public | Bare ACI attestation report. `nonce` must be exactly 64 lowercase hex characters; any other value returns `400`. The nonce is bound into `report_data`; omitting it binds JSON `null`. |
+| `GET /v1/aci/attestation?nonce=<value>` | Public | Bare ACI attestation report. `nonce` must be exactly 64 lowercase hex characters; any other value returns `400`. The nonce is bound into `report_data`; omitting it binds JSON `null`. `service_capabilities.tee_only` is `true` when the request's hostname is [TEE-only](configuration-reference.md#tee-only-hostnames) and `false` when it allows non-TEE. |
 | `GET /v1/aci/receipts/{id}` | Original bearer token for owned receipts | Bare signed receipt. `{id}` accepts `receipt_id` or an upstream chat ID. |
 | `GET /v1/aci/sessions/{session_id}` | Public | Full immutable attested-session record, including evidence data when recorded. |
 | `GET /v1/aci/sessions?upstream_name=<name>&model=<id>` | Public | Newest-first list of sessions accepted by the pin gate right now. The broad list omits evidence data and keeps its digest. |

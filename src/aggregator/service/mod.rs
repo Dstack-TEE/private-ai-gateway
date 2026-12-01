@@ -23,7 +23,7 @@ use std::sync::{Arc, RwLock};
 use crate::aci::identity::SealedWorkloadKeyset;
 use crate::aci::keys::{KeyProvider, Quoter};
 use crate::aci::types::WorkloadKeyset;
-use crate::aci::upstream::UpstreamBackend;
+use crate::aci::upstream::{UpstreamBackend, UpstreamError, UpstreamRequest, UpstreamResponse};
 use crate::aggregator::metrics::{MetricsSnapshot, ServiceMetrics};
 use crate::aggregator::session_store::{InMemorySessionStore, SessionStore};
 
@@ -58,7 +58,7 @@ mod wire;
 pub use clock::{Clock, FixedClock, SystemClock};
 pub use config::{
     validate_source_provenance, AciServiceConfig, ReceiptOwner,
-    DEFAULT_ATTESTED_SESSION_TTL_SECONDS, DEFAULT_KEYSET_NOT_AFTER_SECONDS,
+    DEFAULT_ATTESTED_SESSION_TTL_SECONDS, DEFAULT_KEYSET_NOT_AFTER_SECONDS, TEST_NON_TEE_HOST,
 };
 pub use errors::{E2eeError, ServiceError, UpstreamVerificationError};
 pub use receipt_store::{InMemoryReceiptStore, ReceiptStore};
@@ -83,6 +83,8 @@ pub struct AciService {
     keyset: RwLock<Arc<SealedWorkloadKeyset>>,
     default_receipt_key_id: String,
     config: AciServiceConfig,
+    /// Normalized `AciServiceConfig::allow_non_tee_domains`.
+    allow_non_tee_domains: std::collections::HashSet<String>,
     clock: Arc<dyn Clock>,
     metrics: Arc<ServiceMetrics>,
     e2ee_replay: RwLock<std::collections::HashMap<E2eeReplayKey, u64>>,
@@ -163,6 +165,14 @@ impl AciService {
             tls_public_keys,
         };
         validate_keyset(&unsealed, &config)?;
+        let allow_non_tee_domains = config
+            .allow_non_tee_domains
+            .iter()
+            .map(|domain| {
+                config::normalize_downstream_domain(domain)
+                    .ok_or_else(|| ServiceError::InvalidAllowNonTeeDomain(domain.clone()))
+            })
+            .collect::<Result<_, _>>()?;
         // These exact bytes (and their digest) are what every report serves
         // until the keyset is renewed (Appendix A, §3.1).
         let keyset = SealedWorkloadKeyset::seal(unsealed)
@@ -185,6 +195,7 @@ impl AciService {
             keyset: RwLock::new(Arc::new(keyset)),
             default_receipt_key_id,
             config,
+            allow_non_tee_domains,
             clock,
             metrics: Arc::new(
                 ServiceMetrics::new().map_err(|e| ServiceError::Metrics(e.to_string()))?,
@@ -240,6 +251,69 @@ impl AciService {
     /// `upstream.verified` event and no attested sessions (§7.5, §8).
     pub fn serves_directly(&self) -> bool {
         self.config.service_capabilities.serving == "direct"
+    }
+
+    /// Whether requests through `host` may reach only attested (TEE) upstreams:
+    /// true unless `allow_non_tee_domains` lists it. A missing host is TEE-only.
+    pub fn is_tee_only_host(&self, host: Option<&str>) -> bool {
+        host.and_then(config::normalize_downstream_domain)
+            .is_none_or(|host| !self.allow_non_tee_domains.contains(&host))
+    }
+
+    /// The upstream model catalog. With `tee_only` it lists only models that a
+    /// `provider.aci_verified` request may be served on.
+    pub async fn model_catalog(&self, tee_only: bool) -> Result<UpstreamResponse, ServiceError> {
+        let mut catalog = self.upstream.models().await?;
+        if !tee_only {
+            return Ok(catalog);
+        }
+        let not_a_list = || UpstreamError::Transport("model catalog is not a model list".into());
+        if catalog.status_code != 200 {
+            return Err(UpstreamError::Transport(format!(
+                "model catalog returned status {}",
+                catalog.status_code
+            ))
+            .into());
+        }
+        let mut list: serde_json::Value =
+            serde_json::from_slice(&catalog.body).map_err(|_| not_a_list())?;
+        let data = list
+            .get_mut("data")
+            .and_then(serde_json::Value::as_array_mut)
+            .ok_or_else(not_a_list)?;
+        data.retain(|entry| {
+            entry
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|model| self.routes_model_to_tee(model))
+        });
+        catalog.body = serde_json::to_vec(&list).map_err(|_| not_a_list())?;
+        Ok(catalog)
+    }
+
+    /// Whether the TEE-only catalog (`model_catalog(true)`) lists `model`.
+    pub async fn tee_catalog_lists_model(&self, model: &str) -> Result<bool, ServiceError> {
+        let catalog = self.model_catalog(true).await?;
+        let list: serde_json::Value = serde_json::from_slice(&catalog.body)
+            .map_err(|_| UpstreamError::Transport("model catalog is not a model list".into()))?;
+        Ok(list["data"]
+            .as_array()
+            .is_some_and(|data| data.iter().any(|entry| entry["id"] == model)))
+    }
+
+    /// Whether a request for `model` routes where `provider.aci_verified` can
+    /// be honoured: this workload itself, or a route to an attested provider.
+    fn routes_model_to_tee(&self, model: &str) -> bool {
+        if self.serves_directly() {
+            return true;
+        }
+        let body = serde_json::json!({ "model": model }).to_string();
+        self.upstream
+            .prepare(UpstreamRequest {
+                body: body.into(),
+                ..Default::default()
+            })
+            .is_ok_and(|prepared| forward::attested_route_eligible(prepared.is_tee))
     }
 
     /// The keyset object the report serves as `workload_keyset` (§4.1).

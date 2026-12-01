@@ -48,6 +48,8 @@ pub enum ServiceError {
     DownstreamTlsDomainMissing,
     #[error("no downstream TLS binding configured for request host {0:?}")]
     DownstreamTlsDomainUnknown(String),
+    #[error("allow_non_tee_domains entry {0:?} is not a hostname")]
+    InvalidAllowNonTeeDomain(String),
 }
 
 #[derive(Debug, thiserror::Error, Clone)]

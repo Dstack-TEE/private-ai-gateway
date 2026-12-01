@@ -20,7 +20,9 @@ use crate::aci::e2ee::{
 };
 use crate::aci::identity::{attestation_statement, report_data, SealedWorkloadKeyset};
 use crate::aci::keys::{LEGACY_ALGO_ECDSA, LEGACY_ALGO_ED25519};
-use crate::aci::types::{AttestationEnvelope, AttestationReport, KeyedPublicKey};
+use crate::aci::types::{
+    AttestationEnvelope, AttestationReport, KeyedPublicKey, ServiceCapabilities,
+};
 
 const E2EE_TIMESTAMP_WINDOW_SECONDS: u64 = 300;
 
@@ -221,7 +223,10 @@ impl AciService {
                 source_provenance: self.config.source_provenance.clone(),
                 evidence,
             },
-            service_capabilities: self.config.service_capabilities.clone(),
+            service_capabilities: ServiceCapabilities {
+                tee_only: Some(self.is_tee_only_host(domain)),
+                ..self.config.service_capabilities.clone()
+            },
         })
     }
 

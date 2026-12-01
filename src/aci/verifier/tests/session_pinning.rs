@@ -345,7 +345,6 @@ async fn session_listing_matches_pin_gate_across_routes() {
                 control_post_timeout_ms: None,
                 sse_keepalive_ms: None,
                 send_request_features: Some(false),
-                tee_only_domains: Vec::new(),
             },
         )
         .unwrap(),

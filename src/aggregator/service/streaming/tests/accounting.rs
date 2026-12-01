@@ -44,7 +44,6 @@ impl Control {
             control_post_timeout_ms: Some(2000),
             sse_keepalive_ms: None,
             send_request_features: None,
-            tee_only_domains: Vec::new(),
         })
         .unwrap();
         Self {
