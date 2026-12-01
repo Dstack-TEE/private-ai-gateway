@@ -29,7 +29,7 @@ use private_ai_gateway::aci::upstream::{
 };
 use private_ai_gateway::aggregator::service::{
     AciService, AciServiceConfig, FixedClock, InMemoryReceiptStore, UpstreamVerificationRequest,
-    UpstreamVerifier,
+    UpstreamVerifier, TEST_NON_TEE_HOST,
 };
 use private_ai_gateway::http::build_router;
 use serde_json::Value;
@@ -261,7 +261,11 @@ impl MockRequester {
             .await
     }
 
-    async fn call(&self, request: Request<Body>) -> HttpResult {
+    async fn call(&self, mut request: Request<Body>) -> HttpResult {
+        request
+            .headers_mut()
+            .entry("host")
+            .or_insert(TEST_NON_TEE_HOST.parse().unwrap());
         let response = self.app.clone().oneshot(request).await.unwrap();
         let status = response.status();
         let headers = response.headers().clone();

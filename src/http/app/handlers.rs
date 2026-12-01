@@ -44,7 +44,7 @@ use super::util::{
 use super::AppState;
 use crate::middleware::errors::Surface;
 use crate::middleware::request_transform::Endpoint;
-use crate::middleware::{hash_api_key, CompletionInput, Middleware};
+use crate::middleware::{hash_api_key, CompletionInput};
 
 #[derive(Deserialize)]
 pub(super) struct AttestationQuery {
@@ -91,14 +91,22 @@ fn catalog_path(base: &str, query: Option<String>) -> String {
 /// On a TEE-only host, rewrite the relayed catalog query to force `?tee=true`
 /// (see `force_tee_true`); otherwise pass the client's query through unchanged.
 fn tee_only_catalog_query(
-    middleware: &Middleware,
+    state: &AppState,
     headers: &HeaderMap,
     query: Option<String>,
 ) -> Option<String> {
-    match request_host_domain(headers) {
-        Some(host) if middleware.is_tee_only_domain(&host) => Some(force_tee_true(query)),
-        _ => query,
+    if is_tee_only_request(state, headers) {
+        Some(force_tee_true(query))
+    } else {
+        query
     }
+}
+
+/// Whether this request's hostname is TEE-only (see `AciService::is_tee_only_host`).
+fn is_tee_only_request(state: &AppState, headers: &HeaderMap) -> bool {
+    state
+        .service
+        .is_tee_only_host(request_host_domain(headers).as_deref())
 }
 
 /// The hash of the key a catalog request carried, relayed so the control
@@ -113,7 +121,7 @@ pub(super) async fn models(
     RawQuery(query): RawQuery,
 ) -> Response {
     if let Some(middleware) = state.middleware.clone() {
-        let query = tee_only_catalog_query(&middleware, &headers, query);
+        let query = tee_only_catalog_query(&state, &headers, query);
         return middleware
             .handle_catalog(
                 &catalog_path("/v1/models", query),
@@ -121,9 +129,13 @@ pub(super) async fn models(
             )
             .await;
     }
-    match state.service.upstream().models().await {
+    match state
+        .service
+        .model_catalog(is_tee_only_request(&state, &headers))
+        .await
+    {
         Ok(upstream) => upstream_direct_response(upstream, "application/json"),
-        Err(err) => upstream_proxy_error_response(err),
+        Err(err) => internal_error_response(err),
     }
 }
 
@@ -144,7 +156,7 @@ pub(super) async fn models_subpath(
             "model sub-catalogs are not available in direct-upstream mode",
         );
     };
-    let query = tee_only_catalog_query(&middleware, &headers, query);
+    let query = tee_only_catalog_query(&state, &headers, query);
     middleware
         .handle_catalog(
             &catalog_path(&format!("/v1/models/{rest}"), query),
@@ -167,7 +179,7 @@ pub(super) async fn embeddings_models(
             "embedding model catalog is not available in direct-upstream mode",
         );
     };
-    let query = tee_only_catalog_query(&middleware, &headers, query);
+    let query = tee_only_catalog_query(&state, &headers, query);
     middleware
         .handle_catalog(
             &catalog_path("/v1/embeddings/models", query),
@@ -320,31 +332,34 @@ pub(super) async fn attestation_report(
 }
 
 /// A model-scoped legacy report reads as "this model runs in a TEE", so it
-/// answers only on a TEE-only host whose catalog (the one `/v1/models` relays
+/// answers only on a TEE-only host whose catalog (the one `/v1/models` serves
 /// there) lists `model`. Anything else is a 404; a catalog failure is an error.
 async fn legacy_report_serves_model(
     state: &AppState,
     headers: &HeaderMap,
     model: &str,
 ) -> Result<(), Response> {
-    let middleware = match (state.middleware.as_deref(), request_host_domain(headers)) {
-        (Some(middleware), Some(host)) if middleware.is_tee_only_domain(&host) => middleware,
-        _ => {
-            return Err(error_response(
-                StatusCode::NOT_FOUND,
-                "not_found",
-                "model attestation is only available on a TEE-only host",
-            ))
+    if !is_tee_only_request(state, headers) {
+        return Err(error_response(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "model attestation is only available on a TEE-only host",
+        ));
+    }
+    let listed = match state.middleware.as_deref() {
+        Some(middleware) => {
+            let path = catalog_path("/v1/models", tee_only_catalog_query(state, headers, None));
+            middleware
+                .catalog_lists_model(&path, caller_key_hash(headers).as_deref(), model)
+                .await?
         }
+        None => state
+            .service
+            .tee_catalog_lists_model(model)
+            .await
+            .map_err(internal_error_response)?,
     };
-    let path = catalog_path(
-        "/v1/models",
-        tee_only_catalog_query(middleware, headers, None),
-    );
-    if middleware
-        .catalog_lists_model(&path, caller_key_hash(headers).as_deref(), model)
-        .await?
-    {
+    if listed {
         Ok(())
     } else {
         Err(error_response(
@@ -1075,17 +1090,9 @@ fn completion_input(
                 .and_then(Value::as_str)
                 .map(str::to_string)
         });
-    // A missing host fails closed when TEE-only domains are configured.
-    let tee_only = state.middleware.as_ref().is_some_and(|middleware| {
-        match request_host_domain(headers).as_deref() {
-            Some(host) => middleware.is_tee_only_domain(host),
-            // §1.2 fail closed: with TEE-only hosts configured, a request
-            // whose host cannot be resolved is treated as TEE-only rather
-            // than unrestricted. The component in front must forward the
-            // original `Host` (see the deployment guide).
-            None => middleware.has_tee_only_domains(),
-        }
-    });
+    // A request whose host cannot be resolved is TEE-only (§1.2 fail closed);
+    // the component in front must forward the original `Host`.
+    let tee_only = is_tee_only_request(state, headers);
     Ok(CompletionInput {
         form: None,
         upload_permit: None,

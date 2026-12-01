@@ -117,9 +117,10 @@ those audits apply.
 
 ## Make a request fail closed
 
-Private inference is opt-in per request: configuring a TEE provider does not
-make requests fail closed. Set `"provider": {"aci_verified": true}`, pin
-accepted sessions, or use a TEE-only hostname.
+Every hostname is TEE-only unless the operator lists it in
+`allow_non_tee_domains`, and requests on a TEE-only hostname fail closed. On a
+hostname that allows non-TEE, set `"provider": {"aci_verified": true}` or pin
+accepted sessions.
 [Require ACI verification](docs/api-reference.md#require-aci-verification)
 defines each constraint and what happens without one.
 

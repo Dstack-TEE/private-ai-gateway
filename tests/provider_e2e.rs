@@ -53,7 +53,7 @@ use private_ai_gateway::aci::verifier::{PrivatemodeProviderVerifier, StaticUpstr
 use private_ai_gateway::aggregator::service::{
     AciService, AciServiceConfig, ChatCompletionRequest, FixedClock, ForwardCandidate,
     GatewayRequestContext, InMemoryReceiptStore, MiddlewareForwardResult, MiddlewareReceiptJournal,
-    UpstreamVerificationRequest, UpstreamVerifier,
+    UpstreamVerificationRequest, UpstreamVerifier, TEST_NON_TEE_HOST,
 };
 use private_ai_gateway::aggregator::upstream_config::{
     UpstreamConfig, UpstreamConfigManager, UpstreamProvider, UpstreamRuntimeOptions,
@@ -828,6 +828,7 @@ async fn call(
             Request::builder()
                 .method(method)
                 .uri(uri)
+                .header("host", TEST_NON_TEE_HOST)
                 .header("content-type", "application/json")
                 .body(Body::from(body.into()))
                 .unwrap(),
@@ -2587,7 +2588,6 @@ async fn chutes_responses_route_decodes_and_bills_the_responses_protocol() {
             control_post_timeout_ms: Some(2000),
             sse_keepalive_ms: Some(0),
             send_request_features: Some(false),
-            tee_only_domains: vec![],
         },
     )
     .unwrap();

@@ -16,7 +16,7 @@ use axum::{
     Json, Router,
 };
 use private_ai_gateway::aggregator::service::{
-    AciService, AciServiceConfig, FixedClock, InMemoryReceiptStore,
+    AciService, AciServiceConfig, FixedClock, InMemoryReceiptStore, TEST_NON_TEE_HOST,
 };
 use private_ai_gateway::aggregator::upstream_config::{
     UpstreamConfigManager, UpstreamRuntimeOptions, UpstreamVerifierMode,
@@ -122,7 +122,13 @@ async fn spawn_stub_control() -> String {
 
 async fn get_json(app: Router, uri: &str) -> (StatusCode, Value) {
     let resp = app
-        .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+        .oneshot(
+            Request::builder()
+                .uri(uri)
+                .header("host", TEST_NON_TEE_HOST)
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     let status = resp.status();
@@ -142,7 +148,6 @@ async fn relays_catalogs_from_control() {
             control_post_timeout_ms: Some(2_000),
             sse_keepalive_ms: None,
             send_request_features: None,
-            tee_only_domains: Vec::new(),
         })
         .unwrap(),
     );
@@ -177,7 +182,6 @@ async fn relays_catalog_query_string_to_control() {
             control_post_timeout_ms: Some(2_000),
             sse_keepalive_ms: None,
             send_request_features: None,
-            tee_only_domains: Vec::new(),
         })
         .unwrap(),
     );
@@ -222,7 +226,6 @@ async fn relays_caller_key_hash_to_control() {
             control_post_timeout_ms: Some(2_000),
             sse_keepalive_ms: None,
             send_request_features: None,
-            tee_only_domains: Vec::new(),
         })
         .unwrap(),
     );

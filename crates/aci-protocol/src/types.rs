@@ -138,6 +138,10 @@ pub struct ServiceCapabilities {
     /// attested sessions exist. `"aggregator"` for an aggregator (§1.2).
     #[serde(default = "default_serving")]
     pub serving: String,
+    /// Whether the hostname the report was requested through serves only
+    /// attested (TEE) upstreams. A per-request value outside the keyset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tee_only: Option<bool>,
 }
 
 fn default_serving() -> String {
@@ -150,6 +154,7 @@ impl Default for ServiceCapabilities {
             supported_e2ee_versions: Vec::new(),
             supported_multipart_constraint_endpoints: Vec::new(),
             serving: default_serving(),
+            tee_only: None,
         }
     }
 }

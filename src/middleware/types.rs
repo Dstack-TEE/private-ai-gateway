@@ -405,6 +405,7 @@ impl From<&ServiceError> for ErrorClass {
             ServiceError::TestKeysInProduction
             | ServiceError::InvalidSourceProvenance
             | ServiceError::InvalidAttestedSessionTtl
+            | ServiceError::InvalidAllowNonTeeDomain(_)
             | ServiceError::Keyset(_)
             | ServiceError::InvalidNonce(_)
             | ServiceError::Key(_)

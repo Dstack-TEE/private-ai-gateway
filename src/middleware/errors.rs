@@ -164,6 +164,7 @@ fn classify(err: &ServiceError) -> (u16, Option<&'static str>, Option<String>) {
         ServiceError::TestKeysInProduction
         | ServiceError::InvalidSourceProvenance
         | ServiceError::InvalidAttestedSessionTtl
+        | ServiceError::InvalidAllowNonTeeDomain(_)
         | ServiceError::AdmissionInvariant(_)
         | ServiceError::Keyset(_)
         | ServiceError::Key(_)

@@ -40,6 +40,9 @@ pub(super) fn normalize_downstream_domain(raw: &str) -> Option<String> {
     Some(domain)
 }
 
+/// The hostname [`AciServiceConfig::for_test`] allows to reach non-TEE upstreams.
+pub const TEST_NON_TEE_HOST: &str = "non-tee.test";
+
 /// Configuration accepted by [`super::AciService::new`].
 pub struct AciServiceConfig {
     /// Operator limit for buffered upstream bodies.
@@ -65,6 +68,9 @@ pub struct AciServiceConfig {
     /// client-facing TLS certificate path when plaintext HTTPS
     /// terminates for this workload.
     pub tls_public_keys: Option<Vec<TlsSpki>>,
+    /// Hostnames whose requests may reach non-TEE upstreams. Every other
+    /// hostname, and a request without one, is TEE-only.
+    pub allow_non_tee_domains: Vec<String>,
 }
 
 impl AciServiceConfig {
@@ -86,6 +92,7 @@ impl AciServiceConfig {
             receipt_ttl_seconds: 3600,
             allow_test_keys: true,
             tls_public_keys: None,
+            allow_non_tee_domains: vec![TEST_NON_TEE_HOST.to_string()],
         }
     }
 }

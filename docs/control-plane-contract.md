@@ -58,7 +58,7 @@ The request uses camelCase:
 | `model` | No at the wire level | Public model ID from the client body. A control plane should reject a missing model for model inference. |
 | `provider` | No | Original client provider-routing object, forwarded without schema reduction. The control plane should validate all policy fields it supports. |
 | `request` | No | Content-derived routing features. Omitted when `middleware.send_request_features` is false or the gateway does not recognize the endpoint body. |
-| `tee` | No | `true` when the request arrived on a hostname in `middleware.tee_only_domains`. The control plane should deny a non-TEE model, normally with `404`. |
+| `tee` | No | `true` when the request arrived on a [TEE-only hostname](configuration-reference.md#tee-only-hostnames). The control plane should deny a non-TEE model, normally with `404`. |
 
 ### Request features
 

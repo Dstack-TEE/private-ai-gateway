@@ -150,6 +150,9 @@ struct GatewayConfigFile {
     /// by the root CA public key of the KMS that serves them. Unset leaves the
     /// app ID unchecked; an explicit empty map rejects every PhalaDirect upstream.
     accepted_dstack_app_ids: Option<BTreeMap<String, Vec<String>>>,
+    /// Hostnames whose requests may reach non-TEE upstreams. Static so the
+    /// attested config sets it; every other hostname is TEE-only.
+    allow_non_tee_domains: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -189,6 +192,7 @@ impl Default for GatewayConfigFile {
                     .map(str::to_owned)
                     .to_vec(),
             accepted_dstack_app_ids: None,
+            allow_non_tee_domains: Vec::new(),
         }
     }
 }
@@ -727,11 +731,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 "aggregator".to_string()
             },
+            tee_only: None,
         },
         attested_session_ttl_seconds: gateway_config.attested_session_ttl_seconds,
         receipt_ttl_seconds: 3600,
         allow_test_keys: false,
         tls_public_keys,
+        allow_non_tee_domains: gateway_config.allow_non_tee_domains.clone(),
     };
 
     let service_inner = AciService::new_with_upstream_verifier(

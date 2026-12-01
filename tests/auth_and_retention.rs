@@ -15,7 +15,7 @@ use private_ai_gateway::aci::upstream::{
 };
 use private_ai_gateway::aci::verifier::PreverifiedUpstreamVerifier;
 use private_ai_gateway::aggregator::service::{
-    AciService, AciServiceConfig, FixedClock, InMemoryReceiptStore,
+    AciService, AciServiceConfig, FixedClock, InMemoryReceiptStore, TEST_NON_TEE_HOST,
 };
 use private_ai_gateway::http::build_router;
 use serde_json::Value;
@@ -135,7 +135,10 @@ fn harness_with_ttl(receipt_ttl_seconds: u64) -> Harness {
     }
 }
 
-async fn call(router: &axum::Router, req: Request<Body>) -> (StatusCode, HeaderMap, Vec<u8>) {
+async fn call(router: &axum::Router, mut req: Request<Body>) -> (StatusCode, HeaderMap, Vec<u8>) {
+    req.headers_mut()
+        .entry("host")
+        .or_insert(TEST_NON_TEE_HOST.parse().unwrap());
     let resp = router.clone().oneshot(req).await.unwrap();
     let status = resp.status();
     let headers = resp.headers().clone();
