@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.12.2](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.12.1...desktop-v0.12.2) (2026-12-01)
+
+
+### Features
+
+* **desktop:** in-app updates download and verify in the background; Restart to Update appears only when a verified update is ready and always responds, with progress and clear errors. Stop Background Service and Quit installs a ready update ([#707](https://github.com/Dstack-TEE/private-ai-gateway/pull/707), [#709](https://github.com/Dstack-TEE/private-ai-gateway/pull/709), [#711](https://github.com/Dstack-TEE/private-ai-gateway/pull/711))
+* **desktop:** first-run guidance on Overview, described launch settings, specific notifications requested when protection first runs, and an inline supervision notice ([#714](https://github.com/Dstack-TEE/private-ai-gateway/pull/714))
+* **desktop:** menu bar commands with ⌘/Ctrl+1–4 page shortcuts, Reveal and Copy Path for the settings file, and consistent number, date and confirmation dialogs ([#715](https://github.com/Dstack-TEE/private-ai-gateway/pull/715))
+
+
+### Bug Fixes
+
+* **desktop:** Windows: a failed update relaunches the app instead of leaving it closed ([#710](https://github.com/Dstack-TEE/private-ai-gateway/pull/710))
+* **desktop:** accessibility: 3:1 control boundaries, stable switch names, forced colors, reflow, and error states for tray and menu failures ([#708](https://github.com/Dstack-TEE/private-ai-gateway/pull/708), [#713](https://github.com/Dstack-TEE/private-ai-gateway/pull/713))
+* **desktop:** consistent wording across the app, tray, CLI and installers: "background service", "Local API token", "Sign in" ([#712](https://github.com/Dstack-TEE/private-ai-gateway/pull/712))
+* **desktop:** when the install script cannot restart the background service, it keeps the previous version and tells you to run `pap start` ([#704](https://github.com/Dstack-TEE/private-ai-gateway/pull/704))
+* **desktop:** script upgrades keep the background service supervised by systemd ([#718](https://github.com/Dstack-TEE/private-ai-gateway/pull/718))
+
 ## [0.12.1](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.12.0...desktop-v0.12.1) (2026-11-30)
 
 
