@@ -34,12 +34,43 @@ For each verification, the adapter:
 5. Requires `app_compose` and checks that `SHA256(UTF8(app_compose))` equals the `compose-hash` event in the verified event log. If configured, also requires the hash to match a [compose pin](#compose-pins).
 6. Requires the dstack verifier's TCB status to be `UpToDate`. When the gateway's static config sets [`allow_stale_tcb`](../../configuration-reference.md#static-fields), any reported status except `Revoked` passes.
 7. Resolves the attested dstack OS-image hash as described in [How the OS image is checked](#how-the-os-image-is-checked) and rejects a development image or a hash that does not resolve.
-8. Checks the CVM's [GPUs](#gpus) against its attested GPU count.
-9. Parses `report_data` from the verified quote and checks the signing-address, TLS-fingerprint, and nonce layout above.
-10. Sends available NVIDIA evidence to NRAS and records the nonce-matched result as supplemental metadata.
-11. Emits the report's TLS fingerprint as the channel binding.
+8. Requires the CVM to have booted its keys from an accepted [KMS](#kms).
+9. Checks the CVM's [GPUs](#gpus) against its attested GPU count.
+10. Parses `report_data` from the verified quote and checks the signing-address, TLS-fingerprint, and nonce layout above.
+11. Sends available NVIDIA evidence to NRAS and records the nonce-matched result as supplemental metadata.
+12. Emits the report's TLS fingerprint as the channel binding.
 
-Every step except 10 gates the result. The runtime GPU check is supplemental evidence.
+Every step except 11 gates the result. The runtime GPU check is supplemental evidence.
+
+## KMS
+
+At boot, dstack OS records where the CVM got its keys as the RTMR3 runtime event `key-provider`. For a KMS, the payload names the KMS by its root CA public key, hex of the DER SubjectPublicKeyInfo:
+
+```json
+{"name":"kms","id":"3059301306072a8648ce3d0201..."}
+```
+
+The dstack verifier replays this event against the quote and returns the payload, hex-encoded, as `app_info.key_provider_info`. The adapter reads it only from there. It requires `name` `kms` and an `id` listed in the gateway's static [`accepted_dstack_kms_root_ca_public_keys`](../../configuration-reference.md#static-fields). A missing or unreadable key provider, a non-KMS provider, an unlisted key, and an empty list all fail verification.
+
+The published dstack KMSes, from [cloud.phala.com/reference-values](https://cloud.phala.com/reference-values):
+
+| KMS | Contract | Root CA public key |
+| --- | --- | --- |
+| Phala | `0xEd62D54f09ED23aAFA9A62a6D7E8A7e3c74b4CcE` | `3059301306072a8648ce3d020106082a8648ce3d03010703420004e8e325a477b0bf22800dc927a46c68638938d283fe73d1f9028eeac7028193f3470122193875f598b7addc503e534712ab437b4120776bbac32ddf8897f844ee` |
+| Base | `0x2f83172A49584C017F2B256F0FB2Dca14126Ba9C` on chain 8453 | `3059301306072a8648ce3d020106082a8648ce3d030107034200048bf84f52911056474c207cb50b4e8010d984f8975ea57b8f0c8b17502181c283e93a68a9864ad19f629508cc699f125be3871ec2e26ab0597e5bca4e29b7425f` |
+| Ethereum | `0xd343a3f5593b93D8056aB5D60c433622d7D65a80` on chain 1 | `3059301306072a8648ce3d020106082a8648ce3d03010703420004daad2c8833eae6d5912fdc9b1d088caa771120fab387a019acced35f40951561a97621078a66008aaa15c51420086960be14b24dc326b5c012038fdd68812710` |
+
+A gateway that accepts all three sets:
+
+```json
+{
+  "accepted_dstack_kms_root_ca_public_keys": [
+    "3059301306072a8648ce3d020106082a8648ce3d03010703420004e8e325a477b0bf22800dc927a46c68638938d283fe73d1f9028eeac7028193f3470122193875f598b7addc503e534712ab437b4120776bbac32ddf8897f844ee",
+    "3059301306072a8648ce3d020106082a8648ce3d030107034200048bf84f52911056474c207cb50b4e8010d984f8975ea57b8f0c8b17502181c283e93a68a9864ad19f629508cc699f125be3871ec2e26ab0597e5bca4e29b7425f",
+    "3059301306072a8648ce3d020106082a8648ce3d03010703420004daad2c8833eae6d5912fdc9b1d088caa771120fab387a019acced35f40951561a97621078a66008aaa15c51420086960be14b24dc326b5c012038fdd68812710"
+  ]
+}
+```
 
 ## GPUs
 
@@ -94,6 +125,7 @@ The attested-session layer reads these `provider_claims` keys, so their names an
 | `os_image_version` | The resolved image version. |
 | `os_image_is_dev` | `false`, because development images are rejected. |
 | `production_os_image` | `true`, because only production images pass. |
+| `kms_root_ca_public_key` | The accepted root CA public key of the KMS the CVM booted its keys from. |
 | `num_gpus` | The attested GPU count. |
 | `gpu_boot_attestation` | The accepted boot-time result (`devices`, `cc_mode`, `devtools`, `dbgstat`, `secboot`, `evidence_sha256`), or `null` for a CPU-only CVM. |
 | `gpu_verified` | `true` only when NRAS accepts the runtime evidence and the GPU nonce matches. |
@@ -172,12 +204,16 @@ It runs `scripts/soundness_phala_direct.py`, which stubs the HTTP fetch, dstack 
 | TCB status `Revoked` or missing | Rejected, even when `allow_stale_tcb` is set. |
 | Development OS image | Rejected. |
 | Unresolvable or missing OS image hash | Rejected. |
+| Key provider is the Phala, Base, or Ethereum KMS, and that key is listed | Verified with its `kms_root_ca_public_key`. |
+| KMS key not in `accepted_dstack_kms_root_ca_public_keys` | Rejected. |
+| Non-KMS key provider, or a missing or unreadable `key_provider_info` | Rejected. |
+| Empty `accepted_dstack_kms_root_ca_public_keys` | Rejected. |
 | Seeded production OS image | Verified with `production_os_image: true` and its version from the seed. |
 | OS-image archive with a flipped `is_dev` or a wrong hash | Rejected by `resolve_os_image`. |
 
 `tests/soundness_report_data.rs` covers the shared `report_data` binding logic.
 
-For a live endpoint, start a trusted dstack verifier. Set `ORIGIN` and `MODEL_ID` for the endpoint under test. Export `PROVIDER_BEARER_TOKEN` if the endpoint requires authentication.
+For a live endpoint, start a trusted dstack verifier. Set `ORIGIN` and `MODEL_ID` for the endpoint under test, and `KMS_ROOT_CA` to the root CA public key of the [KMS](#kms) you accept. Export `PROVIDER_BEARER_TOKEN` if the endpoint requires authentication.
 
 ```sh
 export DSTACK_VERIFIER_URL='http://localhost:8080'
@@ -186,6 +222,7 @@ jq -n \
   --arg origin "${ORIGIN:?Set the HTTPS origin}" \
   --arg model "${MODEL_ID:?Set the canonical model ID}" \
   --arg hash "$request_hash" \
+  --arg kms "${KMS_ROOT_CA:?Set an accepted KMS root CA public key}" \
   '{
     api_version: "aci.provider-verifier.request.v1",
     provider: "phala-direct",
@@ -195,7 +232,10 @@ jq -n \
     forwarded_body_hash: $hash,
     required: true,
     timeout_seconds: 300,
-    provider_options: {phala_direct_bearer_token: env.PROVIDER_BEARER_TOKEN}
+    provider_options: {
+      phala_direct_bearer_token: env.PROVIDER_BEARER_TOKEN,
+      ("accepted_dstack_kms_root_ca_public_key:" + $kms): "true"
+    }
   }' | uv run python scripts/private_ai_provider_verifier.py
 ```
 

@@ -431,6 +431,21 @@ impl PhalaDirectProviderVerifier {
         self
     }
 
+    /// KMS root CA public keys (DER SPKI hex) the CVM may boot its keys from.
+    /// The bridge rejects every upstream when none are given.
+    pub fn with_accepted_kms_root_ca_public_keys(
+        mut self,
+        keys: impl IntoIterator<Item = String>,
+    ) -> Self {
+        for key in keys {
+            self.verifier = self.verifier.with_option(
+                format!("accepted_dstack_kms_root_ca_public_key:{key}"),
+                "true",
+            );
+        }
+        self
+    }
+
     #[cfg(test)]
     pub(super) fn with_command(
         command: Vec<String>,

@@ -141,6 +141,9 @@ struct GatewayConfigFile {
     /// Admit PhalaDirect upstreams whose platform TCB is stale but not revoked.
     /// Static so the attested config, not the mutable upstream table, sets it.
     allow_stale_tcb: bool,
+    /// dstack KMS root CA public keys (lowercase DER SPKI hex) a PhalaDirect
+    /// upstream may boot from. Empty rejects every PhalaDirect upstream.
+    accepted_dstack_kms_root_ca_public_keys: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -175,6 +178,7 @@ impl Default for GatewayConfigFile {
                 private_ai_gateway::aci::upstream::MAX_BUFFERED_UPSTREAM_RESPONSE_BYTES,
             privatemode_proxy: None,
             allow_stale_tcb: false,
+            accepted_dstack_kms_root_ca_public_keys: Vec::new(),
         }
     }
 }
@@ -205,6 +209,16 @@ fn load_gateway_config(path: &str) -> Result<GatewayConfigFile, String> {
         return Err(
             "gateway upstream_verification_concurrency must be greater than zero".to_string(),
         );
+    }
+    for key in &config.accepted_dstack_kms_root_ca_public_keys {
+        let lowercase_hex = !key.is_empty()
+            && key.len() % 2 == 0
+            && key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        if !lowercase_hex {
+            return Err(format!(
+                "gateway accepted_dstack_kms_root_ca_public_keys entry {key:?} is not lowercase hex"
+            ));
+        }
     }
     Ok(config)
 }
@@ -537,6 +551,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             verifier_request_timeout_seconds: DEFAULT_VERIFIER_REQUEST_TIMEOUT_SECONDS,
             privatemode_proxy,
             allow_stale_tcb: gateway_config.allow_stale_tcb,
+            accepted_dstack_kms_root_ca_public_keys: gateway_config
+                .accepted_dstack_kms_root_ca_public_keys
+                .clone(),
         },
     )?);
     let upstream_puller = match upstream_pull_config {
@@ -973,6 +990,10 @@ kBH1U3IsAJyU8UbZqzFEUGG7Ro3vdOQ=
 
         assert_eq!(config.state_dir.as_deref(), Some("/gateway/state"));
         assert!(!config.allow_stale_tcb, "TCB policy is strict by default");
+        assert!(
+            config.accepted_dstack_kms_root_ca_public_keys.is_empty(),
+            "no KMS is accepted by default"
+        );
     }
 
     #[test]
@@ -983,6 +1004,34 @@ kBH1U3IsAJyU8UbZqzFEUGG7Ro3vdOQ=
         let config = load_gateway_config(config_path.to_str().unwrap()).unwrap();
 
         assert!(config.allow_stale_tcb);
+    }
+
+    #[test]
+    fn gateway_config_parses_accepted_kms_root_ca_public_keys() {
+        const PHALA_KMS_CA: &str = "3059301306072a8648ce3d020106082a8648ce3d03010703420004e8e325a477b0bf22800dc927a46c68638938d283fe73d1f9028eeac7028193f3470122193875f598b7addc503e534712ab437b4120776bbac32ddf8897f844ee";
+        let (_config_path_dir, config_path) = temp_path("gateway-config-kms-root-ca");
+        std::fs::write(
+            &config_path,
+            format!(r#"{{"accepted_dstack_kms_root_ca_public_keys": ["{PHALA_KMS_CA}"]}}"#),
+        )
+        .unwrap();
+
+        let config = load_gateway_config(config_path.to_str().unwrap()).unwrap();
+
+        assert_eq!(
+            config.accepted_dstack_kms_root_ca_public_keys,
+            [PHALA_KMS_CA]
+        );
+
+        for bad in ["", "abc", "0xab", "AB", "zz"] {
+            std::fs::write(
+                &config_path,
+                format!(r#"{{"accepted_dstack_kms_root_ca_public_keys": ["{bad}"]}}"#),
+            )
+            .unwrap();
+            let err = load_gateway_config(config_path.to_str().unwrap()).unwrap_err();
+            assert!(err.contains("is not lowercase hex"), "{bad}: {err}");
+        }
     }
 
     #[test]

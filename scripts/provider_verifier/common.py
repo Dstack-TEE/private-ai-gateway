@@ -39,6 +39,7 @@ __all__ = [
     "provider_options",
     "request_timeout_seconds",
     "allow_stale_tcb",
+    "require_accepted_kms",
     "require_production_os_image",
     "require_tcb_status",
     "tdx_debug_enabled",
@@ -228,6 +229,37 @@ def require_tcb_status(status: Any, allow_stale: bool) -> str:
     if status != "UpToDate" and (not allow_stale or status == "Revoked"):
         raise ValueError(f"platform TCB status is {status}, not UpToDate")
     return status
+
+
+ACCEPTED_KMS_ROOT_CA_OPTION = "accepted_dstack_kms_root_ca_public_key:"
+
+
+def require_accepted_kms(key_provider_info: Any, options: dict[str, str]) -> str:
+    """Return the attested KMS root CA public key if the static allowlist has it, else raise.
+
+    `key_provider_info` is the verified `app_info` field: hex of the measured
+    `key-provider` event payload, `{"name":"kms","id":"<DER SPKI hex>"}`.
+    """
+    accepted = {
+        key[len(ACCEPTED_KMS_ROOT_CA_OPTION):]
+        for key, value in options.items()
+        if key.startswith(ACCEPTED_KMS_ROOT_CA_OPTION) and value == "true"
+    }
+    if not accepted:
+        raise ValueError("gateway config accepts no KMS root CA public keys")
+    if not isinstance(key_provider_info, str) or not key_provider_info:
+        raise ValueError("verified boot reports no key provider")
+    try:
+        provider = json.loads(bytes.fromhex(key_provider_info))
+    except ValueError as exc:
+        raise ValueError(f"verified key provider info is not hex-encoded JSON: {exc}") from None
+    if not isinstance(provider, dict) or provider.get("name") != "kms":
+        name = provider.get("name") if isinstance(provider, dict) else None
+        raise ValueError(f"key provider is {name!r}, not a KMS")
+    root_ca = provider.get("id")
+    if not isinstance(root_ca, str) or root_ca not in accepted:
+        raise ValueError(f"KMS root CA public key {root_ca!r} is not accepted")
+    return root_ca
 
 
 def require_production_os_image(os_image_hash: Any) -> dict[str, Any]:
