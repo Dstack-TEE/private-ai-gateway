@@ -68,7 +68,7 @@ class MeasurementsTests(unittest.TestCase):
         self.assertEqual(actual, EXPECTED)
         self.assertEqual(hashlib.sha256(app.encode()).hexdigest(), EXPECTED["app"]["compose_hash"])
         self.assertEqual(json.loads(app)["docker_compose_file"], compose)
-        for tag in (RELEASE, "gateway-rapid-2026-11-04-2"):
+        for tag in (RELEASE, "gateway-stable-2026-11-04", "gateway-rapid-2026-11-04-2"):
             with self.subTest(tag=tag), tempfile.TemporaryDirectory(prefix="extract-") as out:
                 with redirect_stdout(io.StringIO()):
                     result = gm.main(["extract", "--attestation", str(FIXTURES / "gateway-attestation.json"),
@@ -474,22 +474,25 @@ class CheckTests(unittest.TestCase):
         self.assertIn("no accepted release matches", error)
 
     def test_higher_full_release_tag_wins_with_earlier_publication_time(self):
-        latest = {**EXPECTED, "release": "gateway-prod-2026-11-06"}
-        older = copy.deepcopy(EXPECTED)
-        older["tls"]["tee.redpill.ai"] = "ee" * 32
-        result, output, error, calls = self.run_check(
-            releases=[release(older), release(latest, published_at="2026-11-04T00:00:00Z")],
-            assets={RELEASE: older, latest["release"]: latest},
-        )
-        self.assertEqual((result, error), (0, ""))
-        self.assertIn(f"tee.redpill.ai: matches {latest['release']}", output)
-        self.assertNotIn(f"https://fixture.invalid/{RELEASE}.json", calls)
+        for older_prefix, latest_prefix in (("prod", "stable"), ("stable", "prod")):
+            with self.subTest(latest_prefix=latest_prefix):
+                older_tag = f"gateway-{older_prefix}-2026-11-04"
+                latest_tag = f"gateway-{latest_prefix}-2026-11-06"
+                older = {**EXPECTED, "release": older_tag, "tls": {**EXPECTED["tls"], "tee.redpill.ai": "ee" * 32}}
+                latest = {**EXPECTED, "release": latest_tag}
+                result, output, error, calls = self.run_check(
+                    releases=[release(older), release(latest, published_at="2026-11-04T00:00:00Z")],
+                    assets={older_tag: older, latest_tag: latest},
+                )
+                self.assertEqual((result, error), (0, ""))
+                self.assertIn(f"tee.redpill.ai: matches {latest_tag}", output)
+                self.assertNotIn(f"https://fixture.invalid/{older_tag}.json", calls)
 
     def test_same_day_release_sequences_sort_numerically(self):
         suffixed = copy.deepcopy(EXPECTED)
         suffixed["release"] = f"{RELEASE}-10"
         older = copy.deepcopy(EXPECTED)
-        older["release"] = f"{RELEASE}-2"
+        older["release"] = "gateway-stable-2026-11-04-2"
         older["tls"]["tee.redpill.ai"] = "ee" * 32
         result, output, error, _ = self.run_check(
             releases=[release(older), release(suffixed)],
@@ -549,7 +552,7 @@ class CheckTests(unittest.TestCase):
 
     def test_latest_full_release_and_newer_prereleases_are_selected_per_channel(self):
         stable = {**EXPECTED, "kms": {**EXPECTED["kms"], "k256_public_key": OTHER_K256_ROOT}}
-        stable_next = {**EXPECTED, "release": "gateway-prod-2026-11-06"}
+        stable_next = {**EXPECTED, "release": "gateway-stable-2026-11-06"}
         rapid_hostname = "rapid.api.redpill.ai"
         rapid_report = copy.deepcopy(REPORT)
         keyset = rapid_report["attestation"]["workload_keyset"]

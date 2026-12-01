@@ -2,8 +2,9 @@
 
 Gateway deployment releases are listed in
 [Dstack-TEE/private-ai-gateway](https://github.com/Dstack-TEE/private-ai-gateway/releases).
-Stable releases use `gateway-prod-YYYY-MM-DD` tags and are announced as
-prereleases three days before rollout. Rapid releases use
+Stable releases use `gateway-stable-YYYY-MM-DD` tags and are announced as
+prereleases three days before rollout. Earlier Stable releases use
+`gateway-prod-YYYY-MM-DD` tags. Rapid releases use
 `gateway-rapid-YYYY-MM-DD` tags and are published as full releases at rollout,
 without advance notice. Both channels use a `-N` suffix for additional releases
 on the same date.
@@ -26,7 +27,7 @@ Use the repository's locked Python environment:
 ```sh
 uv sync --locked
 uv run --locked python scripts/gateway_measurements.py extract \
-  --url https://tee.redpill.ai --release gateway-prod-YYYY-MM-DD \
+  --url https://tee.redpill.ai --release gateway-stable-YYYY-MM-DD \
   --out /tmp/gateway-release
 uv run --locked python scripts/gateway_measurements.py render \
   /tmp/gateway-release/measurements.json
@@ -112,7 +113,7 @@ To prepare a Stable compose change before rollout:
 ```sh
 uv run --locked python scripts/gateway_measurements.py extract \
   --attestation report.json --compose new-docker-compose.yml \
-  --release gateway-prod-YYYY-MM-DD --out /tmp/gateway-scheduled
+  --release gateway-stable-YYYY-MM-DD --out /tmp/gateway-scheduled
 ```
 
 The tool first validates the captured report, replaces `docker_compose_file`,
@@ -131,7 +132,8 @@ uv run --locked python scripts/gateway_measurements.py check
 
 For each channel, the check selects the full release with the highest rollout
 tag and accepts that channel's prereleases with higher tags. It sorts tags by
-date, then by the numeric suffix, which defaults to 1. GitHub's publication
+date, then by the numeric suffix, which defaults to 1. It orders `gateway-stable-*`
+and `gateway-prod-*` tags together in the Stable channel. GitHub's publication
 timestamp can reflect the prerelease announcement before promotion. The check
 skips a channel until its first full release and requires at least one full
 release overall. It loads each `measurements.json`, then fetches public

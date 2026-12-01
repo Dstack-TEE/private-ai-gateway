@@ -32,7 +32,7 @@ from eth_utils import ValidationError, keccak
 SCHEMA = "gateway-measurements/v2"
 LEGACY_SCHEMA = "gateway-measurements/v1"
 DEFAULT_REPO = "Dstack-TEE/private-ai-gateway"
-RELEASE_PATTERN = re.compile(r"gateway-(prod|rapid)-([0-9]{4}-[0-9]{2}-[0-9]{2})(?:-([1-9][0-9]*))?")
+RELEASE_PATTERN = re.compile(r"gateway-(stable|rapid|prod)-([0-9]{4}-[0-9]{2}-[0-9]{2})(?:-([1-9][0-9]*))?")
 CHECK_RETRY_DELAYS = (5, 15)
 FIELDS_BY_SCHEMA = {
     SCHEMA: {
@@ -421,7 +421,8 @@ def release_measurements(repo):
                     continue
                 tag = RELEASE_PATTERN.fullmatch(release["tag_name"])
                 if tag:
-                    channel, day, sequence = tag.groups()
+                    prefix, day, sequence = tag.groups()
+                    channel = "stable" if prefix == "prod" else prefix
                     releases_by_channel.setdefault(channel, []).append(((day, int(sequence or 1)), release))
             url = response.links.get("next", {}).get("url")
         snapshots_by_channel = {}
@@ -514,7 +515,8 @@ def main(argv=None):
     source.add_argument("--attestation", type=Path, help="captured public attestation JSON")
     extraction.add_argument("--resolve", help="host:ip (direct connection, retaining SNI and certificate validation)")
     extraction.add_argument("--release", required=True,
-                            help="gateway-prod-YYYY-MM-DD[-N] or gateway-rapid-YYYY-MM-DD[-N]")
+                            help="gateway-stable-YYYY-MM-DD[-N] or gateway-rapid-YYYY-MM-DD[-N] "
+                                 "(earlier Stable tags use gateway-prod-YYYY-MM-DD[-N])")
     extraction.add_argument("--compose", type=Path, help="predict compose/source/image from new Docker Compose YAML")
     extraction.add_argument("--out", type=Path, default=Path("."))
     rendering = commands.add_parser("render", help="render a release-note Markdown values table")
