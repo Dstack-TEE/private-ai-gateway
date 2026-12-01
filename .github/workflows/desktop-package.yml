@@ -255,6 +255,7 @@ jobs:
         run: |
           trace_env="$RUNNER_TEMP/tauri-dmg-bash-env"
           cat > "$trace_env" <<'EOF'
+          [[ "${0##*/}" == "bundle_dmg.sh" ]] || return 0
           if [[ -n "${PAP_TAURI_DMG_TRACE_FILE:-}" ]]; then
             exec 2> >(tee -a "$PAP_TAURI_DMG_TRACE_FILE" >&2)
             PS4='+ ${BASH_SOURCE}:${LINENO}: '
@@ -274,6 +275,7 @@ jobs:
         run: |
           trace_env="$RUNNER_TEMP/tauri-dmg-bash-env"
           cat > "$trace_env" <<'EOF'
+          [[ "${0##*/}" == "bundle_dmg.sh" ]] || return 0
           if [[ -n "${PAP_TAURI_DMG_TRACE_FILE:-}" ]]; then
             exec 2> >(tee -a "$PAP_TAURI_DMG_TRACE_FILE" >&2)
             PS4='+ ${BASH_SOURCE}:${LINENO}: '
@@ -282,6 +284,22 @@ jobs:
           EOF
           export BASH_ENV="$trace_env"
           npm run dist -- --bundles ${{ matrix.bundles }}
+
+      # Temporary diagnostic. Remove after the scoped-trace verification run.
+      - name: Check scoped DMG trace
+        if: runner.os == 'macOS' && always()
+        shell: bash
+        run: |
+          trace="$RUNNER_TEMP/tauri-bundle-dmg.trace"
+          if [[ -f "$trace" ]]; then
+            count="$(wc -l < "$trace" | tr -d ' ')"
+            first="$(sed -n 's/^+ [^:]*:[0-9]*: \([^ ]*\).*$/\1/p' "$trace" | head -n 1)"
+          else
+            count=0
+            first='none'
+          fi
+          echo "DMG trace lines: $count"
+          echo "DMG trace first command: ${first:-none}"
 
       - name: Upload macOS DMG trace
         if: runner.os == 'macOS' && failure()
