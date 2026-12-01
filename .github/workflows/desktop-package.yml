@@ -254,7 +254,24 @@ jobs:
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-        run: npm run dist -- --bundles ${{ matrix.bundles }}
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/tauri-dmg.log"
+          for attempt in 1 2 3; do
+            if npm run dist -- --bundles ${{ matrix.bundles }} 2>&1 | tee "$log"; then
+              exit 0
+            fi
+            if ! grep -Eq 'Searching for mounted interstitial disk image|interstitial disk image was not found|Resource busy' "$log"; then
+              exit 1
+            fi
+            echo "::warning title=DMG bundling failed::try $attempt of 3 hit a transient hdiutil mount error; cleaning up and retrying"
+            for volume in "/Volumes/Private AI Proxy"* /Volumes/dmg.*; do
+              [[ -d "$volume" ]] && hdiutil detach "$volume" -force || true
+            done
+            rm -rf "$PAP_BUNDLE_DIR/dmg"
+            sleep 20
+          done
+          exit 1
 
       - name: Build ad-hoc macOS package
         if: runner.os == 'macOS' && env.RELEASE_CHANNEL == ''
@@ -265,7 +282,24 @@ jobs:
           # that upstream-supported headless behavior enabled.
           TAURI_BUNDLER_DMG_IGNORE_CI: 'false'
           APPLE_SIGNING_IDENTITY: '-'
-        run: npm run dist -- --bundles ${{ matrix.bundles }}
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/tauri-dmg.log"
+          for attempt in 1 2 3; do
+            if npm run dist -- --bundles ${{ matrix.bundles }} 2>&1 | tee "$log"; then
+              exit 0
+            fi
+            if ! grep -Eq 'Searching for mounted interstitial disk image|interstitial disk image was not found|Resource busy' "$log"; then
+              exit 1
+            fi
+            echo "::warning title=DMG bundling failed::try $attempt of 3 hit a transient hdiutil mount error; cleaning up and retrying"
+            for volume in "/Volumes/Private AI Proxy"* /Volumes/dmg.*; do
+              [[ -d "$volume" ]] && hdiutil detach "$volume" -force || true
+            done
+            rm -rf "$PAP_BUNDLE_DIR/dmg"
+            sleep 20
+          done
+          exit 1
 
       - name: Build non-macOS package
         if: runner.os != 'macOS'
