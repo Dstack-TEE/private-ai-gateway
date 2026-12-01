@@ -334,6 +334,7 @@ pub fn session_config(
             privatemode_proxy: None,
             allow_stale_tcb: false,
             accepted_dstack_kms_root_ca_public_keys: Vec::new(),
+            accepted_dstack_app_ids: None,
         },
     );
     Arc::new(manager.unwrap())

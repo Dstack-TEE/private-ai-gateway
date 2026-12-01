@@ -22,6 +22,10 @@ Pins:
   - the CVM must boot its keys from a KMS whose root CA public key is in the
     gateway's static allowlist: an unlisted key, a non-KMS key provider, a
     missing or malformed key provider, and an empty allowlist are rejected;
+  - when the gateway config sets accepted_dstack_app_ids, the measured app ID
+    must be listed for the attested KMS: an unlisted app ID, an app ID listed
+    only under another KMS, and an empty allowlist are rejected; a missing app
+    ID is always rejected;
   - GPUs follow the attested num_gpus: a CVM with GPUs needs the measured
     boot-time GPU attestation in CC or Protected PCIe mode (a missing event,
     a bad outcome, a device count other than num_gpus, or an event emitted
@@ -72,6 +76,8 @@ PUBLISHED_KMS_CAS = (PHALA_KMS_CA, BASE_KMS_CA, ETHEREUM_KMS_CA)
 # app_info.key_provider_info as dstack-verifier 0.6.3 returned it for a live
 # Phala model CVM: hex of the measured key-provider event payload.
 PHALA_KEY_PROVIDER_INFO = "7b226e616d65223a226b6d73222c226964223a223330353933303133303630373261383634386365336430323031303630383261383634386365336430333031303730333432303030346538653332356134373762306266323238303064633932376134366336383633383933386432383366653733643166393032386565616337303238313933663334373031323231393338373566353938623761646463353033653533343731326162343337623431323037373662626163333264646638383937663834346565227d"
+# The measured app-id event the stub dstack verifier reports (hex, no 0x).
+APP_ID = "7d9b2e9c0f8a4e5d6c3b2a1908f7e6d5c4b3a291"
 
 
 def _key_provider_info(name: str, provider_id: str) -> str:
@@ -170,8 +176,10 @@ class _StubDstack:
         compose_hash=MEASURED_COMPOSE_HASH,
         tcb_status="UpToDate",
         key_provider_info=PHALA_KEY_PROVIDER_INFO,
+        app_id=APP_ID,
     ):
         self._is_valid = is_valid
+        self._app_id = app_id
         self._os_image_hash = os_image_hash
         self._compose_hash = compose_hash
         self._tcb_status = tcb_status
@@ -191,6 +199,8 @@ class _StubDstack:
             app_info["compose_hash"] = self._compose_hash
         if self._key_provider_info is not None:
             app_info["key_provider_info"] = self._key_provider_info
+        if self._app_id is not None:
+            app_info["app_id"] = self._app_id
         details = {"app_info": app_info}
         if self._tcb_status is not None:
             details["tcb_status"] = self._tcb_status
@@ -219,6 +229,8 @@ def _run(
     allow_stale_tcb=False,
     key_provider_info=PHALA_KEY_PROVIDER_INFO,
     accepted_kms_cas=PUBLISHED_KMS_CAS,
+    app_id=APP_ID,
+    accepted_app_ids=None,
 ) -> dict:
     """Run verify_phala_direct with stubs and return the emitted JSON result.
 
@@ -238,6 +250,7 @@ def _run(
         compose_hash=compose_hash,
         tcb_status=tcb_status,
         key_provider_info=key_provider_info,
+        app_id=app_id,
     )
     nvidia_mod.NvidiaGpuVerifier = _stub_gpu(gpu_ok)
     os.environ["DSTACK_OS_IMAGE_OFFLINE"] = "1"
@@ -251,6 +264,11 @@ def _run(
             **{f"phala_direct_accepted_subject:{subject}": "true" for subject in accepted_subjects},
             **({"allow_stale_tcb": "true"} if allow_stale_tcb else {}),
             **{f"accepted_dstack_kms_root_ca_public_key:{key}": "true" for key in accepted_kms_cas},
+            **({"accepted_dstack_app_ids_enforced": "true"} if accepted_app_ids is not None else {}),
+            **{
+                f"accepted_dstack_app_id:{kms}:{listed}": "true"
+                for kms, listed in (accepted_app_ids or ())
+            },
         },
         "timeout_seconds": 5,
     }
@@ -301,6 +319,8 @@ def check() -> list[str]:
             f.append("genuine: os_image_version not surfaced from resolved metadata")
         if claims.get("kms_root_ca_public_key") != PHALA_KMS_CA:
             f.append(f"genuine: kms_root_ca_public_key not surfaced ({claims.get('kms_root_ca_public_key')!r})")
+        if claims.get("app_id") != APP_ID:
+            f.append(f"genuine: app_id not surfaced ({claims.get('app_id')!r})")
         if out.get("verifier_id") != "private-ai-verifier/phala-direct/v1":
             f.append(f"genuine: unexpected verifier_id {out.get('verifier_id')!r}")
         if claims.get("compose_hash_verified") is not True:
@@ -447,6 +467,29 @@ def check() -> list[str]:
     ]
     for label, info, accepted, reason in kms_cases:
         out = _run(report_builder=lambda n: _report(n), key_provider_info=info, accepted_kms_cas=accepted)
+        if (
+            out.get("result") != "failed"
+            or out.get("failure") != "policy_rejected"
+            or reason not in (out.get("reason") or "")
+        ):
+            f.append(f"{label}: expected policy rejection citing {reason!r}, got {out!r}")
+
+    # --- the app ID allowlist pins (KMS, app ID) pairs when configured ---
+    other_app = "11" * 20
+    out = _run(report_builder=lambda n: _report(n), accepted_app_ids=[(PHALA_KMS_CA, other_app), (PHALA_KMS_CA, APP_ID)])
+    if out.get("result") != "verified" or (out.get("provider_claims") or {}).get("app_id") != APP_ID:
+        f.append(f"app-id-listed: expected verified with app_id {APP_ID!r}, got {out!r}")
+    app_cases = [
+        ("app-id-unlisted", APP_ID, [(PHALA_KMS_CA, other_app)], "is not accepted"),
+        ("app-id-other-kms", APP_ID, [(BASE_KMS_CA, APP_ID)], "is not accepted"),
+        ("app-id-uppercase", APP_ID.upper(), [(PHALA_KMS_CA, APP_ID)], "is not accepted"),
+        ("app-id-empty-allowlist", APP_ID, [], "accepts no dstack app IDs"),
+        ("app-id-missing", None, [(PHALA_KMS_CA, APP_ID)], "no app ID"),
+        ("app-id-missing-unpinned", None, None, "no app ID"),
+        ("app-id-empty", "", None, "no app ID"),
+    ]
+    for label, measured, accepted, reason in app_cases:
+        out = _run(report_builder=lambda n: _report(n), app_id=measured, accepted_app_ids=accepted)
         if (
             out.get("result") != "failed"
             or out.get("failure") != "policy_rejected"

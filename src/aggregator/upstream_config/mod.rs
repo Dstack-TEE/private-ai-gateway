@@ -306,6 +306,10 @@ pub struct UpstreamRuntimeOptions {
     /// Static gateway policy: dstack KMS root CA public keys (DER SPKI hex) a
     /// PhalaDirect upstream may boot from. Empty rejects every PhalaDirect upstream.
     pub accepted_dstack_kms_root_ca_public_keys: Vec<String>,
+    /// Static gateway policy: dstack app IDs (hex) a PhalaDirect upstream may
+    /// run as, keyed by KMS root CA public key. `None` leaves the app ID
+    /// unchecked; an empty map rejects every PhalaDirect upstream.
+    pub accepted_dstack_app_ids: Option<BTreeMap<String, Vec<String>>>,
 }
 
 /// Connection details for fetching a model's attestation report from its

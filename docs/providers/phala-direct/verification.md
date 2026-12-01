@@ -34,7 +34,7 @@ For each verification, the adapter:
 5. Requires `app_compose` and checks that `SHA256(UTF8(app_compose))` equals the `compose-hash` event in the verified event log. If configured, also requires the hash to match a [compose pin](#compose-pins).
 6. Requires the dstack verifier's TCB status to be `UpToDate`. When the gateway's static config sets [`allow_stale_tcb`](../../configuration-reference.md#static-fields), any reported status except `Revoked` passes.
 7. Resolves the attested dstack OS-image hash as described in [How the OS image is checked](#how-the-os-image-is-checked) and rejects a development image or a hash that does not resolve.
-8. Requires the CVM to have booted its keys from an accepted [KMS](#kms).
+8. Requires the CVM to have booted its keys from an accepted [KMS](#kms) and, when configured, to run as an accepted [app ID](#app-id) under that KMS.
 9. Checks the CVM's [GPUs](#gpus) against its attested GPU count.
 10. Parses `report_data` from the verified quote and checks the signing-address, TLS-fingerprint, and nonce layout above.
 11. Sends available NVIDIA evidence to NRAS and records the nonce-matched result as supplemental metadata.
@@ -61,6 +61,28 @@ By default the gateway accepts the Phala, Base and Ethereum KMSes whose root CA 
   ]
 }
 ```
+
+## App ID
+
+A dstack client trusts the pair of key provider and app ID. The KMS and the app's on-chain policy behind that pair decide which composes, OS images, and devices may obtain the app's keys. The KMS check alone admits every app that KMS serves.
+
+The dstack verifier replays the RTMR3 `app-id` event and returns it as `app_info.app_id`, lowercase hex without `0x`. The adapter requires it to be present and records it as the `app_id` claim.
+
+When the gateway's static [`accepted_dstack_app_ids`](../../configuration-reference.md#static-fields) is set, the adapter also requires the app ID to be listed under the attested KMS root CA public key. An unlisted app ID, an app ID listed only under another KMS, and an empty object fail as `policy_rejected`. The runtime upstream table cannot set or widen this list; its `app-id:` subjects are ignored by this adapter.
+
+The field is unset by default, which leaves the app ID unchecked so that existing deployments keep routing. Set it on any gateway that serves TEE-only routes. For example, a gateway that accepts one app under the Phala KMS sets:
+
+```json
+{
+  "accepted_dstack_app_ids": {
+    "3059301306072a8648ce3d020106082a8648ce3d03010703420004e8e325a477b0bf22800dc927a46c68638938d283fe73d1f9028eeac7028193f3470122193875f598b7addc503e534712ab437b4120776bbac32ddf8897f844ee": [
+      "<40 lowercase hex app ID>"
+    ]
+  }
+}
+```
+
+The adapter does not add OS-image, compose, or TCB pins for the app beyond the checks above. Those are governed by the KMS and app policy behind the pinned pair.
 
 ## GPUs
 
@@ -116,6 +138,7 @@ The attested-session layer reads these `provider_claims` keys, so their names an
 | `os_image_is_dev` | `false`, because development images are rejected. |
 | `production_os_image` | `true`, because only production images pass. |
 | `kms_root_ca_public_key` | The accepted root CA public key of the KMS the CVM booted its keys from. |
+| `app_id` | The RTMR3-measured dstack app ID. Listed under `kms_root_ca_public_key` when `accepted_dstack_app_ids` is set. |
 | `num_gpus` | The attested GPU count. |
 | `gpu_boot_attestation` | The accepted boot-time result (`devices`, `cc_mode`, `devtools`, `dbgstat`, `secboot`, `evidence_sha256`), or `null` for a CPU-only CVM. |
 | `gpu_verified` | `true` only when NRAS accepts the runtime evidence and the GPU nonce matches. |
@@ -198,6 +221,10 @@ It runs `scripts/soundness_phala_direct.py`, which stubs the HTTP fetch, dstack 
 | KMS key not in `accepted_dstack_kms_root_ca_public_keys` | Rejected. |
 | Non-KMS key provider, or a missing or unreadable `key_provider_info` | Rejected. |
 | Empty `accepted_dstack_kms_root_ca_public_keys` | Rejected. |
+| `accepted_dstack_app_ids` lists the measured app ID under the attested KMS | Verified with its `app_id`. |
+| App ID not listed, listed only under another KMS, or listed in a different case | Rejected. |
+| Empty `accepted_dstack_app_ids` | Rejected. |
+| Missing or empty `app_info.app_id`, with or without `accepted_dstack_app_ids` | Rejected. |
 | Seeded production OS image | Verified with `production_os_image: true` and its version from the seed. |
 | OS-image archive with a flipped `is_dev` or a wrong hash | Rejected by `resolve_os_image`. |
 
