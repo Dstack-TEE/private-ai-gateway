@@ -5,47 +5,18 @@
 
 ### Features
 
-* **desktop:** first-run guidance, clearer launch, tray and notice UI ([#714](https://github.com/Dstack-TEE/private-ai-gateway/issues/714)) ([908fbfe](https://github.com/Dstack-TEE/private-ai-gateway/commit/908fbfe2ec6fd40aee291906d7acf7d9441028e5))
-* **desktop:** menu bar commands, settings file actions, static track, consistent formatting and dialogs ([#715](https://github.com/Dstack-TEE/private-ai-gateway/issues/715)) ([aa0c525](https://github.com/Dstack-TEE/private-ai-gateway/commit/aa0c52508a663c04586f183f24c4863f1e3fd612))
-* **desktop:** stage updates, offer them in the tray and install at quit ([6ccf614](https://github.com/Dstack-TEE/private-ai-gateway/commit/6ccf6142c1ca82b33c48e1414528e811db15f2c0))
-* **desktop:** stage updates, offer them in the tray and install at quit ([31563e5](https://github.com/Dstack-TEE/private-ai-gateway/commit/31563e5c72b718517c68db1c09ae23c22ec7119d))
+* **desktop:** in-app updates download and verify in the background; Restart to Update appears only when a verified update is ready and always responds, with progress and clear errors. Stop Background Service and Quit installs a ready update ([#707](https://github.com/Dstack-TEE/private-ai-gateway/pull/707), [#709](https://github.com/Dstack-TEE/private-ai-gateway/pull/709), [#711](https://github.com/Dstack-TEE/private-ai-gateway/pull/711))
+* **desktop:** first-run guidance on Overview, described launch settings, specific notifications requested when protection first runs, and an inline supervision notice ([#714](https://github.com/Dstack-TEE/private-ai-gateway/pull/714))
+* **desktop:** menu bar commands with ⌘/Ctrl+1–4 page shortcuts, Reveal and Copy Path for the settings file, and consistent number, date and confirmation dialogs ([#715](https://github.com/Dstack-TEE/private-ai-gateway/pull/715))
 
 
 ### Bug Fixes
 
-* **cli:** label login startup as "Starts at login" in doctor output ([437adf3](https://github.com/Dstack-TEE/private-ai-gateway/commit/437adf3bd741e9637af2f7b2473ea3d6d65e123f))
-* **desktop:** apply the approved terminology glossary ([b9f134b](https://github.com/Dstack-TEE/private-ai-gateway/commit/b9f134bfb5e5349d464aeaa9bb23703e8357ed4b))
-* **desktop:** apply the approved terminology glossary ([8269aa1](https://github.com/Dstack-TEE/private-ai-gateway/commit/8269aa1e01f2ba5a42797ebebb9c11e10022ed2c))
-* **desktop:** apply the glossary to installer strings and release smoke tests ([dc7d643](https://github.com/Dstack-TEE/private-ai-gateway/commit/dc7d643d5e59d7fd7dc9622fdd50e70f669d291f))
-* **desktop:** check the update channel before installing ([20618d4](https://github.com/Dstack-TEE/private-ai-gateway/commit/20618d44747e0e2ceb29900190e140cc18e2fc26))
-* **desktop:** compile the failed-update relaunch only in Tauri's template ([706fe93](https://github.com/Dstack-TEE/private-ai-gateway/commit/706fe934f37c47c45f7bfbac2c5a2938273d0d36))
-* **desktop:** contrast, stable switch names, focusable dialog body, forced colors, reflow ([fe0800c](https://github.com/Dstack-TEE/private-ai-gateway/commit/fe0800c00ec2d6c00f7480796bf09f7093220757))
-* **desktop:** explain a stopped background service, a useful fallback error and plurals ([1c6423b](https://github.com/Dstack-TEE/private-ai-gateway/commit/1c6423b3f40ed409d62abdb475400b0209866b02))
-* **desktop:** explain recovery when installer restart fails ([84dae59](https://github.com/Dstack-TEE/private-ai-gateway/commit/84dae59ff7718afa14c7666def82bb2fb709f9b2))
-* **desktop:** give every filled control a visible 3:1 boundary ([2be97ee](https://github.com/Dstack-TEE/private-ai-gateway/commit/2be97ee5774e500126f41307de6aa165dd83112a))
-* **desktop:** give every filled control the same 3:1 boundary ([f7de4f6](https://github.com/Dstack-TEE/private-ai-gateway/commit/f7de4f6a8857bde8a38508adfbab43ae50e68141))
-* **desktop:** give text inputs a visible boundary ([7b1b8c4](https://github.com/Dstack-TEE/private-ai-gateway/commit/7b1b8c44cea8cffa72281b013dac879b06fb169b))
-* **desktop:** give the diagnostics advice once when the state can't be read ([5ee3d34](https://github.com/Dstack-TEE/private-ai-gateway/commit/5ee3d34a2f180d913a8d33ae4fd54b344cf844ed))
-* **desktop:** install only the update version the user confirmed ([3201cdb](https://github.com/Dstack-TEE/private-ai-gateway/commit/3201cdb32976d2c8a71224c68683a84dff7740d3))
-* **desktop:** keep Restart to Update clickable while checks run ([8fdaddc](https://github.com/Dstack-TEE/private-ai-gateway/commit/8fdaddcffe7e5a9812fd676458453aa3f23e18a9))
-* **desktop:** keep Restart to Update clickable while checks run ([f4c3b6f](https://github.com/Dstack-TEE/private-ai-gateway/commit/f4c3b6f74efcd19b35c7dcb60694ee00e432bf71))
-* **desktop:** name the receipt dialog body "Request receipt details" ([8ef5779](https://github.com/Dstack-TEE/private-ai-gateway/commit/8ef57790b23112044c1b452006698e681e6a6e16))
-* **desktop:** read the update channel from config when installing at quit ([6722a65](https://github.com/Dstack-TEE/private-ai-gateway/commit/6722a652fe03e1976b2fb86a1b3e942830274d5b))
-* **desktop:** relaunch the app when an NSIS update fails before installing ([656e744](https://github.com/Dstack-TEE/private-ai-gateway/commit/656e744006cd578843ccd32b6e5bbe50643aeeac))
-* **desktop:** relaunch the app when an NSIS update fails before installing ([a8c6080](https://github.com/Dstack-TEE/private-ai-gateway/commit/a8c608060f30f4685a4e38492fe4976185e23ba7))
-* **desktop:** report tray and menu failures in the window; load without first-run flash ([bd81249](https://github.com/Dstack-TEE/private-ai-gateway/commit/bd81249afdea7235304ba14b4f6255830cd44912))
-* **desktop:** retain previous version when installer restart fails ([0b98ad4](https://github.com/Dstack-TEE/private-ai-gateway/commit/0b98ad4f0c09822a4a161f7115d8786ef4b70308))
-* **desktop:** retain systemd supervision on script upgrades ([#718](https://github.com/Dstack-TEE/private-ai-gateway/issues/718)) ([3f0d0af](https://github.com/Dstack-TEE/private-ai-gateway/commit/3f0d0af40962f1411fb2ef397d56352d0aa01f53))
-* **desktop:** reword the remaining "backend" in packaging strings and docs ([a4a5fbc](https://github.com/Dstack-TEE/private-ai-gateway/commit/a4a5fbc99ffc984480dfe1d79dee243ac6bf3ef3))
-* **desktop:** sign-in wording for account errors and update message periods ([91e0939](https://github.com/Dstack-TEE/private-ai-gateway/commit/91e09392baff1358e9f608b315e3226e9821846e))
-* **desktop:** smooth the in-app update flow ([dc16d3d](https://github.com/Dstack-TEE/private-ai-gateway/commit/dc16d3defa0dac6c4e7b3ef6e1e5e3e7ab57a744))
-* **desktop:** smooth the in-app update flow ([8386986](https://github.com/Dstack-TEE/private-ai-gateway/commit/8386986a88ce8edb3246c6b5c0d128f36a98871f))
-* **desktop:** UI audit defects — error states, tray failures, contrast, switch names, forced colors, reflow ([a75de5c](https://github.com/Dstack-TEE/private-ai-gateway/commit/a75de5cdc98910b3dea56de5bc66fb65245f37bb))
-
-
-### Miscellaneous Chores
-
-* **desktop:** release 0.12.2 ([#720](https://github.com/Dstack-TEE/private-ai-gateway/issues/720)) ([5b3497a](https://github.com/Dstack-TEE/private-ai-gateway/commit/5b3497a560c2acd77cf9cd5945dcbc207d77cb3f))
+* **desktop:** Windows: a failed update relaunches the app instead of leaving it closed ([#710](https://github.com/Dstack-TEE/private-ai-gateway/pull/710))
+* **desktop:** accessibility: 3:1 control boundaries, stable switch names, forced colors, reflow, and error states for tray and menu failures ([#708](https://github.com/Dstack-TEE/private-ai-gateway/pull/708), [#713](https://github.com/Dstack-TEE/private-ai-gateway/pull/713))
+* **desktop:** consistent wording across the app, tray, CLI and installers: "background service", "Local API token", "Sign in" ([#712](https://github.com/Dstack-TEE/private-ai-gateway/pull/712))
+* **desktop:** when the install script cannot restart the background service, it keeps the previous version and tells you to run `pap start` ([#704](https://github.com/Dstack-TEE/private-ai-gateway/pull/704))
+* **desktop:** script upgrades keep the background service supervised by systemd ([#718](https://github.com/Dstack-TEE/private-ai-gateway/pull/718))
 
 ## [0.12.1](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.12.0...desktop-v0.12.1) (2026-11-30)
 
