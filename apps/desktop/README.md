@@ -140,8 +140,8 @@ for other installation methods and recovery steps.
 
 Requirements:
 
-- Node.js 22.19 or newer
-- npm 11
+- Node.js 22.22.2 or later in the 22.x series, 24.15.0 or later in the 24.x series, or 26 and newer
+- npm 12.2.3
 - Current Rust stable toolchain (1.98 or newer)
 - Tauri platform dependencies for the host OS
 - Xcode 26 or newer when generating the adaptive macOS icon

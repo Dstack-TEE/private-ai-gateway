@@ -6,7 +6,6 @@
 
 use aci_protocol::types::WorkloadKeyset;
 use k256::ecdsa::{RecoveryId, Signature as K256Signature, VerifyingKey as K256VerifyingKey};
-use k256::EncodedPoint;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sha3::Keccak256;
@@ -283,9 +282,7 @@ fn recover_k256_public_key(message: &[u8], signature: &[u8]) -> Result<K256Verif
 /// A secp256k1 public key (compressed or uncompressed hex) in compressed hex.
 pub fn compressed_k256_public_key_hex(public_key_hex: &str) -> Result<String, String> {
     let public_key = decode_hex(public_key_hex)?;
-    let point = EncodedPoint::from_bytes(public_key)
-        .map_err(|e| format!("invalid secp256k1 public key: {e}"))?;
-    let key = K256VerifyingKey::from_encoded_point(&point)
+    let key = K256VerifyingKey::from_sec1_bytes(&public_key)
         .map_err(|e| format!("invalid secp256k1 public key: {e}"))?;
     Ok(hex::encode(key.to_sec1_bytes()))
 }
@@ -304,9 +301,8 @@ mod tests {
         let app_id = vec![4; 20];
         let public = |key: &SigningKey| hex::encode(key.verifying_key().to_sec1_bytes());
         let sign = |key: &SigningKey, message: &[u8]| {
-            let (signature, recovery) = key
-                .sign_digest_recoverable(Keccak256::new_with_prefix(message))
-                .unwrap();
+            let (signature, recovery) =
+                key.sign_digest_recoverable(Keccak256::new_with_prefix(message));
             let mut bytes = signature.to_vec();
             bytes.push(recovery.to_byte());
             hex::encode(bytes)
