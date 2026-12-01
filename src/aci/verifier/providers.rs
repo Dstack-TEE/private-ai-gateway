@@ -455,6 +455,30 @@ impl PhalaDirectProviderVerifier {
         self
     }
 
+    /// dstack app IDs (hex) the CVM may run as, keyed by the root CA public key
+    /// of the KMS that serves them. `None` leaves the app ID unchecked; an
+    /// empty map makes the bridge reject every upstream.
+    pub fn with_accepted_app_ids(
+        mut self,
+        app_ids: Option<&BTreeMap<String, Vec<String>>>,
+    ) -> Self {
+        let Some(app_ids) = app_ids else {
+            return self;
+        };
+        self.verifier = self
+            .verifier
+            .with_option("accepted_dstack_app_ids_enforced", "true");
+        for (kms_root_ca, ids) in app_ids {
+            for app_id in ids {
+                self.verifier = self.verifier.with_option(
+                    format!("accepted_dstack_app_id:{kms_root_ca}:{app_id}"),
+                    "true",
+                );
+            }
+        }
+        self
+    }
+
     #[cfg(test)]
     pub(super) fn with_command(
         command: Vec<String>,

@@ -39,6 +39,7 @@ __all__ = [
     "provider_options",
     "request_timeout_seconds",
     "allow_stale_tcb",
+    "require_accepted_app_id",
     "require_accepted_kms",
     "require_production_os_image",
     "require_tcb_status",
@@ -260,6 +261,33 @@ def require_accepted_kms(key_provider_info: Any, options: dict[str, str]) -> str
     if not isinstance(root_ca, str) or root_ca not in accepted:
         raise ValueError(f"KMS root CA public key {root_ca!r} is not accepted")
     return root_ca
+
+
+ACCEPTED_APP_ID_OPTION = "accepted_dstack_app_id:"
+APP_IDS_ENFORCED_OPTION = "accepted_dstack_app_ids_enforced"
+
+
+def require_accepted_app_id(app_id: Any, kms_root_ca: str, options: dict[str, str]) -> str:
+    """Return the attested dstack app ID if the static allowlist accepts it under this KMS, else raise.
+
+    `app_id` is the verified `app_info` field: hex of the measured `app-id`
+    event. Without `accepted_dstack_app_ids` in the gateway config any app ID
+    passes; an empty allowlist rejects every app.
+    """
+    if not isinstance(app_id, str) or not app_id:
+        raise ValueError("verified boot reports no app ID")
+    if options.get(APP_IDS_ENFORCED_OPTION) != "true":
+        return app_id
+    accepted = {
+        key[len(ACCEPTED_APP_ID_OPTION):]
+        for key, value in options.items()
+        if key.startswith(ACCEPTED_APP_ID_OPTION) and value == "true"
+    }
+    if not accepted:
+        raise ValueError("gateway config accepts no dstack app IDs")
+    if f"{kms_root_ca}:{app_id}" not in accepted:
+        raise ValueError(f"dstack app ID {app_id!r} is not accepted for its KMS")
+    return app_id
 
 
 def require_production_os_image(os_image_hash: Any) -> dict[str, Any]:

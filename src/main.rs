@@ -22,6 +22,7 @@
 //! and calls the service directly. Without the section the gateway serves the
 //! upstream directly.
 
+use std::collections::BTreeMap;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -145,6 +146,10 @@ struct GatewayConfigFile {
     /// upstream may boot from. Defaults to the published Phala Cloud KMSes;
     /// an explicit empty list rejects every PhalaDirect upstream.
     accepted_dstack_kms_root_ca_public_keys: Vec<String>,
+    /// dstack app IDs (lowercase hex) a PhalaDirect upstream may run as, keyed
+    /// by the root CA public key of the KMS that serves them. Unset leaves the
+    /// app ID unchecked; an explicit empty map rejects every PhalaDirect upstream.
+    accepted_dstack_app_ids: Option<BTreeMap<String, Vec<String>>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -183,6 +188,7 @@ impl Default for GatewayConfigFile {
                 private_ai_gateway::aci::verifier::PUBLISHED_DSTACK_KMS_ROOT_CA_PUBLIC_KEYS
                     .map(str::to_owned)
                     .to_vec(),
+            accepted_dstack_app_ids: None,
         }
     }
 }
@@ -215,16 +221,38 @@ fn load_gateway_config(path: &str) -> Result<GatewayConfigFile, String> {
         );
     }
     for key in &config.accepted_dstack_kms_root_ca_public_keys {
-        let lowercase_hex = !key.is_empty()
-            && key.len() % 2 == 0
-            && key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-        if !lowercase_hex {
+        if !is_lowercase_hex(key) {
             return Err(format!(
                 "gateway accepted_dstack_kms_root_ca_public_keys entry {key:?} is not lowercase hex"
             ));
         }
     }
+    for (kms_root_ca, app_ids) in config.accepted_dstack_app_ids.iter().flatten() {
+        if !config
+            .accepted_dstack_kms_root_ca_public_keys
+            .contains(kms_root_ca)
+        {
+            return Err(format!(
+                "gateway accepted_dstack_app_ids key {kms_root_ca:?} is not in accepted_dstack_kms_root_ca_public_keys"
+            ));
+        }
+        for app_id in app_ids {
+            if app_id.len() != 40 || !is_lowercase_hex(app_id) {
+                return Err(format!(
+                    "gateway accepted_dstack_app_ids entry {app_id:?} is not a 20-byte lowercase hex app ID"
+                ));
+            }
+        }
+    }
     Ok(config)
+}
+
+fn is_lowercase_hex(value: &str) -> bool {
+    !value.is_empty()
+        && value.len().is_multiple_of(2)
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn resolve_state_dir(config_state_dir: Option<&str>) -> Result<PathBuf, String> {
@@ -558,8 +586,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             accepted_dstack_kms_root_ca_public_keys: gateway_config
                 .accepted_dstack_kms_root_ca_public_keys
                 .clone(),
+            accepted_dstack_app_ids: gateway_config.accepted_dstack_app_ids.clone(),
         },
     )?);
+    if gateway_config.accepted_dstack_app_ids.is_none() {
+        tracing::warn!(
+            "accepted_dstack_app_ids is unset; phala-direct accepts any app booted from an accepted KMS"
+        );
+    }
     let upstream_puller = match upstream_pull_config {
         Some(config) => {
             let puller = UpstreamConfigPuller::new(upstream_config.clone(), config)
@@ -999,6 +1033,10 @@ kBH1U3IsAJyU8UbZqzFEUGG7Ro3vdOQ=
             private_ai_gateway::aci::verifier::PUBLISHED_DSTACK_KMS_ROOT_CA_PUBLIC_KEYS,
             "the published Phala Cloud KMSes are accepted by default"
         );
+        assert!(
+            config.accepted_dstack_app_ids.is_none(),
+            "the app ID is unchecked by default"
+        );
     }
 
     #[test]
@@ -1027,6 +1065,61 @@ kBH1U3IsAJyU8UbZqzFEUGG7Ro3vdOQ=
             config.accepted_dstack_kms_root_ca_public_keys,
             [PHALA_KMS_CA]
         );
+    }
+
+    #[test]
+    fn gateway_config_parses_accepted_dstack_app_ids() {
+        const PHALA_KMS_CA: &str = "3059301306072a8648ce3d020106082a8648ce3d03010703420004e8e325a477b0bf22800dc927a46c68638938d283fe73d1f9028eeac7028193f3470122193875f598b7addc503e534712ab437b4120776bbac32ddf8897f844ee";
+        const APP_ID: &str = "0123456789abcdef0123456789abcdef01234567";
+        let (_config_path_dir, config_path) = temp_path("gateway-config-app-ids");
+        let load = |body: String| {
+            std::fs::write(&config_path, body).unwrap();
+            load_gateway_config(config_path.to_str().unwrap())
+        };
+
+        let config = load(format!(
+            r#"{{"accepted_dstack_app_ids": {{"{PHALA_KMS_CA}": ["{APP_ID}"]}}}}"#
+        ))
+        .unwrap();
+        assert_eq!(
+            config.accepted_dstack_app_ids,
+            Some(std::collections::BTreeMap::from([(
+                PHALA_KMS_CA.to_string(),
+                vec![APP_ID.to_string()]
+            )]))
+        );
+
+        let config = load(r#"{"accepted_dstack_app_ids": {}}"#.to_string()).unwrap();
+        assert_eq!(
+            config.accepted_dstack_app_ids,
+            Some(std::collections::BTreeMap::new()),
+            "an explicit empty map is kept, so the bridge rejects every upstream"
+        );
+
+        let error = load(format!(
+            r#"{{"accepted_dstack_kms_root_ca_public_keys": [], "accepted_dstack_app_ids": {{"{PHALA_KMS_CA}": ["{APP_ID}"]}}}}"#
+        ))
+        .unwrap_err();
+        assert!(
+            error.contains("is not in accepted_dstack_kms_root_ca_public_keys"),
+            "{error}"
+        );
+
+        for bad in [
+            format!("0x{APP_ID}"),
+            APP_ID.to_uppercase(),
+            APP_ID[..38].to_string(),
+            String::new(),
+        ] {
+            let error = load(format!(
+                r#"{{"accepted_dstack_app_ids": {{"{PHALA_KMS_CA}": ["{bad}"]}}}}"#
+            ))
+            .unwrap_err();
+            assert!(
+                error.contains("20-byte lowercase hex app ID"),
+                "{bad}: {error}"
+            );
+        }
     }
 
     #[test]

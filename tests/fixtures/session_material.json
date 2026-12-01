@@ -67,6 +67,7 @@
     "trust_boundary": "near-ai-gateway"
   },
   "phala-direct": {
+    "app_id": "7d9b2e9c0f8a4e5d6c3b2a1908f7e6d5c4b3a291",
     "attestation_version": 2,
     "canonical_model_id": "test-model",
     "compose_hash": "f636fde4064adb47c828fe4c827df0d77b3bc1928ab6551fb2156dfbc44026db",

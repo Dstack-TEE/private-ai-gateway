@@ -17,6 +17,7 @@ from .common import (
     failed,
     json_evidence_bundle,
     provider_options,
+    require_accepted_app_id,
     require_accepted_kms,
     require_production_os_image,
     require_tcb_status,
@@ -125,7 +126,7 @@ async def verify_phala_direct(request: dict[str, Any]) -> None:
 
     Verify the version 2 report's TDX quote, report_data binding (signing
     address, request nonce and custom-domain TLS SPKI), measured compose, an
-    UpToDate TCB, a production dstack OS image, an accepted KMS, and GPUs:
+    UpToDate TCB, a production dstack OS image, an accepted KMS and app ID, and GPUs:
     dstack's boot-time attestation of every attested GPU, or no GPU evidence
     from a CPU-only CVM.
     Return the attested TLS SPKI for the forwarding backend to pin. Record the
@@ -321,8 +322,9 @@ async def verify_phala_direct(request: dict[str, Any]) -> None:
         )
         return
 
-    # 3. Platform: the TCB status, OS image hash and key provider come from the
-    # quote and boot measurements the dstack verifier just checked.
+    # 3. Platform and identity: the TCB status, OS image hash, key provider and
+    # app ID come from the quote and boot measurements the dstack verifier just
+    # checked.
     os_image_hash = app_info.get("os_image_hash") or dstack_details.get("os_image_hash")
     try:
         tcb_status = require_tcb_status(
@@ -330,6 +332,7 @@ async def verify_phala_direct(request: dict[str, Any]) -> None:
         )
         os_image = require_production_os_image(os_image_hash)
         kms_root_ca = require_accepted_kms(app_info.get("key_provider_info"), options)
+        app_id = require_accepted_app_id(app_info.get("app_id"), kms_root_ca, options)
     except ValueError as exc:
         failed(
             provider,
@@ -453,6 +456,9 @@ async def verify_phala_direct(request: dict[str, Any]) -> None:
                 # The KMS the CVM booted its keys from, by root CA public key
                 # (DER SPKI hex). Only keys in the static allowlist pass.
                 "kms_root_ca_public_key": kms_root_ca,
+                # The measured dstack app ID. Checked against the static
+                # allowlist for this KMS when the gateway config sets one.
+                "app_id": app_id,
                 # The attested GPU count and boot-time GPU attestation are the
                 # gate; the runtime NRAS outcome below is supplemental.
                 "num_gpus": num_gpus,

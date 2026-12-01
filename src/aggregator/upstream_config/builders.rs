@@ -363,7 +363,8 @@ pub(super) fn build_verifier(
                         .accepted_dstack_kms_root_ca_public_keys
                         .iter()
                         .cloned(),
-                );
+                )
+                .with_accepted_app_ids(options.accepted_dstack_app_ids.as_ref());
                 if let Some(token) = &cfg.bearer_token {
                     verifier = verifier.with_bearer_token(token.clone());
                 }
