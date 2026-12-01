@@ -263,6 +263,7 @@ jobs:
 
       - name: Build non-macOS package
         if: runner.os != 'macOS'
+        shell: bash
         working-directory: apps/desktop
         env: *updater-signing
         run: npm run dist -- --bundles ${{ matrix.bundles }}
