@@ -34,6 +34,7 @@ from eth_utils import ValidationError, keccak
 SCHEMA = "gateway-measurements/v2"
 LEGACY_SCHEMA = "gateway-measurements/v1"
 DEFAULT_REPO = "Dstack-TEE/private-ai-gateway"
+STABLE_NOTE_DOMAINS = ("api.redpill.ai", "tee.redpill.ai", "inference.phala.com")
 RELEASE_PATTERN = re.compile(r"gateway-(stable|rapid|prod)-([0-9]{4}-[0-9]{2}-[0-9]{2})(?:-([1-9][0-9]*))?")
 CHECK_RETRY_DELAYS = (5, 15)
 FIELDS_BY_SCHEMA = {
@@ -454,9 +455,10 @@ def rolled_out_status(previous, rolled_out_at, hash_state, window=None):
         when += f" (rollout window {format_window(window, pacific, on_date=rolled_out.date())})"
     compose_hash = previous["app"]["compose_hash"]
     if hash_state == "rollback":
-        state = f"Its compose hash `{compose_hash}` stays allowed on-chain for a short rollback period."
+        state = (f"Its compose hash `{compose_hash}` stays allowed on-chain for a short rollback period; "
+                 "this note will say when it is removed.")
     else:
-        state = f"You can remove its compose hash `{compose_hash}` from your allowlist. It is no longer allowed on-chain."
+        state = f"You can remove its compose hash `{compose_hash}` from your allowlist; it is no longer allowed on-chain."
     return f"**Status:** rolled out on {when}. Previous release: {release_link(previous['release'])}. {state}"
 
 
@@ -470,22 +472,45 @@ def superseded_line(tag, rolled_out_at, hash_state):
     )
 
 
-def render_comparison(current, new):
+def render_comparison(current, new, *, scheduled):
     current_rows, new_rows = (measurement_rows(snapshot) for snapshot in (current, new))
     for rows in (current_rows, new_rows):
-        del rows["Release"]
         if "kms.root_key" in rows:
             rows["kms.ca_public_key"] = rows.pop("kms.root_key")
-    table = [f"| Measurement | Current ({release_link(current['release'])}) | New |", "| --- | --- | --- |"]
-    for label in dict.fromkeys((*new_rows, *current_rows)):
-        old_value, new_value = current_rows.get(label), new_rows.get(label)
+    os_values = new["os"]
+    gib = os_values["memory_bytes"] / (1 << 30)
+    labels = {
+        "app.compose_hash": "Compose hash `sha256(app_compose)`",
+        "app.repo_commit": "Gateway source commit",
+        "app.app_id": "App ID (Base app contract, chain 8453)",
+        "app.launcher_image": "Launcher image",
+        "os.image": "OS image",
+        "os.image_hash": "OS image hash",
+        "os.mrtd": "MRTD",
+        "os.rtmr0": f"RTMR0 ({os_values['vcpus']} vCPU, {gib:g} GiB)",
+        "os.rtmr1": "RTMR1",
+        "os.rtmr2": "RTMR2",
+        "kms.ca_public_key": "KMS CA public key (P-256)",
+        "kms.k256_public_key": "KMS root public key (secp256k1)",
+    }
+    for hostname in sorted(current["tls"].keys() | new["tls"].keys()):
+        labels[f"tls.{hostname}"] = f"TLS SPKI SHA-256 · {hostname}"
+    mark_new = {"app.compose_hash", "os.image", "os.image_hash", "os.mrtd", "os.rtmr1", "os.rtmr2"}
+    old_header, new_header = ("Current", "Scheduled") if scheduled else ("Previous", "New")
+    table = [f"| Value | {old_header} ({release_link(current['release'])}) | {new_header} |", "| --- | --- | --- |"]
+    for field, label in labels.items():
+        old_value, new_value = current_rows.get(field), new_rows.get(field)
+        if old_value is None and new_value is None:
+            continue
         old_cell = table_value(old_value) if old_value is not None else "—"
         if new_value is None:
             new_cell = "—"
         elif new_value == old_value:
             new_cell = "Unchanged"
         else:
-            new_cell = f"{table_value(new_value)} (**new**)"
+            new_cell = table_value(new_value)
+            if field in mark_new:
+                new_cell += " (**new**)"
         table.append(f"| {label} | {old_cell} | {new_cell} |")
     return "\n".join(table)
 
@@ -494,27 +519,42 @@ def render_release_notes(args):
     measurements = read_json(args.measurements)
     if args.format == "table":
         note_options = (args.previous, args.changes_file, args.window_start, args.window_end, args.rolled_out_at,
-                        args.previous_hash_state, args.shortened_notice_reason)
+                        args.previous_hash_state, args.shortened_notice_reason, args.docker_compose,
+                        args.docker_compose_sha256)
         require(all(option is None for option in note_options),
-                "release note options require --format stable-notice or rapid-release")
+                "release note options require --format stable-notice, stable-release, or rapid-release")
         return render(measurements)
 
     require(args.previous is not None and args.changes_file is not None,
             "release notes require --previous and --changes-file")
+    require(args.docker_compose is not None or args.docker_compose_sha256 is not None,
+            "release notes require --docker-compose or --docker-compose-sha256")
+    if args.docker_compose is not None:
+        raw_compose_hash = hashlib.sha256(args.docker_compose.read_bytes()).hexdigest()
+    else:
+        raw_compose_hash = hex_bytes(args.docker_compose_sha256, 32).hex()
     previous = read_json(args.previous)
     validate(measurements)
     validate(previous)
-    channel = "Rapid" if args.format == "rapid-release" else "Stable"
-    prefixes = ("gateway-rapid-",) if channel == "Rapid" else ("gateway-stable-", "gateway-prod-")
+    rapid = args.format == "rapid-release"
+    scheduled = args.format == "stable-notice"
+    channel = "Rapid" if rapid else "Stable"
+    prefixes = ("gateway-rapid-",) if rapid else ("gateway-stable-", "gateway-prod-")
     require(all(snapshot["release"].startswith(prefixes) for snapshot in (previous, measurements)),
             f"expected {channel} release tags in both measurements files")
     require(measurements["release"] != previous["release"], "expected different release tags")
     changes = args.changes_file.read_text(encoding="utf-8").strip("\n")
     require(bool(changes.strip()), "--changes-file must contain the What changes Markdown")
-    domains = ", ".join(f"`{hostname}`" for hostname in measurements["domains"])
+    hostnames = measurements["domains"]
+    if not rapid:
+        # Stable release introductions list the RedPill domains together.
+        hostnames = [hostname for hostname in STABLE_NOTE_DOMAINS if hostname in hostnames] + [
+            hostname for hostname in hostnames if hostname not in STABLE_NOTE_DOMAINS
+        ]
+    domains = ", ".join(f"`{hostname}`" for hostname in hostnames)
     sections = [f"{channel} channel measurements for the RedPill gateway ({domains})."]
     window = rollout_window(args.window_start, args.window_end)
-    if channel == "Stable":
+    if scheduled:
         require(window is not None, "stable-notice requires --window-start and --window-end")
         require(args.rolled_out_at is None and args.previous_hash_state is None,
                 "stable-notice describes a scheduled rollout")
@@ -524,39 +564,61 @@ def render_release_notes(args):
             f"**Status:** scheduled for {pacific_window} ({utc_window}). "
             f"Previous release: {release_link(previous['release'])}."
         )
-        if args.shortened_notice_reason is not None:
-            sections.append(f"This rollout has a shortened notice period. {text(args.shortened_notice_reason).strip()}")
-        sections.append(
-            "If you pin gateway measurements, allow both compose hashes during the transition. "
-            "Keep the current hash until the rollout is complete."
-        )
-        table = render_comparison(previous, measurements)
     else:
         require(args.rolled_out_at is not None and args.previous_hash_state is not None,
-                "rapid-release requires --rolled-out-at and --previous-hash-state")
+                f"{args.format} requires --rolled-out-at and --previous-hash-state")
+        sections.append(rolled_out_status(previous, args.rolled_out_at, args.previous_hash_state, window))
+
+    if rapid:
         require(window is None and args.shortened_notice_reason is None,
-                "notice options are for stable-notice")
-        sections.extend((
-            rolled_out_status(previous, args.rolled_out_at, args.previous_hash_state),
-            "Rapid updates roll out without advance notice. Use Stable for advance notice of pin changes. "
-            "See [Release measurements](https://docs.redpill.ai/guides/release-measurements).",
-        ))
-        table = render(measurements).rstrip("\n")
+                "notice options are for Stable releases")
+        sections.append(
+            "Rapid updates roll out without advance notice. "
+            "If you need advance notice before pinned values change, use the Stable channel. "
+            "See [Release measurements](https://docs.redpill.ai/guides/release-measurements)."
+        )
+        measurement_section = f"### Measurements\n\n{render(measurements).rstrip()}"
+    else:
+        if args.shortened_notice_reason is not None:
+            sections.append(text(args.shortened_notice_reason).strip())
+        if scheduled:
+            sections.append(
+                "If you pin gateway measurements, allow both compose hashes during the transition. "
+                "Keep the current hash until the rollout is complete."
+            )
+        else:
+            sections.append("If you pin gateway measurements, use the new values below.")
+        assets = ("The attached `measurements.json`, `app_compose.json`, and `docker-compose.yml` "
+                  "provide the measurements and measured compose.")
+        if measurements["os"]["image"] != previous["os"]["image"]:
+            assets += f" The gateway OS updates to {measurements['os']['image']}."
+        table = render_comparison(previous, measurements, scheduled=scheduled)
+        measurement_section = f"### Measurements\n\n\n{assets}\n\n{table}"
 
     app = measurements["app"]
+    compose_hash = app["compose_hash"]
     sections.extend((
         f"### What changes\n\n{changes}",
-        f"### Measurements\n\n{table}",
+        measurement_section,
         "`measurements.json` is the machine-readable pin set. "
-        f"`app_compose.json` has SHA-256 `{app['compose_hash']}` and embeds the attached "
-        "`docker-compose.yml` byte for byte.",
-        "Check the on-chain allowlist with a Base RPC URL in `BASE_RPC_URL`.\n\n"
+        f"`app_compose.json` is the exact compact JSON whose SHA-256 is `{compose_hash}`; "
+        "it embeds the attached `docker-compose.yml` byte for byte. "
+        f"The raw compose file's SHA-256 is `{raw_compose_hash}`; it is a separate file digest, not the compose measurement.",
+    ))
+    if rapid:
+        sections.append("The values were extracted from the live attestation and match every hostname listed above.")
+    selector = keccak(text="allowedComposeHashes(bytes32)")[:4].hex()
+    rpc = {"jsonrpc": "2.0", "id": 1, "method": "eth_call",
+           "params": [{"to": f"0x{app['app_id']}", "data": f"0x{selector}{compose_hash}"}, "latest"]}
+    payload = json.dumps(rpc, separators=(",", ":"))
+    sections.extend((
+        "Check the on-chain allowlist on Base:\n\n"
         "```bash\n"
-        f"cast call 0x{app['app_id']} 'allowedComposeHashes(bytes32)(bool)' \\\n"
-        f"  0x{app['compose_hash']} --rpc-url \"$BASE_RPC_URL\"\n"
+        f"curl -s https://mainnet.base.org -H 'content-type: application/json' -d '{payload}'\n"
+        '# "result" ends in ...0001 when the hash is allowed.\n'
         "```",
-        "Exclude `instance-id`, `report_data`, RTMR3, and `workload_keyset_digest` from pins. "
-        "They vary per instance or change at keyset renewal.",
+        "Do not pin `instance-id`, `report_data`, RTMR3 or `workload_keyset_digest`; "
+        "they vary per instance or change at keyset renewal.",
     ))
     return "\n\n".join(sections) + "\n"
 
@@ -686,10 +748,14 @@ def main(argv=None):
     extraction.add_argument("--out", type=Path, default=Path("."))
     rendering = commands.add_parser("render", help="render a Markdown values table or full release notes")
     rendering.add_argument("measurements", type=Path)
-    rendering.add_argument("--format", choices=("table", "stable-notice", "rapid-release"), default="table")
+    rendering.add_argument("--format", choices=("table", "stable-notice", "stable-release", "rapid-release"),
+                           default="table")
     rendering.add_argument("--previous", type=Path, help="previous release's measurements.json")
     rendering.add_argument("--changes-file", type=Path, help="Markdown content for What changes")
-    rendering.add_argument("--shortened-notice-reason", help="public reason for a shortened Stable notice")
+    rendering.add_argument("--shortened-notice-reason", help="public paragraph explaining a shortened Stable notice")
+    compose_digest = rendering.add_mutually_exclusive_group()
+    compose_digest.add_argument("--docker-compose", type=Path, help="raw docker-compose.yml whose SHA-256 to publish")
+    compose_digest.add_argument("--docker-compose-sha256", help="known SHA-256 of the raw docker-compose.yml")
     status = commands.add_parser("status", help="render the rolled-out status line")
     status.add_argument("--previous", required=True, type=Path, help="previous release's measurements.json")
     superseded = commands.add_parser("superseded", help="render the superseded release banner")

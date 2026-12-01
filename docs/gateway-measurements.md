@@ -72,9 +72,11 @@ key's identity; key custody remains part of deployment review.
 
 ## Render release notes
 
-Put the public Markdown bullets for **What changes** in `changes.md`. Use the
-preceding release's `measurements.json` for `--previous`. Timestamps accept
-ISO 8601 with an explicit UTC offset or `Z`.
+Put the public Markdown for **What changes** in `changes.md`, including any
+release-specific paragraphs that follow the bullets. Use the preceding
+release's `measurements.json` for `--previous`. Pass the raw Compose asset
+with `--docker-compose` or its known SHA-256 with `--docker-compose-sha256`.
+Timestamps accept ISO 8601 with an explicit UTC offset or `Z`.
 
 For a scheduled Stable rollout, pass the start and end of the notice window.
 The notes show the window in Pacific time and UTC and compare the current
@@ -83,17 +85,25 @@ values with the new ones.
 ```sh
 uv run --locked python scripts/gateway_measurements.py render measurements.json \
   --format stable-notice --previous previous.json --changes-file changes.md \
+  --docker-compose docker-compose.yml \
   --window-start 2026-12-01T07:00:00-08:00 --window-end 2026-12-01T11:00:00-08:00
 ```
 
-For a shortened notice, add `--shortened-notice-reason "Public reason."`
+For a shortened notice, pass the full public explanation as
+`--shortened-notice-reason "This rollout has a shortened notice period to apply security fixes sooner."`
 
-For Rapid, supply the actual rollout time and the previous compose hash's
-on-chain state.
+After a Stable rollout, use `--format stable-release` with the actual rollout
+time and the previous compose hash's on-chain state. Keep both window
+timestamps to show the announced window in the status line.
+
+For Rapid, use measurements extracted from live attestation and verified
+against every listed hostname. Supply the actual rollout time and the previous
+compose hash's on-chain state.
 
 ```sh
 uv run --locked python scripts/gateway_measurements.py render measurements.json \
   --format rapid-release --previous previous.json --changes-file changes.md \
+  --docker-compose docker-compose.yml \
   --rolled-out-at 2026-12-01T05:59:00-08:00 --previous-hash-state rollback
 ```
 
@@ -119,7 +129,7 @@ uv run --locked python scripts/gateway_measurements.py superseded \
 ```
 
 These commands print Markdown to stdout. Full notes include a read-only
-allowlist check using Foundry's `cast` with a Base RPC URL in `BASE_RPC_URL`.
+allowlist check using `curl` against the public Base RPC endpoint.
 
 ## Asset schema
 

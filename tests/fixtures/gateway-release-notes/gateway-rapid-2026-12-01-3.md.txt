@@ -1,0 +1,49 @@
+Rapid channel measurements for the RedPill gateway (`rapid.api.redpill.ai`, `rapid.inference.phala.com`).
+
+**Status:** rolled out on 2026-12-01 05:59 PST. Previous release: [gateway-rapid-2026-12-01-2](https://github.com/Dstack-TEE/private-ai-gateway/releases/tag/gateway-rapid-2026-12-01-2). Its compose hash `32b6802b18c00900181fb2579621546da342c8a7bb3b8a1110fadbf95b05d105` stays allowed on-chain for a short rollback period; this note will say when it is removed.
+
+Rapid updates roll out without advance notice. If you need advance notice before pinned values change, use the Stable channel. See [Release measurements](https://docs.redpill.ai/guides/release-measurements).
+
+### What changes
+
+- Phala Direct verification records the upstream's measured dstack app ID as an `app_id` claim in the session's provider claims, and rejects an upstream report that has no app ID.
+- Verification documentation describes the guarantee in terms of the key provider and app ID policy, and clarifies what the legacy attestation report binds.
+
+The compose hash and gateway source commit change. The OS image and registers, app ID, KMS keys, hostnames and TLS keys keep the values of `gateway-rapid-2026-12-01-2`.
+
+### Measurements
+
+| Measurement | Value |
+| --- | --- |
+| Release | `gateway-rapid-2026-12-01-3` |
+| Domains | `rapid.api.redpill.ai, rapid.inference.phala.com` |
+| app.compose_hash | `666d1ad7dec0cf27b19f99f5f1fe68c4199ccd9ed86fd8076f9bad947a12f54f` |
+| app.app_id | `6c752eebdf0bb2333e3fa1fabf3daf5c90a2f3c7` |
+| app.repo_url | `https://github.com/Dstack-TEE/private-ai-gateway.git` |
+| app.repo_commit | `437faf113ccd82b6a4e3568bbcbc49e1fe121dee` |
+| app.launcher_image | `ghcr.io/redpill-ai/private-ai-launcher@sha256:c083ff9e6a5ddf10f6c9e9bb1f74cc618deebecfea5208b563c574399db4637c` |
+| kms.ca_public_key | `3059301306072a8648ce3d020106082a8648ce3d030107034200048bf84f52911056474c207cb50b4e8010d984f8975ea57b8f0c8b17502181c283e93a68a9864ad19f629508cc699f125be3871ec2e26ab0597e5bca4e29b7425f` |
+| kms.k256_public_key | `02a335aea3df11d46ae0a373d3f26fbd1d208572ecc87e630e618dac693b7af721` |
+| os.image | `dstack-0.5.15` |
+| os.image_hash | `4597735f1a38ad8ec9f781356b88737fc052062deb7c9aaa4be89bf1b35643ca` |
+| os.mrtd | `20038376b145055508e1a8538a864857e8180f989ea8aac4954d432c494872aa48e6946b381fe6bb28d8b9e703ed65d3` |
+| os.rtmr0 | `d6118f0eeb30e9d9178d2b9106dddd002d979b6fa79bdec415051afae2021384c29a32d2f6454fa369617598378ffb5e` |
+| os.rtmr1 | `786417fa26b5d90d1289025506055e511ff09fd608f4727bb3cf159279a52af23117b6248024d0b186aceabebf6f86ec` |
+| os.rtmr2 | `255b32bf5ea23ac7f1d2b94926a500abb532d6f640d26dd5c07eff7011bac2f271420a433a4c0041cad889009296ffae` |
+| os.vcpus | `16` |
+| os.memory_bytes | `34359738368` |
+| tls.rapid.api.redpill.ai | `1825c290b9ef055604ad57985033ca0abae4308bb810f9d58da37504cb4382eb` |
+| tls.rapid.inference.phala.com | `de5cafce408e2b97102093abfafe1cd15edcb6ace552148f365c4165c773993e` |
+
+`measurements.json` is the machine-readable pin set. `app_compose.json` is the exact compact JSON whose SHA-256 is `666d1ad7dec0cf27b19f99f5f1fe68c4199ccd9ed86fd8076f9bad947a12f54f`; it embeds the attached `docker-compose.yml` byte for byte. The raw compose file's SHA-256 is `4c730d7177e89262d71b1cdbb6140eafc05c183cbc1e15a256e3f8ca9a451648`; it is a separate file digest, not the compose measurement.
+
+The values were extracted from the live attestation and match every hostname listed above.
+
+Check the on-chain allowlist on Base:
+
+```bash
+curl -s https://mainnet.base.org -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"eth_call","params":[{"to":"0x6c752eebdf0bb2333e3fa1fabf3daf5c90a2f3c7","data":"0x2f6622e5666d1ad7dec0cf27b19f99f5f1fe68c4199ccd9ed86fd8076f9bad947a12f54f"},"latest"]}'
+# "result" ends in ...0001 when the hash is allowed.
+```
+
+Do not pin `instance-id`, `report_data`, RTMR3 or `workload_keyset_digest`; they vary per instance or change at keyset renewal.
