@@ -870,6 +870,80 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn gateway_report_verifies_stripped_dstack_05_event_log() {
+            const NOW: u64 = 1_700_000_000;
+            let nonce = "17".repeat(32);
+            let recorded: AttestResponse = serde_json::from_str(RECORDED_ATTEST).unwrap();
+            let recorded =
+                attestation::decode_tdx_quote(&recorded.attestation, [0x42; 64]).unwrap();
+            let mut events: Vec<Value> =
+                serde_json::from_str(recorded.event_log.as_str().unwrap()).unwrap();
+
+            // dstack v0.5.12 TdxEvent::stripped() clears firmware payloads and
+            // runtime digests. Empty byte fields serialize as empty hex strings.
+            for event in &mut events {
+                if event["event_type"] == 0x0800_0001u32 {
+                    event["digest"] = json!("");
+                } else {
+                    event["event_payload"] = json!("");
+                }
+            }
+            let event_log = serde_json::to_string(&events).unwrap();
+            let returned_event_log = event_log.clone();
+
+            let quote = DcapQuote::parse(&recorded.raw_quote).unwrap();
+            assert_eq!(quote.header.version, 4);
+            assert!(matches!(quote.report, dcap_qvl::quote::Report::TD10(_)));
+            let get_quote: RpcResponse = Box::new(move |request| {
+                let report_data = request["report_data"].as_str().unwrap();
+                let mut raw_quote = recorded.raw_quote.clone();
+                // Patching report data invalidates the signature. Verification
+                // starts at the parsed TD10 body with the original RTMR3.
+                raw_quote[568..632].copy_from_slice(&hex::decode(report_data).unwrap());
+                json!({"quote": hex::encode(raw_quote), "event_log": returned_event_log,
+                       "report_data": report_data, "vm_config": "{}"})
+                .to_string()
+            });
+            let report = with_guest(
+                vec![
+                    missing_version("/v1/Version", ""),
+                    version_rpc("/Version", "0.5.12"),
+                ],
+                [
+                    dstack_05_info_rpc(),
+                    ("/GetQuote", StatusCode::OK, get_quote),
+                ],
+                async |provider| {
+                    let provider = Arc::new(provider);
+                    let service = AciService::new(
+                        provider.clone(),
+                        provider,
+                        Arc::new(OpenAICompatibleBackend::new("http://127.0.0.1:1").unwrap()),
+                        Arc::new(InMemoryReceiptStore::default()),
+                        AciServiceConfig::for_test(),
+                        Arc::new(FixedClock(NOW)),
+                    )
+                    .unwrap();
+                    Ok(service
+                        .attestation_report(Some(nonce.clone()))
+                        .await
+                        .unwrap())
+                },
+            )
+            .await
+            .unwrap();
+            let binding = validate_aci_report_binding(&report, Some(&nonce), NOW, None).unwrap();
+            let evidence = &report.attestation.evidence;
+            assert_eq!(evidence["event_log"].as_str(), Some(event_log.as_str()));
+            let quote = DcapQuote::parse(&quote_bytes(evidence).unwrap()).unwrap();
+            assert_eq!(
+                dcap_report_data(&quote.report),
+                &crate::aci::identity::report_data_slot(binding.report_data)
+            );
+            verify_dstack_event_log(evidence, &quote.report).unwrap();
+        }
+
+        #[tokio::test]
         async fn gateway_v2_report_verifies_rtmr3_and_compose() {
             const NOW: u64 = 1_700_000_000;
             let nonce = "17".repeat(32);
