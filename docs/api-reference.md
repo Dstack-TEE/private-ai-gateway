@@ -560,8 +560,14 @@ verifier's result and channel binding.
 
 | Method and path | Behavior |
 | --- | --- |
-| `GET /v1/attestation/report` | Returns the gateway report with dstack-vllm-proxy compatibility fields. Query parameters include `nonce`, `signing_algo`, `version`, and `model`. |
+| `GET /v1/attestation/report` | Returns the gateway report with dstack-vllm-proxy compatibility fields. Query parameters include `nonce`, `signing_algo`, `version`, and `model`. Not an ACI verification path: see below. |
 | `GET /v1/signature/{id}` | Returns the legacy signature wrapper with the canonical ACI receipt nested under `receipt`. |
+
+The legacy report's quote binds `report_data = identity ‖ nonce`. With the
+default `version=1`, `identity` is the legacy signing address only. With
+`version=2`, it is `SHA256(signing key ‖ TLS SPKI)` for the request host.
+Neither form binds the workload keyset, so the report does not attest the
+receipt or E2EE keys. Verify `GET /v1/aci/attestation` for those.
 
 `GET /v1/attestation/report?model=<id>` may add upstream GPU evidence for
 supported providers. Chutes returns its own multi-instance legacy report. New

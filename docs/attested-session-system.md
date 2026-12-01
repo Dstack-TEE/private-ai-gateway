@@ -326,7 +326,10 @@ configuration.
 
 Optional provider policy, such as `accepted_subjects`,
 `accepted_image_digests`, and `accepted_dstack_kms_root_public_keys`, narrows
-the accepted identities. It never supplies claims. The channel binding and
+the accepted identities. `accepted_image_digests` matches a self-declared field
+and is not a security control; see
+[ACI service limitations](providers/aci-service/verification.md#limitations).
+Policy never supplies claims. The channel binding and
 every claim come from the verifier at verification time, so configuration
 never carries a raw SPKI pin or an asserted claim. The fields are listed in
 [Upstream fields](configuration-reference.md#upstream-fields).
