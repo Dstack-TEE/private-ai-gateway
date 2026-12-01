@@ -501,6 +501,21 @@ class CheckTests(unittest.TestCase):
         self.assertEqual((result, error), (0, ""))
         self.assertIn(f"tee.redpill.ai: matches {RELEASE}-10", output)
 
+    def test_full_stable_tag_supersedes_legacy_tag_with_same_date_and_sequence(self):
+        legacy_tag = "gateway-prod-2026-12-02"
+        stable_tag = "gateway-stable-2026-12-02"
+        legacy = {**EXPECTED, "release": legacy_tag}
+        stable = {**EXPECTED, "release": stable_tag}
+        for prerelease in (False, True):
+            with self.subTest(legacy_prerelease=prerelease):
+                result, output, error, calls = self.run_check(
+                    releases=[release(legacy, prerelease=prerelease), release(stable)],
+                    assets={legacy_tag: legacy, stable_tag: stable},
+                )
+                self.assertEqual((result, error), (0, ""))
+                self.assertIn(f"tee.redpill.ai: matches {stable_tag}", output)
+                self.assertNotIn(f"https://fixture.invalid/{legacy_tag}.json", calls)
+
     def test_older_prerelease_tag_cannot_authorize_rollback_even_if_announced_later(self):
         published = copy.deepcopy(EXPECTED)
         published["tls"]["tee.redpill.ai"] = "ff" * 32

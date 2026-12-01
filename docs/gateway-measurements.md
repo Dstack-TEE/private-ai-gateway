@@ -132,8 +132,8 @@ uv run --locked python scripts/gateway_measurements.py check
 
 For each channel, the check selects the full release with the highest rollout
 tag and accepts that channel's prereleases with higher tags. It sorts tags by
-date, then by the numeric suffix, which defaults to 1. It orders `gateway-stable-*`
-and `gateway-prod-*` tags together in the Stable channel. GitHub's publication
+date, then by the numeric suffix, which defaults to 1. It ranks `gateway-stable-*`
+above `gateway-prod-*` when the date and suffix match. GitHub's publication
 timestamp can reflect the prerelease announcement before promotion. The check
 skips a channel until its first full release and requires at least one full
 release overall. It loads each `measurements.json`, then fetches public

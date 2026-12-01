@@ -423,7 +423,8 @@ def release_measurements(repo):
                 if tag:
                     prefix, day, sequence = tag.groups()
                     channel = "stable" if prefix == "prod" else prefix
-                    releases_by_channel.setdefault(channel, []).append(((day, int(sequence or 1)), release))
+                    key = (day, int(sequence or 1), prefix == "stable")
+                    releases_by_channel.setdefault(channel, []).append((key, release))
             url = response.links.get("next", {}).get("url")
         snapshots_by_channel = {}
         for channel, releases in releases_by_channel.items():
