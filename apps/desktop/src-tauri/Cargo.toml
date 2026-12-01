@@ -18,7 +18,7 @@ name = "private_ai_proxy_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
-tauri-build = { version = "2.7.1", features = [] }
+tauri-build = { version = "2.8.0", features = [] }
 
 [dependencies]
 arboard = { version = "3", features = ["wayland-data-control"] }
@@ -26,15 +26,15 @@ desktop-core = { package = "private-ai-proxy-core", path = "../core" }
 serde_json = { version = "1.0", features = ["preserve_order"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 serde = { version = "1", features = ["derive"] }
-tauri = { version = "2.12.2", features = ["image-png", "tray-icon"] }
-tauri-plugin-dialog = "2.8.1"
-tauri-plugin-opener = "2.7.0"
-tauri-plugin-single-instance = { version = "2.4", features = ["deep-link"] }
-tauri-plugin-deep-link = "2"
+tauri = { version = "2.13.0", features = ["image-png", "tray-icon"] }
+tauri-plugin-dialog = "2.9.0"
+tauri-plugin-opener = "2.7.3"
+tauri-plugin-single-instance = { version = "2.5.5", features = ["deep-link"] }
+tauri-plugin-deep-link = "2.6.3"
 # `configure_client` depends on the plugin's reqwest version; pin its minor.
-tauri-plugin-updater = "~2.14"
-tauri-plugin-window-state = "2"
-tauri-plugin-notification = "2"
+tauri-plugin-updater = "~2.14.1"
+tauri-plugin-window-state = "2.5.1"
+tauri-plugin-notification = "2.8.1"
 tempfile = "3"
 tokio = { version = "1", features = ["io-util", "process", "sync", "time"] }
 tracing = "0.1"
