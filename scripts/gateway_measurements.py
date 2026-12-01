@@ -318,7 +318,7 @@ def compose_identity(compose):
     }
 
 
-def extract(report, release, compose=None):
+def extract(report, release, compose=None, *, domains=None):
     attestation, app_compose, measured = measured_evidence(report)
     app = json.loads(app_compose)
     require(isinstance(app, dict), "app_compose must be an object")
@@ -341,12 +341,16 @@ def extract(report, release, compose=None):
         hostname = domain(entry["domain"])
         require(hostname not in tls, f"duplicate TLS domain: {hostname}")
         tls[hostname] = hex_bytes(entry["spki_sha256"], 32).hex()
+    if domains is not None:
+        for hostname in domains:
+            require(domain(hostname) in tls, f"domain absent from attested TLS keyset: {hostname}")
+    domains = sorted(tls if domains is None else domains)
     measurements = {
-        "schema": SCHEMA, "release": release, "domains": sorted(tls),
+        "schema": SCHEMA, "release": release, "domains": domains,
         "app": {"compose_hash": measured["compose_hash"], "app_id": measured["app_id"], **identity},
         "kms": {"ca_public_key": measured["ca_public_key"],
                 "k256_public_key": measured["k256_public_key"]}, "os": measured["os"],
-        "tls": {hostname: tls[hostname] for hostname in sorted(tls)},
+        "tls": {hostname: tls[hostname] for hostname in domains},
     }
     validate(measurements)
     return measurements, app_compose, app["docker_compose_file"]
@@ -454,10 +458,13 @@ def stable(measurements):
             for key, value in measurements.items() if key != "release"}
 
 
-def as_schema(measurements, schema):
-    """Project live measurements onto an older published schema so its snapshot stays comparable."""
-    if schema == LEGACY_SCHEMA:
-        return {**measurements, "schema": schema, "kms": {"root_key": measurements["kms"]["ca_public_key"]}}
+def for_snapshot(measurements, snapshot):
+    """Project live measurements onto the domains and schema of a published snapshot."""
+    tls = {hostname: measurements["tls"][hostname] for hostname in snapshot["domains"]
+           if hostname in measurements["tls"]}
+    measurements = {**measurements, "domains": sorted(tls), "tls": tls}
+    if snapshot["schema"] == LEGACY_SCHEMA:
+        return {**measurements, "schema": LEGACY_SCHEMA, "kms": {"root_key": measurements["kms"]["ca_public_key"]}}
     return measurements
 
 
@@ -477,7 +484,7 @@ def check(repo, *, summary=False):
             report, served_spki = fetch_attestation_for_check(f"https://{hostname}")
             live, _, _ = extract(report, candidates[0]["release"])
             match = next((snapshot for snapshot in candidates
-                          if stable(as_schema(live, snapshot["schema"])) == stable(snapshot)
+                          if stable(for_snapshot(live, snapshot)) == stable(snapshot)
                           and served_spki == snapshot["tls"][hostname]), None)
             if match:
                 print(f"{hostname}: matches {match['release']}")
@@ -490,7 +497,7 @@ def check(repo, *, summary=False):
                             f"served TLS SPKI SHA-256={served_spki}; expected {expected_spkis}\n" + "\n".join(
                 "".join(difflib.unified_diff(
                     json.dumps(stable(snapshot), sort_keys=True, indent=2).splitlines(keepends=True),
-                    json.dumps(stable(as_schema(live, snapshot["schema"])), sort_keys=True, indent=2).splitlines(keepends=True),
+                    json.dumps(stable(for_snapshot(live, snapshot)), sort_keys=True, indent=2).splitlines(keepends=True),
                     fromfile=snapshot["release"], tofile=f"live/{hostname}",
                 )) for snapshot in candidates
             ))
@@ -519,6 +526,7 @@ def main(argv=None):
                             help="gateway-stable-YYYY-MM-DD[-N] or gateway-rapid-YYYY-MM-DD[-N] "
                                  "(earlier Stable tags use gateway-prod-YYYY-MM-DD[-N])")
     extraction.add_argument("--compose", type=Path, help="predict compose/source/image from new Docker Compose YAML")
+    extraction.add_argument("--domains", help="comma-separated attested hostnames to publish (default: all)")
     extraction.add_argument("--out", type=Path, default=Path("."))
     rendering = commands.add_parser("render", help="render a release-note Markdown values table")
     rendering.add_argument("measurements", type=Path)
@@ -531,7 +539,8 @@ def main(argv=None):
             require(not args.resolve or args.url, "--resolve requires --url")
             report = fetch_attestation(args.url, args.resolve)[0] if args.url else read_json(args.attestation)
             compose = args.compose.read_text(encoding="utf-8") if args.compose else None
-            measurements, app_compose, docker_compose = extract(report, args.release, compose)
+            domains = [hostname.strip() for hostname in args.domains.split(",")] if args.domains is not None else None
+            measurements, app_compose, docker_compose = extract(report, args.release, compose, domains=domains)
             args.out.mkdir(parents=True, exist_ok=True)
             for filename, content in (("measurements.json", json_text(measurements)),
                                       ("app_compose.json", app_compose), ("docker-compose.yml", docker_compose)):
