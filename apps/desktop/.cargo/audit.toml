@@ -1,0 +1,42 @@
+[advisories]
+ignore = [
+    # desktop-core -> pgp -> rsa. The updater parses a pinned public certificate
+    # and verifies signatures. It performs no RSA private-key operations, so
+    # Marvin's private-key timing leak is unreachable. https://github.com/rpgp/rpgp/issues/257
+    "RUSTSEC-2023-0071",
+
+    # desktop-core -> pgp -> {cx448, elliptic-curve 0.13} -> crypto-bigint 0.5.
+    # Release verification uses only public keys and signatures. The affected
+    # subtraction, division, and Montgomery arithmetic never handle secret
+    # integers here. https://github.com/rpgp/rpgp/pull/876
+    "RUSTSEC-2026-0387",
+
+    # desktop-core -> pgp (also through ed25519-dalek and x25519-dalek);
+    # CLI -> dcap-qvl -> dcap-qvl-webpki -> ed25519-dalek.
+    # These paths still require curve25519-dalek 4.1.3. Its affected AVX-512
+    # backend requires nightly Rust. Desktop builds use stable Rust.
+    # https://github.com/dalek-cryptography/curve25519-dalek/issues/934
+    # https://github.com/rpgp/rpgp/pull/923
+    "RUSTSEC-2026-0620",
+
+    # CLI -> dcap-qvl and runtime -> oauth2 both still depend on chrono in
+    # their latest releases. This advisory reports maintenance status.
+    # https://github.com/Phala-Network/dcap-qvl/pull/267
+    # https://github.com/ramosbugs/oauth2-rs/issues/351
+    "RUSTSEC-2026-0543",
+
+    # Tauri notification, opener, and single-instance plugins -> zbus 5 and
+    # zbus_macros -> zvariant. Desktop's direct zbus dependencies use 6, where
+    # the wire types are maintained. https://github.com/tauri-apps/plugins-workspace/issues/3716
+    "RUSTSEC-2026-0370",
+
+    # Tauri notification, opener, and single-instance plugins -> zbus 5 and
+    # zbus_macros -> zbus_names. D-Bus name types moved into zbus 6.
+    # https://github.com/tauri-apps/plugins-workspace/issues/3716
+    "RUSTSEC-2026-0371",
+
+    # Tauri notification, opener, and single-instance plugins -> zbus 5 ->
+    # zvariant -> zvariant_derive. The derive macros moved into zbus 6.
+    # https://github.com/tauri-apps/plugins-workspace/issues/3716
+    "RUSTSEC-2026-0372",
+]
