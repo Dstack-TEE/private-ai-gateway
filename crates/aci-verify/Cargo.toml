@@ -9,14 +9,14 @@ publish = false
 
 [dependencies]
 aci-protocol = { path = "../aci-protocol" }
-base64 = "0.22"
+base64 = "0.23"
 hex = "0.4"
-k256 = { version = "0.13", features = ["ecdsa"] }
+k256 = { version = "0.14", features = ["ecdsa"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
-sha2 = "0.10"
-sha3 = "0.10"
-thiserror = "1"
+sha2 = "0.11"
+sha3 = "0.12"
+thiserror = "2"
 url = "2"
 
 [dev-dependencies]

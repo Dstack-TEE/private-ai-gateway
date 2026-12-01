@@ -46,10 +46,10 @@ auto-launch = "0.6"
 zbus = "6"
 
 [target.'cfg(target_os = "windows")'.dependencies]
+# Match Tauri's wry runtime for the WinRT and WebView2 types it exposes.
 windows = { version = "0.62", features = ["Foundation", "UI_Notifications", "UI_ViewManagement"] }
-windows-registry = "0.100"
-# The version Tauri's WebView2 runtime uses, for the webview's settings.
 webview2-com = "0.39"
+windows-registry = "0.101"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"

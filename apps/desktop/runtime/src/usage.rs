@@ -918,6 +918,36 @@ mod tests {
     }
 
     #[test]
+    fn opens_the_0_12_2_database_with_its_session_and_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("usage.sqlite3");
+        let receipt = "{\"api_version\":\"aci/1\"}";
+        {
+            let old = Connection::open(&path).unwrap();
+            old.execute_batch(SCHEMA_V1).unwrap();
+            old.execute_batch(
+                "ALTER TABLE usage_records ADD COLUMN receipt TEXT;
+                 PRAGMA user_version = 2;
+                 INSERT INTO active_session VALUES (1, 'session-2', 5);",
+            )
+            .unwrap();
+            old.execute(
+                "INSERT INTO usage_records (id, session_id, at, method, path, status, streamed, detail, left_device, updated_at, receipt)
+                 VALUES ('kept', 'session-2', 5, 'POST', '/v1/responses', 200, 0, '', 1, 5, ?1)",
+                [receipt],
+            )
+            .unwrap();
+        }
+        let store = UsageStore::open(path).unwrap();
+        assert_eq!(
+            store.active_session().unwrap(),
+            Some(("session-2".into(), 5))
+        );
+        assert_eq!(store.get("kept").unwrap().unwrap().session_id, "session-2");
+        assert_eq!(store.receipt("kept").unwrap(), Some(Some(receipt.into())));
+    }
+
+    #[test]
     fn keeps_the_checked_receipt_document_verbatim() {
         let store = UsageStore::memory().unwrap();
         store.upsert(&item("a1", 10, "codex", "model-a")).unwrap();

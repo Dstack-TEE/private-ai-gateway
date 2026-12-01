@@ -28,9 +28,9 @@
     "package:npm": "node scripts/package-npm.mjs"
   },
   "engines": {
-    "node": ">=22.19.0"
+    "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
   },
-  "packageManager": "npm@11.16.0",
+  "packageManager": "npm@12.2.3",
   "dependencies": {
     "@base-ui/react": "^1.9.0",
     "@lobehub/icons-static-svg": "^1.107.0",

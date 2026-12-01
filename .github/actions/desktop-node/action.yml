@@ -12,6 +12,9 @@ runs:
         node-version: 24
         cache: npm
         cache-dependency-path: apps/desktop/package-lock.json
+    - name: Enable the pinned npm version
+      shell: bash
+      run: corepack enable npm
     - name: Install desktop dependencies
       shell: bash
       working-directory: apps/desktop
