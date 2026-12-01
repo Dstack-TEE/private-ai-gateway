@@ -310,7 +310,7 @@ host. Policy flags narrow what it accepts:
 | Flag | Policy input it enforces |
 | --- | --- |
 | `--accept-compose <hash>` | Workload release |
-| `--accept-subject app-id:0x<hex>` with `--accept-dstack-kms-root-public-key <key>` | Key custody for the receipt-signing key |
+| `--accept-subject app-id:0x<hex>` with `--accept-dstack-kms-root-public-key <k256-key>` | Key custody for the receipt-signing key; the key is the KMS secp256k1 root, published as `kms.k256_public_key` in [release measurements](gateway-measurements.md#verify-the-receipt-key-custody) |
 
 Without a custody policy, the CLI reports custody as skipped. The TypeScript
 verifier does not check custody.

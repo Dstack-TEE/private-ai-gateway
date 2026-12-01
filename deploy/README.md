@@ -203,7 +203,9 @@ explains why this review is part of the trust decision.
 Production `gateway-prod-*` releases publish a `measurements.json` asset alongside
 the measured app compose and Docker Compose files. See
 [Gateway release measurements](../docs/gateway-measurements.md) to extract values,
-render release-note tables, and monitor every released domain for drift.
+render release-note tables, and monitor every released domain for drift. Pass the
+asset's `kms.k256_public_key` to `--accept-dstack-kms-root-public-key` when you
+verify receipt-key custody.
 
 Before accepting inference, a relying party should check:
 

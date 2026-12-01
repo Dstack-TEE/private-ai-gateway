@@ -157,7 +157,7 @@ policy flags:
 | --- | --- |
 | `--accept-compose <hex>` | Compose hash to accept; repeatable. Without it the compose measurement is verified and reported, and you appraise its provenance yourself. |
 | `--accept-subject app-id:0x<hex>` | Measured dstack app-id to accept for key custody; repeatable. |
-| `--accept-dstack-kms-root-public-key <hex>` | dstack KMS root public key the key-custody chain must end at; repeatable. |
+| `--accept-dstack-kms-root-public-key <hex>` | dstack KMS secp256k1 (k256) root public key the key-custody chain must end at, compressed hex; repeatable. This is not the KMS CA public key. |
 
 A nonempty `--require-claim` policy always fails closed when no session can be
 audited, including direct services and unverified or missing-session receipts.

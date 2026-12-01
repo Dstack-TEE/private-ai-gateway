@@ -25,16 +25,30 @@ import requests
 import yaml
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from eth_keys import keys as secp256k1
+from eth_keys.exceptions import BadSignature
+from eth_utils import ValidationError, keccak
 
-SCHEMA = "gateway-measurements/v1"
+SCHEMA = "gateway-measurements/v2"
+LEGACY_SCHEMA = "gateway-measurements/v1"
 DEFAULT_REPO = "Dstack-TEE/private-ai-gateway"
 RELEASE_PATTERN = re.compile(r"gateway-prod-([0-9]{4}-[0-9]{2}-[0-9]{2})(?:-([1-9][0-9]*))?")
 CHECK_RETRY_DELAYS = (5, 15)
-FIELDS = {
-    "app": ("compose_hash", "app_id", "repo_url", "repo_commit", "launcher_image"),
-    "kms": ("root_key",),
-    "os": ("image", "image_hash", "mrtd", "rtmr0", "rtmr1", "rtmr2", "vcpus", "memory_bytes"),
+FIELDS_BY_SCHEMA = {
+    SCHEMA: {
+        "app": ("compose_hash", "app_id", "repo_url", "repo_commit", "launcher_image"),
+        "kms": ("ca_public_key", "k256_public_key"),
+        "os": ("image", "image_hash", "mrtd", "rtmr0", "rtmr1", "rtmr2", "vcpus", "memory_bytes"),
+    },
+    # Published before the k256 root was recorded. `root_key` is the KMS CA public key.
+    LEGACY_SCHEMA: {
+        "app": ("compose_hash", "app_id", "repo_url", "repo_commit", "launcher_image"),
+        "kms": ("root_key",),
+        "os": ("image", "image_hash", "mrtd", "rtmr0", "rtmr1", "rtmr2", "vcpus", "memory_bytes"),
+    },
 }
+FIELDS = FIELDS_BY_SCHEMA[SCHEMA]
+CUSTODY_PURPOSE = "aci.receipt.ed25519.v1"
 
 
 def require(condition, message):
@@ -143,6 +157,58 @@ def fetch_attestation_for_check(url):
             time.sleep(delay)
 
 
+def compressed_k256(value):
+    raw = hex_bytes(value)
+    try:
+        if len(raw) == 65 and raw[0] == 4:
+            return secp256k1.PublicKey(raw[1:]).to_compressed_bytes().hex()
+        require(len(raw) == 33, "expected a secp256k1 public key")
+        return secp256k1.PublicKey.from_compressed_bytes(raw).to_compressed_bytes().hex()
+    except ValidationError as exc:
+        raise ValueError("invalid KMS custody public key") from exc
+
+
+def recover_k256(message, signature):
+    """Recover the compressed secp256k1 public key that signed keccak256(message)."""
+    raw = hex_bytes(signature, 65)
+    recovery = raw[64] - 27 if 27 <= raw[64] <= 30 else raw[64]
+    require(recovery in (0, 1), "invalid signature recovery id")
+    try:
+        sig = secp256k1.Signature(vrs=(recovery, int.from_bytes(raw[:32], "big"),
+                                     int.from_bytes(raw[32:64], "big")))
+        return sig.recover_public_key_from_msg_hash(keccak(message)).to_compressed_bytes()
+    except (BadSignature, ValidationError) as exc:
+        raise ValueError("invalid KMS custody signature") from exc
+
+
+def kms_k256_root(evidence, app_id):
+    """Recover the dstack KMS secp256k1 root public key from the key-custody chains.
+
+    Each chain is two signatures: the app key signs `purpose:kms_public_key`, and the
+    KMS root signs `dstack-kms-issued:` + app_id + app key. The root is recovered from
+    every custody entry and all of them must agree, so the value does not rest on one
+    signature. This does not check that the receipt key belongs to the attested
+    keyset; `pap verify` does that.
+    """
+    custody = evidence.get("key_custody")
+    require(isinstance(custody, dict) and custody.get("provider") == "dstack-kms",
+            "report has no dstack-kms key custody")
+    entries = custody["keys"]
+    require(isinstance(entries, list) and entries, "key custody has no keys")
+    roots = set()
+    for entry in entries:
+        require(isinstance(entry, dict), "key custody entry must be an object")
+        chain = entry["signature_chain"]
+        require(isinstance(chain, list) and len(chain) == 2, "expected a two-signature KMS chain")
+        message = f"{text(entry['purpose'])}:{compressed_k256(entry['kms_public_key'])}".encode()
+        app_key = recover_k256(message, chain[0])
+        roots.add(recover_k256(b"dstack-kms-issued:" + app_id + app_key, chain[1]).hex())
+    require(any(entry.get("role") == "receipt" and entry.get("purpose") == CUSTODY_PURPOSE
+                for entry in entries), "key custody has no receipt key")
+    require(len(roots) == 1, "key custody chains recover different KMS roots")
+    return roots.pop()
+
+
 def measured_evidence(report):
     require(isinstance(report, dict), "attestation report must be an object")
     attestation = report["attestation"]
@@ -197,7 +263,8 @@ def measured_evidence(report):
     return attestation, app_compose, {
         "compose_hash": compose_hash.hex(),
         "app_id": boot["app-id"].hex(),
-        "root_key": text(key_provider["id"]),
+        "ca_public_key": text(key_provider["id"]),
+        "k256_public_key": kms_k256_root(evidence, boot["app-id"]),
         "os": {
             "image": vm["image"], "image_hash": vm["os_image_hash"],
             "mrtd": body[136:184].hex(),
@@ -256,7 +323,8 @@ def extract(report, release, compose=None):
     measurements = {
         "schema": SCHEMA, "release": release, "domains": sorted(tls),
         "app": {"compose_hash": measured["compose_hash"], "app_id": measured["app_id"], **identity},
-        "kms": {"root_key": measured["root_key"]}, "os": measured["os"],
+        "kms": {"ca_public_key": measured["ca_public_key"],
+                "k256_public_key": measured["k256_public_key"]}, "os": measured["os"],
         "tls": {hostname: tls[hostname] for hostname in sorted(tls)},
     }
     validate(measurements)
@@ -267,7 +335,9 @@ def validate(measurements):
     require(isinstance(measurements, dict), "measurements must be an object")
     require(set(measurements) == {"schema", "release", "domains", "app", "kms", "os", "tls"},
             "invalid measurements fields")
-    require(measurements["schema"] == SCHEMA, f"expected schema {SCHEMA}")
+    schema = measurements["schema"]
+    require(schema in FIELDS_BY_SCHEMA, f"expected schema {SCHEMA} or {LEGACY_SCHEMA}")
+    fields_by_group = FIELDS_BY_SCHEMA[schema]
     require(RELEASE_PATTERN.fullmatch(text(measurements["release"])), "invalid gateway release tag")
     domains = measurements["domains"]
     require(isinstance(domains, list) and domains and len(set(domains)) == len(domains), "expected unique domains")
@@ -276,7 +346,7 @@ def validate(measurements):
     require(isinstance(measurements["tls"], dict) and set(measurements["tls"]) == set(domains), "TLS domains != domains")
     for value in measurements["tls"].values():
         hex_bytes(value, 32)
-    for group, fields in FIELDS.items():
+    for group, fields in fields_by_group.items():
         require(isinstance(measurements[group], dict) and set(measurements[group]) == set(fields), f"invalid {group} fields")
         for field in fields:
             value = measurements[group][field]
@@ -288,7 +358,10 @@ def validate(measurements):
                                ("os", "image_hash", 32), ("os", "mrtd", 48),
                                *(("os", f"rtmr{i}", 48) for i in range(3))):
         hex_bytes(measurements[group][field], size)
-    hex_bytes(measurements["kms"]["root_key"])
+    for field in fields_by_group["kms"]:
+        hex_bytes(measurements["kms"][field])
+    if schema == SCHEMA:
+        hex_bytes(measurements["kms"]["k256_public_key"], 33)
     require(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", measurements["app"]["repo_commit"]), "expected full repo_commit")
     require(re.fullmatch(r"[^\s]+/private-ai-launcher@sha256:[0-9a-f]{64}",
                          measurements["app"]["launcher_image"]), "expected pinned launcher_image")
@@ -298,7 +371,7 @@ def render(measurements):
     validate(measurements)
     rows = [("Release", measurements["release"]), ("Domains", ", ".join(measurements["domains"]))]
     rows += [(f"{group}.{field}", measurements[group][field])
-             for group, fields in FIELDS.items() for field in fields]
+             for group, fields in FIELDS_BY_SCHEMA[measurements["schema"]].items() for field in fields]
     rows += [(f"tls.{hostname}", measurements["tls"][hostname]) for hostname in sorted(measurements["tls"])]
     def cell(value):
         return str(value).replace("|", "&#124;").replace("\n", " ").replace("`", "&#96;")
@@ -353,6 +426,13 @@ def stable(measurements):
             for key, value in measurements.items() if key != "release"}
 
 
+def as_schema(measurements, schema):
+    """Project live measurements onto an older published schema so its snapshot stays comparable."""
+    if schema == LEGACY_SCHEMA:
+        return {**measurements, "schema": schema, "kms": {"root_key": measurements["kms"]["ca_public_key"]}}
+    return measurements
+
+
 def check(repo, *, summary=False):
     snapshots = release_measurements(repo)
     failures = []
@@ -363,7 +443,8 @@ def check(repo, *, summary=False):
             report, served_spki = fetch_attestation_for_check(f"https://{hostname}")
             live, _, _ = extract(report, candidates[0]["release"])
             match = next((snapshot for snapshot in candidates
-                          if stable(live) == stable(snapshot) and served_spki == snapshot["tls"][hostname]), None)
+                          if stable(as_schema(live, snapshot["schema"])) == stable(snapshot)
+                          and served_spki == snapshot["tls"][hostname]), None)
             if match:
                 print(f"{hostname}: matches {match['release']}")
                 continue
@@ -375,7 +456,7 @@ def check(repo, *, summary=False):
                             f"served TLS SPKI SHA-256={served_spki}; expected {expected_spkis}\n" + "\n".join(
                 "".join(difflib.unified_diff(
                     json.dumps(stable(snapshot), sort_keys=True, indent=2).splitlines(keepends=True),
-                    json.dumps(stable(live), sort_keys=True, indent=2).splitlines(keepends=True),
+                    json.dumps(stable(as_schema(live, snapshot["schema"])), sort_keys=True, indent=2).splitlines(keepends=True),
                     fromfile=snapshot["release"], tofile=f"live/{hostname}",
                 )) for snapshot in candidates
             ))
