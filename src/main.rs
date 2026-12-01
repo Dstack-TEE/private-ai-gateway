@@ -142,7 +142,8 @@ struct GatewayConfigFile {
     /// Static so the attested config, not the mutable upstream table, sets it.
     allow_stale_tcb: bool,
     /// dstack KMS root CA public keys (lowercase DER SPKI hex) a PhalaDirect
-    /// upstream may boot from. Empty rejects every PhalaDirect upstream.
+    /// upstream may boot from. Defaults to the published Phala Cloud KMSes;
+    /// an explicit empty list rejects every PhalaDirect upstream.
     accepted_dstack_kms_root_ca_public_keys: Vec<String>,
 }
 
@@ -178,7 +179,10 @@ impl Default for GatewayConfigFile {
                 private_ai_gateway::aci::upstream::MAX_BUFFERED_UPSTREAM_RESPONSE_BYTES,
             privatemode_proxy: None,
             allow_stale_tcb: false,
-            accepted_dstack_kms_root_ca_public_keys: Vec::new(),
+            accepted_dstack_kms_root_ca_public_keys:
+                private_ai_gateway::aci::verifier::PUBLISHED_DSTACK_KMS_ROOT_CA_PUBLIC_KEYS
+                    .map(str::to_owned)
+                    .to_vec(),
         }
     }
 }
@@ -990,9 +994,10 @@ kBH1U3IsAJyU8UbZqzFEUGG7Ro3vdOQ=
 
         assert_eq!(config.state_dir.as_deref(), Some("/gateway/state"));
         assert!(!config.allow_stale_tcb, "TCB policy is strict by default");
-        assert!(
-            config.accepted_dstack_kms_root_ca_public_keys.is_empty(),
-            "no KMS is accepted by default"
+        assert_eq!(
+            config.accepted_dstack_kms_root_ca_public_keys,
+            private_ai_gateway::aci::verifier::PUBLISHED_DSTACK_KMS_ROOT_CA_PUBLIC_KEYS,
+            "the published Phala Cloud KMSes are accepted by default"
         );
     }
 

@@ -52,7 +52,7 @@ At boot, dstack OS records where the CVM got its keys as the RTMR3 runtime event
 
 The dstack verifier replays this event against the quote and returns the payload, hex-encoded, as `app_info.key_provider_info`. The adapter reads it only from there. It requires `name` `kms` and an `id` listed in the gateway's static [`accepted_dstack_kms_root_ca_public_keys`](../../configuration-reference.md#static-fields). A missing or unreadable key provider, a non-KMS provider, an unlisted key, and an empty list all fail verification.
 
-Phala Cloud publishes the root CA public key of each of its KMSes at [cloud.phala.com/reference-values](https://cloud.phala.com/reference-values). For example, a gateway that accepts the Phala KMS sets:
+By default the gateway accepts the Phala, Base and Ethereum KMSes whose root CA public keys Phala Cloud publishes at [cloud.phala.com/reference-values](https://cloud.phala.com/reference-values). Setting the field replaces that list. For example, a gateway that accepts only the Phala KMS sets:
 
 ```json
 {
