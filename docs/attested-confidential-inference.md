@@ -36,9 +36,11 @@ check on the report:
   reviewed compose runs the terminator and keeps its key there.
 
 Under the TEE threat model, the gateway operator, model operator, and cloud host
-cannot inspect protected workload memory. The local application still sees the
-prompt and response. The accepted remote workloads also see plaintext because
-they must process it.
+cannot inspect protected workload memory. That holds for every workload the
+key policy admits, as described in [What the key policy admits](#what-the-key-policy-admits),
+not only for the release whose report you checked. The local application still
+sees the prompt and response. The accepted remote workloads also see plaintext
+because they must process it.
 
 This is not a promise from an API header. It is a policy decision based on
 hardware evidence, measured software, attested keys, and enforced channels that
@@ -48,6 +50,30 @@ the relying party checks independently.
 > Provider verification is a request constraint, not a global gateway mode. A
 > request fails closed only under the constraints in
 > [Require ACI verification](api-reference.md#require-aci-verification).
+> Without one, the gateway may route the request to a non-TEE upstream, such as
+> an `openai-compatible` or `anthropic` route, which receives the plaintext
+> outside any TEE. Only verified TEE routes serve a request that sends
+> `provider.aci_verified: true` or `provider.aci_session_ids`, or that arrives
+> on a [TEE-only hostname](configuration-reference.md#tee-only-hostnames). The
+> receipt's `upstream.verified` event records `required: false` for a
+> best-effort request.
+
+### What the key policy admits
+
+dstack binds the gateway's keys to a pair: the key provider (the KMS, named by
+its root key) and the app ID. The KMS releases those keys to any CVM that the
+KMS policy and the app's policy admit: every authorized compose hash, every
+admitted OS image, and every allowed device, for as long as the keys are in
+use. Each such workload derives the same receipt, E2EE, and cache-affinity
+keys, so a later admitted release can decrypt E2EE traffic recorded earlier
+and sign receipts as the same gateway.
+
+The privacy claim above therefore holds for that admitted set, not for one
+release. To judge it, read the policy behind the pair: the app contract for
+the app ID and the KMS contract's OS-image allowlist, as described in dstack's
+[on-chain governance](https://github.com/Dstack-TEE/dstack/blob/verifier-v0.6.6/docs/onchain-governance.md).
+[Release measurements](gateway-measurements.md) publish the gateway's
+`app.app_id` and KMS root keys.
 
 ## Who receives what
 
@@ -57,7 +83,7 @@ the relying party checks independently.
 | Attested gateway workload | Plaintext after TLS or E2EE termination | Requested model, credential, routing constraints, and provider response |
 | Accepted provider workload or route | Plaintext needed for routing or inference | Gateway-side provider credential and request metadata |
 | Optional external control plane | No prompt or response body | Bearer-token hash, model, endpoint, routing options, request features including a cache-affinity key, usage, and status metadata |
-| Cloud host and workload operator | Not through the accepted TEE memory boundary | Network timing, addresses, sizes, and operational metadata |
+| Cloud host and workload operator | Not while every workload holding the keys is one the [key policy admits](#what-the-key-policy-admits) | Network timing, addresses, sizes, and operational metadata |
 
 ### What leaves the request path
 
@@ -103,7 +129,8 @@ request or response content.
 `prefixHash` is the key for cache-affinity routing: an HMAC-SHA256, truncated
 to 32 hex characters, of either the client's `prompt_cache_key` or, failing
 one, the conversation's opening two messages. The gateway derives the HMAC key
-from dstack KMS, so the key never leaves the TEE. The control plane can see
+from dstack KMS, which releases it only to workloads the
+[key policy admits](#what-the-key-policy-admits). The control plane can see
 when two requests share a cache key or an opening — identical openings map to
 one key — but it cannot test a guessed key or opening against the hash, and it
 never receives either. `prompt_cache_key` is only a routing hint: it does not
@@ -349,7 +376,15 @@ configuration with an independent dstack verifier.
 
 Do not turn an unproven field into a stronger claim. A reported repository,
 commit, image, model ID, or TCB status remains a label until the applicable
-measurement and policy corroborate it.
+measurement and policy corroborate it. For example, the `aci-service` upstream
+field `accepted_image_digests` matches the self-reported
+`source_provenance.image_digest`, which no measurement binds, so it is not a
+security control. Pin measured app IDs instead.
+
+The legacy `GET /v1/attestation/report` endpoint is not an ACI verification
+path. By default its quote binds only the legacy signing address and the nonce;
+`version=2` adds the TLS SPKI for the request host. Neither binds the workload
+keyset. Verify `GET /v1/aci/attestation` instead.
 
 ## Non-goals and remaining exposure
 
@@ -374,6 +409,20 @@ Even when every applicable check passes:
   telemetry can expose data outside the model HTTP path.
 - Availability is not guaranteed. Failing closed can turn verifier, collateral,
   or channel failures into a service outage.
+
+This guidance does not cover:
+
+- state the gateway persists in `state_dir` across releases, and what a later
+  release can read from it;
+- migration between dstack app-key epochs;
+- whether the app owner gives notice before admitting a new compose or OS
+  image;
+- the history of the KMS OS-image allowlist and of previously authorized
+  composes;
+- the upstream table, which an operator can replace through the admin API or
+  pull from the control plane at runtime, and which is not measured; and
+- receipt retention beyond the one hour the reference implementation keeps
+  receipts in memory.
 
 ## Continue
 

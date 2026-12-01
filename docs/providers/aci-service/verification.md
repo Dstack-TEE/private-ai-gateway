@@ -42,6 +42,10 @@ The verifier derives that value from the RTMR3-verified event log. The upstream
 keyset may omit `subject`; if it includes one, it must exactly match the
 measured value.
 
+Do not rely on `accepted_image_digests` alone. It satisfies the load-time
+requirement, but it matches a self-declared field, so it admits any app under an
+accepted KMS root that reports a listed digest. See [Limitations](#limitations).
+
 See [Configuration reference](../../configuration-reference.md#upstream-fields)
 for all fields, defaults, timeouts, and cache settings.
 

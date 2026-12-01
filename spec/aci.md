@@ -1100,6 +1100,11 @@ Limits that remain after every §9 check passes:
 
 - Every guarantee is enforced by the measured code itself. Verification
   identifies that code (§9.1(4)) but cannot vouch for it.
+- With attestation-gated KMS custody (§3.3), every workload the KMS and
+  application policy admit can obtain the same keys over their lifetime.
+  The privacy claim covers that admitted set, not only the verified
+  release, so a verifier policy needs to evaluate the policy behind the key
+  provider and application identity.
 - No non-repudiation: `served_at` is self-asserted, and nothing orders or
   timestamps receipts. Durable proof needs an external transparency log.
 - `gpu_attested` proves a genuine CC GPU, not its binding to the serving
