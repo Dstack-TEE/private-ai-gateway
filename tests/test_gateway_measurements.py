@@ -276,6 +276,112 @@ class MeasurementsTests(unittest.TestCase):
             self.assertNotIn("Traceback", error.getvalue())
 
 
+class ReleaseNotesTests(unittest.TestCase):
+    def render_cli(self, *args):
+        with redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()) as error:
+            result = gm.main(list(args))
+        self.assertEqual(result, 0, error.getvalue())
+        return output.getvalue()
+
+    def test_stable_notice_compares_legacy_values_and_formats_the_window(self):
+        old = copy.deepcopy(LEGACY)
+        old["release"] = "gateway-prod-2026-05-31"
+        new = copy.deepcopy(EXPECTED)
+        new["release"] = "gateway-stable-2026-06-01"
+        new["app"]["compose_hash"] = "ab" * 32
+        removed_domain = "inference.phala.com"
+        new["domains"].remove(removed_domain)
+        del new["tls"][removed_domain]
+        changes = "- Update the gateway.\n- Keep existing clients supported.\n"
+        reason = "This update applies security fixes sooner."
+        with tempfile.TemporaryDirectory() as tmp:
+            previous = Path(tmp) / "previous.json"
+            current = Path(tmp) / "measurements.json"
+            changes_file = Path(tmp) / "changes.md"
+            previous.write_text(gm.json_text(old), encoding="utf-8")
+            current.write_text(gm.json_text(new), encoding="utf-8")
+            changes_file.write_text(changes, encoding="utf-8")
+            args = (
+                "render", str(current), "--format", "stable-notice", "--previous", str(previous),
+                "--changes-file", str(changes_file),
+                "--window-start", "2026-06-01T23:00:00Z", "--window-end", "2026-06-02T02:00:00Z",
+            )
+            notice = self.render_cli(*args, "--shortened-notice-reason", reason)
+            self.assertNotIn("shortened notice period", self.render_cli(*args))
+        self.assertIn("Stable channel measurements for the RedPill gateway (`api.redpill.ai`, `tee.redpill.ai`).", notice)
+        self.assertIn("scheduled for 2026-06-01 16:00–19:00 PDT (2026-06-01 23:00 UTC–2026-06-02 02:00 UTC)", notice)
+        self.assertIn(f"[{old['release']}](https://github.com/Dstack-TEE/private-ai-gateway/releases/tag/{old['release']})",
+                      notice)
+        self.assertIn(f"This rollout has a shortened notice period. {reason}", notice)
+        self.assertIn(f"### What changes\n\n{changes}\n### Measurements", notice)
+        self.assertIn(f"| app.compose_hash | `{old['app']['compose_hash']}` | `{new['app']['compose_hash']}` (**new**) |",
+                      notice)
+        self.assertIn(f"| kms.ca_public_key | `{old['kms']['root_key']}` | Unchanged |", notice)
+        self.assertIn(f"| kms.k256_public_key | — | `{new['kms']['k256_public_key']}` (**new**) |", notice)
+        self.assertIn(f"| tls.{removed_domain} | `{old['tls'][removed_domain]}` | — |", notice)
+
+    def test_rapid_release_reuses_values_table_and_rolled_out_status(self):
+        domains = ["rapid.api.redpill.ai", "rapid.inference.phala.com"]
+        previous = {**EXPECTED, "release": "gateway-rapid-2026-12-01-2", "domains": domains,
+                    "tls": dict(zip(domains, EXPECTED["tls"].values()))}
+        current = {**previous, "release": "gateway-rapid-2026-12-01-3",
+                   "app": {**previous["app"], "compose_hash": "ab" * 32}}
+        with tempfile.TemporaryDirectory() as tmp:
+            previous_path = Path(tmp) / "previous.json"
+            current_path = Path(tmp) / "measurements.json"
+            changes_file = Path(tmp) / "changes.md"
+            previous_path.write_text(gm.json_text(previous), encoding="utf-8")
+            current_path.write_text(gm.json_text(current), encoding="utf-8")
+            changes_file.write_text("- Update gateway verification.\n", encoding="utf-8")
+            status_args = ("--previous", str(previous_path), "--rolled-out-at", "2026-12-01T13:59:00Z",
+                           "--previous-hash-state", "rollback")
+            status = self.render_cli("status", *status_args)
+            notes = self.render_cli("render", str(current_path), "--format", "rapid-release",
+                                    "--changes-file", str(changes_file), *status_args)
+        self.assertIn("Rapid channel measurements for the RedPill gateway", notes)
+        self.assertIn("Rapid updates roll out without advance notice.", notes)
+        self.assertTrue(status.startswith("**Status:** rolled out on 2026-12-01 05:59 PST. Previous release: "))
+        self.assertIn(f"Its compose hash `{previous['app']['compose_hash']}` stays allowed on-chain", status)
+        self.assertIn(status, notes)
+        self.assertIn("### What changes\n\n- Update gateway verification.", notes)
+        self.assertIn(f"### Measurements\n\n{gm.render(current)}", notes)
+        self.assertIn(f"cast call 0x{current['app']['app_id']} 'allowedComposeHashes(bytes32)(bool)'", notes)
+        self.assertIn(f"0x{current['app']['compose_hash']} --rpc-url", notes)
+
+    def test_status_reports_the_window_and_removed_previous_hash(self):
+        status = self.render_cli(
+            "status", "--previous", str(FIXTURES / "gateway-measurements.json"),
+            "--rolled-out-at", "2026-12-01T09:47:00-08:00", "--previous-hash-state", "removed",
+            "--window-start", "2026-12-01T15:00:00Z", "--window-end", "2026-12-01T19:00:00Z",
+        )
+        self.assertIn("rolled out on 2026-12-01 09:47 PST (rollout window 07:00–11:00 PST).", status)
+        self.assertIn(f"You can remove its compose hash `{EXPECTED['app']['compose_hash']}` from your allowlist.", status)
+        self.assertTrue(status.endswith("It is no longer allowed on-chain.\n"))
+
+    def test_superseded_banner_supports_both_hash_states(self):
+        tag = "gateway-stable-2026-12-01"
+        for state, wording in (("rollback", "stays allowed on-chain for a short rollback period"),
+                               ("removed", "is no longer allowed on-chain")):
+            with self.subTest(state=state):
+                banner = self.render_cli("superseded", "--release", tag, "--rolled-out-at", "2026-12-01T17:47:00Z",
+                                         "--previous-hash-state", state)
+                self.assertEqual(
+                    banner, f"**Superseded** by [{tag}](https://github.com/Dstack-TEE/private-ai-gateway/releases/tag/{tag}), "
+                    f"rolled out on 2026-12-01 09:47 PST. The compose hash below {wording}.\n",
+                )
+
+    def test_status_rejects_incomplete_and_reversed_windows(self):
+        args = ("status", "--previous", str(FIXTURES / "gateway-measurements.json"),
+                "--rolled-out-at", "2026-12-01T17:47:00Z", "--previous-hash-state", "rollback",
+                "--window-start", "2026-12-01T17:00:00Z")
+        for extra, message in (((), "provide both --window-start and --window-end"),
+                               (("--window-end", "2026-12-01T16:00:00Z"), "must be later")):
+            with self.subTest(extra=extra), redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()) as error:
+                self.assertEqual(gm.main([*args, *extra]), 1)
+                self.assertEqual(output.getvalue(), "")
+                self.assertIn(message, error.getvalue())
+
+
 class KmsRootTests(unittest.TestCase):
     def test_k256_root_is_recovered_from_custody_chain_not_the_ca_key(self):
         measurements = gm.extract(REPORT, RELEASE)[0]

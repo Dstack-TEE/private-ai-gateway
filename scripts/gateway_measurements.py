@@ -8,6 +8,7 @@ Run with the repository's locked uv environment (requests, PyYAML, cryptography)
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import difflib
 import hashlib
 import ipaddress
@@ -20,6 +21,7 @@ import struct
 import sys
 import time
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 
 import requests
 import yaml
@@ -392,17 +394,171 @@ def validate(measurements):
                          measurements["app"]["launcher_image"]), "expected pinned launcher_image")
 
 
-def render(measurements):
+def measurement_rows(measurements):
     validate(measurements)
     rows = [("Release", measurements["release"]), ("Domains", ", ".join(measurements["domains"]))]
     rows += [(f"{group}.{field}", measurements[group][field])
              for group, fields in FIELDS_BY_SCHEMA[measurements["schema"]].items() for field in fields]
     rows += [(f"tls.{hostname}", measurements["tls"][hostname]) for hostname in sorted(measurements["tls"])]
-    def cell(value):
-        return str(value).replace("|", "&#124;").replace("\n", " ").replace("`", "&#96;")
+    return dict(rows)
+
+
+def table_value(value):
+    escaped = str(value).replace("|", "&#124;").replace("\n", " ").replace("`", "&#96;")
+    return f"`{escaped}`"
+
+
+def render(measurements):
     return "| Measurement | Value |\n| --- | --- |\n" + "".join(
-        f"| {label} | `{cell(value)}` |\n" for label, value in rows
+        f"| {label} | {table_value(value)} |\n" for label, value in measurement_rows(measurements).items()
     )
+
+
+def release_link(tag):
+    require(RELEASE_PATTERN.fullmatch(tag), "invalid gateway release tag")
+    return f"[{tag}](https://github.com/{DEFAULT_REPO}/releases/tag/{tag})"
+
+
+def release_timestamp(value):
+    try:
+        timestamp = datetime.fromisoformat(value)
+    except ValueError:
+        timestamp = None
+    if timestamp is None or timestamp.utcoffset() is None:
+        raise argparse.ArgumentTypeError("expected an ISO 8601 timestamp with a UTC offset or Z")
+    return timestamp
+
+
+def rollout_window(start, end):
+    if start is None and end is None:
+        return None
+    require(start is not None and end is not None, "provide both --window-start and --window-end")
+    require(start < end, "--window-end must be later than --window-start")
+    return start, end
+
+
+def format_window(window, zone, *, on_date=None):
+    start, end = (timestamp.astimezone(zone) for timestamp in window)
+    if start.date() == end.date() and start.tzname() == end.tzname():
+        date = "" if start.date() == on_date else start.strftime("%Y-%m-%d ")
+        return f"{date}{start:%H:%M}–{end:%H:%M %Z}"
+    return f"{start:%Y-%m-%d %H:%M %Z}–{end:%Y-%m-%d %H:%M %Z}"
+
+
+def rolled_out_status(previous, rolled_out_at, hash_state, window=None):
+    validate(previous)
+    pacific = ZoneInfo("America/Los_Angeles")
+    rolled_out = rolled_out_at.astimezone(pacific)
+    when = f"{rolled_out:%Y-%m-%d %H:%M %Z}"
+    if window:
+        when += f" (rollout window {format_window(window, pacific, on_date=rolled_out.date())})"
+    compose_hash = previous["app"]["compose_hash"]
+    if hash_state == "rollback":
+        state = f"Its compose hash `{compose_hash}` stays allowed on-chain for a short rollback period."
+    else:
+        state = f"You can remove its compose hash `{compose_hash}` from your allowlist. It is no longer allowed on-chain."
+    return f"**Status:** rolled out on {when}. Previous release: {release_link(previous['release'])}. {state}"
+
+
+def superseded_line(tag, rolled_out_at, hash_state):
+    rolled_out = rolled_out_at.astimezone(ZoneInfo("America/Los_Angeles"))
+    state = ("stays allowed on-chain for a short rollback period"
+             if hash_state == "rollback" else "is no longer allowed on-chain")
+    return (
+        f"**Superseded** by {release_link(tag)}, rolled out on {rolled_out:%Y-%m-%d %H:%M %Z}. "
+        f"The compose hash below {state}."
+    )
+
+
+def render_comparison(current, new):
+    current_rows, new_rows = (measurement_rows(snapshot) for snapshot in (current, new))
+    for rows in (current_rows, new_rows):
+        del rows["Release"]
+        if "kms.root_key" in rows:
+            rows["kms.ca_public_key"] = rows.pop("kms.root_key")
+    table = [f"| Measurement | Current ({release_link(current['release'])}) | New |", "| --- | --- | --- |"]
+    for label in dict.fromkeys((*new_rows, *current_rows)):
+        old_value, new_value = current_rows.get(label), new_rows.get(label)
+        old_cell = table_value(old_value) if old_value is not None else "—"
+        if new_value is None:
+            new_cell = "—"
+        elif new_value == old_value:
+            new_cell = "Unchanged"
+        else:
+            new_cell = f"{table_value(new_value)} (**new**)"
+        table.append(f"| {label} | {old_cell} | {new_cell} |")
+    return "\n".join(table)
+
+
+def render_release_notes(args):
+    measurements = read_json(args.measurements)
+    if args.format == "table":
+        note_options = (args.previous, args.changes_file, args.window_start, args.window_end, args.rolled_out_at,
+                        args.previous_hash_state, args.shortened_notice_reason)
+        require(all(option is None for option in note_options),
+                "release note options require --format stable-notice or rapid-release")
+        return render(measurements)
+
+    require(args.previous is not None and args.changes_file is not None,
+            "release notes require --previous and --changes-file")
+    previous = read_json(args.previous)
+    validate(measurements)
+    validate(previous)
+    channel = "Rapid" if args.format == "rapid-release" else "Stable"
+    prefixes = ("gateway-rapid-",) if channel == "Rapid" else ("gateway-stable-", "gateway-prod-")
+    require(all(snapshot["release"].startswith(prefixes) for snapshot in (previous, measurements)),
+            f"expected {channel} release tags in both measurements files")
+    require(measurements["release"] != previous["release"], "expected different release tags")
+    changes = args.changes_file.read_text(encoding="utf-8").strip("\n")
+    require(bool(changes.strip()), "--changes-file must contain the What changes Markdown")
+    domains = ", ".join(f"`{hostname}`" for hostname in measurements["domains"])
+    sections = [f"{channel} channel measurements for the RedPill gateway ({domains})."]
+    window = rollout_window(args.window_start, args.window_end)
+    if channel == "Stable":
+        require(window is not None, "stable-notice requires --window-start and --window-end")
+        require(args.rolled_out_at is None and args.previous_hash_state is None,
+                "stable-notice describes a scheduled rollout")
+        pacific_window = format_window(window, ZoneInfo("America/Los_Angeles"))
+        utc_window = format_window(window, timezone.utc)
+        sections.append(
+            f"**Status:** scheduled for {pacific_window} ({utc_window}). "
+            f"Previous release: {release_link(previous['release'])}."
+        )
+        if args.shortened_notice_reason is not None:
+            sections.append(f"This rollout has a shortened notice period. {text(args.shortened_notice_reason).strip()}")
+        sections.append(
+            "If you pin gateway measurements, allow both compose hashes during the transition. "
+            "Keep the current hash until the rollout is complete."
+        )
+        table = render_comparison(previous, measurements)
+    else:
+        require(args.rolled_out_at is not None and args.previous_hash_state is not None,
+                "rapid-release requires --rolled-out-at and --previous-hash-state")
+        require(window is None and args.shortened_notice_reason is None,
+                "notice options are for stable-notice")
+        sections.extend((
+            rolled_out_status(previous, args.rolled_out_at, args.previous_hash_state),
+            "Rapid updates roll out without advance notice. Use Stable for advance notice of pin changes. "
+            "See [Release measurements](https://docs.redpill.ai/guides/release-measurements).",
+        ))
+        table = render(measurements).rstrip("\n")
+
+    app = measurements["app"]
+    sections.extend((
+        f"### What changes\n\n{changes}",
+        f"### Measurements\n\n{table}",
+        "`measurements.json` is the machine-readable pin set. "
+        f"`app_compose.json` has SHA-256 `{app['compose_hash']}` and embeds the attached "
+        "`docker-compose.yml` byte for byte.",
+        "Check the on-chain allowlist with a Base RPC URL in `BASE_RPC_URL`.\n\n"
+        "```bash\n"
+        f"cast call 0x{app['app_id']} 'allowedComposeHashes(bytes32)(bool)' \\\n"
+        f"  0x{app['compose_hash']} --rpc-url \"$BASE_RPC_URL\"\n"
+        "```",
+        "Exclude `instance-id`, `report_data`, RTMR3, and `workload_keyset_digest` from pins. "
+        "They vary per instance or change at keyset renewal.",
+    ))
+    return "\n\n".join(sections) + "\n"
 
 
 def release_measurements(repo):
@@ -528,8 +684,24 @@ def main(argv=None):
     extraction.add_argument("--compose", type=Path, help="predict compose/source/image from new Docker Compose YAML")
     extraction.add_argument("--domains", help="comma-separated attested hostnames to publish (default: all)")
     extraction.add_argument("--out", type=Path, default=Path("."))
-    rendering = commands.add_parser("render", help="render a release-note Markdown values table")
+    rendering = commands.add_parser("render", help="render a Markdown values table or full release notes")
     rendering.add_argument("measurements", type=Path)
+    rendering.add_argument("--format", choices=("table", "stable-notice", "rapid-release"), default="table")
+    rendering.add_argument("--previous", type=Path, help="previous release's measurements.json")
+    rendering.add_argument("--changes-file", type=Path, help="Markdown content for What changes")
+    rendering.add_argument("--shortened-notice-reason", help="public reason for a shortened Stable notice")
+    status = commands.add_parser("status", help="render the rolled-out status line")
+    status.add_argument("--previous", required=True, type=Path, help="previous release's measurements.json")
+    superseded = commands.add_parser("superseded", help="render the superseded release banner")
+    superseded.add_argument("--release", required=True, help="tag of the replacement release")
+    for command in (rendering, status):
+        command.add_argument("--window-start", type=release_timestamp, help="rollout start timestamp with UTC offset")
+        command.add_argument("--window-end", type=release_timestamp, help="rollout end timestamp with UTC offset")
+    for command in (rendering, status, superseded):
+        command.add_argument("--rolled-out-at", type=release_timestamp, required=command is not rendering,
+                             help="rollout timestamp with UTC offset")
+        command.add_argument("--previous-hash-state", choices=("rollback", "removed"),
+                             required=command is not rendering, help="on-chain state of the previous compose hash")
     checking = commands.add_parser("check", help="compare every release domain to live measurements")
     checking.add_argument("--repo", default=DEFAULT_REPO)
     checking.add_argument("--summary", action="store_true", help="omit raw evidence and errors from check output")
@@ -551,10 +723,18 @@ def main(argv=None):
                       "other measurements are carried forward and require post-deploy verification.", file=sys.stderr)
             return 0
         if args.command == "render":
-            print(render(read_json(args.measurements)), end="")
+            print(render_release_notes(args), end="")
+            return 0
+        if args.command == "status":
+            window = rollout_window(args.window_start, args.window_end)
+            print(rolled_out_status(read_json(args.previous), args.rolled_out_at, args.previous_hash_state, window))
+            return 0
+        if args.command == "superseded":
+            print(superseded_line(args.release, args.rolled_out_at, args.previous_hash_state))
             return 0
         return check(args.repo, summary=args.summary)
-    except (OSError, ValueError, KeyError, TypeError, struct.error, requests.RequestException, yaml.YAMLError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, OverflowError, struct.error,
+            requests.RequestException, yaml.YAMLError) as exc:
         detail = "cannot load release measurements" if args.command == "check" and args.summary else str(exc)
         print(f"error: {detail}", file=sys.stderr)
         return 1
