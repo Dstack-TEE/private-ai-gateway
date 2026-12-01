@@ -581,6 +581,12 @@ The control plane must implement that filter if the deployment relies on the
 catalog to hide non-TEE models. Backend serving still requires a verified TEE
 route for those hostnames.
 
+The gateway also reads the TEE-only catalog itself to decide whether a
+model-scoped [legacy attestation report](api-reference.md#legacy-compatibility-endpoints)
+may answer. There it requires a `200` OpenAI-shaped list, `{"data": [{"id": ...}]}`,
+and matches the requested model against each `id`. Any other response fails
+the report with `502`.
+
 ## Reference implementation
 
 [`examples/control-plane`](../examples/control-plane/README.md) contains a

@@ -148,13 +148,49 @@ impl Middleware {
             }
             Err(err) => {
                 tracing::error!(error = %err, path = control_path, "control catalog request failed");
-                errors::error_response(
-                    Surface::Openai,
-                    502,
-                    errors::error_type(Surface::Openai, 502),
-                    "control plane unavailable",
-                    None,
-                )
+                control_unavailable_response()
+            }
+        }
+    }
+
+    /// Whether the control-plane catalog at `v1_path` lists `model` by `id`.
+    /// Fails closed: an unreachable control plane, a non-200 status, or a body
+    /// that is not an OpenAI-shaped model list is an error response.
+    pub async fn catalog_lists_model(
+        &self,
+        v1_path: &str,
+        api_key_hash: Option<&str>,
+        model: &str,
+    ) -> Result<bool, Response> {
+        #[derive(serde::Deserialize)]
+        struct Catalog {
+            data: Vec<Entry>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Entry {
+            id: String,
+        }
+        let control_path = v1_path.strip_prefix("/v1").unwrap_or(v1_path);
+        let catalog = match self.control.catalog_get(control_path, api_key_hash).await {
+            Ok(catalog) if catalog.status == 200 => catalog,
+            Ok(catalog) => {
+                tracing::error!(
+                    status = catalog.status,
+                    path = control_path,
+                    "control catalog returned non-200"
+                );
+                return Err(control_unavailable_response());
+            }
+            Err(err) => {
+                tracing::error!(error = %err, path = control_path, "control catalog request failed");
+                return Err(control_unavailable_response());
+            }
+        };
+        match serde_json::from_slice::<Catalog>(&catalog.body) {
+            Ok(catalog) => Ok(catalog.data.iter().any(|entry| entry.id == model)),
+            Err(err) => {
+                tracing::error!(error = %err, path = control_path, "control catalog is not a model list");
+                Err(control_unavailable_response())
             }
         }
     }
@@ -181,6 +217,16 @@ impl Middleware {
         apply_request_id_header(&mut response, endpoint_path, &request_id);
         response
     }
+}
+
+fn control_unavailable_response() -> Response {
+    errors::error_response(
+        Surface::Openai,
+        502,
+        errors::error_type(Surface::Openai, 502),
+        "control plane unavailable",
+        None,
+    )
 }
 
 #[cfg(test)]
