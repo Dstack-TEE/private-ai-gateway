@@ -122,8 +122,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         shown: Mutex::default(),
     });
     TrayIconBuilder::with_id(TRAY_ID)
-        .icon(icon_image((false, false))?)
-        .icon_as_template(cfg!(target_os = "macos"))
+        .icon_templated(icon_image((false, false))?)
         .tooltip(tooltip(&protection.title))
         .menu(&menu)
         // Windows opens a notification area app's window on a left click and
@@ -595,7 +594,7 @@ fn show_icon(app: &AppHandle, shown: &mut (bool, bool), icon: (bool, bool)) -> t
         return Ok(());
     }
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
-        tray.set_icon_with_as_template(Some(icon_image(icon)?), cfg!(target_os = "macos"))?;
+        tray.set_icon_templated(Some(icon_image(icon)?))?;
         *shown = icon;
     }
     Ok(())
