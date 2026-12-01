@@ -329,7 +329,7 @@ mod tests {
             "provider": "dstack-kms", "keys": [{
                 "role": "receipt", "public_key": "11".repeat(32), "purpose": purpose,
                 // Normalization must agree with the compressed signed value.
-                "kms_public_key": hex::encode(kms.verifying_key().to_encoded_point(false).as_bytes()),
+                "kms_public_key": hex::encode(kms.verifying_key().to_sec1_point(false).as_bytes()),
                 "signature_chain": [sign(&app, format!("{purpose}:{}", public(&kms)).as_bytes()),
                     sign(&root, &app_message)],
             }],
