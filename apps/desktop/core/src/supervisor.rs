@@ -718,6 +718,8 @@ mod platform {
             }
             if line.starts_with("ExecStart=") {
                 unit.push_str(&format!("ExecStart=:\"{path}\" service run"));
+            } else if line.starts_with("Description=") {
+                unit.push_str("Description=Private AI Proxy backend");
             } else {
                 unit.push_str(line);
             }
@@ -978,10 +980,25 @@ mod platform {
             }
         }
         #[test]
-        fn a_written_unit_quotes_the_command_path() {
+        fn a_written_unit_matches_the_published_registration() {
             let unit = super::unit(std::path::Path::new("/opt/my apps/$100%/pap")).unwrap();
-            assert!(unit.contains("ExecStart=:\"/opt/my apps/$100%%/pap\" service run\n"));
-            assert!(unit.contains("Restart=on-failure\n"));
+            assert_eq!(
+                unit,
+                "# Written by `pap service enable`; `pap service disable` removes it.\n\
+                 [Unit]\n\
+                 Description=Private AI Proxy backend\n\
+                 StartLimitIntervalSec=60\n\
+                 StartLimitBurst=4\n\
+                 \n\
+                 [Service]\n\
+                 ExecStart=:\"/opt/my apps/$100%%/pap\" service run\n\
+                 Restart=on-failure\n\
+                 RestartSec=1\n\
+                 RestartPreventExitStatus=75\n\
+                 \n\
+                 [Install]\n\
+                 WantedBy=default.target\n"
+            );
         }
 
         #[test]
