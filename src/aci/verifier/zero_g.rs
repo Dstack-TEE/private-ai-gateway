@@ -11,7 +11,6 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use dcap_qvl::quote::Report;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -290,11 +289,10 @@ impl ZeroGProviderVerifier {
             .await
             .map_err(|e| format!("malformed quote reply: {}", e.without_url()))?;
         let (raw_quote, quote) = parse_quote_evidence(&reply).map_err(|e| e.to_string())?;
-        let td = match &quote.report {
-            Report::TD10(report) => report,
-            Report::TD15(report) => &report.base,
-            Report::SgxEnclave(_) => return Err("quote is not a TDX quote".to_string()),
-        };
+        let td = quote
+            .report
+            .as_td10()
+            .ok_or_else(|| "quote is not a TDX quote".to_string())?;
         let tcb_status = self.verify_quote(&raw_quote).await?;
         // The OS image: firmware, kernel, and cmdline (rootfs verity hash)
         // with initrd. RTMR0 (VM shape) and RTMR3 (the app) vary per provider.

@@ -1475,7 +1475,7 @@ fn legacy_ecdsa_signature_uses_the_e2ee_signing_address() {
         Keccak256::digest(format!("\x19Ethereum Signed Message:\n{}{text}", text.len()).as_bytes());
     let recovered = VerifyingKey::recover_from_prehash(&prehash, &signature, recid).unwrap();
     let recovered_addr = ethereum_address_from_uncompressed_public_key(&hex::encode(
-        recovered.to_encoded_point(false).as_bytes(),
+        recovered.to_sec1_point(false).as_bytes(),
     ))
     .unwrap();
     assert_eq!(

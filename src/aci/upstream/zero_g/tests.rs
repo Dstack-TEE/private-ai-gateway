@@ -39,7 +39,7 @@ fn object(value: &Value) -> Map<String, Value> {
 
 fn signer(seed: u8) -> (SigningKey, String) {
     let key = SigningKey::from_slice(&[seed; 32]).unwrap();
-    let point = key.verifying_key().to_encoded_point(false);
+    let point = key.verifying_key().to_sec1_point(false);
     let address = hex::encode(&Keccak256::digest(&point.as_bytes()[1..])[12..]);
     (key, format!("0x{address}"))
 }
@@ -49,7 +49,7 @@ fn sign(key: &SigningKey, text: &str) -> String {
         .chain_update(format!("\x19Ethereum Signed Message:\n{}", text.len()))
         .chain_update(text)
         .finalize();
-    let (sig, recovery_id) = key.sign_prehash_recoverable(&digest).unwrap();
+    let (sig, recovery_id) = key.sign_prehash_recoverable(&digest);
     format!(
         "0x{}{:02x}",
         hex::encode(sig.to_bytes()),

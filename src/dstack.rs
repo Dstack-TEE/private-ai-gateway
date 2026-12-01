@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use dstack_sdk::dstack_client_v0::GetKeyConfig;
 use dstack_sdk::DstackClientV1;
 use ed25519_dalek::SigningKey as Ed25519SigningKey;
-use k256::ecdsa::{RecoveryId, Signature as K256Signature, SigningKey as K256SigningKey};
+use k256::ecdsa::SigningKey as K256SigningKey;
 use semver::Version;
 use serde_json::json;
 use sha3::{Digest, Keccak256};
@@ -523,9 +523,7 @@ impl KeyProvider for DstackAciProvider {
                 // attestation `signing_address` (also the E2EE key) — sign with it.
                 let signing_key = K256SigningKey::from(&self.legacy_e2ee);
                 let prehash = ethereum_personal_message_hash(text);
-                let (sig, recid): (K256Signature, RecoveryId) = signing_key
-                    .sign_prehash_recoverable(&prehash)
-                    .map_err(|e| KeyError::Crypto(format!("k256 legacy sign_prehash: {e}")))?;
+                let (sig, recid) = signing_key.sign_prehash_recoverable(&prehash);
                 let mut out = Vec::with_capacity(65);
                 out.extend_from_slice(&sig.to_bytes());
                 out.push(recid.to_byte() + 27);

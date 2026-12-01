@@ -23,7 +23,6 @@
 //! upstream directly.
 
 use std::collections::BTreeMap;
-use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -49,6 +48,7 @@ use private_ai_gateway::dstack::{DstackAciProvider, DstackAciProviderConfig};
 use private_ai_gateway::http::{build_router_with_admin, build_router_with_admin_and_middleware};
 use private_ai_gateway::middleware::{Middleware, MiddlewareConfig, PrefixHashKey};
 use rand::Rng;
+use rustls::pki_types::{pem::PemObject, CertificateDer};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use x509_parser::prelude::parse_x509_certificate;
@@ -483,8 +483,7 @@ fn tls_spki_from_cert_path(path: &Path) -> Result<TlsSpki, String> {
 }
 
 fn leaf_certificate_der(bytes: &[u8]) -> Result<Vec<u8>, String> {
-    let mut reader = Cursor::new(bytes);
-    let certs = rustls_pemfile::certs(&mut reader)
+    let certs = CertificateDer::pem_reader_iter(bytes)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("invalid PEM certificate: {e}"))?;
     if let Some(cert) = certs.first() {
