@@ -445,7 +445,8 @@ jobs:
             (Get-Command makensis.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
           }
           if (!$makensis -or !(Test-Path -LiteralPath $makensis -PathType Leaf)) {
-            $makensis = Join-Path $env:LOCALAPPDATA 'tauri/NSIS/makensis.exe'
+            # Bundler 2.11 keeps its downloaded compiler in a versioned cache.
+            $makensis = Join-Path $env:LOCALAPPDATA 'tauri/NSIS-3.13/makensis.exe'
           }
           if (!(Test-Path -LiteralPath $makensis -PathType Leaf)) { throw 'makensis.exe is missing' }
           node scripts/windows-startup-gate-smoke.mjs $makensis
