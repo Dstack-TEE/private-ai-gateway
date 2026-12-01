@@ -4,7 +4,9 @@
 //! dstack. It uses the Rust dstack SDK for KMS key release and TDX
 //! quotes; protocol-only modules stay independent of dstack APIs.
 
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use dstack_sdk::dstack_client_v0::GetKeyConfig;
@@ -46,6 +48,11 @@ const LEGACY_ED25519_PURPOSE: &str = "aci.legacy.ed25519.v1";
 const PREFIX_HASH_PURPOSE: &str = "aci.prefix-hash.hmac-sha256.v1";
 const CACHE_SALT_PATH: &str = "aci/cache-salt-hmac-sha256/v1";
 const CACHE_SALT_PURPOSE: &str = "aci.cache-salt.hmac-sha256.v1";
+/// dstack 0.5 `Info` is itself a hardware quote, so `app_compose` is loaded once
+/// at start. Identical `report_data` (the ACI `nonce:null` form, §3.2) reuses a
+/// quote for this TTL instead of hitting QGS on every unchallenged fetch.
+const QUOTE_CACHE_TTL: Duration = Duration::from_secs(60);
+const QUOTE_CACHE_MAX: usize = 32;
 
 #[derive(Debug, Clone)]
 pub struct DstackAciProviderConfig {
@@ -108,6 +115,8 @@ pub struct DstackAciProvider {
     legacy_e2ee_key_id: String,
     legacy_ed25519_key_id: String,
     prefix_hash_path: String,
+    app_compose: String,
+    quote_cache: tokio::sync::Mutex<HashMap<[u8; 64], (Quote, Instant)>>,
 }
 
 impl DstackAciProvider {
@@ -217,6 +226,7 @@ impl DstackAciProvider {
         )
         .await?;
         let legacy_ed25519 = Ed25519SigningKey::from_bytes(&legacy_ed25519_bytes);
+        let app_compose = load_app_compose(&client, attest_client.as_ref()).await?;
 
         Ok(Self {
             client,
@@ -233,6 +243,8 @@ impl DstackAciProvider {
             legacy_e2ee_key_id: config.legacy_e2ee_key_id,
             legacy_ed25519_key_id: config.legacy_ed25519_key_id,
             prefix_hash_path: config.prefix_hash_path,
+            app_compose,
+            quote_cache: tokio::sync::Mutex::new(HashMap::new()),
         })
     }
 }
@@ -292,6 +304,25 @@ fn decode_hex_field(field: &str, value: &str) -> Result<Vec<u8>, KeyError> {
     hex::decode(hex_value).map_err(|e| KeyError::Quote(format!("invalid hex in {field}: {e}")))
 }
 
+/// Boot-stable compose preimage. Fetched once: dstack 0.5 `Info` quotes QGS.
+async fn load_app_compose(
+    client: &DstackClientV0,
+    attest_client: Option<&DstackClientV1>,
+) -> Result<String, KeyError> {
+    if let Some(client) = attest_client {
+        let info = client
+            .info()
+            .await
+            .map_err(|e| KeyError::Quote(format!("dstack v1 Info: {e}")))?;
+        return Ok(info.app_compose);
+    }
+    let info = client
+        .info()
+        .await
+        .map_err(|e| KeyError::Quote(format!("dstack info: {e}")))?;
+    Ok(info.tcb_info.app_compose)
+}
+
 impl DstackAciProvider {
     /// Release the middleware cache-isolation key, separate from prefixHash.
     /// Bumping both versioned constants rotates all user cache partitions.
@@ -322,17 +353,33 @@ impl DstackAciProvider {
     /// Request a dstack TDX quote binding exactly the supplied 64-byte
     /// report-data, returning the quote plus its event log and VM config.
     async fn quote_with_report_data(&self, report_data: [u8; 64]) -> Result<Quote, KeyError> {
+        let mut cache = self.quote_cache.lock().await;
+        cache.retain(|_, (_, fetched_at)| fetched_at.elapsed() < QUOTE_CACHE_TTL);
+        if let Some((quote, _)) = cache.get(&report_data) {
+            return Ok(quote.clone());
+        }
+        let quote = self.fetch_quote(report_data).await?;
+        if cache.len() >= QUOTE_CACHE_MAX {
+            if let Some(oldest) = cache
+                .iter()
+                .min_by_key(|(_, (_, fetched_at))| *fetched_at)
+                .map(|(key, _)| *key)
+            {
+                cache.remove(&oldest);
+            }
+        }
+        cache.insert(report_data, (quote.clone(), Instant::now()));
+        Ok(quote)
+    }
+
+    async fn fetch_quote(&self, report_data: [u8; 64]) -> Result<Quote, KeyError> {
         if let Some(client) = &self.attest_client {
             let response = client
                 .attest(report_data.to_vec(), false)
                 .await
                 .map_err(|e| KeyError::Quote(format!("dstack v1 Attest: {e}")))?;
             let mut quote = attestation::decode_tdx_quote(&response.attestation, report_data)?;
-            let info = client
-                .info()
-                .await
-                .map_err(|e| KeyError::Quote(format!("dstack v1 Info: {e}")))?;
-            quote.app_compose = Some(info.app_compose);
+            quote.app_compose = Some(self.app_compose.clone());
             return Ok(quote);
         }
 
@@ -352,20 +399,13 @@ impl DstackAciProvider {
                 "dstack quote report_data mismatch".to_string(),
             ));
         }
-        let info = self
-            .client
-            .info()
-            .await
-            .map_err(|e| KeyError::Quote(format!("dstack info: {e}")))?;
-        let event_log = serde_json::to_string(&info.tcb_info.event_log)
-            .map_err(|e| KeyError::Quote(format!("serialize dstack event log: {e}")))?;
 
         Ok(Quote {
             raw_quote,
             report_data: returned_report_data,
-            event_log: serde_json::Value::String(event_log),
+            event_log: serde_json::Value::String(response.event_log),
             vm_config: serde_json::Value::String(response.vm_config),
-            app_compose: Some(info.tcb_info.app_compose),
+            app_compose: Some(self.app_compose.clone()),
         })
     }
 }
@@ -638,13 +678,7 @@ mod tests {
             rpc_response(path, json!({}), StatusCode::NOT_FOUND, body.into())
         }
 
-        #[tokio::test]
-        async fn confirmed_dstack_05_preserves_legacy_evidence() {
-            let quote_log = V1_LOG.replace(r#""event_payload":"0102""#, r#""event_payload":"""#);
-            let nonce = [0xa5; 32];
-            let mut report_data = [0; 64];
-            report_data[..32].copy_from_slice(&nonce);
-            let report_data_hex = hex::encode(report_data);
+        fn dstack_05_info_rpc() -> Exchange {
             let tcb_info = json!({
                 "mrtd": "00".repeat(48),
                 "rtmr0": "01".repeat(48),
@@ -656,37 +690,50 @@ mod tests {
                 "app_compose": APP_COMPOSE,
                 "event_log": serde_json::from_str::<Value>(V1_LOG).unwrap(),
             });
+            rpc(
+                "/Info",
+                json!({}),
+                json!({
+                    "app_id": "07".repeat(20),
+                    "instance_id": "08".repeat(20),
+                    "app_cert": "",
+                    "tcb_info": serde_json::to_string_pretty(&tcb_info).unwrap(),
+                    "app_name": "gateway",
+                    "device_id": tcb_info["device_id"],
+                    "key_provider_info": "",
+                    "compose_hash": tcb_info["compose_hash"],
+                    "vm_config": "{}",
+                }),
+            )
+        }
+
+        fn dstack_05_get_quote_rpc(report_data: [u8; 64], quote_hex: &str) -> Exchange {
+            let report_data_hex = hex::encode(report_data);
+            rpc(
+                "/GetQuote",
+                json!({"report_data": report_data_hex}),
+                json!({
+                    "quote": quote_hex,
+                    "event_log": V1_LOG,
+                    "report_data": report_data_hex,
+                    "vm_config": "{}",
+                }),
+            )
+        }
+
+        #[tokio::test]
+        async fn confirmed_dstack_05_preserves_legacy_evidence() {
+            let nonce = [0xa5; 32];
+            let mut report_data = [0; 64];
+            report_data[..32].copy_from_slice(&nonce);
             let quote = with_guest(
                 vec![
                     missing_version("/v1/Version", "<h1>Not Found</h1>"),
                     version_rpc("/Version", "0.5.12"),
                 ],
                 [
-                    rpc(
-                        "/GetQuote",
-                        json!({"report_data": report_data_hex}),
-                        json!({
-                            "quote": "1122",
-                            "event_log": quote_log,
-                            "report_data": report_data_hex,
-                            "vm_config": "{}",
-                        }),
-                    ),
-                    rpc(
-                        "/Info",
-                        json!({}),
-                        json!({
-                            "app_id": "07".repeat(20),
-                            "instance_id": "08".repeat(20),
-                            "app_cert": "",
-                            "tcb_info": serde_json::to_string_pretty(&tcb_info).unwrap(),
-                            "app_name": "gateway",
-                            "device_id": tcb_info["device_id"],
-                            "key_provider_info": "",
-                            "compose_hash": tcb_info["compose_hash"],
-                            "vm_config": "{}",
-                        }),
-                    ),
+                    dstack_05_info_rpc(),
+                    dstack_05_get_quote_rpc(report_data, "1122"),
                 ],
                 async move |provider| provider.get_quote(nonce).await,
             )
@@ -700,6 +747,64 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn dstack_05_second_quote_does_not_call_info() {
+            let nonce_a = [0xa5; 32];
+            let nonce_b = [0x5a; 32];
+            let mut report_a = [0; 64];
+            report_a[..32].copy_from_slice(&nonce_a);
+            let mut report_b = [0; 64];
+            report_b[..32].copy_from_slice(&nonce_b);
+            let (quote_a, quote_b) = with_guest(
+                vec![
+                    missing_version("/v1/Version", "<h1>Not Found</h1>"),
+                    version_rpc("/Version", "0.5.12"),
+                ],
+                [
+                    dstack_05_info_rpc(),
+                    dstack_05_get_quote_rpc(report_a, "1122"),
+                    dstack_05_get_quote_rpc(report_b, "3344"),
+                ],
+                async move |provider| {
+                    let quote_a = provider.get_quote(nonce_a).await?;
+                    let quote_b = provider.get_quote(nonce_b).await?;
+                    Ok((quote_a, quote_b))
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(quote_a.raw_quote, [0x11, 0x22]);
+            assert_eq!(quote_b.raw_quote, [0x33, 0x44]);
+            assert_eq!(quote_a.app_compose.as_deref(), Some(APP_COMPOSE));
+            assert_eq!(quote_b.app_compose.as_deref(), Some(APP_COMPOSE));
+        }
+
+        #[tokio::test]
+        async fn identical_report_data_reuses_cached_quote() {
+            let nonce = [0xa5; 32];
+            let mut report_data = [0; 64];
+            report_data[..32].copy_from_slice(&nonce);
+            let (first, second) = with_guest(
+                vec![
+                    missing_version("/v1/Version", "<h1>Not Found</h1>"),
+                    version_rpc("/Version", "0.5.12"),
+                ],
+                [
+                    dstack_05_info_rpc(),
+                    dstack_05_get_quote_rpc(report_data, "1122"),
+                ],
+                async move |provider| {
+                    let first = provider.get_quote(nonce).await?;
+                    let second = provider.get_quote(nonce).await?;
+                    Ok((first, second))
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(first.raw_quote, second.raw_quote);
+            assert_eq!(first.report_data, second.report_data);
+        }
+
+        #[tokio::test]
         async fn confirmed_dstack_06_uses_attest_after_v1_probe_404() {
             let report_data = [0x42; 64];
             let quote = with_guest(
@@ -708,11 +813,6 @@ mod tests {
                     version_rpc("/Version", "0.6.5"),
                 ],
                 [
-                    rpc(
-                        "/v1/Attest",
-                        json!({"report_data": hex::encode(report_data), "include_boottime_gpu_evidence": false}),
-                        serde_json::from_str(RECORDED_ATTEST).unwrap(),
-                    ),
                     rpc(
                         "/v1/Info",
                         json!({}),
@@ -723,6 +823,11 @@ mod tests {
                             "compose_hash": "05".repeat(32),
                             "app_compose": APP_COMPOSE,
                         }),
+                    ),
+                    rpc(
+                        "/v1/Attest",
+                        json!({"report_data": hex::encode(report_data), "include_boottime_gpu_evidence": false}),
+                        serde_json::from_str(RECORDED_ATTEST).unwrap(),
                     ),
                 ],
                 async move |provider| provider.get_quote_raw(report_data).await,
@@ -812,7 +917,6 @@ mod tests {
             let body = with_guest(
                 vec![version_rpc("/v1/Version", "0.6.5")],
                 [
-                    ("/v1/Attest", StatusCode::OK, attest),
                     rpc(
                         "/v1/Info",
                         json!({}),
@@ -824,6 +928,7 @@ mod tests {
                             "app_compose": vector["app_compose"],
                         }),
                     ),
+                    ("/v1/Attest", StatusCode::OK, attest),
                 ],
                 async |provider| {
                     let provider = Arc::new(provider);
