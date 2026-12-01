@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use aci_verify::dstack::restore_rtmr3_digests;
 use async_trait::async_trait;
 use dstack_sdk::dstack_client_v0::GetKeyConfig;
 use dstack_sdk::DstackClientV1;
@@ -400,10 +401,13 @@ impl DstackAciProvider {
             ));
         }
 
+        // The 0.5 guest strips runtime digests from GetQuote. Older clients
+        // replay the advertised digests directly, as they did for Info logs.
+        let event_log = restore_rtmr3_digests(response.event_log).map_err(KeyError::Quote)?;
         Ok(Quote {
             raw_quote,
             report_data: returned_report_data,
-            event_log: serde_json::Value::String(response.event_log),
+            event_log: serde_json::Value::String(event_log),
             vm_config: serde_json::Value::String(response.vm_config),
             app_compose: Some(self.app_compose.clone()),
         })
@@ -747,6 +751,44 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn dstack_05_rejects_mismatched_runtime_digest() {
+            let report_data = [0x42; 64];
+            let mut events: Vec<Value> = serde_json::from_str(V1_LOG).unwrap();
+            events[1]["digest"] = json!("00".repeat(48));
+            with_guest(
+                vec![
+                    missing_version("/v1/Version", ""),
+                    version_rpc("/Version", "0.5.12"),
+                ],
+                [
+                    dstack_05_info_rpc(),
+                    rpc(
+                        "/GetQuote",
+                        json!({"report_data": hex::encode(report_data)}),
+                        json!({
+                            "quote": "1122",
+                            "event_log": serde_json::to_string(&events).unwrap(),
+                            "report_data": hex::encode(report_data),
+                            "vm_config": "{}",
+                        }),
+                    ),
+                    dstack_05_get_quote_rpc(report_data, "3344"),
+                ],
+                async move |provider| {
+                    let error = provider.get_quote_raw(report_data).await.unwrap_err();
+                    assert!(matches!(error, KeyError::Quote(message)
+                        if message.contains("runtime event 1 digest does not match")));
+                    let quote = provider.get_quote_raw(report_data).await?;
+                    assert_eq!(quote.raw_quote, [0x33, 0x44]);
+                    assert_eq!(quote.event_log.as_str(), Some(V1_LOG));
+                    Ok(())
+                },
+            )
+            .await
+            .unwrap();
+        }
+
+        #[tokio::test]
         async fn dstack_05_second_quote_does_not_call_info() {
             let nonce_a = [0xa5; 32];
             let nonce_b = [0x5a; 32];
@@ -876,20 +918,22 @@ mod tests {
             let recorded: AttestResponse = serde_json::from_str(RECORDED_ATTEST).unwrap();
             let recorded =
                 attestation::decode_tdx_quote(&recorded.attestation, [0x42; 64]).unwrap();
-            let mut events: Vec<Value> =
+            let mut expected_events: Vec<Value> =
                 serde_json::from_str(recorded.event_log.as_str().unwrap()).unwrap();
+            let mut events = expected_events.clone();
 
             // dstack v0.5.12 TdxEvent::stripped() clears firmware payloads and
             // runtime digests. Empty byte fields serialize as empty hex strings.
-            for event in &mut events {
+            for (event, expected) in events.iter_mut().zip(&mut expected_events) {
                 if event["event_type"] == 0x0800_0001u32 {
+                    assert_eq!(expected["digest"].as_str().unwrap().len(), 96);
                     event["digest"] = json!("");
                 } else {
                     event["event_payload"] = json!("");
+                    expected["event_payload"] = json!("");
                 }
             }
-            let event_log = serde_json::to_string(&events).unwrap();
-            let returned_event_log = event_log.clone();
+            let returned_event_log = serde_json::to_string(&events).unwrap();
 
             let quote = DcapQuote::parse(&recorded.raw_quote).unwrap();
             assert_eq!(quote.header.version, 4);
@@ -934,7 +978,9 @@ mod tests {
             .unwrap();
             let binding = validate_aci_report_binding(&report, Some(&nonce), NOW, None).unwrap();
             let evidence = &report.attestation.evidence;
-            assert_eq!(evidence["event_log"].as_str(), Some(event_log.as_str()));
+            let served_events: Vec<Value> =
+                serde_json::from_str(evidence["event_log"].as_str().unwrap()).unwrap();
+            assert_eq!(served_events, expected_events);
             let quote = DcapQuote::parse(&quote_bytes(evidence).unwrap()).unwrap();
             assert_eq!(
                 dcap_report_data(&quote.report),

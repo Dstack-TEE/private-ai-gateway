@@ -14,7 +14,7 @@ use sha3::Keccak256;
 use crate::decode_hex;
 
 mod event_log;
-pub use event_log::DstackEventLog;
+pub use event_log::{restore_rtmr3_digests, DstackEventLog};
 
 /// An event log whose replay matched a quote's RTMR3. Only
 /// [`verify_dstack_event_log`] builds one, so a measurement read from it is

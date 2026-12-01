@@ -87,6 +87,47 @@ impl DstackEventLog {
             version => Err(format!("unknown event log version: {version}")),
         }
     }
+
+    fn checked_runtime_digest(&self, index: usize) -> Result<[u8; 48], String> {
+        let digest: [u8; 48] = Sha384::digest(self.runtime_preimage()?).into();
+        if !self.digest.is_empty() && digest.as_slice() != self.digest {
+            return Err(format!(
+                "dstack runtime event {index} digest does not match its fields"
+            ));
+        }
+        Ok(digest)
+    }
+}
+
+/// Restore omitted RTMR3 runtime digests in a dstack GetQuote event log and
+/// reject any supplied RTMR3 runtime digest that differs from its canonical
+/// digest. Preserve every other JSON field.
+pub fn restore_rtmr3_digests(event_log: String) -> Result<String, String> {
+    let invalid_log = |error| format!("invalid dstack GetQuote event log: {error}");
+    let events: Vec<DstackEventLog> = serde_json::from_str(&event_log).map_err(invalid_log)?;
+    let mut missing_digests = Vec::new();
+    for (index, event) in events.iter().enumerate() {
+        if event.imr != 3 || !event.is_runtime_event() {
+            continue;
+        }
+        let digest = event.checked_runtime_digest(index)?;
+        if event.digest.is_empty() {
+            missing_digests.push((index, digest));
+        }
+    }
+    if missing_digests.is_empty() {
+        return Ok(event_log);
+    }
+
+    // Edit the original JSON values to preserve fields outside the digest,
+    // including optional fields and the spelling of supplied hex strings.
+    let mut events: Vec<serde_json::Value> =
+        serde_json::from_str(&event_log).map_err(invalid_log)?;
+    for (index, digest) in missing_digests {
+        events[index]["digest"] = hex::encode(digest).into();
+    }
+    serde_json::to_string(&events)
+        .map_err(|error| format!("cannot serialize dstack GetQuote event log: {error}"))
 }
 
 fn validate_v2_preimages(events: &[DstackEventLog]) -> Result<(), String> {
@@ -133,14 +174,9 @@ pub(super) fn replay_rtmr3(events: &[DstackEventLog]) -> Result<[u8; 48], String
                 "V1 runtime event {index} name must not contain ':'"
             ));
         }
-        let digest: [u8; 48] = Sha384::digest(event.runtime_preimage()?).into();
         // Legacy GetQuote responses can omit V1 digests. The final RTMR3
         // comparison still authenticates the replay of the recomputed digests.
-        if !event.digest.is_empty() && digest.as_slice() != event.digest {
-            return Err(format!(
-                "dstack runtime event {index} digest does not match its fields"
-            ));
-        }
+        let digest = event.checked_runtime_digest(index)?;
         mr = Sha384::digest([mr.as_slice(), digest.as_slice()].concat()).into();
     }
     Ok(mr)

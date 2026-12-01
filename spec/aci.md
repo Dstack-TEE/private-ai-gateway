@@ -444,12 +444,13 @@ per-field bindings below (Appendix A). Field rules:
 verification, `sev_snp` means AMD SEV-SNP report verification, and any other
 value requires a published verifier extension. The `evidence` object is
 interpreted under the verifier policy. Under the dstack `tdx` policy, for
-example, `evidence` carries the `quote`, its `quote_report_data`, the boot
-`event_log` (a JSON-encoded RTMR event array), the booted `app_compose`,
-the `vm_config`, KMS `key_custody`, and a `downstream_tls_binding` naming
-which keyset TLS entry clients of this deployment pin — letting a verifier
-replay the log to the quote's RTMR3 and match `sha256(app_compose)` to the
-measured `compose-hash`.
+example, `evidence` carries the `quote`, its `quote_report_data`, the
+`event_log` (a JSON-encoded array of boot and runtime RTMR events), the
+booted `app_compose`, the `vm_config`, KMS `key_custody`, and a
+`downstream_tls_binding` naming which keyset TLS entry clients of this
+deployment pin. A verifier can replay the log to the quote's RTMR3 and
+match `sha256(app_compose)` to the measured `compose-hash`. Each RTMR3
+runtime digest is SHA-384 of the event's versioned canonical preimage.
 
 When the keyset contains domain-scoped TLS entries, the client requests
 the report through a hostname the keyset lists, so the SPKI it pins is the

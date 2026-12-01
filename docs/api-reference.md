@@ -533,6 +533,11 @@ Use a fresh, unpredictable attestation nonce for each trust decision. When
 are configured, fetch the report through the same public hostname used for
 inference; the report handlers select the binding by `Host`.
 
+On dstack 0.5, the gateway fills empty RTMR3 runtime digests in
+`evidence.event_log` with the canonical SHA-384 digests before serving the
+report. A supplied RTMR3 runtime digest that disagrees with its event fields
+causes attestation to fail.
+
 The list is exactly the sessions the pin gate accepts now for the queried
 channels; it never verifies afresh, so an empty list means no current verified
 state. Query `?model=<public alias>`; see [Preflight survey](attested-session-system.md#preflight-survey)
