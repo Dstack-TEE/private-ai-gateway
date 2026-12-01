@@ -1068,18 +1068,21 @@ async fn setup_with_config(config_json: &str) -> (tempfile::TempDir, Arc<AciServ
     setup_with_control(config_json, format!("http://{addr}"))
 }
 
-fn setup_with_control(
+/// A service routing by `config_json`, and the upstream manager behind it.
+fn service_with_config(
     config_json: &str,
-    control_url: String,
-) -> (tempfile::TempDir, Arc<AciService>, Router) {
+) -> (
+    tempfile::TempDir,
+    Arc<UpstreamConfigManager>,
+    Arc<AciService>,
+) {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("upstreams.json");
     std::fs::write(&path, config_json).unwrap();
     let manager = Arc::new(UpstreamConfigManager::load(&path, upstream_runtime_options()).unwrap());
-    let keys = Arc::new(StaticKeyProvider::default());
     let service = Arc::new(
         AciService::new_with_upstream_verifier(
-            keys,
+            Arc::new(StaticKeyProvider::default()),
             Arc::new(StubQuoter::default()),
             manager.backend(),
             manager.verifier(),
@@ -1089,6 +1092,14 @@ fn setup_with_control(
         )
         .unwrap(),
     );
+    (directory, manager, service)
+}
+
+fn setup_with_control(
+    config_json: &str,
+    control_url: String,
+) -> (tempfile::TempDir, Arc<AciService>, Router) {
+    let (directory, manager, service) = service_with_config(config_json);
     let middleware = Middleware::new(
         PrefixHashKey::new([7; 32]),
         CacheSaltKey::new([8; 32]),
@@ -1544,22 +1555,7 @@ async fn direct_mode_tee_only_host_serves_only_tee_models() {
         {"name":"plain","provider":"openai-compatible","base_url":"http://127.0.0.1:1","models":{"plain/model":"m"}},
         {"name":"phala-a","provider":"phala-direct","base_url":"http://127.0.0.1:1","models":{"phala/gemma":"gemma-up"}}
     ]"#;
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("upstreams.json");
-    std::fs::write(&path, config).unwrap();
-    let manager = Arc::new(UpstreamConfigManager::load(&path, upstream_runtime_options()).unwrap());
-    let service = Arc::new(
-        AciService::new_with_upstream_verifier(
-            Arc::new(StaticKeyProvider::default()),
-            Arc::new(StubQuoter::default()),
-            manager.backend(),
-            manager.verifier(),
-            Arc::new(InMemoryReceiptStore::default()),
-            AciServiceConfig::for_test(),
-            Arc::new(FixedClock(1_700_000_000)),
-        )
-        .unwrap(),
-    );
+    let (_directory, manager, service) = service_with_config(config);
     let app = build_router_with_admin(service, manager, None);
     let get = |host: &str, uri: &str| {
         let request = Request::builder()
