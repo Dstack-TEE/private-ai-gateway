@@ -835,51 +835,10 @@ async fn forward(
             rejection,
         );
     }
-    // Once the verifier call is polled, bytes may have reached the remote service even
-    // if revocation, timeout, or a connection failure prevents a response.
-    // Those failures must never be described as a local rejection.
-    let call = async move {
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            service.clone().call(request, Some(context))
-        })) {
-            Ok(future) => std::panic::AssertUnwindSafe(future).catch_unwind().await,
-            Err(panic) => Err(panic),
-        }
-    };
-    let sent = tokio::select! {
-        biased;
-        _ = delivery.cancelled() => None,
-        result = tokio::time::timeout(VERIFIER_CALL_TIMEOUT, call) => Some(result),
-    };
-    let Some(sent) = sent else {
-        let rejection = Rejection::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "revoked",
-            "Credentials or the verified session were revoked before the service answered; \
-             whether the request was delivered is unknown",
-        );
-        return reject_after_send(
-            &state, generation, request_id, session_id, agent, path, model, surface, rejection,
-        );
-    };
-    let upstream = match sent {
-        Ok(Ok(response)) => response,
-        Ok(Err(_)) => {
-            let rejection = Rejection::new(
-                StatusCode::BAD_GATEWAY,
-                "upstream_unreachable",
-                "The verified upstream handler failed before returning a response",
-            );
-            return reject_after_send(
-                &state, generation, request_id, session_id, agent, path, model, surface, rejection,
-            );
-        }
-        Err(_) => {
-            let rejection = Rejection::new(
-                StatusCode::GATEWAY_TIMEOUT,
-                "upstream_timeout",
-                "The verified upstream did not return a response in time",
-            );
+    // Once the verifier call is polled, bytes may have reached the service.
+    let upstream = match call_verified(service, request, Some(context), &delivery).await {
+        Ok(response) => response,
+        Err(rejection) => {
             return reject_after_send(
                 &state, generation, request_id, session_id, agent, path, model, surface, rejection,
             );
@@ -1065,6 +1024,44 @@ async fn forward(
             "The verified gateway returned an unusable response",
         )
     })
+}
+
+async fn call_verified(
+    service: Arc<dyn VerifiedService>,
+    request: Request<Body>,
+    context: Option<ForwardContext>,
+    delivery: &CancellationToken,
+) -> Result<Response, Rejection> {
+    let call = async move {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            service.call(request, context)
+        })) {
+            Ok(future) => std::panic::AssertUnwindSafe(future).catch_unwind().await,
+            Err(panic) => Err(panic),
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = delivery.cancelled() => Err(Rejection::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "revoked",
+            "Credentials or the verified session were revoked before the service answered; \
+             whether the request was delivered is unknown",
+        )),
+        result = tokio::time::timeout(VERIFIER_CALL_TIMEOUT, call) => match result {
+            Ok(Ok(response)) => Ok(response),
+            Ok(Err(_)) => Err(Rejection::new(
+                StatusCode::BAD_GATEWAY,
+                "upstream_unreachable",
+                "The verified upstream handler failed before returning a response",
+            )),
+            Err(_) => Err(Rejection::new(
+                StatusCode::GATEWAY_TIMEOUT,
+                "upstream_timeout",
+                "The verified upstream did not return a response in time",
+            )),
+        },
+    }
 }
 
 /// Standard hop-by-hop names plus whatever the `Connection` header names.

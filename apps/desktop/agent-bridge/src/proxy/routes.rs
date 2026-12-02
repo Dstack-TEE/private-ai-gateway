@@ -4,6 +4,7 @@ pub fn router(state: Arc<ProxyState>) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/v1/models", get(models))
+        .route("/v1/usage", get(usage))
         .route("/v1/chat/completions", post(chat_completions))
         .route("/v1/messages", post(messages))
         .route("/v1/messages/count_tokens", post(count_tokens))
@@ -55,6 +56,49 @@ pub(super) async fn models(State(state): State<Arc<ProxyState>>, headers: Header
                 .then_some(VERIFICATION_RETRY_SECS),
         )
         .response(surface),
+    }
+}
+
+async fn usage(State(state): State<Arc<ProxyState>>, headers: HeaderMap, uri: Uri) -> Response {
+    let surface = Surface::ChatCompletions;
+    let path = "/v1/usage";
+    if let Err(rejection) = state.authorize(&headers, path) {
+        return rejection.response(surface);
+    }
+    state.verification_settled().await;
+    let auth = match state.authorize(&headers, path) {
+        Ok(auth) => auth,
+        Err(rejection) => return rejection.response(surface),
+    };
+    let delivery = read(&state.gate).clone();
+    let lease = match state.verified_session() {
+        Ok(lease) => lease,
+        Err(rejection) => return rejection.response(surface),
+    };
+    let key = match state.current_key(&auth) {
+        Ok(key) => key,
+        Err(rejection) => return rejection.response(surface),
+    };
+    let target = uri
+        .path_and_query()
+        .cloned()
+        .unwrap_or_else(|| PathAndQuery::from_static(path));
+    let Ok(request) = Request::get(target)
+        .header(header::AUTHORIZATION, format!("Bearer {key}"))
+        .body(Body::empty())
+    else {
+        return error_response(
+            surface,
+            StatusCode::BAD_GATEWAY,
+            "invalid_upstream_request",
+            "Cannot build the usage request",
+        );
+    };
+
+    // As with catalog reads, no attribution is needed for the verifier.
+    match call_verified(lease.service, request, None, &delivery).await {
+        Ok(response) => response,
+        Err(rejection) => rejection.response(surface),
     }
 }
 
@@ -195,7 +239,7 @@ async fn not_found() -> Response {
         StatusCode::NOT_FOUND,
         "not_found",
         &format!(
-            "{PRODUCT_NAME} serves /v1/models, /v1/chat/completions, /v1/messages, /v1/messages/count_tokens, /v1/responses, /v1/responses/compact, /v1/systemone, {}, and {}",
+            "{PRODUCT_NAME} serves /v1/models, /v1/usage, /v1/chat/completions, /v1/messages, /v1/messages/count_tokens, /v1/responses, /v1/responses/compact, /v1/systemone, {}, and {}",
             Surface::Images.path(),
             Surface::AudioTranscriptions.path()
         ),

@@ -29,13 +29,14 @@ use crate::{
 const TOKEN_BYTES: usize = 32;
 pub const LOCAL_TOOLS_AGENT: &str = "local-tools";
 
-/// Which local paths a token issued to `agent` may call. `/v1/models` is
-/// shared; inference and its helpers are per agent.
+/// Which local paths a token issued to `agent` may call. `/v1/models` and
+/// `/v1/usage` are shared. Inference and its helpers are per agent.
 pub fn agent_allows(agent: &str, path: &str) -> bool {
     if agent == LOCAL_TOOLS_AGENT {
         return matches!(
             path,
             "/v1/models"
+                | "/v1/usage"
                 | "/v1/responses"
                 | "/v1/responses/compact"
                 | "/v1/messages"
@@ -50,7 +51,7 @@ pub fn agent_allows(agent: &str, path: &str) -> bool {
         return false;
     };
     let surface = match path {
-        "/v1/models" => return true,
+        "/v1/models" | "/v1/usage" => return true,
         "/v1/responses" | "/v1/responses/compact" => Surface::Responses,
         "/v1/messages" | "/v1/messages/count_tokens" => Surface::Messages,
         "/v1/chat/completions" => Surface::ChatCompletions,
