@@ -48,8 +48,9 @@ error behavior below.
 | `POST /v1/systemone` | System One structured decisions | No | No; E2EE headers return `400 e2ee_unsupported_endpoint` | Accepts native `model`, `state`, and `questions` fields and returns native `model`, `answers`, and `usage` fields. Middleware forwards only to candidates that list `/v1/systemone` in `supportedEndpoints`, and sends no other endpoint to them; it never converts the request to chat. |
 
 In middleware mode, a candidate that declares only non-text-generation endpoints
-serves only those endpoints. If every candidate is ineligible for the request,
-the gateway returns `404 model_not_found`. See
+serves only those endpoints. For example, a transcription-only candidate also
+refuses `/v1/embeddings`. If every candidate is ineligible for the request, the
+gateway returns `404 model_not_found`. See
 [Endpoint eligibility](control-plane-contract.md#endpoint-eligibility).
 
 In middleware mode, `cache_salt` and `user_cache_secret` are gateway-owned

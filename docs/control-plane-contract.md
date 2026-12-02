@@ -128,9 +128,10 @@ An allow response:
 ### Endpoint eligibility
 
 A candidate with a nonempty `supportedEndpoints` list and no text-generation
-path serves only its listed endpoints. To serve both a native endpoint and chat,
-list the native path and at least one of `/v1/chat/completions`, `/v1/completions`,
-`/v1/messages` or `/v1/responses`. Candidates with a text-generation path and
+path serves only its listed endpoints. It refuses `/v1/embeddings` unless that
+path is listed. To serve both a native endpoint and chat, list the native path
+and at least one of `/v1/chat/completions`, `/v1/completions`, `/v1/messages`
+or `/v1/responses`. Candidates with a text-generation path and
 candidates with an omitted or empty list use the existing text-generation
 and embeddings routing. An eligible candidate listing `/v1/responses` receives
 the native Responses request. Other eligible candidates receive a chat

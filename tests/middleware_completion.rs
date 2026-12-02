@@ -1352,12 +1352,15 @@ async fn systemone_unsupported_candidates_never_forward() {
 
 #[tokio::test]
 async fn text_generation_never_forwards_to_a_native_only_route() {
-    for native in [Endpoint::SystemOne, Endpoint::AudioTranscriptions] {
+    for (native, route_id) in [
+        (Endpoint::SystemOne, "acme:system-one"),
+        (Endpoint::AudioTranscriptions, "acme:transcription"),
+    ] {
         let control_url = spawn_control(
             200,
             json!({
                 "allow": true,
-                "candidates": [{ "routeId": "acme:kev", "format": "openai",
+                "candidates": [{ "routeId": route_id, "format": "openai",
                                  "supportedEndpoints": [native.path()] }]
             }),
         )
