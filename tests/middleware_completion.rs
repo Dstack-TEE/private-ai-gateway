@@ -1376,7 +1376,9 @@ async fn unlisted_endpoints_never_forward() {
                 ..chat_input()
             },
             messages_input(false),
+            messages_input(true),
             responses_input(false),
+            responses_input(true),
             CompletionInput {
                 endpoint: Endpoint::Embed,
                 endpoint_path: Endpoint::Embed.path(),
@@ -1385,10 +1387,11 @@ async fn unlisted_endpoints_never_forward() {
             },
         ] {
             let endpoint = input.endpoint;
+            let stream = input.stream;
             let (status, _, body) =
                 response_parts(mw.handle_completion(&service, input).await).await;
 
-            assert_eq!(status, 404, "{endpoint:?} on {native:?}");
+            assert_eq!(status, 404, "{endpoint:?} on {native:?}, stream={stream}");
             assert_eq!(body["error"]["type"], json!("model_not_found"));
         }
         assert!(requests.lock().unwrap().is_empty());

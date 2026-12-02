@@ -232,10 +232,9 @@ pub struct ShapedCandidate {
     pub format: ProviderFormat,
 }
 
-/// Shape one body per candidate, preserving failover order, after dropping the
-/// candidates whose endpoint declarations match neither the requested operation
-/// nor the operation used by an existing conversion. Empty declarations keep
-/// the default text-generation endpoints.
+/// Shape one body per candidate, preserving failover order. The endpoint sent
+/// to each candidate after conversion must be declared or belong to the
+/// text-generation default for an empty declaration.
 ///
 /// `responses` is the client's original Responses request. A candidate listing
 /// `/v1/responses` in `supportedEndpoints` gets that original shaped for the
@@ -255,13 +254,6 @@ pub fn build_candidates(
 ) -> Result<Vec<ShapedCandidate>, TransformError> {
     let mut shaped = Vec::new();
     let mut skipped = Vec::new();
-    let default_allowed = matches!(
-        client_endpoint,
-        Endpoint::ChatComplete
-            | Endpoint::Complete
-            | Endpoint::Messages
-            | Endpoint::CreateModelResponse
-    );
     // Converted once; every Chat candidate of a Messages request shares it.
     let messages_chat = (client_endpoint == Endpoint::Messages
         && candidates
@@ -282,10 +274,15 @@ pub fn build_candidates(
         };
         let wire_endpoint = upstream_endpoint.wire(candidate.format);
         let eligible = if candidate.supported_endpoints.is_empty() {
-            default_allowed
+            matches!(
+                wire_endpoint,
+                Endpoint::ChatComplete
+                    | Endpoint::Complete
+                    | Endpoint::Messages
+                    | Endpoint::CreateModelResponse
+            )
         } else {
-            candidate.supports_endpoint(client_endpoint.path())
-                || candidate.supports_endpoint(wire_endpoint.path())
+            candidate.supports_endpoint(wire_endpoint.path())
         };
         if !eligible {
             tracing::debug!(
@@ -3045,6 +3042,7 @@ mod tests {
             declared_route("responses", vec![RESPONSES_PATH]),
             declared_route("chat", vec![CHAT_COMPLETIONS_PATH]),
             declared_route("completions", vec![Endpoint::Complete.path()]),
+            declared_route("openai-with-messages-path", vec![Endpoint::Messages.path()]),
             declared_route(
                 "system-one-and-chat",
                 vec![SYSTEMONE_PATH, CHAT_COMPLETIONS_PATH],

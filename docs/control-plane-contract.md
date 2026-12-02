@@ -127,12 +127,12 @@ An allow response:
 
 ### Endpoint eligibility
 
-A nonempty `supportedEndpoints` list allows requests for the listed paths and
-requests the gateway can convert to a listed path. For example, an OpenAI-format
-candidate listing `/v1/chat/completions` can serve Messages and Responses
-through the existing chat conversions. A candidate listing `/v1/responses`
-receives Responses requests in their original format. Legacy Completions uses
-its own upstream endpoint.
+For a nonempty `supportedEndpoints` list, the endpoint selected for the
+candidate's format after any gateway conversion must be listed. For example,
+an OpenAI-format candidate needs `/v1/chat/completions` to serve Messages.
+The gateway sends Responses in their original format when the candidate lists
+`/v1/responses`, or converts the request to chat when the candidate lists the
+resulting endpoint. Legacy Completions uses its own upstream endpoint.
 
 An omitted or empty list defaults to Chat Completions, legacy Completions,
 Messages, and Responses. Embeddings, image and audio endpoints, rerank, and
@@ -152,6 +152,7 @@ usage. See the [API reference](api-reference.md#reranking) for the wire contract
 
 `/v1/images/generations` is default-off in middleware mode: each eligible
 `openai` candidate must list that exact path in `supportedEndpoints`.
+Anthropic-format candidates do not support image generation.
 
 Request up to `n` images (`n` is an integer from 1 through 10, default 1);
 providers may return fewer, and image charges use the returned count.

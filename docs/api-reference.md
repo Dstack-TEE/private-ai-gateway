@@ -48,7 +48,7 @@ error behavior below.
 | `POST /v1/systemone` | System One structured decisions | No | No; E2EE headers return `400 e2ee_unsupported_endpoint` | Accepts native `model`, `state`, and `questions` fields and returns native `model`, `answers`, and `usage` fields. Middleware forwards the request to candidates that list `/v1/systemone` in `supportedEndpoints`. |
 
 In middleware mode, a candidate with a nonempty `supportedEndpoints` list
-serves the listed endpoints and requests the gateway can convert into them.
+must list the upstream endpoint the gateway selects after any conversion.
 An omitted or empty list defaults to the text-generation endpoints. Embeddings
 and every other endpoint require an explicit declaration. If every candidate is
 ineligible for the request, the gateway returns `404 model_not_found`. See
