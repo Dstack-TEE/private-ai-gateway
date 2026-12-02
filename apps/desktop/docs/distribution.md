@@ -300,7 +300,9 @@ lists only the commits since the last beta, so curate the notes before merging.
      heading and the footer, and replace the sections below the heading:
      `gh pr edit <number> --body-file notes.md`;
    - commit the same sections to the top of `apps/desktop/CHANGELOG.md` on
-     its branch, `release-please--branches--main--components--desktop`.
+     its branch, `release-please--branches--main--components--desktop`;
+   - commit the [Mac App Store What's New](mac-app-store.md#submit-and-rollback)
+     for the stable version on that branch.
 
    Every `Desktop release PR` run rewrites both, so while the PR is open, do
    not push `apps/desktop` changes to `main` or run that workflow.

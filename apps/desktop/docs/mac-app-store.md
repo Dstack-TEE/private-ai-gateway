@@ -223,7 +223,7 @@ Complete screenshots, support/privacy URLs, age rating, content rights, pricing
 (free), United States-only storefront availability, privacy answers, export
 compliance, and reviewer notes in ASC.
 
-Before tagging a stable release, update [Mac App Store release notes](../packaging/app-store/release_notes.txt).
+Before merging a stable release PR, update [Mac App Store release notes](../packaging/app-store/release_notes.txt).
 Put the marketing version on the first line and write the English (US) What's
 New below it, with one user-visible change per line. Cover features, interface
 improvements, and fixes Mac App Store users can see. Omit CLI, Linux, Windows,
