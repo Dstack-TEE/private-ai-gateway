@@ -11,7 +11,8 @@ mod common;
 use axum::{
     body::{to_bytes, Body},
     extract::RawQuery,
-    http::{HeaderMap, Request, StatusCode},
+    http::{HeaderMap, HeaderValue, Request, StatusCode},
+    response::IntoResponse,
     routing::get,
     Json, Router,
 };
@@ -112,7 +113,32 @@ async fn spawn_stub_control() -> String {
                 Json(json!({ "data": ["e1"], "source": "control-embeddings", "query": q, "keyHash": key_hash(&headers) }))
             }),
         )
+        .route(
+            "/usage",
+            get(|headers: HeaderMap, RawQuery(q): RawQuery| async move {
+                Json(json!({ "source": "control-usage", "query": q, "keyHash": key_hash(&headers) }))
+            }),
+        )
         .fallback(|| async { Json(json!({ "source": "control-other" })) });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    format!("http://{addr}")
+}
+
+async fn spawn_usage_status_control(status: StatusCode) -> String {
+    let app = Router::new().route(
+        "/usage",
+        get(move || async move {
+            let mut response = (status, Json(json!({ "source": "control-usage" }))).into_response();
+            response
+                .headers_mut()
+                .insert("cache-control", HeaderValue::from_static("no-store"));
+            response
+        }),
+    );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -163,9 +189,13 @@ async fn relays_catalogs_from_control() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["source"], "control-sub");
 
-    let (status, body) = get_json(app, "/v1/embeddings/models").await;
+    let (status, body) = get_json(app.clone(), "/v1/embeddings/models").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["source"], "control-embeddings");
+
+    let (status, body) = get_json(app, "/v1/usage").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["source"], "control-usage");
 }
 
 // Catalog filters live in the control plane (`?zdr=true` restricts the catalog
@@ -208,6 +238,10 @@ async fn relays_catalog_query_string_to_control() {
     assert_eq!(body["source"], "control-embeddings");
     assert_eq!(body["query"], "zdr=true");
 
+    let (_, body) = get_json(app.clone(), "/v1/usage?days=30").await;
+    assert_eq!(body["source"], "control-usage");
+    assert_eq!(body["query"], "days=30");
+
     // No query string means no trailing `?` is invented.
     let (_, body) = get_json(app, "/v1/models").await;
     assert_eq!(body["query"], Value::Null);
@@ -237,6 +271,7 @@ async fn relays_caller_key_hash_to_control() {
         "/v1/models",
         "/v1/models/my-namespace",
         "/v1/embeddings/models",
+        "/v1/usage",
     ] {
         let request = Request::builder()
             .uri(uri)
@@ -250,6 +285,45 @@ async fn relays_caller_key_hash_to_control() {
 
         let (_, body) = get_json(app.clone(), uri).await;
         assert_eq!(body["keyHash"], Value::Null, "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn relays_usage_status_and_cache_control() {
+    for status in [StatusCode::UNAUTHORIZED, StatusCode::SERVICE_UNAVAILABLE] {
+        let control_url = spawn_usage_status_control(status).await;
+        let middleware = Arc::new(
+            new_middleware(&MiddlewareConfig {
+                control_url,
+                control_token: None,
+                control_timeout_ms: Some(2_000),
+                control_post_timeout_ms: Some(2_000),
+                sse_keepalive_ms: None,
+                send_request_features: None,
+            })
+            .unwrap(),
+        );
+        let (_directory, service, manager) = build_service();
+        let app = build_router_with_admin_and_middleware(service, manager, None, middleware);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/usage")
+                    .header("host", TEST_NON_TEE_HOST)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+        assert_eq!(
+            response
+                .headers()
+                .get("cache-control")
+                .and_then(|value| value.to_str().ok()),
+            Some("no-store")
+        );
     }
 }
 
@@ -310,6 +384,9 @@ async fn direct_mode_sub_catalogs_remain_not_found() {
     let (status, _) = get_json(app.clone(), "/v1/models/my-namespace").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
-    let (status, _) = get_json(app, "/v1/embeddings/models").await;
+    let (status, _) = get_json(app.clone(), "/v1/embeddings/models").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, _) = get_json(app, "/v1/usage").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }

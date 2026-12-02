@@ -42,10 +42,11 @@ impl std::fmt::Display for ControlError {
 
 impl std::error::Error for ControlError {}
 
-/// A relayed control-plane catalog response.
+/// A relayed control-plane GET response used by catalog and usage routes.
 pub struct CatalogResponse {
     pub status: u16,
     pub body: Vec<u8>,
+    pub cache_control: Option<Vec<u8>>,
 }
 
 #[derive(Clone)]
@@ -280,6 +281,10 @@ impl ControlClient {
             .await
             .map_err(|err| ControlError(err.to_string()))?;
         let status = response.status().as_u16();
+        let cache_control = response
+            .headers()
+            .get(reqwest::header::CACHE_CONTROL)
+            .map(|value| value.as_bytes().to_vec());
         let body = response
             .bytes()
             .await
@@ -287,6 +292,7 @@ impl ControlClient {
         Ok(CatalogResponse {
             status,
             body: body.to_vec(),
+            cache_control,
         })
     }
 }
