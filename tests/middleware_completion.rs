@@ -1351,27 +1351,51 @@ async fn systemone_unsupported_candidates_never_forward() {
 }
 
 #[tokio::test]
-async fn chat_never_forwards_to_a_native_only_route() {
-    let control_url = spawn_control(
-        200,
-        json!({
-            "allow": true,
-            "candidates": [{ "routeId": "acme:kev", "format": "openai",
-                             "supportedEndpoints": ["/v1/systemone"] }]
-        }),
-    )
-    .await;
-    let (service, requests) = build_recording_service(200, b"{}".to_vec(), "application/json");
-    let (status, _, body) = response_parts(
-        middleware(control_url)
-            .handle_completion(&service, chat_input())
-            .await,
-    )
-    .await;
+async fn unlisted_endpoints_never_forward() {
+    for (native, route_id) in [
+        (Endpoint::SystemOne, "acme:system-one"),
+        (Endpoint::AudioTranscriptions, "acme:transcription"),
+    ] {
+        let control_url = spawn_control(
+            200,
+            json!({
+                "allow": true,
+                "candidates": [{ "routeId": route_id, "format": "openai",
+                                 "supportedEndpoints": [native.path()] }]
+            }),
+        )
+        .await;
+        let (service, requests) = build_recording_service(200, b"{}".to_vec(), "application/json");
+        let mw = middleware(control_url);
+        for input in [
+            chat_input(),
+            CompletionInput {
+                endpoint: Endpoint::Complete,
+                endpoint_path: Endpoint::Complete.path(),
+                params: json!({"model":"gpt-test","prompt":"hi"}),
+                ..chat_input()
+            },
+            messages_input(false),
+            messages_input(true),
+            responses_input(false),
+            responses_input(true),
+            CompletionInput {
+                endpoint: Endpoint::Embed,
+                endpoint_path: Endpoint::Embed.path(),
+                params: json!({"model":"gpt-test","input":"hi"}),
+                ..chat_input()
+            },
+        ] {
+            let endpoint = input.endpoint;
+            let stream = input.stream;
+            let (status, _, body) =
+                response_parts(mw.handle_completion(&service, input).await).await;
 
-    assert_eq!(status, 404);
-    assert_eq!(body["error"]["type"], json!("model_not_found"));
-    assert!(requests.lock().unwrap().is_empty());
+            assert_eq!(status, 404, "{endpoint:?} on {native:?}, stream={stream}");
+            assert_eq!(body["error"]["type"], json!("model_not_found"));
+        }
+        assert!(requests.lock().unwrap().is_empty());
+    }
 }
 
 #[tokio::test]

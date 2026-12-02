@@ -75,7 +75,7 @@ impl Endpoint {
         self.is_image() || matches!(self, Self::AudioTranscriptions | Self::AudioSpeech)
     }
 
-    /// Native buffered endpoints require explicit candidate opt-in.
+    /// Buffered image, audio and rerank operations with their own body handling.
     pub(crate) fn is_buffered_native(self) -> bool {
         self.is_media() || self == Self::Rerank
     }

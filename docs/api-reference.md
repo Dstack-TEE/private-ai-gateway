@@ -42,10 +42,17 @@ error behavior below.
 | `POST /v1/images/edits` | Multipart image editing | No | No; any `x-e2ee-*` header causes `400 e2ee_unsupported_endpoint` before parsing or admission | Up to 16 input images; inline base64 output; separate endpoint opt-in and multipart constraints. |
 | `POST /v1/images/generations` | OpenAI Image Generations | No | No; E2EE headers cause `400 e2ee_unsupported_endpoint` before parsing or admission | Buffered JSON with inline `data[].b64_json` only. Middleware requires explicit `supportedEndpoints` opt-in. |
 | `POST /v1/rerank` | Reranking | No | No; any `x-e2ee-*` header causes `400 e2ee_unsupported_endpoint` before parsing or admission | Buffered JSON; explicit endpoint opt-in required. |
-| `POST /v1/embeddings` | OpenAI Embeddings | No | Yes | The gateway forces a client-supplied `stream: true` back to buffered mode. |
-| `POST /v1/responses` | OpenAI Responses create | Yes | No | E2EE headers return `400 e2ee_unsupported_endpoint`. In middleware mode, a candidate that lists `/v1/responses` in `supportedEndpoints` receives the native request with gateway routing and cache controls removed; any other candidate receives a converted chat completion. Dedicated System One candidates receive neither. See the [candidate fields](control-plane-contract.md#post-consultpre). |
+| `POST /v1/embeddings` | OpenAI Embeddings | No | Yes | Middleware requires an explicit `/v1/embeddings` declaration. The gateway forces a client-supplied `stream: true` back to buffered mode. |
+| `POST /v1/responses` | OpenAI Responses create | Yes | No | E2EE headers return `400 e2ee_unsupported_endpoint`. In middleware mode, an eligible candidate that lists `/v1/responses` receives the native request with gateway routing and cache controls removed. Other eligible candidates receive a converted chat completion. |
 | `POST /v1/messages` | Anthropic Messages | Yes | No; E2EE headers return `400 e2ee_unsupported_endpoint` | Middleware can translate between Anthropic and OpenAI provider formats. |
-| `POST /v1/systemone` | System One structured decisions | No | No; E2EE headers return `400 e2ee_unsupported_endpoint` | Accepts native `model`, `state`, and `questions` fields and returns native `model`, `answers`, and `usage` fields. Middleware forwards only to candidates that list `/v1/systemone` in `supportedEndpoints`, and sends no other endpoint to them; it never converts the request to chat. |
+| `POST /v1/systemone` | System One structured decisions | No | No; E2EE headers return `400 e2ee_unsupported_endpoint` | Accepts native `model`, `state`, and `questions` fields and returns native `model`, `answers`, and `usage` fields. Middleware forwards the request to candidates that list `/v1/systemone` in `supportedEndpoints`. |
+
+In middleware mode, a candidate with a nonempty `supportedEndpoints` list
+must list the upstream endpoint the gateway selects after any conversion.
+An omitted or empty list defaults to the text-generation endpoints. Embeddings
+and every other endpoint require an explicit declaration. If every candidate is
+ineligible for the request, the gateway returns `404 model_not_found`. See
+[Endpoint eligibility](control-plane-contract.md#endpoint-eligibility).
 
 In middleware mode, `cache_salt` and `user_cache_secret` are gateway-owned
 upstream controls. A non-empty string `cache_salt` can subdivide the
