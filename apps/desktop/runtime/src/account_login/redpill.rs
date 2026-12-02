@@ -30,28 +30,11 @@ pub(super) async fn issue_redpill_key(
     if status.is_success() {
         return Ok(data);
     }
-    // Legacy FastAPI validation rejects extra fields before issuing a key.
-    // Omitting funding on a current server can issue a subscription key, so a
-    // field is dropped only when its omission means the same request: Balance
-    // billing, or balance use off.
+    // Legacy servers reject unknown fields before issuing a key. Drop one only
+    // when omitting it asks for the same key: Balance billing or balance use off.
     let rejected = (status == StatusCode::UNPROCESSABLE_ENTITY)
-        .then(|| data["detail"].as_array())
-        .flatten()
-        .filter(|errors| !errors.is_empty())
-        .and_then(|errors| {
-            errors
-                .iter()
-                .map(|error| {
-                    (error["type"] == "extra_forbidden")
-                        .then(|| error["loc"].as_array())
-                        .flatten()
-                        .and_then(|loc| match loc.as_slice() {
-                            [body, field] if body == "body" => field.as_str(),
-                            _ => None,
-                        })
-                })
-                .collect::<Option<Vec<_>>>()
-        });
+        .then(|| rejected_fields(&data))
+        .flatten();
     let Some(rejected) = rejected else {
         return Err(account_error(status, &data));
     };
@@ -73,6 +56,21 @@ pub(super) async fn issue_redpill_key(
         }
     }
     response(send(&request)).await
+}
+
+/// The body fields of a FastAPI 422 whose every error is `extra_forbidden`.
+fn rejected_fields(data: &Value) -> Option<Vec<&str>> {
+    let mut fields = Vec::new();
+    for error in data["detail"].as_array()? {
+        if error["type"] != "extra_forbidden" {
+            return None;
+        }
+        match error["loc"].as_array()?.as_slice() {
+            [body, field] if body == "body" => fields.push(field.as_str()?),
+            _ => return None,
+        }
+    }
+    (!fields.is_empty()).then_some(fields)
 }
 
 pub(super) fn issued_funding(

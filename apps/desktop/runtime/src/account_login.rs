@@ -128,10 +128,6 @@ impl Authorization {
                     return Err("Unexpected workspace in the account response".into());
                 }
                 let organization = string(&result, "account_name")?;
-                let issued = issued_funding(&result, funding)?;
-                // The key response does not report balance use; keep the accepted request.
-                let overflow_to_credits =
-                    overflow_to_credits.filter(|_| issued == Some(AccountFunding::Subscription));
                 Ok(Credential {
                     key: desktop_core::config::validate_api_key(&string(&result, "api_key")?)?,
                     auth: ProfileAuth::OAuth {
@@ -162,7 +158,7 @@ impl Authorization {
                             workspace_slug: None,
                             workspace_id: Some(selected),
                         })),
-                        funding: issued,
+                        funding: issued_funding(&result, funding)?,
                         overflow_to_credits,
                     },
                 })

@@ -57,9 +57,6 @@ pub(super) fn login(
     if options.funding.is_some() && provider != ServiceProvider::Redpill {
         return Err("--funding is only available for RedPill.".into());
     }
-    if options.balance_use().is_some() && provider != ServiceProvider::Redpill {
-        return Err("--balance-use is only available for RedPill.".into());
-    }
     let label = provider.label();
     let remote_url = provider
         .preset_url()

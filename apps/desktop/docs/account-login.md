@@ -190,10 +190,8 @@ the RedPill console; `--no-balance-use` keeps the key within the plan. Balance u
 is off by default, is saved with the profile like the billing method, and is
 reused on sign-in. Without a saved or explicit choice, interactive mode asks
 "Use balance beyond the plan? [y/N]". Either flag with Balance billing is an
-error. In the profile editor, the same choice is the "Use balance beyond the
-plan" switch shown under Subscription. Changing it later takes a new sign-in,
-as changing the billing method does. A RedPill server without balance use
-support rejects the request only when balance use is on.
+error. Changing it later takes a new sign-in, as changing the billing method
+does.
 No-browser supports remote terminals. CLI JSON mode returns
 non-secret profile state; login links/prompts go to stderr. A lost save response
 is reconciled by operation ID. Explicit `pap profiles verify` remains available;
