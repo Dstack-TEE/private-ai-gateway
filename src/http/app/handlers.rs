@@ -139,6 +139,22 @@ pub(super) async fn models(
     }
 }
 
+/// Whether `rest` (the percent-decoded tail of `/v1/models/<rest>`) names a
+/// sub-catalog: one or more `/`-separated segments of unreserved URL characters
+/// plus `:` and `@`, none of them `.` or `..`. The tail becomes part of the
+/// control-plane request path, so anything a URL parser could read as a dot
+/// segment, another separator, a query or a fragment is refused here.
+fn is_catalog_subpath(rest: &str) -> bool {
+    rest.split('/').all(|segment| {
+        !segment.is_empty()
+            && segment != "."
+            && segment != ".."
+            && segment
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-._~:@".contains(&byte))
+    })
+}
+
 // Relay every /v1/models/<sub> sub-catalog to the middleware, which owns the
 // real routing (namespace, providers, ...). matchit 0.7.3 forbids a param and
 // a static sibling at the same position, so we relay the whole subtree rather
@@ -156,6 +172,9 @@ pub(super) async fn models_subpath(
             "model sub-catalogs are not available in direct-upstream mode",
         );
     };
+    if !is_catalog_subpath(&rest) {
+        return error_response(StatusCode::NOT_FOUND, "not_found", "no such model catalog");
+    }
     let query = tee_only_catalog_query(&state, &headers, query);
     middleware
         .handle_catalog(

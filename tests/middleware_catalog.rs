@@ -111,7 +111,8 @@ async fn spawn_stub_control() -> String {
             get(|headers: HeaderMap, RawQuery(q): RawQuery| async move {
                 Json(json!({ "data": ["e1"], "source": "control-embeddings", "query": q, "keyHash": key_hash(&headers) }))
             }),
-        );
+        )
+        .fallback(|| async { Json(json!({ "source": "control-other" })) });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -249,6 +250,55 @@ async fn relays_caller_key_hash_to_control() {
 
         let (_, body) = get_json(app.clone(), uri).await;
         assert_eq!(body["keyHash"], Value::Null, "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn sub_catalog_paths_outside_the_catalog_tree_are_not_relayed() {
+    let control_url = spawn_stub_control().await;
+    let middleware = Arc::new(
+        new_middleware(&MiddlewareConfig {
+            control_url,
+            control_token: None,
+            control_timeout_ms: Some(2_000),
+            control_post_timeout_ms: Some(2_000),
+            sse_keepalive_ms: None,
+            send_request_features: None,
+        })
+        .unwrap(),
+    );
+    let (_directory, service, manager) = build_service();
+    let app = build_router_with_admin_and_middleware(service, manager, None, middleware);
+
+    for uri in [
+        "/v1/models/../other",
+        "/v1/models/..%2Fother",
+        "/v1/models/%2e%2e/other",
+        "/v1/models/%2E%2E%2Fother",
+        "/v1/models/ns/../../other",
+        "/v1/models/ns/..",
+        "/v1/models/./ns",
+        "/v1/models/..%5Cother",
+        "/v1/models/ns//other",
+        "/v1/models/ns/",
+        "/v1/models/ns%3Ftee=false",
+        "/v1/models/ns%23other",
+        "/v1/models/ns%25other",
+        "/v1/models/ns%20other",
+    ] {
+        let (status, body) = get_json(app.clone(), uri).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(body["source"], Value::Null, "{uri}");
+    }
+
+    for uri in [
+        "/v1/models/my-namespace",
+        "/v1/models/providers/some.provider_1",
+        "/v1/models/ns/model-1.5:free",
+    ] {
+        let (status, body) = get_json(app.clone(), uri).await;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        assert_eq!(body["source"], "control-sub", "{uri}");
     }
 }
 
