@@ -343,7 +343,7 @@ async fn run_inner(
     // Shape one body per candidate (typed per-route contract).
     let shaped = match build_candidates(
         &params,
-        endpoint,
+        client_endpoint,
         &candidates,
         reasoning_requirements.as_ref(),
         responses.as_ref().map(|original| ResponsesCandidateInput {

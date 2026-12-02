@@ -127,20 +127,18 @@ An allow response:
 
 ### Endpoint eligibility
 
-A candidate with a nonempty `supportedEndpoints` list and no text-generation
-path serves only its listed endpoints. It refuses `/v1/embeddings` unless that
-path is listed. To serve both a native endpoint and chat, list the native path
-and at least one of `/v1/chat/completions`, `/v1/completions`, `/v1/messages`
-or `/v1/responses`. Candidates with a text-generation path and
-candidates with an omitted or empty list use the existing text-generation
-and embeddings routing. An eligible candidate listing `/v1/responses` receives
-the native Responses request. Other eligible candidates receive a chat
-completion and the gateway converts the response back.
+A nonempty `supportedEndpoints` list allows requests for the listed paths and
+requests the gateway can convert to a listed path. For example, an OpenAI-format
+candidate listing `/v1/chat/completions` can serve Messages and Responses
+through the existing chat conversions. A candidate listing `/v1/responses`
+receives Responses requests in their original format. Legacy Completions uses
+its own upstream endpoint.
 
-System One candidates serve only `/v1/systemone` even when their list includes
-other paths, and the request requires exact opt-in. Buffered image, audio and
-rerank requests require OpenAI-format candidates that list the exact requested
-path. A request with no eligible candidate returns `404 model_not_found`.
+An omitted or empty list defaults to Chat Completions, legacy Completions,
+Messages, and Responses. Embeddings, image and audio endpoints, rerank, and
+System One require their exact paths in the list. For example, a route listing
+only `/v1/audio/transcriptions` rejects chat and embeddings. A request with
+no eligible candidate returns `404 model_not_found`.
 
 ### Rerank routing and metering
 
@@ -154,8 +152,6 @@ usage. See the [API reference](api-reference.md#reranking) for the wire contract
 
 `/v1/images/generations` is default-off in middleware mode: each eligible
 `openai` candidate must list that exact path in `supportedEndpoints`.
-Only reviewed verifiable models should be offered; the initial NEAR model is
-`black-forest-labs/FLUX.2-klein-4B` over the existing TLS SPKI-bound adapter.
 
 Request up to `n` images (`n` is an integer from 1 through 10, default 1);
 providers may return fewer, and image charges use the returned count.

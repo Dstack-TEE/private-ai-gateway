@@ -140,9 +140,8 @@ pub struct RouteCandidate {
     /// Raw reasoning policy from deployment config; the gateway decides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_policy: Option<ReasoningPolicy>,
-    /// API paths implemented directly by the upstream. A nonempty list with
-    /// no text-generation path dedicates the route to the listed endpoints.
-    /// Text-generation routes can use existing gateway conversions.
+    /// The request paths this candidate serves, including existing gateway
+    /// conversions into those paths. Empty means the default text endpoints.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub supported_endpoints: Vec<String>,
     /// Merge every `system`/`developer` chat message into one leading `system`

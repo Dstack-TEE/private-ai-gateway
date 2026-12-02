@@ -16,9 +16,7 @@ use base64::Engine as _;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
-use crate::aggregator::service::{
-    CHAT_COMPLETIONS_PATH, COMPLETIONS_PATH, MESSAGES_PATH, RESPONSES_PATH, SYSTEMONE_PATH,
-};
+use crate::aggregator::service::RESPONSES_PATH;
 
 use super::reasoning::validate_effective;
 use super::types::{
@@ -30,7 +28,7 @@ const TXT_MIME: &str = "text/plain";
 const SYSTEM_MESSAGE_ROLES: [&str; 2] = ["system", "developer"];
 
 #[cfg(test)]
-use crate::aggregator::service::IMAGES_GENERATIONS_PATH;
+use crate::aggregator::service::{CHAT_COMPLETIONS_PATH, IMAGES_GENERATIONS_PATH, SYSTEMONE_PATH};
 pub use crate::endpoint::Endpoint;
 
 /// Error from shaping a request.
@@ -235,9 +233,9 @@ pub struct ShapedCandidate {
 }
 
 /// Shape one body per candidate, preserving failover order, after dropping the
-/// candidates that cannot serve `endpoint`. Each entry is the
-/// candidate's `route_id`, its transformed body, and the endpoint the body is
-/// shaped for — the upstream path it must be forwarded to.
+/// candidates whose endpoint declarations match neither the requested operation
+/// nor the operation used by an existing conversion. Empty declarations keep
+/// the default text-generation endpoints.
 ///
 /// `responses` is the client's original Responses request. A candidate listing
 /// `/v1/responses` in `supportedEndpoints` gets that original shaped for the
@@ -250,50 +248,65 @@ pub struct ShapedCandidate {
 /// first error surface — that is a request nothing could serve.
 pub fn build_candidates(
     params: &Value,
-    endpoint: Endpoint,
+    client_endpoint: Endpoint,
     candidates: &[RouteCandidate],
     requested_reasoning: Option<&ReasoningConfig>,
     responses: Option<ResponsesCandidateInput<'_>>,
 ) -> Result<Vec<ShapedCandidate>, TransformError> {
     let mut shaped = Vec::new();
     let mut skipped = Vec::new();
+    let default_allowed = matches!(
+        client_endpoint,
+        Endpoint::ChatComplete
+            | Endpoint::Complete
+            | Endpoint::Messages
+            | Endpoint::CreateModelResponse
+    );
     // Converted once; every Chat candidate of a Messages request shares it.
-    let messages_chat = (endpoint == Endpoint::Messages
+    let messages_chat = (client_endpoint == Endpoint::Messages
         && candidates
             .iter()
             .any(|candidate| candidate.format == ProviderFormat::Openai))
     .then(|| messages_to_chat_params(params));
+    let bridge = match &messages_chat {
+        Some(chat) => Bridge::Messages(chat),
+        None => responses.map_or(Bridge::None, Bridge::Responses),
+    };
     for candidate in candidates {
-        // Any declared text-generation surface keeps the existing chat bridges.
-        // A nonempty list of other surfaces restricts the route to those paths.
-        let native_only = !candidate.supported_endpoints.is_empty()
-            && !candidate.supported_endpoints.iter().any(|path| {
-                matches!(
-                    path.as_str(),
-                    CHAT_COMPLETIONS_PATH | COMPLETIONS_PATH | MESSAGES_PATH | RESPONSES_PATH
-                )
-            });
-        if (endpoint == Endpoint::SystemOne) != candidate.supports_endpoint(SYSTEMONE_PATH)
-            || ((endpoint.is_buffered_native() || native_only)
-                && !candidate.supports_endpoint(endpoint.path()))
-        {
+        let upstream_endpoint = match bridge {
+            Bridge::Responses(_) if candidate.supports_endpoint(RESPONSES_PATH) => {
+                Endpoint::CreateModelResponse
+            }
+            Bridge::Responses(_) => Endpoint::ChatComplete,
+            _ => client_endpoint,
+        };
+        let wire_endpoint = upstream_endpoint.wire(candidate.format);
+        let eligible = if candidate.supported_endpoints.is_empty() {
+            default_allowed
+        } else {
+            candidate.supports_endpoint(client_endpoint.path())
+                || candidate.supports_endpoint(wire_endpoint.path())
+        };
+        if !eligible {
             tracing::debug!(
                 route_id = %candidate.route_id,
-                endpoint = endpoint.path(),
+                endpoint = client_endpoint.path(),
                 "candidate does not serve this endpoint; skipping"
             );
             continue;
         }
-        let bridge = match &messages_chat {
-            Some(chat) => Bridge::Messages(chat),
-            None => responses.map_or(Bridge::None, Bridge::Responses),
-        };
-        match shape_candidate(params, endpoint, candidate, requested_reasoning, bridge) {
-            Ok((upstream_endpoint, body)) => shaped.push(ShapedCandidate {
+        match shape_candidate(
+            params,
+            upstream_endpoint,
+            candidate,
+            requested_reasoning,
+            bridge,
+        ) {
+            Ok(body) => shaped.push(ShapedCandidate {
                 route_id: candidate.route_id.clone(),
                 body,
                 endpoint: upstream_endpoint,
-                wire_endpoint: upstream_endpoint.wire(candidate.format),
+                wire_endpoint,
                 format: candidate.format,
             }),
             Err(err) => skipped.push((&candidate.route_id, err)),
@@ -323,7 +336,7 @@ pub fn build_candidates(
             };
         tracing::warn!(
             %route_id,
-            endpoint = endpoint.path(),
+            endpoint = client_endpoint.path(),
             %reason,
             "candidate cannot shape this request; skipping"
         );
@@ -341,44 +354,39 @@ enum Bridge<'a> {
     Messages(&'a Result<Value, TransformError>),
 }
 
-/// One candidate's upstream endpoint and body. Both bridged surfaces reach a
-/// Chat-only candidate as a chat request, so reasoning is encoded in that
-/// candidate's dialect exactly as for a client's own chat request.
+/// Shape one candidate's body for its selected endpoint. Both bridged surfaces
+/// use the same per-candidate reasoning dialect as a client's own chat request.
 fn shape_candidate(
     params: &Value,
     endpoint: Endpoint,
     candidate: &RouteCandidate,
     requested_reasoning: Option<&ReasoningConfig>,
     bridge: Bridge<'_>,
-) -> Result<(Endpoint, Value), TransformError> {
+) -> Result<Value, TransformError> {
     let shape = |params: &Value, endpoint| {
         let params = candidate_params(params, endpoint, candidate, requested_reasoning)?;
         transform_to_provider_request(candidate.format, &params, endpoint, candidate.engine)
     };
     match bridge {
-        Bridge::Responses(responses) if candidate.supports_endpoint(RESPONSES_PATH) => {
-            let body = transform_to_provider_request(
+        Bridge::Responses(responses) if endpoint == Endpoint::CreateModelResponse => {
+            transform_to_provider_request(
                 candidate.format,
                 responses.original,
                 Endpoint::CreateModelResponse,
                 candidate.engine,
-            )?;
-            Ok((Endpoint::CreateModelResponse, body))
+            )
         }
         Bridge::Responses(responses) => match responses.bridge_error {
             Some(err) => Err(err.clone()),
-            None => Ok((
-                Endpoint::ChatComplete,
-                shape(params, Endpoint::ChatComplete)?,
-            )),
+            None => shape(params, endpoint),
         },
         // The upstream router serves a chat-format route's /v1/messages on
         // its chat path, so the endpoint stays the client's.
         Bridge::Messages(chat) if candidate.format == ProviderFormat::Openai => {
             let chat = chat.as_ref().map_err(TransformError::clone)?;
-            Ok((endpoint, shape(chat, Endpoint::ChatComplete)?))
+            shape(chat, Endpoint::ChatComplete)
         }
-        Bridge::None | Bridge::Messages(_) => Ok((endpoint, shape(params, endpoint)?)),
+        Bridge::None | Bridge::Messages(_) => shape(params, endpoint),
     }
 }
 
@@ -2992,30 +3000,17 @@ mod tests {
     #[test]
     fn build_candidates_skips_unshapeable_and_keeps_rest() {
         let params = json!({ "model": "m", "input": "x" });
-        let shapeable = |id: &str| RouteCandidate {
-            route_id: id.into(),
-            supported_endpoints: Vec::new(),
-            hoist_system_messages: false,
-            format: ProviderFormat::Openai,
-            engine: None,
-            reasoning_format: None,
-            reasoning_policy: None,
-        };
+        let shapeable = declared_route("openai:b", vec![Endpoint::Embed.path()]);
         // (Anthropic, Embed) has no transform: that candidate is skipped and
         // the shapeable one still carries the request.
         let unshapeable = RouteCandidate {
-            route_id: "anthropic:a".into(),
-            supported_endpoints: Vec::new(),
-            hoist_system_messages: false,
             format: ProviderFormat::Anthropic,
-            engine: None,
-            reasoning_format: None,
-            reasoning_policy: None,
+            ..declared_route("anthropic:a", vec![Endpoint::Embed.path()])
         };
         let bodies = build_candidates(
             &params,
             Endpoint::Embed,
-            &[unshapeable.clone(), shapeable("openai:b")],
+            &[unshapeable.clone(), shapeable],
             None,
             None,
         )
@@ -3042,32 +3037,82 @@ mod tests {
     }
 
     #[test]
-    fn build_candidates_never_sends_other_endpoints_to_a_system_one_route() {
+    fn declared_paths_allow_existing_conversions() {
         let params = json!({ "model": "m", "messages": [{ "role": "user", "content": "hi" }] });
+        let candidates = [
+            declared_route("default", vec![]),
+            declared_route("system-one", vec![SYSTEMONE_PATH]),
+            declared_route("responses", vec![RESPONSES_PATH]),
+            declared_route("chat", vec![CHAT_COMPLETIONS_PATH]),
+            declared_route("completions", vec![Endpoint::Complete.path()]),
+            declared_route(
+                "system-one-and-chat",
+                vec![SYSTEMONE_PATH, CHAT_COMPLETIONS_PATH],
+            ),
+            RouteCandidate {
+                format: ProviderFormat::Anthropic,
+                ..declared_route("messages", vec![Endpoint::Messages.path()])
+            },
+        ];
+
+        for endpoint in [Endpoint::ChatComplete, Endpoint::Messages] {
+            let bodies = build_candidates(&params, endpoint, &candidates, None, None).unwrap();
+            assert_eq!(
+                bodies
+                    .iter()
+                    .map(|candidate| (candidate.route_id.as_str(), candidate.wire_endpoint))
+                    .collect::<Vec<_>>(),
+                [
+                    ("default", Endpoint::ChatComplete),
+                    ("chat", Endpoint::ChatComplete),
+                    ("system-one-and-chat", Endpoint::ChatComplete),
+                    ("messages", Endpoint::Messages),
+                ]
+            );
+        }
+        // Legacy Completions has its own upstream endpoint.
+        let bodies = build_candidates(
+            &json!({ "model": "m", "prompt": "hi" }),
+            Endpoint::Complete,
+            &candidates,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            bodies
+                .iter()
+                .map(|candidate| (candidate.route_id.as_str(), candidate.wire_endpoint))
+                .collect::<Vec<_>>(),
+            [
+                ("default", Endpoint::Complete),
+                ("completions", Endpoint::Complete),
+            ]
+        );
+    }
+
+    #[test]
+    fn embeddings_require_an_explicit_declaration() {
+        let params = json!({ "model": "m", "input": "hello" });
         let bodies = build_candidates(
             &params,
-            Endpoint::ChatComplete,
+            Endpoint::Embed,
             &[
-                declared_route("undeclared", vec![]),
-                declared_route("system-one", vec![SYSTEMONE_PATH]),
-                declared_route("responses", vec![RESPONSES_PATH]),
+                declared_route("default", vec![]),
+                declared_route("chat", vec![CHAT_COMPLETIONS_PATH]),
+                declared_route("embeddings", vec![Endpoint::Embed.path()]),
             ],
             None,
             None,
         )
         .unwrap();
-
-        assert_eq!(
-            bodies
-                .iter()
-                .map(|candidate| candidate.route_id.as_str())
-                .collect::<Vec<_>>(),
-            ["undeclared", "responses"]
-        );
+        assert_eq!(bodies.len(), 1);
+        assert_eq!(bodies[0].route_id, "embeddings");
+        assert_eq!(bodies[0].wire_endpoint, Endpoint::Embed);
     }
 
     #[test]
-    fn images_candidates_require_opt_in_and_chat_needs_a_chat_surface() {
+    fn image_and_chat_declarations_allow_both_endpoints() {
         let candidates = [
             declared_route("plain", vec![]),
             declared_route("images", vec![IMAGES_GENERATIONS_PATH]),
@@ -3127,7 +3172,7 @@ mod tests {
     #[test]
     fn build_candidates_filters_systemone_capability_without_reordering() {
         let params = json!({
-            "model": "kev-4b",
+            "model": "m",
             "state": "hello",
             "questions": { "ok": { "type": "noul" } }
         });
@@ -3138,7 +3183,7 @@ mod tests {
             &[
                 candidate("chat-only", vec![]),
                 candidate("systemone-a", vec![SYSTEMONE_PATH]),
-                candidate("systemone-b", vec![SYSTEMONE_PATH]),
+                candidate("systemone-b", vec![SYSTEMONE_PATH, CHAT_COMPLETIONS_PATH]),
             ],
             None,
             None,
@@ -3165,11 +3210,7 @@ mod tests {
 
     #[test]
     fn responses_bridge_drops_what_chat_cannot_carry() {
-        let bridge: RouteCandidate = serde_json::from_value(json!({
-            "routeId": "chat:m",
-            "format": "openai"
-        }))
-        .unwrap();
+        let bridge = declared_route("chat:m", vec![CHAT_COMPLETIONS_PATH]);
         let native: RouteCandidate = serde_json::from_value(json!({
             "routeId": "responses:m",
             "format": "openai",
@@ -3178,13 +3219,9 @@ mod tests {
         .unwrap();
         let routes = |request: &Value| {
             let converted = responses_to_chat_params(request);
-            let (params, endpoint) = match &converted {
-                Ok(chat) => (chat.clone(), Endpoint::ChatComplete),
-                Err(_) => (request.clone(), Endpoint::CreateModelResponse),
-            };
             build_candidates(
-                &params,
-                endpoint,
+                converted.as_ref().unwrap_or(request),
+                Endpoint::CreateModelResponse,
                 &[bridge.clone(), native.clone()],
                 None,
                 Some(ResponsesCandidateInput {
@@ -4032,7 +4069,7 @@ mod tests {
         let chat = responses_to_chat_params(&original).unwrap();
         let bodies = build_candidates(
             &chat,
-            Endpoint::ChatComplete,
+            Endpoint::CreateModelResponse,
             &[hoisting_candidate(true)],
             None,
             Some(ResponsesCandidateInput {

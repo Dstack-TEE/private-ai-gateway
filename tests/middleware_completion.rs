@@ -1351,7 +1351,7 @@ async fn systemone_unsupported_candidates_never_forward() {
 }
 
 #[tokio::test]
-async fn text_generation_never_forwards_to_a_native_only_route() {
+async fn unlisted_endpoints_never_forward() {
     for (native, route_id) in [
         (Endpoint::SystemOne, "acme:system-one"),
         (Endpoint::AudioTranscriptions, "acme:transcription"),
@@ -1377,6 +1377,12 @@ async fn text_generation_never_forwards_to_a_native_only_route() {
             },
             messages_input(false),
             responses_input(false),
+            CompletionInput {
+                endpoint: Endpoint::Embed,
+                endpoint_path: Endpoint::Embed.path(),
+                params: json!({"model":"gpt-test","input":"hi"}),
+                ..chat_input()
+            },
         ] {
             let endpoint = input.endpoint;
             let (status, _, body) =
