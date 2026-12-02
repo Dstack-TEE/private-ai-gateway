@@ -1641,6 +1641,7 @@ mod tests {
             images: None,
             scope: None,
             funding: None,
+            overflow_to_credits: None,
         };
         assert!(missing_profile_credential(&profile).contains("pap profiles login work"));
     }

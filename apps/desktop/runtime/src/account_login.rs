@@ -74,16 +74,23 @@ impl Authorization {
         profile: &ConfidentialProfileInput,
         workspace_id: Option<i64>,
         funding: Option<AccountFunding>,
+        overflow_to_credits: Option<bool>,
     ) -> Result<Credential, Error> {
         match self {
             Self::Inference(key) => {
                 if profile.provider == ServiceProvider::Redpill {
-                    let (saved_workspace, saved_funding) = match &key.auth {
-                        ProfileAuth::OAuth { scope, funding, .. } => (
+                    let (saved_workspace, saved_funding, saved_overflow) = match &key.auth {
+                        ProfileAuth::OAuth {
+                            scope,
+                            funding,
+                            overflow_to_credits,
+                            ..
+                        } => (
                             scope.as_ref().and_then(|scope| scope.workspace_id),
                             *funding,
+                            *overflow_to_credits,
                         ),
-                        _ => (None, None),
+                        _ => (None, None, None),
                     };
                     if saved_workspace != workspace_id {
                         return Err("Sign in to RedPill again to change workspace.".into());
@@ -92,6 +99,11 @@ impl Authorization {
                         funding != saved_funding.unwrap_or(AccountFunding::Credits)
                     }) {
                         return Err("Sign in to RedPill again to change billing method.".into());
+                    }
+                    if overflow_to_credits
+                        .is_some_and(|overflow| overflow != saved_overflow.unwrap_or(false))
+                    {
+                        return Err("Sign in to RedPill again to change balance use.".into());
                     }
                 }
                 Ok(key.clone())
@@ -109,12 +121,16 @@ impl Authorization {
                     name: &profile.name,
                     workspace_id: selected,
                     funding,
+                    overflow_to_credits,
                 };
                 let result = issue_redpill_key(&client, KEY_URL, access_token, request).await?;
                 if result.get("workspace_id").and_then(Value::as_i64) != Some(selected) {
                     return Err("Unexpected workspace in the account response".into());
                 }
                 let organization = string(&result, "account_name")?;
+                let issued = issued_funding(&result, funding)?;
+                let overflow_to_credits = issued_overflow(&result, overflow_to_credits)?
+                    .filter(|_| issued == Some(AccountFunding::Subscription));
                 Ok(Credential {
                     key: desktop_core::config::validate_api_key(&string(&result, "api_key")?)?,
                     auth: ProfileAuth::OAuth {
@@ -145,7 +161,8 @@ impl Authorization {
                             workspace_slug: None,
                             workspace_id: Some(selected),
                         })),
-                        funding: issued_funding(&result, funding)?,
+                        funding: issued,
+                        overflow_to_credits,
                     },
                 })
             }
@@ -243,6 +260,7 @@ impl PendingLogin {
         profile: &ConfidentialProfileInput,
         workspace_id: Option<i64>,
         funding: Option<AccountFunding>,
+        overflow_to_credits: Option<bool>,
     ) -> Result<Credential, Error> {
         self.validate(id)?;
         let candidate = desktop_core::config::resolve_profile(profile.clone(), None)?;
@@ -256,7 +274,12 @@ impl PendingLogin {
         if candidate.provider != ServiceProvider::Redpill && funding.is_some() {
             return Err("Billing method selection is only available for RedPill".into());
         }
-        let credential = authorization.issue(profile, workspace_id, funding).await?;
+        if overflow_to_credits.is_some() && funding != Some(AccountFunding::Subscription) {
+            return Err("Balance use is only available with Subscription billing".into());
+        }
+        let credential = authorization
+            .issue(profile, workspace_id, funding, overflow_to_credits)
+            .await?;
         // Save retries reuse this authorization’s issued key.
         *authorization = Authorization::Inference(credential.clone());
         Ok(credential)

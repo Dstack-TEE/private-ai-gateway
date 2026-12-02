@@ -161,6 +161,7 @@ fn key_request(installation_id: &str, funding: Option<AccountFunding>) -> KeyReq
         name: "Test",
         workspace_id: 1,
         funding,
+        overflow_to_credits: None,
     }
 }
 
@@ -249,6 +250,61 @@ async fn redpill_funding_uses_the_same_installation_and_retries_balance_for_lega
             Some("subscription")
         ]
     );
+}
+
+#[tokio::test]
+async fn redpill_balance_use_is_sent_with_subscription_and_dropped_only_when_off_for_legacy_servers(
+) {
+    let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let app = Router::new().route(
+        "/key",
+        post({
+            let requests = requests.clone();
+            move |Json(request): Json<Value>| async move {
+                let rejected = request.get("overflow_to_credits").is_some();
+                requests.lock().unwrap().push(request);
+                if rejected {
+                    return (
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        Json(json!({"detail": [{"type": "extra_forbidden", "loc": ["body", "overflow_to_credits"]}]})),
+                    );
+                }
+                (StatusCode::OK, Json(json!({"funding": "subscription"})))
+            }
+        }),
+    );
+    let (base, _server) = serve_test_app(app).await;
+    let client = client().unwrap();
+    let key_url = format!("{base}/key");
+    let issue = |overflow_to_credits| {
+        issue_redpill_key(
+            &client,
+            &key_url,
+            "test-token",
+            KeyRequest {
+                overflow_to_credits,
+                ..key_request("installation", Some(AccountFunding::Subscription))
+            },
+        )
+    };
+    let result = issue(Some(false)).await.unwrap();
+    assert_eq!(issued_overflow(&result, Some(false)).unwrap(), Some(false));
+    let error = issue(Some(true)).await.unwrap_err();
+    assert!(error.to_string().contains("does not support balance use"));
+    assert_eq!(
+        requests
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|request| request.get("overflow_to_credits").cloned())
+            .collect::<Vec<_>>(),
+        [Some(json!(false)), None, Some(json!(true))]
+    );
+
+    let reported = json!({"overflow_to_credits": true});
+    assert_eq!(issued_overflow(&reported, Some(true)).unwrap(), Some(true));
+    assert_eq!(issued_overflow(&reported, None).unwrap(), Some(true));
+    assert!(issued_overflow(&reported, Some(false)).is_err());
 }
 
 #[tokio::test]
@@ -348,6 +404,7 @@ async fn redpill_requires_an_explicit_accessible_workspace() {
                 images: None,
                 scope: None,
                 funding: None,
+                overflow_to_credits: None,
             },
             workspaces: vec![AccountWorkspace {
                 id: 7,
@@ -357,7 +414,7 @@ async fn redpill_requires_an_explicit_accessible_workspace() {
         },
     };
     for selection in [None, Some(999)] {
-        let result = authorization.issue(&profile, selection, None).await;
+        let result = authorization.issue(&profile, selection, None, None).await;
         assert_eq!(
             result.err().unwrap().to_string(),
             "Choose a workspace before saving"

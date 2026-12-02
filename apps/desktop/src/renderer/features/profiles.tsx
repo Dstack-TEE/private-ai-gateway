@@ -11,11 +11,11 @@ import { Button, buttonVariants } from "../components/ui/button";
 import { ActionItem } from "../components/action-item";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "../components/ui/tabs";
 import { PROFILE_TRANSFER, ProfileTransfer } from "../components/maintenance";
-import { Field, FieldError, FieldGroup, FieldLabel } from "../components/ui/field";
+import { Field, FieldContent, FieldDescription, FieldError, FieldGroup, FieldLabel } from "../components/ui/field";
 import { Alert, AlertDescription } from "../components/ui/alert";
 import { Input } from "../components/ui/input";
 import { ItemActions, ItemContent, ItemDescription, ItemGroup, ItemTitle } from "../components/ui/item";
-import { IconButton } from "../components/controls";
+import { IconButton, SwitchControl } from "../components/controls";
 import { AppDialog, AppDialogBody, useDialog, type DialogControl } from "../components/app-dialog";
 import { useConfirm, type Confirmation } from "../components/confirm";
 import { DialogFooter } from "../components/ui/dialog";
@@ -166,6 +166,7 @@ export function ProfileEditorDialog({ profile, startAfterSave = false, onClose, 
   const { session: login, auth: authorized } = account;
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<number>();
   const [selectedFunding, setSelectedFunding] = useState<AccountFunding>();
+  const [selectedOverflow, setSelectedOverflow] = useState<boolean>();
 
   const provider = SERVICE_PROVIDERS[draft.provider];
   const keyLabel = provider.keyLabel;
@@ -210,6 +211,9 @@ export function ProfileEditorDialog({ profile, startAfterSave = false, onClose, 
   const funding = redpillLogin
     ? selectedFunding ?? savedFunding ?? (balance.data?.usedPercent != null ? "subscription" : undefined)
     : !authorized ? savedFunding : undefined;
+  // Balance use applies only to Subscription billing and is off by default.
+  const savedOverflow = profile?.auth.kind === "oauth" && savedFunding === "subscription" ? profile.auth.overflowToCredits : undefined;
+  const overflowToCredits = funding === "subscription" ? selectedOverflow ?? savedOverflow ?? false : undefined;
   const needsAccountLogin = provider.accountLogin && authMethod === "account"
     && !authorized && (!savedCredentialApplies || profile?.auth.kind !== "oauth");
 
@@ -217,6 +221,7 @@ export function ProfileEditorDialog({ profile, startAfterSave = false, onClose, 
     if (!await account.cancel()) return;
     setSelectedWorkspaceId(undefined);
     setSelectedFunding(undefined);
+    setSelectedOverflow(undefined);
     const nextProvider = SERVICE_PROVIDERS[next];
     setDraft((current) => {
       const currentProvider = SERVICE_PROVIDERS[current.provider];
@@ -252,8 +257,8 @@ export function ProfileEditorDialog({ profile, startAfterSave = false, onClose, 
     onError: reportError,
   });
   const saveLogin = useMutation({
-    mutationFn: async ({ login: authorization, workspace, funding }: { login: LoginPresentation; workspace?: number; funding?: AccountFunding }) => {
-      const saved = await desktopApi.saveAccountLogin(authorization.id, draft, workspace, funding);
+    mutationFn: async ({ login: authorization, workspace, funding, overflowToCredits }: { login: LoginPresentation; workspace?: number; funding?: AccountFunding; overflowToCredits?: boolean }) => {
+      const saved = await desktopApi.saveAccountLogin(authorization.id, draft, workspace, funding, overflowToCredits);
       setState(saved);
       account.consume();
       if (startAfterSave) setState(await desktopApi.start(saved.config));
@@ -268,6 +273,7 @@ export function ProfileEditorDialog({ profile, startAfterSave = false, onClose, 
     mutationFn: async ({ workspace, question }: { workspace: number | undefined; question?: Confirmation }) => {
       if (question && !await confirm(question)) return;
       setSelectedFunding(undefined);
+      setSelectedOverflow(undefined);
       const signedIn = await account.authorize(draft);
       if (!signedIn || (provider.workspaces && workspace === undefined)) return;
       const offered = signedIn.details.workspaces;
@@ -287,6 +293,7 @@ export function ProfileEditorDialog({ profile, startAfterSave = false, onClose, 
         login: signedIn.login,
         workspace: workspace ?? (offered.length === 1 ? offered[0]?.id : undefined),
         funding: draft.provider === "redpill" ? savedFunding : undefined,
+        overflowToCredits: draft.provider === "redpill" && savedFunding === "subscription" ? savedOverflow ?? false : undefined,
       });
     },
     onMutate: () => setError(undefined),
@@ -315,7 +322,7 @@ export function ProfileEditorDialog({ profile, startAfterSave = false, onClose, 
   };
   const submit = () => {
     if (working || frozen || needsAccountLogin || needsWorkspace || checkingFunding) return;
-    if (authorized && login && authMethod === "account") saveLogin.mutate({ login, workspace: workspaceId, funding });
+    if (authorized && login && authMethod === "account") saveLogin.mutate({ login, workspace: workspaceId, funding, overflowToCredits });
     // Another workspace needs a new sign-in.
     else if (authMethod === "account" && provider.workspaces && workspaceId !== undefined && workspaceId !== savedScope?.workspaceId) {
       connect.mutate({ workspace: workspaceId, question: running && profile?.id === state.activeProfileId ? reconnectQuestion : undefined });
@@ -382,7 +389,15 @@ export function ProfileEditorDialog({ profile, startAfterSave = false, onClose, 
                       if (value === "subscription" || value === "credits") setSelectedFunding(value);
                     }} />
                   </FormField>}
-                  {!redpillLogin && funding && <p className="text-sm">Billing method · {funding === "subscription" ? "Subscription" : "Balance"}</p>}
+                  {redpillLogin && funding === "subscription" && <Field orientation="horizontal">
+                    <FieldContent>
+                      <FieldLabel htmlFor="profile-balance-use">Use balance beyond the plan</FieldLabel>
+                      <FieldDescription id="profile-balance-use-note">Other models, and use after the weekly limit, bill your credits up to an optional spending limit.</FieldDescription>
+                    </FieldContent>
+                    <SwitchControl id="profile-balance-use" label="Use balance beyond the plan" aria-describedby="profile-balance-use-note"
+                      checked={overflowToCredits ?? false} disabled={working || frozen} onToggle={() => setSelectedOverflow(!overflowToCredits)} />
+                  </Field>}
+                  {!redpillLogin && funding && <p className="text-sm">Billing method · {funding === "subscription" ? `Subscription${overflowToCredits ? " · Balance use on" : ""}` : "Balance"}</p>}
                 </> : <Button type="button" variant="default" size="lg" className="w-full" disabled={working || frozen || !draft.name.trim()} onClick={signIn}><ServiceLogo provider={draft.provider} className="size-4" />Sign In to {provider.label}</Button>}
               </FieldGroup>
             </TabsContent>

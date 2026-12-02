@@ -127,6 +127,7 @@ pub mod requests {
             profile: ConfidentialProfileInput,
             workspace_id: Option<i64>,
             funding: Option<AccountFunding>,
+            overflow_to_credits: Option<bool>,
         } -> AppStateWire;
         GetOrganizationUrl { organization_slug: String } -> String;
         GetTopUpUrl { provider: ServiceProvider, scope_slug: Option<String> } -> String;
@@ -477,6 +478,7 @@ async fn save_account_login(
             profile: input.profile,
             workspace_id: input.workspace_id,
             funding: input.funding,
+            overflow_to_credits: input.overflow_to_credits,
         },
     )
     .await;

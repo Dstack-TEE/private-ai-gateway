@@ -57,6 +57,7 @@ impl DesktopRuntime {
         profile: ConfidentialProfileInput,
         workspace_id: Option<i64>,
         funding: Option<AccountFunding>,
+        overflow_to_credits: Option<bool>,
     ) -> Result<AccountSaveResult, Error> {
         uuid::Uuid::parse_str(&operation_id).map_err(|_| "Invalid save operation ID")?;
         let mut operation = self
@@ -80,7 +81,7 @@ impl DesktopRuntime {
         // request. A reconnect can read its final outcome without issuing again.
         tokio::spawn(async move {
             let result = match runtime
-                .save_account_login(id, profile, workspace_id, funding)
+                .save_account_login(id, profile, workspace_id, funding, overflow_to_credits)
                 .await
             {
                 Ok(state) => AccountSaveResult::Complete {
@@ -122,12 +123,13 @@ impl DesktopRuntime {
         profile: ConfidentialProfileInput,
         workspace_id: Option<i64>,
         funding: Option<AccountFunding>,
+        overflow_to_credits: Option<bool>,
     ) -> Result<AppState, Error> {
         let mut slot = self.account_login.lock().await;
         let credential = slot
             .as_mut()
             .ok_or("Account sign-in is no longer active.")?
-            .credential(&id, &profile, workspace_id, funding)
+            .credential(&id, &profile, workspace_id, funding, overflow_to_credits)
             .await?;
         let saved = self
             .persist_configuration(

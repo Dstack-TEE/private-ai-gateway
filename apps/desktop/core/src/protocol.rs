@@ -186,6 +186,7 @@ commands! {
         profile: ConfidentialProfileInput,
         workspace_id: Option<i64>,
         funding: Option<AccountFunding>,
+        overflow_to_credits: Option<bool>,
     } -> AccountSaveResult;
     AccountSaveResult { operation_id: String } -> AccountSaveResult;
     GetAccountDetails { profile_id: String } -> AccountLoginDetails;

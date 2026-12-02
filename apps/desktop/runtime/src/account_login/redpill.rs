@@ -14,6 +14,8 @@ pub(super) struct KeyRequest<'a> {
     pub workspace_id: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub funding: Option<AccountFunding>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overflow_to_credits: Option<bool>,
 }
 
 pub(super) async fn issue_redpill_key(
@@ -28,26 +30,49 @@ pub(super) async fn issue_redpill_key(
     if status.is_success() {
         return Ok(data);
     }
-    // Legacy FastAPI validation rejects the extra field before issuing a key.
-    // Omitting funding on a current server can issue a subscription key.
-    if status == StatusCode::UNPROCESSABLE_ENTITY
-        && matches!(data["detail"].as_array().map(Vec::as_slice), Some([error])
-            if error["type"] == "extra_forbidden" && error["loc"] == json!(["body", "funding"]))
-    {
-        match request.funding {
-            Some(AccountFunding::Credits) => {
-                request.funding = None;
-                return response(send(&request)).await;
-            }
-            Some(AccountFunding::Subscription) => {
+    // Legacy FastAPI validation rejects extra fields before issuing a key.
+    // Omitting funding on a current server can issue a subscription key, so a
+    // field is dropped only when its omission means the same request: Balance
+    // billing, or balance use off.
+    let rejected = (status == StatusCode::UNPROCESSABLE_ENTITY)
+        .then(|| data["detail"].as_array())
+        .flatten()
+        .filter(|errors| !errors.is_empty())
+        .and_then(|errors| {
+            errors
+                .iter()
+                .map(|error| {
+                    (error["type"] == "extra_forbidden")
+                        .then(|| error["loc"].as_array())
+                        .flatten()
+                        .and_then(|loc| match loc.as_slice() {
+                            [body, field] if body == "body" => field.as_str(),
+                            _ => None,
+                        })
+                })
+                .collect::<Option<Vec<_>>>()
+        });
+    let Some(rejected) = rejected else {
+        return Err(account_error(status, &data));
+    };
+    for field in rejected {
+        match (field, request.funding, request.overflow_to_credits) {
+            ("funding", Some(AccountFunding::Credits), _) => request.funding = None,
+            ("funding", Some(AccountFunding::Subscription), _) => {
                 return Err(Error::account(
                     "Account: This RedPill server does not support subscription keys.",
                 ));
             }
-            None => {}
+            ("overflow_to_credits", _, Some(false)) => request.overflow_to_credits = None,
+            ("overflow_to_credits", _, Some(true)) => {
+                return Err(Error::account(
+                    "Account: This RedPill server does not support balance use on subscription keys.",
+                ));
+            }
+            _ => return Err(account_error(status, &data)),
         }
     }
-    Err(account_error(status, &data))
+    response(send(&request)).await
 }
 
 pub(super) fn issued_funding(
@@ -66,6 +91,25 @@ pub(super) fn issued_funding(
     }
     Ok(funding)
 }
+
+/// The balance use of an issued key: the server's answer when it reports one,
+/// otherwise the requested value.
+pub(super) fn issued_overflow(
+    data: &Value,
+    requested: Option<bool>,
+) -> Result<Option<bool>, Error> {
+    let issued = match data.get("overflow_to_credits") {
+        None | Some(Value::Null) => return Ok(requested),
+        Some(value) => value
+            .as_bool()
+            .ok_or("Invalid balance use in the account response")?,
+    };
+    if requested.is_some_and(|requested| requested != issued) {
+        return Err("RedPill returned a key with unexpected balance use. Sign in again.".into());
+    }
+    Ok(Some(issued))
+}
+
 /// The device authorization grant (RFC 8628) Clerk advertises in discovery.
 const DEVICE_CODE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 
@@ -249,6 +293,7 @@ pub(super) fn redpill_details(account: &Value) -> Result<AccountLoginDetails, Er
                 ..AccountScope::default()
             })),
             funding: None,
+            overflow_to_credits: None,
         },
         workspaces: parse_workspaces(account)?,
     })
