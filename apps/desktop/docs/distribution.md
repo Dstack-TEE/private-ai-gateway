@@ -304,8 +304,10 @@ lists only the commits since the last beta, so curate the notes before merging.
    - commit the [Mac App Store What's New](mac-app-store.md#submit-and-rollback)
      for the stable version on that branch.
 
-   Every `Desktop release PR` run rewrites both, so while the PR is open, do
-   not push `apps/desktop` changes to `main` or run that workflow.
+   When `Desktop release PR` refreshes the PR, release-please rewrites the body
+   and force-updates the release branch from `main`, dropping manual commits.
+   After a rerun that refreshes the PR, redo the curated PR body,
+   `CHANGELOG.md`, and `release_notes.txt` edits.
 5. Save both update feeds, which [stopping a bad stable
    release](#stopping-a-bad-stable-release) restores, then merge the PR:
 
@@ -318,7 +320,10 @@ lists only the commits since the last beta, so curate the notes before merging.
    never **Re-run all jobs**, which would upload the App Store build number
    again. Check the `Desktop Mac App Store Review` summary for processing or
    submission blockers. See [Submit and rollback](mac-app-store.md#submit-and-rollback)
-   for manual recovery with the uploaded build.
+   for manual recovery with the uploaded build. If stale notes caused the tag
+   run to fail, **Re-run failed jobs** still reads the tag commit, so recover
+   by dispatching `Desktop Mac App Store Review` from `main` with `whats_new`
+   set or with `release_notes.txt` fixed on `main`.
 7. [Confirm the published artifacts](#confirming-published-artifacts).
 8. After the release:
    - verify that the automatic submission reached App Review in App Store
