@@ -10,27 +10,40 @@ import { publishedRelease, releaseChannel } from "./release-channel.mjs";
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const reviewFixtureRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures/app-store-review");
+const appStoreReleaseNotes = "apps/desktop/packaging/app-store/release_notes.txt";
 
 async function readWorkflow(name) {
   return load(await readFile(path.join(repositoryRoot, ".github/workflows", name), "utf8"));
 }
 
-async function extractWhatsNew(version, { override = "", changelog } = {}) {
+async function readWhatsNew(version, { override = "", notes } = {}) {
   const review = await readWorkflow("desktop-mac-app-store-review.yml");
-  const step = review.jobs.review.steps.find((step) => step.name === "Extract What's New from the desktop changelog");
-  assert.ok(step, "missing What's New extraction step");
+  const step = review.jobs["release-notes"].steps.find((step) => step.id === "notes");
+  assert.ok(step, "missing What's New step");
   const directory = await mkdtemp(path.join(tmpdir(), "app-store-review-"));
+  const outputPath = path.join(directory, "output");
+  const summaryPath = path.join(directory, "summary");
   try {
-    if (changelog !== undefined) {
-      await mkdir(path.join(directory, "apps/desktop"), { recursive: true });
-      await writeFile(path.join(directory, "apps/desktop/CHANGELOG.md"), changelog);
+    if (typeof notes === "string") {
+      const notesPath = path.join(directory, appStoreReleaseNotes);
+      await mkdir(path.dirname(notesPath), { recursive: true });
+      await writeFile(notesPath, notes);
     }
     execFileSync("bash", ["-c", step.run], {
-      cwd: changelog === undefined ? repositoryRoot : directory,
-      env: { ...process.env, REVIEW_VERSION: version, REVIEW_WHATS_NEW: override, ASC_REVIEW_ROOT: directory },
+      cwd: notes === undefined ? repositoryRoot : directory,
+      env: {
+        ...process.env,
+        ASC_REVIEW_VERSION: version,
+        REVIEW_WHATS_NEW: override,
+        GITHUB_OUTPUT: outputPath,
+        GITHUB_STEP_SUMMARY: summaryPath,
+      },
       stdio: "pipe",
     });
-    return await readFile(path.join(directory, "whats-new.txt"), "utf8");
+    const output = await readFile(outputPath, "utf8");
+    const match = output.match(/^whats_new<<([^\n]+)\n([\s\S]*)\n\1\n$/);
+    assert.ok(match, "missing multiline What's New output");
+    return { text: match[2], summary: await readFile(summaryPath, "utf8") };
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -159,7 +172,15 @@ test("successful stable uploads call App Store review with the uploaded version 
   assert.deepEqual(Object.keys(review.on.workflow_dispatch.inputs).sort(), ["build_number", "dry_run", "version", "whats_new"]);
   assert.equal(review.on.workflow_dispatch.inputs.whats_new.required, false);
   assert.equal(review.on.workflow_dispatch.inputs.whats_new.type, "string");
+  const notes = review.jobs["release-notes"];
+  assert.equal(notes.environment, undefined);
+  assert.equal(notes.outputs.whats_new, "${{ steps.notes.outputs.whats_new }}");
+  assert.equal(notes.steps.find((step) => step.id === "notes").env.REVIEW_WHATS_NEW,
+    "${{ github.ref_type != 'tag' && inputs.whats_new || '' }}");
   const job = review.jobs.review;
+  assert.equal(job.needs, "release-notes");
+  assert.equal(job.if, "${{ !inputs.dry_run || github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' }}");
+  assert.equal(job.env.REVIEW_WHATS_NEW, "${{ needs.release-notes.outputs.whats_new }}");
   assert.equal(job.environment, "app-store-review");
   assert.deepEqual(job.permissions, { contents: "read" });
   assert.deepEqual(review.concurrency, {
@@ -290,6 +311,7 @@ test("App Store staging reuses an editable Mac version and stops for active revi
     GITHUB_STEP_SUMMARY: path.join(directory, "summary"),
     JQ_UNRELEASED_VERSION: stage.env.JQ_UNRELEASED_VERSION,
     REVIEW_FIXTURES: reviewFixtureRoot,
+    REVIEW_WHATS_NEW: "A user-visible change.",
   };
   const calls = path.join(directory, "calls");
   const target = path.join(directory, "target-versions.json");
@@ -355,74 +377,37 @@ esac
   }
 });
 
-test("App Store What's New includes 0.5.0 desktop changes from every beta", async () => {
-  assert.equal(await extractWhatsNew("0.5.0"), [
-    "• clarify status during failed verification retries",
-    "• fetch DCAP collateral reliably and explain why it failed",
-    "• highlight the Local API examples with Shiki",
-    "• use the TypeSafe SDKs in the Decisions examples",
-    "• explain service verification failures, still fail closed",
-    "• add a Decisions tab to the Local API examples",
-    "• relay System One through local API",
-    "• skip non-text models in endpoint probes",
-    "",
-  ].join("\n"));
+test("App Store What's New publishes and previews the notes without the version header", async () => {
+  const [version, ...lines] = (await readFile(path.join(repositoryRoot, appStoreReleaseNotes), "utf8")).trimEnd().split("\n");
+  assert.match(version, /^\d+\.\d+\.\d+$/);
+  const { text, summary } = await readWhatsNew(version);
+  assert.equal(text, lines.join("\n"));
+  assert.equal(summary, `### Planned What's New for ${version}\n\n${lines.map((line) => `    ${line}\n`).join("")}\n`);
 });
 
-test("App Store What's New handles a stable release with no prerelease sections", async () => {
-  assert.equal(await extractWhatsNew("0.2.1"), [
-    "• OpenCode 2. OpenCode 2 reads the configuration Private AI Proxy writes, so connecting works as before. A native OpenCode 2 providers.private-ai-proxy entry could override the proxy's endpoint while the app still showed Connected; it is now reported as a conflict and the connection stays closed.",
-    "• Uninstall restores agents. pap stop --offline ends the protection session and restores every agent's own configuration without a running backend. The Windows uninstaller runs it (never during in-app updates); if the restore fails it explains why and lets you keep the restore data. On macOS and Linux, choose Stop All and Quit, or run pap stop --offline, before removing the app.",
-    "• Reduce Motion. With Reduce Motion on, every animation on the protection card stops.",
-    "",
-  ].join("\n"));
-});
-
-test("App Store What's New filters scopes and categories, strips metadata and deduplicates", async () => {
-  const changelog = `## [2.1.0]
-### Features
-* **desktop:** newer release
-## [2.0.0]
-### Features
-* **desktop:** add [examples](https://example.com) with \`pap\` ([#123](https://example.com/issues/123)) ([abcdef0](https://example.com/commit/abcdef0))
-* **ci:** internal workflow
-* **desktop-e2e:** internal test
-* **server:** internal service
-### Documentation
-* **desktop:** documentation
-### Miscellaneous Chores
-* **desktop:** release 2.0.0
-## [2.0.0-beta.1]
-* **desktop:** outside a category
-### Bug Fixes
-* add examples with pap
-* fix **startup**
-* keep \`~/.config/profile_name\` and _formatting_
-## [1.0.0]
-### Features
-* **desktop:** previous release
-`;
-  assert.equal(await extractWhatsNew("2.0.0", { changelog }), "• add examples with pap\n• fix startup\n• keep ~/.config/profile_name and formatting\n");
+test("App Store What's New requires notes for the requested version", async () => {
+  await assert.rejects(readWhatsNew("1.0.0", { notes: "0.9.0\nOlder notes\n" }),
+    /Update apps\/desktop\/packaging\/app-store\/release_notes\.txt for Mac App Store version 1\.0\.0/);
+  await assert.rejects(readWhatsNew("1.0.0", { notes: null }),
+    /Update it for Mac App Store version 1\.0\.0/);
 });
 
 test("App Store What's New override preserves text and normalizes dispatch separators", async () => {
-  // The override also works without a matching changelog version.
   for (const [override, expected] of [
-    [" \n**Use `pap`**\nKeep $HOME and $(example) literal\n ", "**Use `pap`**\nKeep $HOME and $(example) literal\n"],
-    [" First change\\nSecond change ", "First change\nSecond change\n"],
-    [" First change • Second change ", "First change\nSecond change\n"],
+    [" \n**Use `pap`**\nKeep $HOME and $(example) literal\n ", "**Use `pap`**\nKeep $HOME and $(example) literal"],
+    [" First change\\nSecond change ", "First change\nSecond change"],
+    [" First change • Second change ", "First change\nSecond change"],
   ]) {
-    assert.equal(await extractWhatsNew("9.9.9", { override }), expected);
+    assert.equal((await readWhatsNew("9.9.9", { override, notes: null })).text, expected);
   }
 });
 
-test("App Store What's New rejects missing or empty notes and enforces the character limit", async () => {
-  await assert.rejects(extractWhatsNew("9.9.9"), /No changelog section found/);
-  await assert.rejects(extractWhatsNew("0.5.0", { override: " \\n • " }), /What's New must not be empty/);
-  await assert.rejects(extractWhatsNew("1.0.0", { changelog: "## [1.0.0]\n### Features\n* **ci:** internal only\n" }), /What's New must not be empty/);
-  assert.equal(await extractWhatsNew("0.5.0", { override: "a".repeat(4000) }), `${"a".repeat(4000)}\n`);
-  await assert.rejects(extractWhatsNew("0.5.0", { override: "a".repeat(4001) }), /4000-character limit/);
-  await assert.rejects(extractWhatsNew("1.0.0", { changelog: `## [1.0.0]\n### Features\n* ${"a".repeat(3999)}\n` }), /4000-character limit/);
+test("App Store What's New rejects empty notes and enforces the character limit", async () => {
+  await assert.rejects(readWhatsNew("1.0.0", { override: " \\n • " }), /What's New must not be empty/);
+  await assert.rejects(readWhatsNew("1.0.0", { notes: "1.0.0\n \n" }), /What's New must not be empty/);
+  const limit = "a".repeat(4000);
+  assert.equal((await readWhatsNew("1.0.0", { notes: `1.0.0\n${limit}\n` })).text, limit);
+  await assert.rejects(readWhatsNew("1.0.0", { notes: `1.0.0\n${limit}a\n` }), /4000-character limit/);
 });
 
 test("App Store review jq selectors match captured asc response shapes", async () => {
