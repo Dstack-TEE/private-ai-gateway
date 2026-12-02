@@ -117,13 +117,29 @@ An allow response:
 | `candidates[].engine` | No | `sglang` or `vllm` for engine-specific shaping. Omit for managed APIs. |
 | `candidates[].reasoningFormat` | No | Upstream reasoning dialect: `reasoning_effort`, `reasoning`, `chat_template_thinking`, `chat_template_enable_thinking`, or `thinking_type`. `thinking_type` writes DeepSeek's `thinking.type` switch and uses `reasoning_effort` for the level. When omitted, a candidate with an `engine` uses `reasoning_effort` and any other candidate uses the nested `reasoning` object. See [Reasoning format](#reasoning-format). |
 | `candidates[].reasoningPolicy` | No | Deployment reasoning policy applied by the gateway. See [Reasoning policy](#reasoning-policy). |
-| `candidates[].supportedEndpoints` | No | Paths the upstream serves natively. Apart from dedicated System One candidates (below), a `/v1/responses` request goes unchanged to a candidate that lists `/v1/responses`; any other candidate receives a chat completion and the gateway converts the response back. A candidate that lists `/v1/systemone` is a dedicated System One upstream: it receives only `/v1/systemone` requests, and a `/v1/systemone` request goes to no other candidate and is never converted to chat. Buffered image, audio and rerank requests go only to OpenAI-format candidates listing the exact requested endpoint (`/v1/images/generations`, `/v1/images/edits`, `/v1/audio/transcriptions`, `/v1/audio/speech` or `/v1/rerank`); this opt-in does not stop those candidates serving chat. Omitted means no native endpoint. A request with no candidate left returns `404 model_not_found`. |
+| `candidates[].supportedEndpoints` | No | Paths the upstream serves natively. See [Endpoint eligibility](#endpoint-eligibility). |
 | `candidates[].hoistSystemMessages` | No | When `true` on an `openai` candidate, the gateway rewrites a chat completion body, including a `/v1/responses` request converted to chat, so that it has at most one `system` message and that message is first. See [System message hoisting](#system-message-hoisting). Omitted means `false`. |
 | `userId`, `organizationId`, `workspaceId` | No for anonymous traffic; otherwise all three required | Positive integer tenant identity and resource scope, copied to post-consult reports. `userId` also keys the middleware prompt-cache partition on supported providers; organization/workspace IDs do not change that partition. Partial groups, zero, and negative values make the consult response invalid. |
 | `virtualKeyId` | No | Opaque integer copied to post-consult reports. |
 | `spendMode` | No | `regular`, `subscription`, or `subscription_overflow`. |
 | `userTier` | No | Sent to every upstream attempt as the `x-user-tier` header. |
 | `rateLimit` | No | Used on a denied `429`; object fields are `limit` and Unix-seconds `resetAt`. |
+
+### Endpoint eligibility
+
+A candidate with a nonempty `supportedEndpoints` list and no text-generation
+path serves only its listed endpoints. To serve both a native endpoint and chat,
+list the native path and at least one of `/v1/chat/completions`, `/v1/completions`,
+`/v1/messages` or `/v1/responses`. Candidates with a text-generation path and
+candidates with an omitted or empty list use the existing text-generation
+and embeddings routing. An eligible candidate listing `/v1/responses` receives
+the native Responses request. Other eligible candidates receive a chat
+completion and the gateway converts the response back.
+
+System One candidates serve only `/v1/systemone` even when their list includes
+other paths, and the request requires exact opt-in. Buffered image, audio and
+rerank requests require OpenAI-format candidates that list the exact requested
+path. A request with no eligible candidate returns `404 model_not_found`.
 
 ### Rerank routing and metering
 
@@ -136,10 +152,7 @@ usage. See the [API reference](api-reference.md#reranking) for the wire contract
 ### Image generation
 
 `/v1/images/generations` is default-off in middleware mode: each eligible
-`openai` candidate must list that exact path in `supportedEndpoints`. Omitted
-or empty lists do not opt in. No eligible candidate returns the existing
-`404 model_not_found`. The image opt-in does not dedicate a candidate; chat
-continues to route to it. `anthropic` format does not support image generation.
+`openai` candidate must list that exact path in `supportedEndpoints`.
 Only reviewed verifiable models should be offered; the initial NEAR model is
 `black-forest-labs/FLUX.2-klein-4B` over the existing TLS SPKI-bound adapter.
 

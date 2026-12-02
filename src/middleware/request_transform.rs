@@ -16,7 +16,9 @@ use base64::Engine as _;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
-use crate::aggregator::service::{RESPONSES_PATH, SYSTEMONE_PATH};
+use crate::aggregator::service::{
+    CHAT_COMPLETIONS_PATH, COMPLETIONS_PATH, MESSAGES_PATH, RESPONSES_PATH, SYSTEMONE_PATH,
+};
 
 use super::reasoning::validate_effective;
 use super::types::{
@@ -233,14 +235,13 @@ pub struct ShapedCandidate {
 }
 
 /// Shape one body per candidate, preserving failover order, after dropping the
-/// candidates that cannot serve `endpoint` (a dedicated System One route serves
-/// only System One, which goes nowhere else). Each entry is the
+/// candidates that cannot serve `endpoint`. Each entry is the
 /// candidate's `route_id`, its transformed body, and the endpoint the body is
 /// shaped for — the upstream path it must be forwarded to.
 ///
 /// `responses` is the client's original Responses request. A candidate listing
 /// `/v1/responses` in `supportedEndpoints` gets that original shaped for the
-/// Responses endpoint; every other candidate gets `params`, the chat body.
+/// Responses endpoint; other eligible candidates get `params`, the chat body.
 ///
 /// A candidate that cannot shape THIS request is skipped (never surfaced to
 /// the client), and the remaining candidates keep the request alive: with
@@ -263,17 +264,24 @@ pub fn build_candidates(
             .any(|candidate| candidate.format == ProviderFormat::Openai))
     .then(|| messages_to_chat_params(params));
     for candidate in candidates {
-        // A System One upstream is dedicated: it receives System One requests
-        // and nothing else, and System One requests go nowhere else.
-        if (endpoint == Endpoint::SystemOne) != candidate.supports_endpoint(SYSTEMONE_PATH) {
+        // Any declared text-generation surface keeps the existing chat bridges.
+        // A nonempty list of other surfaces restricts the route to those paths.
+        let native_only = !candidate.supported_endpoints.is_empty()
+            && !candidate.supported_endpoints.iter().any(|path| {
+                matches!(
+                    path.as_str(),
+                    CHAT_COMPLETIONS_PATH | COMPLETIONS_PATH | MESSAGES_PATH | RESPONSES_PATH
+                )
+            });
+        if (endpoint == Endpoint::SystemOne) != candidate.supports_endpoint(SYSTEMONE_PATH)
+            || ((endpoint.is_buffered_native() || native_only)
+                && !candidate.supports_endpoint(endpoint.path()))
+        {
             tracing::debug!(
                 route_id = %candidate.route_id,
                 endpoint = endpoint.path(),
                 "candidate does not serve this endpoint; skipping"
             );
-            continue;
-        }
-        if endpoint.is_buffered_native() && !candidate.supports_endpoint(endpoint.path()) {
             continue;
         }
         let bridge = match &messages_chat {
@@ -3059,16 +3067,14 @@ mod tests {
     }
 
     #[test]
-    fn images_candidates_require_opt_in_without_dedicating_the_model() {
-        let route = |id, endpoints| {
-            let mut route: RouteCandidate =
-                serde_json::from_value(json!({"routeId":id,"format":"openai"})).unwrap();
-            route.supported_endpoints = endpoints;
-            route
-        };
+    fn images_candidates_require_opt_in_and_chat_needs_a_chat_surface() {
         let candidates = [
-            route("plain", vec![]),
-            route("images", vec![IMAGES_GENERATIONS_PATH.into()]),
+            declared_route("plain", vec![]),
+            declared_route("images", vec![IMAGES_GENERATIONS_PATH]),
+            declared_route(
+                "mixed",
+                vec![IMAGES_GENERATIONS_PATH, CHAT_COMPLETIONS_PATH],
+            ),
         ];
         let params = json!({"model":"image","prompt":"hi","n":2,"style":"vivid"});
         let shaped = build_candidates(
@@ -3079,8 +3085,13 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(shaped.len(), 1);
-        assert_eq!(shaped[0].route_id, "images");
+        assert_eq!(
+            shaped
+                .iter()
+                .map(|candidate| candidate.route_id.as_str())
+                .collect::<Vec<_>>(),
+            ["images", "mixed"]
+        );
         assert_eq!(
             shaped[0].body,
             json!({"model":"image","prompt":"hi","n":2,"response_format":"b64_json"})
@@ -3095,11 +3106,14 @@ mod tests {
         .unwrap()
         .is_empty());
         let chat = json!({"model":"image","messages":[{"role":"user","content":"hi"}]});
+        let shaped =
+            build_candidates(&chat, Endpoint::ChatComplete, &candidates, None, None).unwrap();
         assert_eq!(
-            build_candidates(&chat, Endpoint::ChatComplete, &candidates, None, None)
-                .unwrap()
-                .len(),
-            2
+            shaped
+                .iter()
+                .map(|candidate| candidate.route_id.as_str())
+                .collect::<Vec<_>>(),
+            ["plain", "mixed"]
         );
         assert!(transform_to_provider_request(
             ProviderFormat::Anthropic,
