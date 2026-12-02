@@ -129,8 +129,9 @@ impl Authorization {
                 }
                 let organization = string(&result, "account_name")?;
                 let issued = issued_funding(&result, funding)?;
-                let overflow_to_credits = issued_overflow(&result, overflow_to_credits)?
-                    .filter(|_| issued == Some(AccountFunding::Subscription));
+                // The key response does not report balance use; keep the accepted request.
+                let overflow_to_credits =
+                    overflow_to_credits.filter(|_| issued == Some(AccountFunding::Subscription));
                 Ok(Credential {
                     key: desktop_core::config::validate_api_key(&string(&result, "api_key")?)?,
                     auth: ProfileAuth::OAuth {

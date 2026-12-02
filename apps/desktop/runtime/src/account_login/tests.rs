@@ -287,8 +287,7 @@ async fn redpill_balance_use_is_sent_with_subscription_and_dropped_only_when_off
             },
         )
     };
-    let result = issue(Some(false)).await.unwrap();
-    assert_eq!(issued_overflow(&result, Some(false)).unwrap(), Some(false));
+    issue(Some(false)).await.unwrap();
     let error = issue(Some(true)).await.unwrap_err();
     assert!(error.to_string().contains("does not support balance use"));
     assert_eq!(
@@ -300,11 +299,6 @@ async fn redpill_balance_use_is_sent_with_subscription_and_dropped_only_when_off
             .collect::<Vec<_>>(),
         [Some(json!(false)), None, Some(json!(true))]
     );
-
-    let reported = json!({"overflow_to_credits": true});
-    assert_eq!(issued_overflow(&reported, Some(true)).unwrap(), Some(true));
-    assert_eq!(issued_overflow(&reported, None).unwrap(), Some(true));
-    assert!(issued_overflow(&reported, Some(false)).is_err());
 }
 
 #[tokio::test]

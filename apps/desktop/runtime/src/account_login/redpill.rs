@@ -92,24 +92,6 @@ pub(super) fn issued_funding(
     Ok(funding)
 }
 
-/// The balance use of an issued key: the server's answer when it reports one,
-/// otherwise the requested value.
-pub(super) fn issued_overflow(
-    data: &Value,
-    requested: Option<bool>,
-) -> Result<Option<bool>, Error> {
-    let issued = match data.get("overflow_to_credits") {
-        None | Some(Value::Null) => return Ok(requested),
-        Some(value) => value
-            .as_bool()
-            .ok_or("Invalid balance use in the account response")?,
-    };
-    if requested.is_some_and(|requested| requested != issued) {
-        return Err("RedPill returned a key with unexpected balance use. Sign in again.".into());
-    }
-    Ok(Some(issued))
-}
-
 /// The device authorization grant (RFC 8628) Clerk advertises in discovery.
 const DEVICE_CODE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 
