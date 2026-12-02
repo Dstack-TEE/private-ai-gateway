@@ -242,12 +242,25 @@ pub struct AccountLoginOptions {
     /// RedPill billing method. Defaults to the account's available subscription or balance.
     #[arg(long, value_enum)]
     pub funding: Option<FundingChoice>,
+    /// With Subscription billing, bill the account balance for other models and use beyond the weekly limit.
+    #[arg(long, overrides_with = "no_balance_use")]
+    pub balance_use: bool,
+    /// With Subscription billing, stop at the plan's limits (the default).
+    #[arg(long, overrides_with = "balance_use")]
+    pub no_balance_use: bool,
     /// Print the authorization URL without launching a browser.
     #[arg(long)]
     pub no_browser: bool,
     /// Maximum sign-in wait in seconds
     #[arg(long, default_value_t = 900, value_parser = clap::value_parser!(u64).range(1..=900))]
     pub timeout: u64,
+}
+
+impl AccountLoginOptions {
+    /// The balance use flag, if either form was given.
+    pub fn balance_use(&self) -> Option<bool> {
+        (self.balance_use || self.no_balance_use).then_some(self.balance_use)
+    }
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]

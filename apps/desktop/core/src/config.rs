@@ -275,6 +275,9 @@ enum ProfileAuthTable {
         scope: Option<Box<AccountScope>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         funding: Option<AccountFunding>,
+        /// Whether a subscription key bills the account balance beyond the plan.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        overflow_to_credits: Option<bool>,
     },
 }
 
@@ -932,6 +935,7 @@ auth = { kind = "oauth", account-id = "user_1", scope = { organization-id = "org
                         workspace_id: Some(7),
                     })),
                     funding: Some(AccountFunding::Subscription),
+                    overflow_to_credits: Some(true),
                 },
                 verified_at: Some(1_700_000_000),
             },

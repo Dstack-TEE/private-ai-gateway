@@ -40,12 +40,14 @@ pub(crate) async fn dispatch(
             profile,
             workspace_id,
             funding,
+            overflow_to_credits,
         } => respond::<rpc::BeginAccountSave, _>(runtime.begin_account_save(
             operation_id,
             id,
             profile,
             workspace_id,
             funding,
+            overflow_to_credits,
         )),
         Command::AccountSaveResult { operation_id } => {
             respond::<rpc::AccountSaveResult, _>(runtime.account_save_result(&operation_id))

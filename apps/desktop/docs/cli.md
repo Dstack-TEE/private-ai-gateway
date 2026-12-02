@@ -729,7 +729,10 @@ service that lists models without authentication does not reject a wrong key
 there, so a bad key first shows as `service_key_rejected` on a request.
 Replace a saved key with `pap profiles verify <id> --replace-key` (hidden
 prompt) or `--key-stdin`. To restore an account credential, run
-`pap profiles login <id>`. Credentials use a hidden prompt
+`pap profiles login <id>`. For RedPill, `--funding subscription|balance` picks the
+billing method, and with Subscription `--balance-use` or `--no-balance-use` picks
+whether the key may bill the account balance beyond the plan (off by default; see
+[account login](account-login.md#device-code-and-cli)). Credentials use a hidden prompt
 or explicit `--key-stdin`. Never pass a credential as an argument. Changing an
 endpoint URL requires a credential for that destination, not implicit forwarding
 of the old one. Exported profiles do not contain credentials.

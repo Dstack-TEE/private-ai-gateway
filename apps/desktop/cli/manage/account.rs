@@ -108,6 +108,12 @@ pub(super) fn login(
     } else {
         None
     };
+    let overflow_to_credits = choose_balance_use(
+        global,
+        funding,
+        requested_balance_use(options.balance_use(), existing),
+        options.balance_use().is_some(),
+    )?;
     let operation_id = uuid::Uuid::new_v4().to_string();
     let initial = client.call(rpc::BeginAccountSave {
         operation_id: operation_id.clone(),
@@ -115,6 +121,7 @@ pub(super) fn login(
         profile,
         workspace_id,
         funding,
+        overflow_to_credits,
     });
     // Once submitted, an uncertain response must be reconciled by operation ID.
     pending.id = None;
@@ -196,6 +203,56 @@ fn choose_funding(
     }
 }
 
+/// The explicit flag, or the saved choice of a subscription profile.
+fn requested_balance_use(
+    explicit: Option<bool>,
+    existing: Option<&ConfidentialProfile>,
+) -> Option<bool> {
+    explicit.or_else(|| match &existing?.auth {
+        ProfileAuth::OAuth {
+            funding: Some(AccountFunding::Subscription),
+            overflow_to_credits,
+            ..
+        } => *overflow_to_credits,
+        _ => None,
+    })
+}
+
+/// Balance use applies only to Subscription billing and defaults to off.
+fn choose_balance_use(
+    global: &Global,
+    funding: Option<AccountFunding>,
+    requested: Option<bool>,
+    explicit: bool,
+) -> Result<Option<bool>, String> {
+    if funding != Some(AccountFunding::Subscription) {
+        if explicit {
+            return Err("--balance-use is only available with Subscription billing.".into());
+        }
+        return Ok(None);
+    }
+    if requested.is_some() || !global.interactive() {
+        return Ok(Some(requested.unwrap_or(false)));
+    }
+    eprint!("Use balance beyond the plan? [y/N]: ");
+    io::stderr()
+        .flush()
+        .map_err(|_| "Cannot show balance use prompt")?;
+    let mut input = String::new();
+    if io::stdin()
+        .read_line(&mut input)
+        .map_err(|_| "Cannot read balance use")?
+        == 0
+    {
+        return Err("Choose --balance-use or --no-balance-use and retry login.".into());
+    }
+    match input.trim().to_ascii_lowercase().as_str() {
+        "" | "n" | "no" => Ok(Some(false)),
+        "y" | "yes" => Ok(Some(true)),
+        _ => Err("Choose --balance-use or --no-balance-use and retry login.".into()),
+    }
+}
+
 /// The account workspace to save: the requested one, the only one, or one
 /// the user picks from the listed workspaces.
 fn workspace(
@@ -272,6 +329,28 @@ mod tests {
     }
 
     #[test]
+    fn relogin_keeps_saved_balance_use_only_for_subscription() {
+        let profile = |funding: &str| -> ConfidentialProfile {
+            serde_json::from_value(serde_json::json!({
+                "id": "work",
+                "name": "Work",
+                "provider": "redpill",
+                "remoteUrl": "https://tee.redpill.ai",
+                "auth": {"kind": "oauth", "accountId": "test", "funding": funding, "overflowToCredits": true},
+                "credentialSaved": true
+            }))
+            .unwrap()
+        };
+        let subscription = profile("subscription");
+        assert_eq!(requested_balance_use(None, Some(&subscription)), Some(true));
+        assert_eq!(
+            requested_balance_use(Some(false), Some(&subscription)),
+            Some(false)
+        );
+        assert_eq!(requested_balance_use(None, Some(&profile("credits"))), None);
+    }
+
+    #[test]
     fn oauth_login_supports_headless_device_code() {
         let parsed = crate::Cli::try_parse_from([
             "private-ai-proxy",
@@ -285,6 +364,8 @@ mod tests {
             "123",
             "--funding",
             "balance",
+            "--balance-use",
+            "--no-balance-use",
             "--no-browser",
         ])
         .unwrap();
@@ -300,6 +381,7 @@ mod tests {
             options.funding.map(Into::into),
             Some(super::AccountFunding::Credits)
         );
+        assert_eq!(options.balance_use(), Some(false));
         assert!(options.no_browser);
         assert!(crate::Cli::try_parse_from([
             "private-ai-proxy",

@@ -173,6 +173,7 @@ pap profiles login work --provider redpill
 pap profiles login personal --provider phala
 pap profiles login work --provider redpill --workspace 123 --no-browser
 pap profiles login work --funding balance
+pap profiles login work --funding subscription --balance-use
 pap start --profile work
 ```
 
@@ -183,6 +184,14 @@ Use `--funding subscription` or `--funding balance` to select one explicitly.
 When there is no saved or explicit choice, pap prompts users with an active
 subscription for a billing method in interactive mode. In noninteractive mode,
 RedPill selects its default.
+With Subscription billing, `--balance-use` lets other models, and use after the
+weekly limit, bill the account balance up to an optional spending limit set in
+the RedPill console; `--no-balance-use` keeps the key within the plan. Balance use
+is off by default, is saved with the profile like the billing method, and is
+reused on sign-in. Without a saved or explicit choice, interactive mode asks
+"Use balance beyond the plan? [y/N]". Either flag with Balance billing is an
+error. Changing it later takes a new sign-in, as changing the billing method
+does.
 No-browser supports remote terminals. CLI JSON mode returns
 non-secret profile state; login links/prompts go to stderr. A lost save response
 is reconciled by operation ID. Explicit `pap profiles verify` remains available;

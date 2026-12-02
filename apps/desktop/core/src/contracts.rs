@@ -316,6 +316,14 @@ pub enum ProfileAuth {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         funding: Option<AccountFunding>,
+        /// Whether a subscription key bills the account balance beyond the plan.
+        #[serde(
+            rename = "overflowToCredits",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[ts(optional)]
+        overflow_to_credits: Option<bool>,
     },
 }
 
