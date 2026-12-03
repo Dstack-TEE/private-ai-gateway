@@ -248,7 +248,7 @@ once the same current material is verified and their documents remain valid.
 ## How claims are derived
 
 A session carries six typed claims: `tee_attested`, `tcb_up_to_date`,
-`os_known_good`, `serving_software_known_good`, `gpu_attested`, and
+`os_known_good`, `serving_software_known_good`, `no_unattested_accelerators`, and
 `model_weights_provenance`. Each claim has a status (`asserted`, `refuted`, or
 `unknown`) and, when not `unknown`, a `source` and a `reason`. Current mappers
 use two sources: `hardware_proven`, read from the verified quote or its
@@ -278,12 +278,13 @@ Mappers that read these provider-reported facts read them the same way:
   gateway records instead of rejecting. No status leaves it `unknown`.
 - `production_os_image` of `true` asserts `os_known_good` as
   `verifier_derived`, and `false` refutes it.
-- `gpu_verified` of `true` asserts `gpu_attested` as `verifier_derived`.
-  For Chutes it records NRAS's signed, nonce-matched verdict, with the
-  CPU-binding limit above; it must not be read as an authenticated device
-  identity or continuity claim.
-  ArmetAI and SecretAI use mandatory signed GPU checks with their own CPU
-  bindings. `false` is ambiguous and leaves the claim `unknown`.
+- A `gpu_boot_attestation` asserts `no_unattested_accelerators` as
+  `hardware_proven`: the quote covers dstack OS's boot-time attestation of
+  every attached GPU. A `num_gpus` of 0 asserts it the same way, because no
+  accelerator is attached.
+- `gpu_verified` never asserts `no_unattested_accelerators`. An NRAS result
+  shows genuine CC GPUs, not that they are every accelerator attached to the
+  TEE, so it stays in `extra`.
 
 `model_weights_provenance` is `unknown` for every current verifier. Each
 provider's verification page states which claims its adapter asserts and why:

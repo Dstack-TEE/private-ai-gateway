@@ -76,7 +76,7 @@ The gateway decrypts before receipt finalization, so the receipt's response hash
 | --- | --- |
 | `tee_attested` | Asserted as hardware-proven from the verified TDX quote and bound E2EE channel. |
 | `tcb_up_to_date` | Hardware-proven from the instance's TCB status: asserted for `UpToDate`, refuted for any other reported status, unknown when absent. |
-| `gpu_attested` | Asserted as verifier-derived when this instance has a valid, positive NRAS platform JWT with a matching nonce. Unknown otherwise. |
+| `no_unattested_accelerators` | Unknown. A valid, positive NRAS platform JWT with a matching nonce shows genuine CC GPUs, not that they are every accelerator attached to the instance. The instance's result is kept in `extra` as `gpu_verified`. |
 | `os_known_good` | Unknown. The verifier does not classify the OS image. |
 | `serving_software_known_good` | Unknown. |
 | `model_weights_provenance` | Unknown. |
@@ -91,8 +91,8 @@ The bridge records a stale TCB status instead of rejecting it. Relying parties t
   and E2EE-key checks, the adapter fetches the JWKS once with a five-second
   limit and shares it across the instance checks. The whole GPU step gets up
   to ten seconds and stops sooner if needed to leave two seconds for the
-  verifier to exit. Failed, missing, and timed-out GPU results leave the GPU
-  claim unknown. A verified CPU and E2EE-key binding remains eligible.
+  verifier to exit. Failed, missing, and timed-out GPU results leave
+  `gpu_verified` false. A verified CPU and E2EE-key binding remains eligible.
 - GPU evidence is not hardware-bound to the serving CPU TEE. A passing NRAS result shows a genuine confidential-computing GPU for the nonce, not that it served the request.
 - Measurement matching does not prove which model weights are loaded.
 - Instance discovery and evidence endpoints are provider-controlled and rate-limited. `/e2e/instances` limits aggressively: the default three discovery rounds can trigger a `429` on a cold chute, and `chutes_e2ee_discovery_rounds: "1"` is gentler.

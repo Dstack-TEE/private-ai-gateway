@@ -128,7 +128,7 @@ The round-1 live checks against `cloud-api.near.ai` rejected these tampered inpu
 | --- | --- |
 | `tee_attested` | Asserted as hardware-proven from the verified TDX quote and bound TLS channel. |
 | `tcb_up_to_date` | Hardware-proven from the dstack verifier's TCB status: asserted for `UpToDate`, refuted for any other reported status, unknown when absent. |
-| `gpu_attested` | Unknown. The attested boundary is the CPU-only gateway TD. |
+| `no_unattested_accelerators` | Unknown. Supplemental GPU-check presence and acceptance are preserved in `claims.extra.gateway_gpu_check`, without an authenticated device-identity or CPU-binding claim. |
 | `os_known_good` | Unknown. |
 | `serving_software_known_good` | Unknown. |
 | `model_weights_provenance` | Unknown. |

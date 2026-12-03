@@ -176,8 +176,8 @@ fn per_instance_provider_claims(full: Option<&Value>, instance_id: &str) -> Valu
         }
     }
     // This instance's own GPU outcome (NOT the fleet aggregate), lifted to the
-    // top of the slice so `gpu_attested` reflects this instance and the slice
-    // stays stable when a sibling instance's GPU does not.
+    // top of the slice so `extra` records this instance and the slice stays
+    // stable when a sibling instance's GPU does not.
     if let Some(Value::Object(gpu)) = map
         .get("instance_gpu")
         .and_then(|instances| instances.get(instance_id))
@@ -223,7 +223,7 @@ impl ProviderClaimMapper for IntelTdxClaims {
             tee_attested: hardware_tee_attested(event),
             tcb_up_to_date: tcb_up_to_date_claim(event),
             os_known_good: os_known_good_claim(event),
-            gpu_attested: gpu_attested_claim(event),
+            no_unattested_accelerators: no_unattested_accelerators_claim(event),
             ..SessionClaims::default()
         }
     }
@@ -252,6 +252,8 @@ impl ProviderClaimMapper for TinfoilClaims {
 /// SecretAI: a verified TDX or SEV-SNP quote, an NRAS-verified GPU bound by
 /// report_data, and an exact measured production SecretVM workload. An optional
 /// operator pin upgrades measured software identity to known-good software.
+/// The NRAS result does not show it covers every attached accelerator, so
+/// `no_unattested_accelerators` stays Unknown.
 pub(super) struct SecretAiClaims;
 impl ProviderClaimMapper for SecretAiClaims {
     fn claims(&self, event: &UpstreamVerifiedEvent) -> SessionClaims {
@@ -260,7 +262,6 @@ impl ProviderClaimMapper for SecretAiClaims {
             tcb_up_to_date: tcb_up_to_date_claim(event),
             serving_software_known_good: secret_ai_software_claim(event),
             os_known_good: secret_ai_os_claim(event),
-            gpu_attested: secret_ai_gpu_claim(event),
             ..SessionClaims::default()
         }
     }
@@ -272,7 +273,9 @@ impl ProviderClaimMapper for SecretAiClaims {
 /// mandatory NRAS-signed GPU check. The pin covers firmware, kernel, command
 /// line and runtime, but it is an operator's acceptance of a measurement, not a
 /// reproducible build, so it asserts serving software only and leaves
-/// `os_known_good` Unknown.
+/// `os_known_good` Unknown. The NRAS result covers the GPUs the TD presented,
+/// not its NVSwitches or every attached GPU, so `no_unattested_accelerators`
+/// stays Unknown.
 pub(super) struct ArmetAiClaims;
 impl ProviderClaimMapper for ArmetAiClaims {
     fn claims(&self, event: &UpstreamVerifiedEvent) -> SessionClaims {
@@ -280,10 +283,6 @@ impl ProviderClaimMapper for ArmetAiClaims {
             tee_attested: hardware_tee_attested(event),
             tcb_up_to_date: tcb_up_to_date_claim(event),
             serving_software_known_good: armet_ai_software_claim(event),
-            gpu_attested: nras_gpu_claim(
-                event,
-                "the TD commits to the exact GPU evidence in its report_data",
-            ),
             ..SessionClaims::default()
         }
     }
@@ -374,13 +373,10 @@ pub(super) fn os_known_good_claim(event: &UpstreamVerifiedEvent) -> Claim {
     }
 }
 
-/// GPU attestation for Intel TDX providers. A dstack OS boot-time GPU
-/// attestation (CC or Protected PCIe mode) is measured into RTMR3, so the quote
-/// ties those GPUs to the serving CVM, and an attested GPU count of 0 refutes
-/// the claim. Otherwise Chutes' signature-verified NRAS verdict is recorded as
-/// verifier-derived: it neither binds the GPUs to the serving CPU nor shows
-/// continued use.
-pub(super) fn gpu_attested_claim(event: &UpstreamVerifiedEvent) -> Claim {
+/// `no_unattested_accelerators` for Intel TDX providers, from dstack OS's
+/// boot-time GPU attestation (covered by the quote) or an attested `num_gpus` of 0.
+/// A runtime NRAS verdict does not show it covers every attached GPU, so it stays unknown.
+pub(super) fn no_unattested_accelerators_claim(event: &UpstreamVerifiedEvent) -> Claim {
     let claims = event.provider_claims.as_ref();
     if let Some(boot) = claims.and_then(|c| c.get("gpu_boot_attestation")) {
         if let Some(devices) = boot.get("devices").and_then(Value::as_u64) {
@@ -402,34 +398,12 @@ pub(super) fn gpu_attested_claim(event: &UpstreamVerifiedEvent) -> Claim {
         .and_then(Value::as_u64)
         == Some(0)
     {
-        return Claim::refuted(
+        return Claim::asserted(
             ClaimSource::HardwareProven,
-            "the CVM has no GPU: its attested boot configuration has num_gpus 0",
+            "no accelerator attached: the attested boot configuration has num_gpus 0",
         );
     }
-    let verified = claims
-        .and_then(|c| c.get("gpu_verified"))
-        .and_then(Value::as_bool);
-    match verified {
-        Some(true) => {
-            let arch = claims
-                .and_then(|c| c.get("gpu_arch"))
-                .and_then(Value::as_str);
-            let reason = match arch {
-                Some(arch) => format!(
-                    "Supplemental NVIDIA GPU check accepted and nonce-matched \
-                     (arch {arch}); does not authenticate GPU identity or bind it to the serving CPU TEE"
-                ),
-                None => "Supplemental NVIDIA GPU check accepted and nonce-matched; \
-                         does not authenticate GPU identity or bind it to the serving CPU TEE"
-                    .to_string(),
-            };
-            Claim::asserted(ClaimSource::VerifierDerived, reason)
-        }
-        // `false` is ambiguous (no evidence vs. a swallowed verify error), so we
-        // do not refute — only record an accepted, nonce-matched outcome.
-        _ => Claim::unknown(),
-    }
+    Claim::unknown()
 }
 
 /// Tinfoil traces its serving software to reviewed source: the SEV-SNP launch
@@ -485,45 +459,6 @@ pub(super) fn secret_ai_os_claim(event: &UpstreamVerifiedEvent) -> Claim {
             "measured SecretVM launch does not match a production registry entry",
         ),
         None => Claim::unknown(),
-    }
-}
-
-pub(super) fn secret_ai_gpu_claim(event: &UpstreamVerifiedEvent) -> Claim {
-    nras_gpu_claim(event, "its nonce matches the CPU report_data")
-}
-
-/// A mandatory, NRAS-signed GPU gate. `binding` says how the verifier tied the
-/// GPU evidence to the CPU quote.
-fn nras_gpu_claim(event: &UpstreamVerifiedEvent, binding: &str) -> Claim {
-    let claims = event.provider_claims.as_ref();
-    let verified = claims
-        .and_then(|claims| claims.get("gpu_verified"))
-        .and_then(Value::as_bool);
-    match verified {
-        Some(true) => {
-            let models = claims
-                .and_then(|claims| claims.get("gpu_models"))
-                .and_then(Value::as_array)
-                .map(|models| {
-                    models
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                })
-                .filter(|models| !models.is_empty());
-            let reason = match models {
-                Some(models) => format!(
-                    "NVIDIA confidential-computing GPU attestation verified by NRAS and \
-                     {binding} (signed models {models})"
-                ),
-                None => format!(
-                    "NVIDIA confidential-computing GPU attestation verified by NRAS and {binding}"
-                ),
-            };
-            Claim::asserted(ClaimSource::VerifierDerived, reason)
-        }
-        _ => Claim::unknown(),
     }
 }
 
@@ -814,7 +749,10 @@ mod claim_mapping_tests {
         assert!(reason.contains("sha256:abc123"), "{reason}");
         // Honest Unknowns: no OS/GPU/weights provenance proven here.
         assert_eq!(claims.os_known_good.status, ClaimStatus::Unknown);
-        assert_eq!(claims.gpu_attested.status, ClaimStatus::Unknown);
+        assert_eq!(
+            claims.no_unattested_accelerators.status,
+            ClaimStatus::Unknown
+        );
         assert_eq!(claims.model_weights_provenance.status, ClaimStatus::Unknown);
         // Raw provider_claims preserved verbatim for deep audit.
         assert_eq!(
@@ -843,7 +781,7 @@ mod claim_mapping_tests {
                 "{provider}"
             );
             assert_eq!(
-                claims.gpu_attested.status,
+                claims.no_unattested_accelerators.status,
                 ClaimStatus::Unknown,
                 "{provider}"
             );
@@ -851,7 +789,7 @@ mod claim_mapping_tests {
     }
 
     #[test]
-    fn secret_ai_maps_pinned_workload_and_cpu_bound_gpu_claims() {
+    fn secret_ai_maps_pinned_workload_and_keeps_gpu_facts_in_extra() {
         let workload_id = concat!(
             "secretvm:sev-snp:gpu_prod:4xlarge:v0.0.33:sha256:",
             "ea08d2b8a03bea1d3206286e50da41e437b3fd4a9e6e3415a0d6169f05bb7cf2"
@@ -877,7 +815,12 @@ mod claim_mapping_tests {
             ClaimStatus::Asserted
         );
         assert_eq!(claims.os_known_good.status, ClaimStatus::Asserted);
-        assert_eq!(claims.gpu_attested.status, ClaimStatus::Asserted);
+        // The NRAS result does not show it covers every attached accelerator.
+        assert_eq!(
+            claims.no_unattested_accelerators.status,
+            ClaimStatus::Unknown
+        );
+        assert_eq!(claims.extra.get("gpu_verified"), Some(&json!(true)));
         assert_eq!(claims.model_weights_provenance.status, ClaimStatus::Unknown);
     }
 
@@ -928,11 +871,11 @@ mod claim_mapping_tests {
             Some(ClaimSource::VerifierDerived)
         );
         assert_eq!(claims.tcb_up_to_date.status, ClaimStatus::Refuted);
-        assert_eq!(claims.gpu_attested.status, ClaimStatus::Asserted);
-        let gpu_reason = claims.gpu_attested.reason.as_deref().unwrap_or_default();
-        assert!(
-            gpu_reason.contains("exact GPU evidence") && gpu_reason.contains("GH100"),
-            "{gpu_reason}"
+        // The NRAS result covers the presented GPUs, not NVSwitches or every
+        // attached GPU.
+        assert_eq!(
+            claims.no_unattested_accelerators.status,
+            ClaimStatus::Unknown
         );
         assert_eq!(claims.os_known_good.status, ClaimStatus::Unknown);
         assert_eq!(claims.model_weights_provenance.status, ClaimStatus::Unknown);
@@ -946,7 +889,10 @@ mod claim_mapping_tests {
             unpinned.serving_software_known_good.status,
             ClaimStatus::Unknown
         );
-        assert_eq!(unpinned.gpu_attested.status, ClaimStatus::Unknown);
+        assert_eq!(
+            unpinned.no_unattested_accelerators.status,
+            ClaimStatus::Unknown
+        );
     }
 
     #[test]
@@ -976,7 +922,7 @@ mod claim_mapping_tests {
     }
 
     #[test]
-    fn gpu_attested_follows_the_attested_gpu_shape() {
+    fn no_unattested_accelerators_follows_the_attested_gpu_shape() {
         // The boot-time result is measured into RTMR3, so the quote binds those
         // GPUs to the serving CVM.
         let claims = session_claims_for_event(&event(
@@ -984,13 +930,16 @@ mod claim_mapping_tests {
             VerificationResult::Verified,
             Some(json!({"gpu_boot_attestation": {"devices": 8, "cc_mode": "on"}})),
         ));
-        assert_eq!(claims.gpu_attested.status, ClaimStatus::Asserted);
         assert_eq!(
-            claims.gpu_attested.source,
+            claims.no_unattested_accelerators.status,
+            ClaimStatus::Asserted
+        );
+        assert_eq!(
+            claims.no_unattested_accelerators.source,
             Some(ClaimSource::HardwareProven)
         );
         assert!(claims
-            .gpu_attested
+            .no_unattested_accelerators
             .reason
             .as_deref()
             .unwrap_or_default()
@@ -1001,41 +950,49 @@ mod claim_mapping_tests {
             VerificationResult::Verified,
             Some(json!({"gpu_boot_attestation": {"devices": 8, "cc_mode": "ppcie"}})),
         ));
-        assert_eq!(ppcie.gpu_attested.status, ClaimStatus::Asserted);
+        assert_eq!(
+            ppcie.no_unattested_accelerators.status,
+            ClaimStatus::Asserted
+        );
         assert!(ppcie
-            .gpu_attested
+            .no_unattested_accelerators
             .reason
             .as_deref()
             .unwrap_or_default()
             .contains("Protected PCIe mode"));
 
-        // An attested CPU-only CVM refutes the claim rather than leaving it unknown.
+        // An attested CPU-only CVM has no GPU outside the attestation, so it
+        // satisfies the claim.
         let cpu = session_claims_for_event(&event(
             Some("phala-direct"),
             VerificationResult::Verified,
             Some(json!({ "num_gpus": 0, "gpu_boot_attestation": null })),
         ));
-        assert_eq!(cpu.gpu_attested.status, ClaimStatus::Refuted);
+        assert_eq!(cpu.no_unattested_accelerators.status, ClaimStatus::Asserted);
+        assert_eq!(
+            cpu.no_unattested_accelerators.source,
+            Some(ClaimSource::HardwareProven)
+        );
+        assert!(cpu
+            .no_unattested_accelerators
+            .reason
+            .as_deref()
+            .unwrap_or_default()
+            .contains("num_gpus 0"));
     }
 
     #[test]
-    fn gpu_attested_asserts_only_on_a_verified_nonce_bound_gpu() {
-        // A verified, nonce-bound GPU attestation asserts — but VerifierDerived,
-        // never HardwareProven (it attests a genuine CC GPU, not its binding to
-        // the serving CPU TEE).
+    fn a_runtime_gpu_verdict_leaves_no_unattested_accelerators_unknown() {
+        // An accepted, nonce-matched NRAS verdict shows genuine CC GPUs, not
+        // that they are every accelerator attached to the serving TEE.
         let verified = session_claims_for_event(&event(
             Some("chutes"),
             VerificationResult::Verified,
             Some(json!({ "gpu_verified": true, "gpu_arch": "hopper" })),
         ));
-        assert_eq!(verified.gpu_attested.status, ClaimStatus::Asserted);
         assert_eq!(
-            verified.gpu_attested.source,
-            Some(ClaimSource::VerifierDerived)
-        );
-        assert_ne!(
-            verified.gpu_attested.source,
-            Some(ClaimSource::HardwareProven)
+            verified.no_unattested_accelerators.status,
+            ClaimStatus::Unknown
         );
 
         // No GPU evidence ⇒ Unknown; never asserted by policy.
@@ -1044,7 +1001,10 @@ mod claim_mapping_tests {
             VerificationResult::Verified,
             Some(json!({ "tcb_status": "UpToDate" })),
         ));
-        assert_eq!(absent.gpu_attested.status, ClaimStatus::Unknown);
+        assert_eq!(
+            absent.no_unattested_accelerators.status,
+            ClaimStatus::Unknown
+        );
 
         // Present-but-unverified is ambiguous, so we do not refute ⇒ Unknown.
         let unverified = session_claims_for_event(&event(
@@ -1052,7 +1012,10 @@ mod claim_mapping_tests {
             VerificationResult::Verified,
             Some(json!({ "gpu_verified": false })),
         ));
-        assert_eq!(unverified.gpu_attested.status, ClaimStatus::Unknown);
+        assert_eq!(
+            unverified.no_unattested_accelerators.status,
+            ClaimStatus::Unknown
+        );
     }
 
     #[test]
@@ -1195,12 +1158,11 @@ mod claim_mapping_tests {
         });
         let ev = event(Some("chutes"), VerificationResult::Verified, Some(pc));
 
-        // inst-1's session binds inst-1's own TCB, measurement, and GPU — even
-        // though the fleet TCB is OutOfDate and the fleet gpu_verified is false.
+        // inst-1's session binds inst-1's own TCB, measurement, and GPU verdict —
+        // even though the fleet TCB is OutOfDate and the fleet gpu_verified is false.
         let c1 = per_instance_session_claims(&ev, "inst-1");
         assert_eq!(c1.tcb_up_to_date.status, ClaimStatus::Asserted);
         assert_eq!(c1.tcb_up_to_date.source, Some(ClaimSource::HardwareProven));
-        assert_eq!(c1.gpu_attested.status, ClaimStatus::Asserted);
         assert_eq!(
             c1.extra.get("instance_id").and_then(Value::as_str),
             Some("inst-1")
@@ -1224,11 +1186,14 @@ mod claim_mapping_tests {
         assert!(!c1.extra.contains_key("instance_measurements"));
         assert!(!c1.extra.contains_key("instance_gpu"));
 
-        // inst-2 differs (its own TCB refuted, its own GPU not asserted), so its
+        // inst-2 differs (its own TCB refuted, its own GPU verdict false), so its
         // session id will too.
         let c2 = per_instance_session_claims(&ev, "inst-2");
         assert_eq!(c2.tcb_up_to_date.status, ClaimStatus::Refuted);
-        assert_eq!(c2.gpu_attested.status, ClaimStatus::Unknown);
+        assert_eq!(
+            c2.extra.get("gpu_verified").and_then(Value::as_bool),
+            Some(false)
+        );
     }
 
     #[test]

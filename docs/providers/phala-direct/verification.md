@@ -146,7 +146,7 @@ The attested-session layer reads these `provider_claims` keys, so their names an
 | `tee_attested` | Asserted as hardware-proven from the verified TDX quote and bound TLS channel. |
 | `tcb_up_to_date` | Hardware-proven from the dstack verifier's TCB status: asserted for `UpToDate`, refuted for a stale status admitted by `allow_stale_tcb`. |
 | `os_known_good` | Asserted as verifier-derived: the attested image resolved to a production dstack release. |
-| `gpu_attested` | Hardware-proven: asserted from the boot-time GPU attestation, which the quote binds to the serving CVM, and refuted for a CPU-only CVM. It does not show which GPU served a request. |
+| `no_unattested_accelerators` | Hardware-proven: asserted from the boot-time GPU attestation, which the quote binds to the serving CVM, and for a CPU-only CVM from its attested `num_gpus` of 0, since no accelerator is attached. It does not show which GPU served a request. |
 | `serving_software_known_good` | Unknown. Compose pins identify the measured compose bytes. A pinned compose can still refer to mutable image tags. |
 | `model_weights_provenance` | Unknown. |
 

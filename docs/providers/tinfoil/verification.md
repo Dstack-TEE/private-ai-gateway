@@ -76,7 +76,7 @@ for existing pins and rollback.
 | `tee_attested` | Asserted as hardware-proven from the official hardware verifier and bound TLS channel. |
 | `tcb_up_to_date` | Asserted as verifier-derived. The TCB gate is the SDK's static minimum. The SDK exposes no separate vendor TCB status. |
 | `serving_software_known_good` | Asserted as verifier-derived from the Sigstore-proven release measurement. |
-| `gpu_attested` | Unknown. |
+| `no_unattested_accelerators` | Unknown. |
 | `os_known_good` | Unknown. The verifier does not classify the OS image. |
 | `model_weights_provenance` | Unknown. |
 

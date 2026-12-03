@@ -116,7 +116,7 @@ release.
 | Platform TCB current | TDX must be `UpToDate`, so the claim is asserted as hardware-proven. SEV-SNP must meet the embedded minimum; its absolute freshness remains unknown. |
 | Serving software known good | Unknown by default; asserted as verifier-derived when the uniquely measured workload matches an optional operator pin. |
 | OS known good | Asserted as verifier-derived only for a matched `prod` or `gpu_prod` registry entry. |
-| GPU attested | Asserted as verifier-derived after NRAS verification and an exact GPU nonce match against CPU `report_data`. |
+| No unattested accelerators | Unknown. NRAS verification and an exact GPU nonce match against CPU `report_data` show genuine CC GPUs, not that they are every accelerator attached to the TEE. The result is kept in `extra` as `gpu_verified`, `gpu_models`, and `gpu_count`. |
 | Model weights provenance | Unknown. The measured compose names the model and pins container images, but does not hash downloaded model weights into the launch measurement. |
 
 The session scope is `router`: one SecretVM TLS origin can route multiple models
