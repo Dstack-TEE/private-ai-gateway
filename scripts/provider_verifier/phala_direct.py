@@ -85,17 +85,6 @@ def _dstack_boot_gpu_attestation(event_log: Any) -> tuple[dict[str, Any] | None,
     return None, "no dstack boot-time GPU attestation before system-ready"
 
 
-def _attested_gpu_count(vm_config: Any) -> int | None:
-    """The CVM's GPU count. The dstack verifier rebuilt the boot measurements
-    from this vm_config, so the quote binds it; dstack reads a missing field as 0."""
-    try:
-        config = json.loads(vm_config or "{}")
-    except (TypeError, json.JSONDecodeError):
-        return None
-    count = config.get("num_gpus", 0) if isinstance(config, dict) else None
-    return count if isinstance(count, int) and not isinstance(count, bool) and count >= 0 else None
-
-
 def _check_gpus(num_gpus: int, event_log: Any, nvidia_payload: Any) -> tuple[dict[str, Any] | None, str]:
     """Return (boot attestation, rejection reason). A CVM with GPUs needs dstack's
     boot attestation of every one of them; a CVM without GPUs must present no GPU
@@ -129,14 +118,16 @@ async def verify_phala_direct(request: dict[str, Any]) -> None:
     UpToDate TCB, a production dstack OS image, an accepted KMS and app ID, and GPUs:
     dstack's boot-time attestation of every attested GPU, or no GPU evidence
     from a CPU-only CVM.
-    Return the attested TLS SPKI for the forwarding backend to pin. Record the
-    runtime GPU evidence as a supplemental claim.
+    Return the attested TLS SPKI for the forwarding backend to pin.
     """
     import requests
 
-    from confidential_verifier.verifiers.dstack import DstackVerifier, verify_report_data
+    from confidential_verifier.verifiers.dstack import (
+        DstackVerifier,
+        attested_gpu_count,
+        verify_report_data,
+    )
     from confidential_verifier.verifiers.nearai import _tdx_report_data_hex
-    from confidential_verifier.verifiers.nvidia import NvidiaGpuVerifier
 
     provider = "phala-direct"
     verifier_id = verifier_id_for(provider)
@@ -344,7 +335,7 @@ async def verify_phala_direct(request: dict[str, Any]) -> None:
         return
 
     # 4. GPUs, keyed off the attested GPU count.
-    num_gpus = _attested_gpu_count(vm_config)
+    num_gpus = attested_gpu_count(vm_config)
     if num_gpus is None:
         failed(
             provider,
@@ -394,31 +385,6 @@ async def verify_phala_direct(request: dict[str, Any]) -> None:
         )
         return
 
-    # 6. Runtime GPU evidence — supplemental to the boot-time gate above. NRAS
-    # is called directly over TLS, so its verdict is NVIDIA's; the per-request
-    # nonce shows the evidence is fresh but not which machine it came from.
-    gpu_evidence_present = False
-    gpu_evidence_nonce_matched: bool | None = None
-    gpu_attested = False
-    gpu_arch = None
-    payload = nvidia_payload
-    if isinstance(payload, str):
-        try:
-            payload = json.loads(payload)
-        except json.JSONDecodeError:
-            payload = None
-    if isinstance(payload, dict) and payload.get("evidence_list"):
-        gpu_evidence_present = True
-        gpu_arch = payload.get("arch")
-        gpu_nonce = payload.get("nonce")
-        gpu_evidence_nonce_matched = bool(gpu_nonce) and str(gpu_nonce).lower() == nonce.lower()
-        try:
-            with contextlib.redirect_stdout(sys.stderr):
-                gpu_result = await NvidiaGpuVerifier().verify(payload)
-            gpu_attested = bool(gpu_result.model_verified) and bool(gpu_evidence_nonce_matched)
-        except Exception:  # noqa: BLE001 - supplemental; a GPU error is never fatal
-            gpu_attested = False
-
     material = tdx_session_material(intel_quote)
     if material:
         material["session_material_version"] = "phala-direct/1"
@@ -459,17 +425,13 @@ async def verify_phala_direct(request: dict[str, Any]) -> None:
                 # The measured dstack app ID. Checked against the static
                 # allowlist for this KMS when the gateway config sets one.
                 "app_id": app_id,
-                # The attested GPU count and boot-time GPU attestation are the
-                # gate; the runtime NRAS outcome below is supplemental.
+                # The attested GPU count and dstack's boot-time attestation
+                # of those GPUs.
                 "num_gpus": num_gpus,
                 "gpu_boot_attestation": gpu_boot and {
                     key: gpu_boot.get(key)
                     for key in ("devices", "cc_mode", "devtools", "dbgstat", "secboot", "evidence_sha256")
                 },
-                "gpu_verified": gpu_attested,
-                "gpu_evidence_present": gpu_evidence_present,
-                "gpu_evidence_nonce_matched": gpu_evidence_nonce_matched,
-                "gpu_arch": gpu_arch,
                 "tcb_status": tcb_status,
             },
         }

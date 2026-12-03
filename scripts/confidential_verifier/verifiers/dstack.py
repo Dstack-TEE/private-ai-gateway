@@ -8,6 +8,17 @@ from .base import Verifier
 logger = logging.getLogger(__name__)
 
 
+def attested_gpu_count(vm_config: Any) -> Optional[int]:
+    """The CVM's GPU count. The dstack verifier rebuilt the boot measurements
+    from this vm_config, so the quote binds it; dstack reads a missing field as 0."""
+    try:
+        config = json.loads(vm_config or "{}")
+    except (TypeError, json.JSONDecodeError):
+        return None
+    count = config.get("num_gpus", 0) if isinstance(config, dict) else None
+    return count if isinstance(count, int) and not isinstance(count, bool) and count >= 0 else None
+
+
 def verify_report_data(
     tdx_report_data_hex: str,
     signing_address: str,

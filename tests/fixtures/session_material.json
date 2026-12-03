@@ -37,10 +37,6 @@
   },
   "near-ai": {
     "compose_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    "gateway_gpu_check": {
-      "accepted": false,
-      "present": false
-    },
     "gateway_tls_spki_sha256": "abababababababababababababababababababababababababababababababab",
     "gateway_verified": true,
     "session_material_version": "near-ai/1",
@@ -73,7 +69,6 @@
     "compose_hash": "f636fde4064adb47c828fe4c827df0d77b3bc1928ab6551fb2156dfbc44026db",
     "compose_hash_verified": true,
     "evidence_scope": "model_instance",
-    "gpu_arch": "HOPPER",
     "gpu_boot_attestation": {
       "cc_mode": "on",
       "dbgstat": "disabled",
@@ -82,9 +77,6 @@
       "evidence_sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
       "secboot": true
     },
-    "gpu_evidence_nonce_matched": true,
-    "gpu_evidence_present": true,
-    "gpu_verified": true,
     "kms_root_ca_public_key": "3059301306072a8648ce3d020106082a8648ce3d03010703420004e8e325a477b0bf22800dc927a46c68638938d283fe73d1f9028eeac7028193f3470122193875f598b7addc503e534712ab437b4120776bbac32ddf8897f844ee",
     "num_gpus": 2,
     "os_image_hash": "4771a29e03e93f0e2d5e37174cd8bb1112942c9689deb36b16c5df9e183d8623",

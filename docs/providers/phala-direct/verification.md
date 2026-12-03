@@ -37,10 +37,7 @@ For each verification, the adapter:
 8. Requires the CVM to have booted its keys from an accepted [KMS](#kms) and, when configured, to run as an accepted [app ID](#app-id) under that KMS.
 9. Checks the CVM's [GPUs](#gpus) against its attested GPU count.
 10. Parses `report_data` from the verified quote and checks the signing-address, TLS-fingerprint, and nonce layout above.
-11. Sends available NVIDIA evidence to NRAS and records the nonce-matched result as supplemental metadata.
-12. Emits the report's TLS fingerprint as the channel binding.
-
-Every step except 11 gates the result. The runtime GPU check is supplemental evidence.
+11. Emits the report's TLS fingerprint as the channel binding.
 
 ## KMS
 
@@ -141,10 +138,6 @@ The attested-session layer reads these `provider_claims` keys, so their names an
 | `app_id` | The RTMR3-measured dstack app ID. Listed under `kms_root_ca_public_key` when `accepted_dstack_app_ids` is set. |
 | `num_gpus` | The attested GPU count. |
 | `gpu_boot_attestation` | The accepted boot-time result (`devices`, `cc_mode`, `devtools`, `dbgstat`, `secboot`, `evidence_sha256`), or `null` for a CPU-only CVM. |
-| `gpu_verified` | `true` only when NRAS accepts the runtime evidence and the GPU nonce matches. |
-| `gpu_evidence_present` | Whether the report carried NVIDIA evidence. |
-| `gpu_evidence_nonce_matched` | Whether the GPU evidence nonce equals the request nonce, or `null` without evidence. |
-| `gpu_arch` | The GPU architecture from the evidence. |
 
 ## Session claims
 
@@ -180,7 +173,7 @@ uv run python scripts/dstack_os_image.py <os_image_hash>
 - A dstack release missing from `KNOWN_OS_IMAGES` and the on-disk cache is resolved by downloading its image archive during verification. If the download fails, verification fails.
 - Compose pins cover the measured compose bytes. Individual container images are outside the pin check.
 - The measured production Compose exports container and kernel logs outside the CVM with credential-only redaction. Whether the exported logs carry request content is outside the scope of adapter verification.
-- The boot-time GPU attestation describes the GPUs at boot. The runtime NRAS check is an online existence and nonce check that is not bound to the serving CVM. Neither proves which GPU served a request.
+- The boot-time GPU attestation describes the GPUs at boot. It does not prove which GPU served a request.
 - Model weights are not measured into the accepted identity.
 - The producer (PIG or dstack-vllm-proxy) and the external dstack verifier are additional trust and availability dependencies.
 
@@ -192,7 +185,7 @@ Run the hermetic bridge test:
 cargo test --test phala_direct_bridge
 ```
 
-It runs `scripts/soundness_phala_direct.py`, which stubs the HTTP fetch, dstack verifier, and NRAS but uses the real `report_data` logic. The script checks these outcomes:
+It runs `scripts/soundness_phala_direct.py`, which stubs the HTTP fetch and dstack verifier but uses the real `report_data` logic. The script checks these outcomes:
 
 | Input | Outcome |
 | --- | --- |
@@ -211,8 +204,6 @@ It runs `scripts/soundness_phala_direct.py`, which stubs the HTTP fetch, dstack 
 | `gpu-attestation` with CC mode off, DevTools on, debug enabled, secure boot off, or a device count other than `num_gpus` | Rejected. |
 | CPU-only CVM without `nvidia_payload` | Verified with `gpu_boot_attestation: null`. |
 | CPU-only CVM with `nvidia_payload` | Rejected. |
-| GPU nonce mismatch | Verified with `gpu_evidence_nonce_matched: false` and `gpu_verified: false`. |
-| NRAS failure | Verified with `gpu_verified: false`. |
 | TCB status `OutOfDate` | Rejected; verified with `tcb_status: OutOfDate` when `allow_stale_tcb` is set. |
 | TCB status `Revoked` or missing | Rejected, even when `allow_stale_tcb` is set. |
 | Development OS image | Rejected. |

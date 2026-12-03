@@ -460,6 +460,18 @@ class SessionMaterialTests(unittest.TestCase):
         post.assert_called_once()
         self.assertIsNone(post.call_args.kwargs.get("timeout"))
 
+        # The gateway is a CPU-only TD: GPU evidence is rejected, never sent to NVIDIA.
+        report["gateway_attestation"]["nvidia_payload"] = json.dumps({"nonce": nonce.hex()})
+        for vm_config in (None, json.dumps({"num_gpus": 0})):
+            report["gateway_attestation"]["info"] = {"vm_config": vm_config}
+            with self.subTest(vm_config=vm_config), patch("requests.post", return_value=response) as post:
+                result = asyncio.run(
+                    NearAICloudVerifier().verify_gateway_component(report, nonce.hex())
+                )
+                self.assertFalse(result["is_valid"])
+                self.assertIn("presented GPU evidence", "; ".join(result["errors"]))
+                post.assert_called_once()
+
     def test_phala_compose_and_quote(self):
         base = phala_output()["provider_claims"]
         self.assertEqual(base["session_material_version"], "phala-direct/1")

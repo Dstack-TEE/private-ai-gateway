@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Hermetic soundness checks for the PhalaDirect provider verifier bridge.
 
-Exercises verify_phala_direct end-to-end with the HTTP fetch, the dstack
-verifier, and the NVIDIA GPU verifier stubbed, but with the REAL report_data
-binding logic (verify_report_data + _tdx_report_data_hex). The stub HTTP server
+Exercises verify_phala_direct end-to-end with the HTTP fetch and the dstack
+verifier stubbed, but with the REAL report_data binding logic
+(verify_report_data + _tdx_report_data_hex). The stub HTTP server
 reads the fresh nonce the bridge generates from the request URL and binds it into
 a synthetic version-2 report, so the genuine path actually round-trips the
 nonce + signing-address + TLS-SPKI binding.
@@ -30,8 +30,7 @@ Pins:
     boot-time GPU attestation in CC or Protected PCIe mode (a missing event,
     a bad outcome, a device count other than num_gpus, or an event emitted
     after system-ready is rejected); a CPU-only CVM is verified without it but
-    rejected if it carries an nvidia_payload; runtime GPU failures are
-    recorded, not rejected.
+    rejected if it carries an nvidia_payload.
 
 No network, no localhost:8080, no NRAS. Run: uv run python scripts/soundness_phala_direct.py
 """
@@ -46,7 +45,6 @@ import os
 import sys
 import tarfile
 import tempfile
-import types
 from contextlib import redirect_stdout
 from unittest.mock import patch
 
@@ -56,7 +54,6 @@ import requests as requests_mod  # noqa: E402
 import dstack_os_image as osimg_mod  # noqa: E402
 import private_ai_provider_verifier as bridge  # noqa: E402
 from confidential_verifier.verifiers import dstack as dstack_mod  # noqa: E402
-from confidential_verifier.verifiers import nvidia as nvidia_mod  # noqa: E402
 
 ADDR = "11" * 20  # 20-byte ECDSA signing address (no 0x)
 FP = "ab" * 32  # genuine custom-domain SPKI fingerprint
@@ -113,7 +110,7 @@ def _synthetic_quote(report_data_hex: str, debug: bool = False) -> str:
     return (b"\x00" * 48 + bytes(body) + rd + b"\x99" * 16).hex()
 
 
-def _report(nonce_hex: str, *, bind_fp: str = FP, report_fp: str | None = FP, gpu_nonce: str | None = None, debug: bool = False, app_compose: str = APP_COMPOSE, event_log: str | None = None, num_gpus: int = 2) -> dict:
+def _report(nonce_hex: str, *, bind_fp: str = FP, report_fp: str | None = FP, debug: bool = False, app_compose: str = APP_COMPOSE, event_log: str | None = None, num_gpus: int = 2) -> dict:
     """Build a version-2 report for a given nonce.
 
     bind_fp    : fingerprint mixed into report_data[0:32] (genuine = FP).
@@ -129,7 +126,7 @@ def _report(nonce_hex: str, *, bind_fp: str = FP, report_fp: str | None = FP, gp
         "request_nonce": nonce_hex,
         "intel_quote": _synthetic_quote(report_data_hex, debug=debug),
         "nvidia_payload": json.dumps(
-            {"nonce": gpu_nonce or nonce_hex, "evidence_list": [{"arch": "HOPPER"}], "arch": "HOPPER"}
+            {"nonce": nonce_hex, "evidence_list": [{"arch": "HOPPER"}], "arch": "HOPPER"}
         ),
         "info": {
             "compose_hash": hashlib.sha256(app_compose.encode()).hexdigest(),
@@ -207,21 +204,10 @@ class _StubDstack:
         return {"is_valid": True, "details": details}
 
 
-def _stub_gpu(ok=True):
-    class _G:
-        async def verify(self, payload):
-            return types.SimpleNamespace(
-                model_verified=ok, error=None if ok else "stub gpu failure"
-            )
-
-    return lambda: _G()
-
-
 def _run(
     *,
     report_builder,
     dstack_valid=True,
-    gpu_ok=True,
     os_image_hash=SEED_PROD_HASH,
     compose_hash=MEASURED_COMPOSE_HASH,
     accepted_subjects=(),
@@ -240,7 +226,6 @@ def _run(
     """
     orig_get = requests_mod.get
     orig_dstack = dstack_mod.DstackVerifier
-    orig_gpu = nvidia_mod.NvidiaGpuVerifier
     orig_offline = os.environ.get("DSTACK_OS_IMAGE_OFFLINE")
     requests_mod.get = _make_requests_get(report_builder)
     dstack_mod.DstackVerifier = lambda url=None: _StubDstack(
@@ -252,7 +237,6 @@ def _run(
         key_provider_info=key_provider_info,
         app_id=app_id,
     )
-    nvidia_mod.NvidiaGpuVerifier = _stub_gpu(gpu_ok)
     os.environ["DSTACK_OS_IMAGE_OFFLINE"] = "1"
     request = {
         "provider": "phala-direct",
@@ -279,7 +263,6 @@ def _run(
     finally:
         requests_mod.get = orig_get
         dstack_mod.DstackVerifier = orig_dstack
-        nvidia_mod.NvidiaGpuVerifier = orig_gpu
         if orig_offline is None:
             os.environ.pop("DSTACK_OS_IMAGE_OFFLINE", None)
         else:
@@ -305,8 +288,6 @@ def check() -> list[str]:
             f.append("genuine: tcb_status claim not surfaced from dstack details")
         if claims.get("signing_address") != "0x" + ADDR:
             f.append("genuine: signing_address claim missing")
-        if claims.get("gpu_verified") is not True:
-            f.append("genuine: expected gpu_verified true for a fresh GPU pass")
         # OS-image provenance: the attested os_image_hash resolves (offline, from the
         # seed map) to a production image.
         if claims.get("os_image_hash") != SEED_PROD_HASH:
@@ -516,29 +497,6 @@ def check() -> list[str]:
     out = _run(report_builder=lambda n: _report(n), dstack_valid=False)
     if out.get("result") != "failed" or "dstack" not in (out.get("reason") or ""):
         f.append(f"dstack-fail: expected dstack failure, got {out!r}")
-
-    # --- GPU is supplemental, never a gate ---
-    # A GPU evidence nonce mismatch still VERIFIES; the outcome is recorded.
-    out = _run(report_builder=lambda n: _report(n, gpu_nonce="99" * 32))
-    if out.get("result") != "verified":
-        f.append(f"gpu-nonce: GPU is supplemental, expected verified, got {out!r}")
-    else:
-        claims = out.get("provider_claims") or {}
-        if claims.get("gpu_evidence_nonce_matched") is not False:
-            f.append("gpu-nonce: expected gpu_evidence_nonce_matched=false")
-        if claims.get("gpu_verified") is not False:
-            f.append("gpu-nonce: stale GPU nonce must not count as gpu_verified")
-
-    # A failed NRAS result still VERIFIES; gpu_verified is recorded false.
-    out = _run(report_builder=lambda n: _report(n), gpu_ok=False)
-    if out.get("result") != "verified":
-        f.append(f"gpu-fail: GPU is supplemental, expected verified, got {out!r}")
-    else:
-        claims = out.get("provider_claims") or {}
-        if claims.get("gpu_verified") is not False:
-            f.append("gpu-fail: expected gpu_verified=false")
-        if claims.get("gpu_evidence_present") is not True:
-            f.append("gpu-fail: expected gpu_evidence_present=true")
 
     return f
 
