@@ -58,7 +58,7 @@ The request uses camelCase:
 | `model` | No at the wire level | Public model ID from the client body. A control plane should reject a missing model for model inference. |
 | `provider` | No | Original client provider-routing object, forwarded without schema reduction. The control plane should validate all policy fields it supports. |
 | `request` | No | Content-derived routing features. Omitted when `middleware.send_request_features` is false or the gateway does not recognize the endpoint body. |
-| `tee` | No | `true` when the request arrived on a hostname in `middleware.tee_only_domains`. The control plane should deny a non-TEE model, normally with `404`. |
+| `tee` | No | `true` when the request arrived on a [TEE-only hostname](configuration-reference.md#tee-only-hostnames). The control plane should deny a non-TEE model, normally with `404`. |
 
 ### Request features
 
@@ -117,13 +117,28 @@ An allow response:
 | `candidates[].engine` | No | `sglang` or `vllm` for engine-specific shaping. Omit for managed APIs. |
 | `candidates[].reasoningFormat` | No | Upstream reasoning dialect: `reasoning_effort`, `reasoning`, `chat_template_thinking`, `chat_template_enable_thinking`, or `thinking_type`. `thinking_type` writes DeepSeek's `thinking.type` switch and uses `reasoning_effort` for the level. When omitted, a candidate with an `engine` uses `reasoning_effort` and any other candidate uses the nested `reasoning` object. See [Reasoning format](#reasoning-format). |
 | `candidates[].reasoningPolicy` | No | Deployment reasoning policy applied by the gateway. See [Reasoning policy](#reasoning-policy). |
-| `candidates[].supportedEndpoints` | No | Paths the upstream serves natively. Apart from dedicated System One candidates (below), a `/v1/responses` request goes unchanged to a candidate that lists `/v1/responses`; any other candidate receives a chat completion and the gateway converts the response back. A candidate that lists `/v1/systemone` is a dedicated System One upstream: it receives only `/v1/systemone` requests, and a `/v1/systemone` request goes to no other candidate and is never converted to chat. Buffered image, audio and rerank requests go only to OpenAI-format candidates listing the exact requested endpoint (`/v1/images/generations`, `/v1/images/edits`, `/v1/audio/transcriptions`, `/v1/audio/speech` or `/v1/rerank`); this opt-in does not stop those candidates serving chat. Omitted means no native endpoint. A request with no candidate left returns `404 model_not_found`. |
+| `candidates[].supportedEndpoints` | No | Paths the upstream serves natively. See [Endpoint eligibility](#endpoint-eligibility). |
 | `candidates[].hoistSystemMessages` | No | When `true` on an `openai` candidate, the gateway rewrites a chat completion body, including a `/v1/responses` request converted to chat, so that it has at most one `system` message and that message is first. See [System message hoisting](#system-message-hoisting). Omitted means `false`. |
 | `userId`, `organizationId`, `workspaceId` | No for anonymous traffic; otherwise all three required | Positive integer tenant identity and resource scope, copied to post-consult reports. `userId` also keys the middleware prompt-cache partition on supported providers; organization/workspace IDs do not change that partition. Partial groups, zero, and negative values make the consult response invalid. |
 | `virtualKeyId` | No | Opaque integer copied to post-consult reports. |
 | `spendMode` | No | `regular`, `subscription`, or `subscription_overflow`. |
 | `userTier` | No | Sent to every upstream attempt as the `x-user-tier` header. |
 | `rateLimit` | No | Used on a denied `429`; object fields are `limit` and Unix-seconds `resetAt`. |
+
+### Endpoint eligibility
+
+For a nonempty `supportedEndpoints` list, the endpoint selected for the
+candidate's format after any gateway conversion must be listed. For example,
+an OpenAI-format candidate needs `/v1/chat/completions` to serve Messages.
+The gateway sends Responses in their original format when the candidate lists
+`/v1/responses`, or converts the request to chat when the candidate lists the
+resulting endpoint. Legacy Completions uses its own upstream endpoint.
+
+An omitted or empty list defaults to Chat Completions, legacy Completions,
+Messages, and Responses. Embeddings, image and audio endpoints, rerank, and
+System One require their exact paths in the list. For example, a route listing
+only `/v1/audio/transcriptions` rejects chat and embeddings. A request with
+no eligible candidate returns `404 model_not_found`.
 
 ### Rerank routing and metering
 
@@ -136,12 +151,8 @@ usage. See the [API reference](api-reference.md#reranking) for the wire contract
 ### Image generation
 
 `/v1/images/generations` is default-off in middleware mode: each eligible
-`openai` candidate must list that exact path in `supportedEndpoints`. Omitted
-or empty lists do not opt in. No eligible candidate returns the existing
-`404 model_not_found`. The image opt-in does not dedicate a candidate; chat
-continues to route to it. `anthropic` format does not support image generation.
-Only reviewed verifiable models should be offered; the initial NEAR model is
-`black-forest-labs/FLUX.2-klein-4B` over the existing TLS SPKI-bound adapter.
+`openai` candidate must list that exact path in `supportedEndpoints`.
+Anthropic-format candidates do not support image generation.
 
 Request up to `n` images (`n` is an integer from 1 through 10, default 1);
 providers may return fewer, and image charges use the returned count.
@@ -580,6 +591,12 @@ For a TEE-only hostname, the gateway forces `tee=true` in the relayed query.
 The control plane must implement that filter if the deployment relies on the
 catalog to hide non-TEE models. Backend serving still requires a verified TEE
 route for those hostnames.
+
+The gateway also reads the TEE-only catalog itself to decide whether a
+model-scoped [legacy attestation report](api-reference.md#legacy-compatibility-endpoints)
+may answer. There it requires a `200` OpenAI-shaped list, `{"data": [{"id": ...}]}`,
+and matches the requested model against each `id`. Any other response fails
+the report with `502`.
 
 ## Reference implementation
 

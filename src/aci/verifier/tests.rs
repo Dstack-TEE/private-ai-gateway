@@ -30,7 +30,7 @@ pub(super) fn signing_key(byte: u8) -> SigningKey {
 }
 
 fn public_key_uncompressed_hex(key: &SigningKey) -> String {
-    hex::encode(key.verifying_key().to_encoded_point(false).as_bytes())
+    hex::encode(key.verifying_key().to_sec1_point(false).as_bytes())
 }
 
 pub(super) fn public_key_compressed_hex(key: &SigningKey) -> String {
@@ -38,9 +38,9 @@ pub(super) fn public_key_compressed_hex(key: &SigningKey) -> String {
 }
 
 pub(super) fn sign_recoverable(key: &SigningKey, message: &[u8]) -> String {
-    let digest = Keccak256::new_with_prefix(message);
-    let (signature, recid) = key.sign_digest_recoverable(digest).unwrap();
-    let mut out = signature.to_vec();
+    let digest = Keccak256::digest(message);
+    let (signature, recid) = key.sign_prehash_recoverable(&digest);
+    let mut out = signature.to_bytes().to_vec();
     out.push(recid.to_byte());
     hex::encode(out)
 }

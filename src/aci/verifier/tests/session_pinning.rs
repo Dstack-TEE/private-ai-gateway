@@ -164,6 +164,9 @@ fn manager(config: Value) -> (tempfile::TempDir, Arc<UpstreamConfigManager>) {
             read_timeout_seconds: 600,
             verifier_request_timeout_seconds: 60,
             privatemode_proxy: None,
+            allow_stale_tcb: false,
+            accepted_dstack_kms_root_ca_public_keys: Vec::new(),
+            accepted_dstack_app_ids: None,
         },
     )
     .unwrap();
@@ -342,7 +345,6 @@ async fn session_listing_matches_pin_gate_across_routes() {
                 control_post_timeout_ms: None,
                 sse_keepalive_ms: None,
                 send_request_features: Some(false),
-                tee_only_domains: Vec::new(),
             },
         )
         .unwrap(),

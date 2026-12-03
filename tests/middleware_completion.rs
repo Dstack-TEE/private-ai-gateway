@@ -24,7 +24,7 @@ use private_ai_gateway::aggregator::service::{
     AciService, AciServiceConfig, ChatCompletionRequest, FailedAttempt, FixedClock,
     ForwardCandidate, GatewayRequestContext, InMemoryReceiptStore, MiddlewareForwardResult,
     MiddlewareReceiptJournal, ServiceError, UpstreamVerificationError, UpstreamVerificationRequest,
-    UpstreamVerifier,
+    UpstreamVerifier, TEST_NON_TEE_HOST,
 };
 use private_ai_gateway::aggregator::upstream_config::{
     UpstreamConfigManager, UpstreamRuntimeOptions, UpstreamVerifierMode,
@@ -536,6 +536,9 @@ fn runtime_options() -> UpstreamRuntimeOptions {
         read_timeout_seconds: 600,
         verifier_request_timeout_seconds: 60,
         privatemode_proxy: None,
+        allow_stale_tcb: false,
+        accepted_dstack_kms_root_ca_public_keys: Vec::new(),
+        accepted_dstack_app_ids: None,
     }
 }
 
@@ -749,7 +752,6 @@ fn middleware(control_url: String) -> Middleware {
         control_post_timeout_ms: Some(2_000),
         sse_keepalive_ms: None,
         send_request_features: None,
-        tee_only_domains: Vec::new(),
     })
     .unwrap()
 }
@@ -1066,6 +1068,7 @@ async fn cache_salt_direct_http_topology_preserves_caller_fields() {
     let response = build_router(service)
         .oneshot(
             Request::builder()
+                .header("host", TEST_NON_TEE_HOST)
                 .method("POST")
                 .uri("/v1/chat/completions")
                 .header("content-type", "application/json")
@@ -1348,27 +1351,51 @@ async fn systemone_unsupported_candidates_never_forward() {
 }
 
 #[tokio::test]
-async fn chat_never_forwards_to_a_native_only_route() {
-    let control_url = spawn_control(
-        200,
-        json!({
-            "allow": true,
-            "candidates": [{ "routeId": "acme:kev", "format": "openai",
-                             "supportedEndpoints": ["/v1/systemone"] }]
-        }),
-    )
-    .await;
-    let (service, requests) = build_recording_service(200, b"{}".to_vec(), "application/json");
-    let (status, _, body) = response_parts(
-        middleware(control_url)
-            .handle_completion(&service, chat_input())
-            .await,
-    )
-    .await;
+async fn unlisted_endpoints_never_forward() {
+    for (native, route_id) in [
+        (Endpoint::SystemOne, "acme:system-one"),
+        (Endpoint::AudioTranscriptions, "acme:transcription"),
+    ] {
+        let control_url = spawn_control(
+            200,
+            json!({
+                "allow": true,
+                "candidates": [{ "routeId": route_id, "format": "openai",
+                                 "supportedEndpoints": [native.path()] }]
+            }),
+        )
+        .await;
+        let (service, requests) = build_recording_service(200, b"{}".to_vec(), "application/json");
+        let mw = middleware(control_url);
+        for input in [
+            chat_input(),
+            CompletionInput {
+                endpoint: Endpoint::Complete,
+                endpoint_path: Endpoint::Complete.path(),
+                params: json!({"model":"gpt-test","prompt":"hi"}),
+                ..chat_input()
+            },
+            messages_input(false),
+            messages_input(true),
+            responses_input(false),
+            responses_input(true),
+            CompletionInput {
+                endpoint: Endpoint::Embed,
+                endpoint_path: Endpoint::Embed.path(),
+                params: json!({"model":"gpt-test","input":"hi"}),
+                ..chat_input()
+            },
+        ] {
+            let endpoint = input.endpoint;
+            let stream = input.stream;
+            let (status, _, body) =
+                response_parts(mw.handle_completion(&service, input).await).await;
 
-    assert_eq!(status, 404);
-    assert_eq!(body["error"]["type"], json!("model_not_found"));
-    assert!(requests.lock().unwrap().is_empty());
+            assert_eq!(status, 404, "{endpoint:?} on {native:?}, stream={stream}");
+            assert_eq!(body["error"]["type"], json!("model_not_found"));
+        }
+        assert!(requests.lock().unwrap().is_empty());
+    }
 }
 
 #[tokio::test]
@@ -4179,7 +4206,6 @@ async fn send_request_features_off_restores_the_featureless_pre_body() {
         control_post_timeout_ms: Some(2_000),
         sse_keepalive_ms: None,
         send_request_features: Some(false),
-        tee_only_domains: Vec::new(),
     })
     .unwrap();
     let service = build_service();
@@ -4466,7 +4492,6 @@ fn middleware_with_keepalive(control_url: String, ms: u64) -> Middleware {
         control_post_timeout_ms: Some(2_000),
         sse_keepalive_ms: Some(ms),
         send_request_features: None,
-        tee_only_domains: Vec::new(),
     })
     .unwrap()
 }
@@ -4563,6 +4588,7 @@ async fn early_keepalive_receipt_keeps_committed_keyset_across_renewal() {
     let forward = tokio::spawn(
         router.oneshot(
             Request::builder()
+                .header("host", TEST_NON_TEE_HOST)
                 .method("POST")
                 .uri("/v1/chat/completions")
                 .header("content-type", "application/json")
@@ -4779,6 +4805,7 @@ async fn assert_early_keepalive_rejects_expired_admission(delay: AdmissionDelay,
     let forward = tokio::spawn(
         router.oneshot(
             Request::builder()
+                .header("host", TEST_NON_TEE_HOST)
                 .method("POST")
                 .uri("/v1/chat/completions")
                 .header("content-type", "application/json")
@@ -6052,34 +6079,42 @@ fn audio_policy_router(
     (directory, app)
 }
 
+// Every host but a listed one is TEE-only, including a request with no `Host`,
+// with or without middleware: a caller's opt-out cannot reach a non-TEE route.
 #[tokio::test]
-async fn audio_http_tee_only_host_rejects_non_tee_candidate_despite_caller_opt_out() {
+async fn tee_only_host_policy_applies_with_and_without_middleware() {
     use tower::ServiceExt;
-    let (url, pres, _) = spawn_control_capturing_pre(json!({"allow":true,"candidates":[{"routeId":"plain:model","format":"openai","supportedEndpoints":["/v1/audio/transcriptions"]}]})).await;
-    let (service, requests) = audio_policy_service();
-    let mw = new_middleware(&MiddlewareConfig {
-        control_url: url,
-        tee_only_domains: vec!["tee.example".into()],
-        control_token: None,
-        control_timeout_ms: Some(2000),
-        control_post_timeout_ms: Some(2000),
-        sse_keepalive_ms: None,
-        send_request_features: None,
-    })
-    .unwrap();
-    let (_directory, app) = audio_policy_router(service, mw);
-    let provider = json!({"aci_verified":false,"order":["plain"]});
-    let response = app
-        .oneshot(audio_http_request(&provider, "tee.example"))
-        .await
-        .unwrap();
-    assert!(!response.status().is_success());
-    let _ = response_parts(response).await;
-    assert!(requests.lock().unwrap().is_empty());
-    let pre = &pres.lock().unwrap()[0];
-    assert_eq!(pre["tee"], true);
-    assert_eq!(pre["provider"], provider);
-    assert_eq!(pre["endpoint"], "/v1/audio/transcriptions");
+    for with_middleware in [true, false] {
+        let (url, pres, _) = spawn_control_capturing_pre(json!({"allow":true,"candidates":[{"routeId":"plain:model","format":"openai","supportedEndpoints":["/v1/audio/transcriptions"]}]})).await;
+        let (service, requests) = audio_policy_service();
+        let (_directory, app) = if with_middleware {
+            audio_policy_router(service, middleware(url))
+        } else {
+            (
+                tempfile::tempdir().unwrap(),
+                private_ai_gateway::http::build_router(service),
+            )
+        };
+        let provider = json!({"aci_verified":false,"order":["plain"]});
+        for host in [Some("tee.example"), None, Some(TEST_NON_TEE_HOST)] {
+            let mut request = audio_http_request(&provider, host.unwrap_or("unset"));
+            if host.is_none() {
+                request.headers_mut().remove("host");
+            }
+            let allows_non_tee = host == Some(TEST_NON_TEE_HOST);
+            let (status, _, _) = response_parts(app.clone().oneshot(request).await.unwrap()).await;
+            assert_eq!(
+                status == 200,
+                allows_non_tee,
+                "middleware={with_middleware} host={host:?}"
+            );
+            if with_middleware {
+                let tee = pres.lock().unwrap().last().unwrap()["tee"].as_bool();
+                assert_eq!(tee.unwrap_or(false), !allows_non_tee);
+            }
+        }
+        assert_eq!(requests.lock().unwrap().len(), 1);
+    }
 }
 
 #[tokio::test]
@@ -6828,6 +6863,7 @@ async fn rerank_aliases_share_canonical_opt_in_forwarding_receipts_and_metrics()
     let (_directory, app) = audio_policy_router(service.clone(), middleware(url));
     for path in ["/v2/rerank", "/rerank"] {
         let request = axum::http::Request::builder()
+            .header("host", TEST_NON_TEE_HOST)
             .method("POST")
             .uri(path)
             .header("authorization", "Bearer tenant-key")

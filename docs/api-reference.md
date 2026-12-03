@@ -42,10 +42,17 @@ error behavior below.
 | `POST /v1/images/edits` | Multipart image editing | No | No; any `x-e2ee-*` header causes `400 e2ee_unsupported_endpoint` before parsing or admission | Up to 16 input images; inline base64 output; separate endpoint opt-in and multipart constraints. |
 | `POST /v1/images/generations` | OpenAI Image Generations | No | No; E2EE headers cause `400 e2ee_unsupported_endpoint` before parsing or admission | Buffered JSON with inline `data[].b64_json` only. Middleware requires explicit `supportedEndpoints` opt-in. |
 | `POST /v1/rerank` | Reranking | No | No; any `x-e2ee-*` header causes `400 e2ee_unsupported_endpoint` before parsing or admission | Buffered JSON; explicit endpoint opt-in required. |
-| `POST /v1/embeddings` | OpenAI Embeddings | No | Yes | The gateway forces a client-supplied `stream: true` back to buffered mode. |
-| `POST /v1/responses` | OpenAI Responses create | Yes | No | E2EE headers return `400 e2ee_unsupported_endpoint`. In middleware mode, a candidate that lists `/v1/responses` in `supportedEndpoints` receives the native request with gateway routing and cache controls removed; any other candidate receives a converted chat completion. Dedicated System One candidates receive neither. See the [candidate fields](control-plane-contract.md#post-consultpre). |
+| `POST /v1/embeddings` | OpenAI Embeddings | No | Yes | Middleware requires an explicit `/v1/embeddings` declaration. The gateway forces a client-supplied `stream: true` back to buffered mode. |
+| `POST /v1/responses` | OpenAI Responses create | Yes | No | E2EE headers return `400 e2ee_unsupported_endpoint`. In middleware mode, an eligible candidate that lists `/v1/responses` receives the native request with gateway routing and cache controls removed. Other eligible candidates receive a converted chat completion. |
 | `POST /v1/messages` | Anthropic Messages | Yes | No; E2EE headers return `400 e2ee_unsupported_endpoint` | Middleware can translate between Anthropic and OpenAI provider formats. |
-| `POST /v1/systemone` | System One structured decisions | No | No; E2EE headers return `400 e2ee_unsupported_endpoint` | Accepts native `model`, `state`, and `questions` fields and returns native `model`, `answers`, and `usage` fields. Middleware forwards only to candidates that list `/v1/systemone` in `supportedEndpoints`, and sends no other endpoint to them; it never converts the request to chat. |
+| `POST /v1/systemone` | System One structured decisions | No | No; E2EE headers return `400 e2ee_unsupported_endpoint` | Accepts native `model`, `state`, and `questions` fields and returns native `model`, `answers`, and `usage` fields. Middleware forwards the request to candidates that list `/v1/systemone` in `supportedEndpoints`. |
+
+In middleware mode, a candidate with a nonempty `supportedEndpoints` list
+must list the upstream endpoint the gateway selects after any conversion.
+An omitted or empty list defaults to the text-generation endpoints. Embeddings
+and every other endpoint require an explicit declaration. If every candidate is
+ineligible for the request, the gateway returns `404 model_not_found`. See
+[Endpoint eligibility](control-plane-contract.md#endpoint-eligibility).
 
 In middleware mode, `cache_salt` and `user_cache_secret` are gateway-owned
 upstream controls. A non-empty string `cache_salt` can subdivide the
@@ -463,7 +470,7 @@ A rejection carries `X-Receipt-Id` for a signed refusal receipt:
 | `412` | `session_not_accepted` | None of the pinned `aci_session_ids` is current. Sessions rotate on re-verification; re-list `/v1/aci/sessions` and retry once. |
 | `503` | `upstream_verification_failed` | No eligible route passed verification with an enforceable binding. |
 
-In middleware mode, a request on a
+A request on a
 [TEE-only hostname](configuration-reference.md#tee-only-hostnames) requires ACI
 verification even when it sends `aci_verified: false`.
 
@@ -514,16 +521,17 @@ See [Tinfoil verification](providers/tinfoil/verification.md#channel-binding-and
 | `GET /v1/embeddings/models` | `404` | Relays `/embeddings/models` and the query string to the control plane. |
 
 On a [TEE-only hostname](configuration-reference.md#tee-only-hostnames), the
-gateway relays `tee=true` in place of any client-supplied `tee` parameter.
-In middleware mode, a request with a bearer key also relays the key's SHA-256
-as `x-api-key-hash`; see the
+catalog lists only TEE models. Direct mode keeps the models whose configured
+upstream has a TEE provider value; middleware mode relays `tee=true` in place
+of any client-supplied `tee` parameter. In middleware mode, a request with a
+bearer key also relays the key's SHA-256 as `x-api-key-hash`; see the
 [control-plane contract](control-plane-contract.md#catalog-endpoints).
 
 ## Canonical ACI endpoints
 
 | Method and path | Authentication | Response |
 | --- | --- | --- |
-| `GET /v1/aci/attestation?nonce=<value>` | Public | Bare ACI attestation report. `nonce` must be exactly 64 lowercase hex characters; any other value returns `400`. The nonce is bound into `report_data`; omitting it binds JSON `null`. |
+| `GET /v1/aci/attestation?nonce=<value>` | Public | Bare ACI attestation report. `nonce` must be exactly 64 lowercase hex characters; any other value returns `400`. The nonce is bound into `report_data`; omitting it binds JSON `null`. `service_capabilities.tee_only` is `true` when the request's hostname is [TEE-only](configuration-reference.md#tee-only-hostnames) and `false` when it allows non-TEE. |
 | `GET /v1/aci/receipts/{id}` | Original bearer token for owned receipts | Bare signed receipt. `{id}` accepts `receipt_id` or an upstream chat ID. |
 | `GET /v1/aci/sessions/{session_id}` | Public | Full immutable attested-session record, including evidence data when recorded. |
 | `GET /v1/aci/sessions?upstream_name=<name>&model=<id>` | Public | Newest-first list of sessions accepted by the pin gate right now. The broad list omits evidence data and keeps its digest. |
@@ -532,6 +540,11 @@ Use a fresh, unpredictable attestation nonce for each trust decision. When
 [downstream TLS bindings](configuration-reference.md#downstream-tls-binding)
 are configured, fetch the report through the same public hostname used for
 inference; the report handlers select the binding by `Host`.
+
+On dstack 0.5, the gateway fills empty RTMR3 runtime digests in
+`evidence.event_log` with the canonical SHA-384 digests before serving the
+report. A supplied RTMR3 runtime digest that disagrees with its event fields
+causes attestation to fail.
 
 The list is exactly the sessions the pin gate accepts now for the queried
 channels; it never verifies afresh, so an empty list means no current verified
@@ -555,13 +568,23 @@ verifier's result and channel binding.
 
 | Method and path | Behavior |
 | --- | --- |
-| `GET /v1/attestation/report` | Returns the gateway report with dstack-vllm-proxy compatibility fields. Query parameters include `nonce`, `signing_algo`, `version`, and `model`. |
+| `GET /v1/attestation/report` | Returns the gateway report with dstack-vllm-proxy compatibility fields. Query parameters include `nonce`, `signing_algo`, `version`, and `model`. Not an ACI verification path: see below. |
 | `GET /v1/signature/{id}` | Returns the legacy signature wrapper with the canonical ACI receipt nested under `receipt`. |
 
-`GET /v1/attestation/report?model=<id>` may add upstream GPU evidence for
-supported providers. Chutes returns its own multi-instance legacy report. New
-ACI verifiers should use the canonical endpoints and follow the receipt's
-session reference.
+The legacy report's quote binds `report_data = identity ‖ nonce`. With the
+default `version=1`, `identity` is the legacy signing address only. With
+`version=2`, it is `SHA256(signing key ‖ TLS SPKI)` for the request host.
+Neither form binds the workload keyset, so the report does not attest the
+receipt or E2EE keys. Verify `GET /v1/aci/attestation` for those.
+
+Without `model`, the route returns the gateway report on any host. With
+`model=<id>`, it answers only on a
+[TEE-only hostname](configuration-reference.md#tee-only-hostnames) whose
+`/v1/models` catalog lists that id. Any other host or model returns `404`, and
+a catalog that cannot be read returns `502`. An answered request may add
+upstream GPU evidence for supported providers, and Chutes returns its own
+multi-instance legacy report. New ACI verifiers should use the canonical
+endpoints and follow the receipt's session reference.
 
 ## Operations endpoints
 

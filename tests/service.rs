@@ -16,7 +16,7 @@ use private_ai_gateway::aci::upstream::{
 };
 use private_ai_gateway::aggregator::service::{
     AciService, AciServiceConfig, FixedClock, InMemoryReceiptStore, ServiceError,
-    UpstreamVerificationError, UpstreamVerificationRequest, UpstreamVerifier,
+    UpstreamVerificationError, UpstreamVerificationRequest, UpstreamVerifier, TEST_NON_TEE_HOST,
 };
 use private_ai_gateway::aggregator::session::{AttestedSession, ClaimStatus};
 use private_ai_gateway::aggregator::session_store::{SessionLease, SessionStore};
@@ -629,12 +629,14 @@ fn service_init_rejects_partial_repo_provenance() {
             repo_commit: None,
             image_digest: None,
             image_provenance: None,
+            extensions: Default::default(),
         },
         SourceProvenance {
             repo_url: None,
             repo_commit: Some("deadbeef".to_string()),
             image_digest: None,
             image_provenance: None,
+            extensions: Default::default(),
         },
     ] {
         let keys = Arc::new(StaticKeyProvider::default());
@@ -664,6 +666,7 @@ fn service_init_accepts_image_digest_only_provenance() {
         repo_commit: None,
         image_digest: Some(format!("sha256:{}", "ab".repeat(32))),
         image_provenance: None,
+        extensions: Default::default(),
     };
     AciService::new(keys, quoter, upstream, store, cfg, Arc::new(FixedClock(0))).unwrap();
 }
@@ -1599,6 +1602,7 @@ async fn assert_buffered_receipt_uses_current_keyset(direct: bool) {
     );
     let router = private_ai_gateway::http::build_router(service.clone());
     let request = Request::builder()
+        .header("host", TEST_NON_TEE_HOST)
         .method("POST")
         .uri("/v1/chat/completions")
         .header("content-type", "application/json")

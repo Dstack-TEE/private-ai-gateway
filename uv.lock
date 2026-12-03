@@ -1177,6 +1177,7 @@ source = { virtual = "." }
 dependencies = [
     { name = "cryptography" },
     { name = "dcap-qvl" },
+    { name = "eth-keys" },
     { name = "pydantic" },
     { name = "pyjwt" },
     { name = "python-dotenv" },
@@ -1190,6 +1191,7 @@ dependencies = [
 requires-dist = [
     { name = "cryptography", specifier = ">=46.0.3" },
     { name = "dcap-qvl", specifier = ">=0.3.13,<0.4" },
+    { name = "eth-keys", specifier = ">=0.7.0" },
     { name = "pydantic", specifier = ">=2.0" },
     { name = "pyjwt", specifier = ">=2.10.1" },
     { name = "python-dotenv", specifier = ">=1.0.1" },

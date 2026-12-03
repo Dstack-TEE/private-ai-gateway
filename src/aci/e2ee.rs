@@ -29,9 +29,9 @@ use curve25519_dalek::edwards::CompressedEdwardsY;
 use ed25519_dalek::SigningKey as Ed25519SigningKey;
 use hkdf::Hkdf;
 use k256::ecdh::diffie_hellman;
-use k256::elliptic_curve::sec1::ToEncodedPoint;
-use k256::{EncodedPoint, PublicKey, SecretKey};
-use rand::rngs::OsRng;
+use k256::elliptic_curve::sec1::ToSec1Point;
+use k256::elliptic_curve::Generate;
+use k256::{PublicKey, Sec1Point, SecretKey};
 use sha2::{Digest, Sha256, Sha512};
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519SecretKey};
 
@@ -137,8 +137,8 @@ pub fn normalize_secp256k1_public_key_hex(value: &str) -> Result<String, KeyErro
     let bytes = hex::decode(value.strip_prefix("0x").unwrap_or(value))
         .map_err(|e| KeyError::Crypto(format!("invalid secp256k1 public key hex: {e}")))?;
     let encoded = match bytes.as_slice() {
-        [0x04, rest @ ..] if rest.len() == 64 => EncodedPoint::from_bytes([&[0x04], rest].concat()),
-        rest if rest.len() == 64 => EncodedPoint::from_bytes([&[0x04], rest].concat()),
+        [0x04, rest @ ..] if rest.len() == 64 => Sec1Point::from_bytes([&[0x04], rest].concat()),
+        rest if rest.len() == 64 => Sec1Point::from_bytes([&[0x04], rest].concat()),
         _ => {
             return Err(KeyError::Crypto(format!(
                 "secp256k1 public key must be 64 or 65 bytes, got {}",
@@ -153,11 +153,11 @@ pub fn normalize_secp256k1_public_key_hex(value: &str) -> Result<String, KeyErro
 }
 
 pub fn public_key_from_secret(secret: &SecretKey) -> String {
-    hex::encode(secret.public_key().to_encoded_point(false).as_bytes())
+    hex::encode(secret.public_key().to_sec1_point(false).as_bytes())
 }
 
 pub fn legacy_ecdsa_public_key_from_secret(secret: &SecretKey) -> String {
-    let public_key = secret.public_key().to_encoded_point(false);
+    let public_key = secret.public_key().to_sec1_point(false);
     hex::encode(&public_key.as_bytes()[1..])
 }
 
@@ -337,7 +337,8 @@ pub fn encrypt_secp256k1(
     kdf: E2eeKdf<'_>,
 ) -> Result<String, KeyError> {
     let recipient = public_key_from_hex(recipient_public_key_hex)?;
-    let ephemeral = SecretKey::random(&mut OsRng);
+    let ephemeral = SecretKey::try_generate()
+        .map_err(|e| KeyError::Crypto(format!("secp256k1 key generation failed: {e}")))?;
     let shared = diffie_hellman(ephemeral.to_nonzero_scalar(), recipient.as_affine());
     let shared_bytes = shared.raw_secret_bytes();
     let cipher = aes_gcm_from_shared_secret(shared_bytes.as_ref(), Curve::Secp256k1, kdf)?;
@@ -354,7 +355,7 @@ pub fn encrypt_secp256k1(
         .map_err(|e| KeyError::Crypto(format!("E2EE encrypt failed: {e}")))?;
 
     let mut out = Vec::with_capacity(PUBLIC_KEY_LEN + NONCE_LEN + ciphertext.len());
-    out.extend_from_slice(ephemeral.public_key().to_encoded_point(false).as_bytes());
+    out.extend_from_slice(ephemeral.public_key().to_sec1_point(false).as_bytes());
     out.extend_from_slice(&nonce_bytes);
     out.extend_from_slice(&ciphertext);
     Ok(hex::encode(out))
@@ -369,7 +370,8 @@ pub fn encrypt_legacy_for_public_key(
     match signing_algo {
         E2EE_ALGO_LEGACY_ECDSA => {
             let recipient = public_key_from_hex(recipient_public_key_hex)?;
-            let ephemeral = SecretKey::random(&mut OsRng);
+            let ephemeral = SecretKey::try_generate()
+                .map_err(|e| KeyError::Crypto(format!("secp256k1 key generation failed: {e}")))?;
             let shared = diffie_hellman(ephemeral.to_nonzero_scalar(), recipient.as_affine());
             let cipher = legacy_cipher_from_shared_secret(
                 shared.raw_secret_bytes().as_ref(),
@@ -387,7 +389,7 @@ pub fn encrypt_legacy_for_public_key(
                 .map_err(|e| KeyError::Crypto(format!("legacy E2EE encrypt failed: {e}")))?;
 
             let mut out = Vec::with_capacity(PUBLIC_KEY_LEN + NONCE_LEN + ciphertext.len());
-            out.extend_from_slice(ephemeral.public_key().to_encoded_point(false).as_bytes());
+            out.extend_from_slice(ephemeral.public_key().to_sec1_point(false).as_bytes());
             out.extend_from_slice(&nonce_bytes);
             out.extend_from_slice(&ciphertext);
             Ok(hex::encode(out))

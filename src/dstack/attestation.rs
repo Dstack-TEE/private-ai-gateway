@@ -113,7 +113,7 @@ mod tests {
     use dstack_sdk::dstack_client_v1::AttestResponse;
     use serde_json::{json, Value};
 
-    use super::decode_tdx_quote;
+    use super::{dcap_report_data, decode_tdx_quote};
 
     const RECORDED_ATTEST: &str =
         include_str!("../../tests/fixtures/dstack/tdx-lite-v1-attest.json");
@@ -121,6 +121,22 @@ mod tests {
 
     fn recorded_attestation() -> AttestResponse {
         serde_json::from_str(RECORDED_ATTEST).unwrap()
+    }
+
+    #[test]
+    fn recorded_tdx_quote_verifies_with_captured_collateral() {
+        const CAPTURED_AT: u64 = 1_796_156_056;
+        let quote = decode_tdx_quote(&recorded_attestation().attestation, REPORT_DATA)
+            .expect("decode the recorded dstack response");
+        let collateral = serde_json::from_slice(include_bytes!(
+            "../../tests/fixtures/dstack/tdx-lite-v1-attest-collateral.json"
+        ))
+        .expect("decode the recorded PCCS collateral");
+        let verified =
+            dcap_qvl::verify::rustcrypto::verify(&quote.raw_quote, &collateral, CAPTURED_AT)
+                .expect("verify the recorded quote against the Intel root");
+        assert_eq!(verified.status, "UpToDate");
+        assert_eq!(dcap_report_data(&verified.report), &REPORT_DATA);
     }
 
     #[test]

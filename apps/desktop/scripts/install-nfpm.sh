@@ -9,7 +9,7 @@ case "$(uname -m)" in
 esac
 directory="$RUNNER_TEMP/nfpm"
 mkdir -p "$directory"
-curl -fsSL -o "$directory/$asset" "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/$asset"
+curl --proto '=https' --tlsv1.2 --retry 10 --retry-all-errors -fsSL -o "$directory/$asset" "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/$asset"
 printf '%s  %s\n' "$digest" "$directory/$asset" | sha256sum -c -
 tar -xzf "$directory/$asset" -C "$directory" nfpm
 rm "$directory/$asset"

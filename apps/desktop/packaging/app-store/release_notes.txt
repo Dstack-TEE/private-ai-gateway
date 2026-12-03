@@ -1,0 +1,7 @@
+0.12.2
+A first-run guide on Overview walks you through adding a profile, turning on protection and connecting your coding agent.
+Switch between Overview, Agents, Usage and Settings from the new View menu or with Command-1 to Command-4.
+Settings now explain each launch option.
+Notifications say what happened, and Private AI Proxy asks for permission the first time protection runs.
+Usage and verification show clearer progress and empty states.
+Improved contrast, keyboard focus and VoiceOver labels, and consistent wording throughout the app.

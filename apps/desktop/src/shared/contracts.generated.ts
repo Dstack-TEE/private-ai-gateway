@@ -129,7 +129,11 @@ export type ServiceProvider = "phala" | "redpill" | "custom";
  * A provider as the profile editor presents it.
  */
 export type ServiceProviderInfo = { id: ServiceProvider, label: string, presetUrl: string | null, keyLabel: string, accountLogin: boolean, workspaces: boolean, };
-export type ProfileAuth = { "kind": "apiKey" } | { "kind": "oauth", accountId: string, accountName?: string, images?: AccountImages, scope?: AccountScope, funding?: AccountFunding, };
+export type ProfileAuth = { "kind": "apiKey" } | { "kind": "oauth", accountId: string, accountName?: string, images?: AccountImages, scope?: AccountScope, funding?: AccountFunding,
+/**
+ * Whether a subscription key bills the account balance beyond the plan.
+ */
+overflowToCredits?: boolean, };
 export type AccountImages = { user: string | null, organization: string | null, };
 export type AccountScope = { organizationId?: string | null, organizationSlug?: string | null, organization: string | null, workspace: string | null, workspaceSlug?: string | null, workspaceId: number | null, };
 export type ConfidentialProfile = { id: string, credentialRef?: string, name: string, provider: ServiceProvider, remoteUrl: string, auth: ProfileAuth,
@@ -227,7 +231,7 @@ alertsEnabled?: boolean, };
 /**
  * What a tray or menu item asks the main window to show or open.
  */
-export type NavigationTarget = "settings" | "agents" | "profiles" | "profile-setup" | "confirm-stop-all" | "confirm-codex-service-stop";
+export type NavigationTarget = "overview" | "agents" | "usage" | "settings" | "profiles" | "profile-setup" | "confirm-stop-all" | "confirm-codex-service-stop";
 /**
  * An action the tray or the menu bar started that failed, which the main
  * window reports.
@@ -370,7 +374,7 @@ export type UiRequests = {
   agent_service_running: { agentId: string, };
   stop_agent_service: { agentId: string, };
   start_backend_service: Record<string, never>;
-  save_account_login: { id: string, profile: ConfidentialProfileInput, workspaceId?: number, funding?: AccountFunding, };
+  save_account_login: { id: string, profile: ConfidentialProfileInput, workspaceId?: number, funding?: AccountFunding, overflowToCredits?: boolean, };
   get_organization_url: { organizationSlug: string, };
   get_top_up_url: { provider: ServiceProvider, scopeSlug?: string, };
   list_listen_addresses: Record<string, never>;

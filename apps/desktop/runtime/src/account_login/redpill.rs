@@ -14,6 +14,8 @@ pub(super) struct KeyRequest<'a> {
     pub workspace_id: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub funding: Option<AccountFunding>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overflow_to_credits: Option<bool>,
 }
 
 pub(super) async fn issue_redpill_key(
@@ -28,26 +30,47 @@ pub(super) async fn issue_redpill_key(
     if status.is_success() {
         return Ok(data);
     }
-    // Legacy FastAPI validation rejects the extra field before issuing a key.
-    // Omitting funding on a current server can issue a subscription key.
-    if status == StatusCode::UNPROCESSABLE_ENTITY
-        && matches!(data["detail"].as_array().map(Vec::as_slice), Some([error])
-            if error["type"] == "extra_forbidden" && error["loc"] == json!(["body", "funding"]))
-    {
-        match request.funding {
-            Some(AccountFunding::Credits) => {
-                request.funding = None;
-                return response(send(&request)).await;
-            }
-            Some(AccountFunding::Subscription) => {
+    // Legacy servers reject unknown fields before issuing a key. Drop one only
+    // when omitting it asks for the same key: Balance billing or balance use off.
+    let rejected = (status == StatusCode::UNPROCESSABLE_ENTITY)
+        .then(|| rejected_fields(&data))
+        .flatten();
+    let Some(rejected) = rejected else {
+        return Err(account_error(status, &data));
+    };
+    for field in rejected {
+        match (field, request.funding, request.overflow_to_credits) {
+            ("funding", Some(AccountFunding::Credits), _) => request.funding = None,
+            ("funding", Some(AccountFunding::Subscription), _) => {
                 return Err(Error::account(
                     "Account: This RedPill server does not support subscription keys.",
                 ));
             }
-            None => {}
+            ("overflow_to_credits", _, Some(false)) => request.overflow_to_credits = None,
+            ("overflow_to_credits", _, Some(true)) => {
+                return Err(Error::account(
+                    "Account: This RedPill server does not support balance use on subscription keys.",
+                ));
+            }
+            _ => return Err(account_error(status, &data)),
         }
     }
-    Err(account_error(status, &data))
+    response(send(&request)).await
+}
+
+/// The body fields of a FastAPI 422 whose every error is `extra_forbidden`.
+fn rejected_fields(data: &Value) -> Option<Vec<&str>> {
+    let mut fields = Vec::new();
+    for error in data["detail"].as_array()? {
+        if error["type"] != "extra_forbidden" {
+            return None;
+        }
+        match error["loc"].as_array()?.as_slice() {
+            [body, field] if body == "body" => fields.push(field.as_str()?),
+            _ => return None,
+        }
+    }
+    (!fields.is_empty()).then_some(fields)
 }
 
 pub(super) fn issued_funding(
@@ -66,6 +89,7 @@ pub(super) fn issued_funding(
     }
     Ok(funding)
 }
+
 /// The device authorization grant (RFC 8628) Clerk advertises in discovery.
 const DEVICE_CODE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 
@@ -249,6 +273,7 @@ pub(super) fn redpill_details(account: &Value) -> Result<AccountLoginDetails, Er
                 ..AccountScope::default()
             })),
             funding: None,
+            overflow_to_credits: None,
         },
         workspaces: parse_workspaces(account)?,
     })

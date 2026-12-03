@@ -22,7 +22,7 @@ import { desktopApi } from "../lib/environment";
 import { ChoiceSelect } from "../components/choice-select";
 import type { RequestActivity, UsagePage } from "../../shared/contracts";
 import { useShell } from "../lib/shell";
-import { countOf, formatTimestamp } from "../lib/format";
+import { countOf, formatDay, formatTimestamp } from "../lib/format";
 import { VerificationVerdict } from "../components/verification-verdict";
 import { cn } from "../lib/utils";
 import { EmptyState } from "../components/detail";
@@ -49,7 +49,7 @@ export function UsageRow({ activity, onOpen }: { activity: RequestActivity; onOp
       </span>
       <UsageAmount value={tokens === undefined ? "—" : formatTokens(tokens)} unit="tokens" pause={pause} />
       <UsageAmount value={activity.costUsd === undefined ? "—" : currency(activity.costUsd)} unit="cost" pause={pause} className="max-[620px]:hidden @max-[480px]:hidden" />
-      <time className="grid min-w-17.5 flex-none text-right text-xs whitespace-nowrap text-muted-foreground tabular-nums max-[620px]:order-4 max-[620px]:flex-[1_0_100%] max-[620px]:pl-11 max-[440px]:pl-0" dateTime={timestamp.toISOString()}><span>{timestamp.toLocaleDateString(undefined, { month: "short", day: "numeric" })}</span><span>{formatTimestamp(timestamp.getTime())}</span></time>
+      <time className="grid min-w-17.5 flex-none text-right text-xs whitespace-nowrap text-muted-foreground tabular-nums max-[620px]:order-4 max-[620px]:flex-[1_0_100%] max-[620px]:pl-11 max-[440px]:pl-0" dateTime={timestamp.toISOString()}><span>{formatDay(timestamp.getTime())}</span><span>{formatTimestamp(timestamp.getTime())}</span></time>
       <span id={actionId} hidden>View receipt</span>
     </ActionItem>
   );

@@ -22,7 +22,7 @@
 //! and calls the service directly. Without the section the gateway serves the
 //! upstream directly.
 
-use std::io::Cursor;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -48,6 +48,7 @@ use private_ai_gateway::dstack::{DstackAciProvider, DstackAciProviderConfig};
 use private_ai_gateway::http::{build_router_with_admin, build_router_with_admin_and_middleware};
 use private_ai_gateway::middleware::{Middleware, MiddlewareConfig, PrefixHashKey};
 use rand::Rng;
+use rustls::pki_types::{pem::PemObject, CertificateDer};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use x509_parser::prelude::parse_x509_certificate;
@@ -138,6 +139,20 @@ struct GatewayConfigFile {
     /// this is static so the admin API cannot redirect plaintext to another
     /// proxy or change the measured proxy-image pin.
     privatemode_proxy: Option<PrivatemodeProxyConfig>,
+    /// Admit PhalaDirect upstreams whose platform TCB is stale but not revoked.
+    /// Static so the attested config, not the mutable upstream table, sets it.
+    allow_stale_tcb: bool,
+    /// dstack KMS root CA public keys (lowercase DER SPKI hex) a PhalaDirect
+    /// upstream may boot from. Defaults to the published Phala Cloud KMSes;
+    /// an explicit empty list rejects every PhalaDirect upstream.
+    accepted_dstack_kms_root_ca_public_keys: Vec<String>,
+    /// dstack app IDs (lowercase hex) a PhalaDirect upstream may run as, keyed
+    /// by the root CA public key of the KMS that serves them. Unset leaves the
+    /// app ID unchecked; an explicit empty map rejects every PhalaDirect upstream.
+    accepted_dstack_app_ids: Option<BTreeMap<String, Vec<String>>>,
+    /// Hostnames whose requests may reach non-TEE upstreams. Static so the
+    /// attested config sets it; every other hostname is TEE-only.
+    allow_non_tee_domains: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -171,6 +186,13 @@ impl Default for GatewayConfigFile {
             max_buffered_response_bytes:
                 private_ai_gateway::aci::upstream::MAX_BUFFERED_UPSTREAM_RESPONSE_BYTES,
             privatemode_proxy: None,
+            allow_stale_tcb: false,
+            accepted_dstack_kms_root_ca_public_keys:
+                private_ai_gateway::aci::verifier::PUBLISHED_DSTACK_KMS_ROOT_CA_PUBLIC_KEYS
+                    .map(str::to_owned)
+                    .to_vec(),
+            accepted_dstack_app_ids: None,
+            allow_non_tee_domains: Vec::new(),
         }
     }
 }
@@ -202,7 +224,39 @@ fn load_gateway_config(path: &str) -> Result<GatewayConfigFile, String> {
             "gateway upstream_verification_concurrency must be greater than zero".to_string(),
         );
     }
+    for key in &config.accepted_dstack_kms_root_ca_public_keys {
+        if !is_lowercase_hex(key) {
+            return Err(format!(
+                "gateway accepted_dstack_kms_root_ca_public_keys entry {key:?} is not lowercase hex"
+            ));
+        }
+    }
+    for (kms_root_ca, app_ids) in config.accepted_dstack_app_ids.iter().flatten() {
+        if !config
+            .accepted_dstack_kms_root_ca_public_keys
+            .contains(kms_root_ca)
+        {
+            return Err(format!(
+                "gateway accepted_dstack_app_ids key {kms_root_ca:?} is not in accepted_dstack_kms_root_ca_public_keys"
+            ));
+        }
+        for app_id in app_ids {
+            if app_id.len() != 40 || !is_lowercase_hex(app_id) {
+                return Err(format!(
+                    "gateway accepted_dstack_app_ids entry {app_id:?} is not a 20-byte lowercase hex app ID"
+                ));
+            }
+        }
+    }
     Ok(config)
+}
+
+fn is_lowercase_hex(value: &str) -> bool {
+    !value.is_empty()
+        && value.len().is_multiple_of(2)
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn resolve_state_dir(config_state_dir: Option<&str>) -> Result<PathBuf, String> {
@@ -268,6 +322,9 @@ fn source_provenance_from_git_launcher_config(
     };
     let mut repo_url = None;
     let mut repo_commit = None;
+    let mut launcher_source = None;
+    let mut source_sha256 = None;
+    let mut build_output_sha256 = None;
     for raw in text.lines() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -280,6 +337,10 @@ fn source_provenance_from_git_launcher_config(
         match key.trim() {
             "REPO_URL" if !value.is_empty() => repo_url = Some(value.to_string()),
             "COMMIT_SHA" if !value.is_empty() => repo_commit = Some(value.to_string()),
+            "LAUNCHER_SOURCE" => launcher_source = Some(value.to_string()),
+            // Empty when the deployment sets no source pin.
+            "SOURCE_SHA256" if !value.is_empty() => source_sha256 = Some(value.to_string()),
+            "BUILD_OUTPUT_SHA256" => build_output_sha256 = Some(value.to_string()),
             _ => {}
         }
     }
@@ -297,12 +358,71 @@ fn source_provenance_from_git_launcher_config(
             path.display()
         )
     })?;
+    let invalid = |key: &str, expected: &str| {
+        format!(
+            "git-launcher config {} has invalid {key}: expected {expected}",
+            path.display()
+        )
+    };
+    if launcher_source
+        .as_deref()
+        .is_some_and(|value| !is_launcher_source(value))
+    {
+        return Err(invalid(
+            "LAUNCHER_SOURCE",
+            "an https URL ending in @<40 lowercase hex commit>",
+        ));
+    }
+    for (key, value) in [
+        ("SOURCE_SHA256", &source_sha256),
+        ("BUILD_OUTPUT_SHA256", &build_output_sha256),
+    ] {
+        if value
+            .as_deref()
+            .is_some_and(|value| !is_lower_hex(value, 64))
+        {
+            return Err(invalid(key, "64 lowercase hex characters"));
+        }
+    }
+    // Same for every replica of a release, so it sits in the compared struct.
+    let image_provenance = launcher_source.map(|launcher_source| {
+        serde_json::json!({
+            "launcher_source": launcher_source,
+            "source_sha256": source_sha256,
+        })
+    });
+    // An extension field: builds on two machines need not be byte-identical,
+    // so the binary digest stays out of renewal-family identity (ACI §3.1).
+    let mut extensions = serde_json::Map::new();
+    if let Some(digest) = build_output_sha256 {
+        extensions.insert("build_output_sha256".to_string(), digest.into());
+    }
     Ok(Some(SourceProvenance {
         repo_url: Some(repo_url),
         repo_commit: Some(repo_commit),
         image_digest: None,
-        image_provenance: None,
+        image_provenance,
+        extensions,
     }))
+}
+
+fn is_lower_hex(value: &str, len: usize) -> bool {
+    value.len() == len
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// `https://<location>@<40-hex commit>`: the launcher's own source.
+fn is_launcher_source(value: &str) -> bool {
+    value
+        .strip_prefix("https://")
+        .and_then(|rest| rest.rsplit_once('@'))
+        .is_some_and(|(location, commit)| {
+            !location.is_empty()
+                && !location.contains(char::is_whitespace)
+                && is_lower_hex(commit, 40)
+        })
 }
 
 fn validate_git_launcher_commit_sha(value: &str) -> Result<(), String> {
@@ -367,8 +487,7 @@ fn tls_spki_from_cert_path(path: &Path) -> Result<TlsSpki, String> {
 }
 
 fn leaf_certificate_der(bytes: &[u8]) -> Result<Vec<u8>, String> {
-    let mut reader = Cursor::new(bytes);
-    let certs = rustls_pemfile::certs(&mut reader)
+    let certs = CertificateDer::pem_reader_iter(bytes)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("invalid PEM certificate: {e}"))?;
     if let Some(cert) = certs.first() {
@@ -532,8 +651,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             read_timeout_seconds: DEFAULT_UPSTREAM_READ_TIMEOUT_SECONDS,
             verifier_request_timeout_seconds: DEFAULT_VERIFIER_REQUEST_TIMEOUT_SECONDS,
             privatemode_proxy,
+            allow_stale_tcb: gateway_config.allow_stale_tcb,
+            accepted_dstack_kms_root_ca_public_keys: gateway_config
+                .accepted_dstack_kms_root_ca_public_keys
+                .clone(),
+            accepted_dstack_app_ids: gateway_config.accepted_dstack_app_ids.clone(),
         },
     )?);
+    if gateway_config.accepted_dstack_app_ids.is_none() {
+        tracing::warn!(
+            "accepted_dstack_app_ids is unset; phala-direct accepts any app booted from an accepted KMS"
+        );
+    }
     let upstream_puller = match upstream_pull_config {
         Some(config) => {
             let puller = UpstreamConfigPuller::new(upstream_config.clone(), config)
@@ -602,11 +731,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 "aggregator".to_string()
             },
+            tee_only: None,
         },
         attested_session_ttl_seconds: gateway_config.attested_session_ttl_seconds,
         receipt_ttl_seconds: 3600,
         allow_test_keys: false,
         tls_public_keys,
+        allow_non_tee_domains: gateway_config.allow_non_tee_domains.clone(),
     };
 
     let service_inner = AciService::new_with_upstream_verifier(
@@ -880,7 +1011,7 @@ mod tests {
         load_gateway_config, parse_sha256_policy, resolve_state_dir, resolve_tls_public_keys,
         secret_file_non_empty, seed_upstream_config_if_empty, session_log_path,
         source_provenance_from_git_launcher_config, upstream_config_path,
-        validate_pull_token_separation, validate_sha256_secret_policy,
+        validate_pull_token_separation, validate_sha256_secret_policy, SourceProvenance,
         DEFAULT_ATTESTED_SESSION_TTL_SECONDS,
     };
 
@@ -967,6 +1098,99 @@ kBH1U3IsAJyU8UbZqzFEUGG7Ro3vdOQ=
         let config = load_gateway_config(config_path.to_str().unwrap()).unwrap();
 
         assert_eq!(config.state_dir.as_deref(), Some("/gateway/state"));
+        assert!(!config.allow_stale_tcb, "TCB policy is strict by default");
+        assert_eq!(
+            config.accepted_dstack_kms_root_ca_public_keys,
+            private_ai_gateway::aci::verifier::PUBLISHED_DSTACK_KMS_ROOT_CA_PUBLIC_KEYS,
+            "the published Phala Cloud KMSes are accepted by default"
+        );
+        assert!(
+            config.accepted_dstack_app_ids.is_none(),
+            "the app ID is unchecked by default"
+        );
+    }
+
+    #[test]
+    fn gateway_config_parses_allow_stale_tcb() {
+        let (_config_path_dir, config_path) = temp_path("gateway-config-allow-stale-tcb");
+        std::fs::write(&config_path, r#"{"allow_stale_tcb": true}"#).unwrap();
+
+        let config = load_gateway_config(config_path.to_str().unwrap()).unwrap();
+
+        assert!(config.allow_stale_tcb);
+    }
+
+    #[test]
+    fn gateway_config_parses_accepted_kms_root_ca_public_keys() {
+        const PHALA_KMS_CA: &str = "3059301306072a8648ce3d020106082a8648ce3d03010703420004e8e325a477b0bf22800dc927a46c68638938d283fe73d1f9028eeac7028193f3470122193875f598b7addc503e534712ab437b4120776bbac32ddf8897f844ee";
+        let (_config_path_dir, config_path) = temp_path("gateway-config-kms-root-ca");
+        std::fs::write(
+            &config_path,
+            format!(r#"{{"accepted_dstack_kms_root_ca_public_keys": ["{PHALA_KMS_CA}"]}}"#),
+        )
+        .unwrap();
+
+        let config = load_gateway_config(config_path.to_str().unwrap()).unwrap();
+
+        assert_eq!(
+            config.accepted_dstack_kms_root_ca_public_keys,
+            [PHALA_KMS_CA]
+        );
+    }
+
+    #[test]
+    fn gateway_config_parses_accepted_dstack_app_ids() {
+        const PHALA_KMS_CA: &str = "3059301306072a8648ce3d020106082a8648ce3d03010703420004e8e325a477b0bf22800dc927a46c68638938d283fe73d1f9028eeac7028193f3470122193875f598b7addc503e534712ab437b4120776bbac32ddf8897f844ee";
+        const APP_ID: &str = "0123456789abcdef0123456789abcdef01234567";
+        let (_config_path_dir, config_path) = temp_path("gateway-config-app-ids");
+        let load = |body: String| {
+            std::fs::write(&config_path, body).unwrap();
+            load_gateway_config(config_path.to_str().unwrap())
+        };
+
+        let config = load(format!(
+            r#"{{"accepted_dstack_app_ids": {{"{PHALA_KMS_CA}": ["{APP_ID}"]}}}}"#
+        ))
+        .unwrap();
+        assert_eq!(
+            config.accepted_dstack_app_ids,
+            Some(std::collections::BTreeMap::from([(
+                PHALA_KMS_CA.to_string(),
+                vec![APP_ID.to_string()]
+            )]))
+        );
+
+        let config = load(r#"{"accepted_dstack_app_ids": {}}"#.to_string()).unwrap();
+        assert_eq!(
+            config.accepted_dstack_app_ids,
+            Some(std::collections::BTreeMap::new()),
+            "an explicit empty map is kept, so the bridge rejects every upstream"
+        );
+
+        let error = load(format!(
+            r#"{{"accepted_dstack_kms_root_ca_public_keys": [], "accepted_dstack_app_ids": {{"{PHALA_KMS_CA}": ["{APP_ID}"]}}}}"#
+        ))
+        .unwrap_err();
+        assert!(
+            error.contains("is not in accepted_dstack_kms_root_ca_public_keys"),
+            "{error}"
+        );
+
+        for bad in [
+            format!("0x{APP_ID}"),
+            APP_ID.to_uppercase(),
+            APP_ID[..38].to_string(),
+            String::new(),
+        ] {
+            let error = load(format!(
+                r#"{{"accepted_dstack_app_ids": {{"{PHALA_KMS_CA}": ["{bad}"]}}}}"#
+            ))
+            .unwrap_err();
+            assert!(
+                error.contains("20-byte lowercase hex app ID"),
+                "{bad}: {error}"
+            );
+        }
     }
 
     #[test]
@@ -1219,6 +1443,68 @@ kBH1U3IsAJyU8UbZqzFEUGG7Ro3vdOQ=
             Some("0123456789abcdef0123456789abcdef01234567")
         );
         assert!(provenance.image_digest.is_none());
+        assert!(provenance.image_provenance.is_none());
+        assert!(provenance.extensions.is_empty());
+    }
+
+    const LAUNCHER_PIN: &str = "REPO_URL=https://github.com/example/gateway.git\n\
+        COMMIT_SHA=0123456789abcdef0123456789abcdef01234567\n";
+    const LAUNCHER_SOURCE: &str =
+        "https://github.com/example/launcher@89abcdef0123456789abcdef0123456789abcdef";
+
+    fn parse_launcher_config(extra: &str) -> Result<SourceProvenance, String> {
+        let (_config_path_dir, config_path) = temp_path("git-launcher-config-build");
+        std::fs::write(&config_path, format!("{LAUNCHER_PIN}{extra}")).unwrap();
+        source_provenance_from_git_launcher_config(&config_path).map(Option::unwrap)
+    }
+
+    #[test]
+    fn source_provenance_reports_launcher_build_provenance() {
+        let provenance = parse_launcher_config(&format!(
+            "LAUNCHER_SOURCE={LAUNCHER_SOURCE}\nSOURCE_SHA256={}\nBUILD_OUTPUT_SHA256={}\n",
+            "a".repeat(64),
+            "b".repeat(64),
+        ))
+        .unwrap();
+
+        assert_eq!(
+            serde_json::to_value(&provenance).unwrap(),
+            serde_json::json!({
+                "repo_url": "https://github.com/example/gateway.git",
+                "repo_commit": "0123456789abcdef0123456789abcdef01234567",
+                "image_digest": null,
+                "image_provenance": {
+                    "launcher_source": LAUNCHER_SOURCE,
+                    "source_sha256": "a".repeat(64),
+                },
+                "build_output_sha256": "b".repeat(64),
+            })
+        );
+    }
+
+    #[test]
+    fn build_output_digest_stays_out_of_renewal_family_identity() {
+        let config = |digest: &str| {
+            parse_launcher_config(&format!(
+                "LAUNCHER_SOURCE={LAUNCHER_SOURCE}\nSOURCE_SHA256=\nBUILD_OUTPUT_SHA256={digest}\n"
+            ))
+            .unwrap()
+        };
+        let left = config(&"b".repeat(64));
+        let right = config(&"c".repeat(64));
+        // An unpinned launcher writes an empty SOURCE_SHA256.
+        assert_eq!(
+            left.image_provenance.as_ref().unwrap()["source_sha256"],
+            serde_json::Value::Null
+        );
+
+        // Verifiers compare the parsed struct, as served on the wire.
+        let served = |p: &SourceProvenance| serde_json::to_value(p).unwrap();
+        assert_ne!(served(&left), served(&right));
+        let parse = |p: &SourceProvenance| -> SourceProvenance {
+            serde_json::from_value(served(p)).unwrap()
+        };
+        assert_eq!(parse(&left), parse(&right));
     }
 
     #[test]

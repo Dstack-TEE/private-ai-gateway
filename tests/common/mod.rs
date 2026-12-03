@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use ed25519_dalek::SigningKey as Ed25519SigningKey;
-use k256::ecdsa::{RecoveryId, Signature as K256Signature, SigningKey as K256SigningKey};
+use k256::ecdsa::SigningKey as K256SigningKey;
 use sha3::{Digest, Keccak256};
 
 use private_ai_gateway::aci::e2ee::{
@@ -227,9 +227,7 @@ impl KeyProvider for StaticKeyProvider {
                 // Mirror production: legacy ECDSA signs with the legacy E2EE key.
                 let signing_key = K256SigningKey::from(&self.legacy_e2ee);
                 let prehash = ethereum_personal_message_hash(text);
-                let (sig, recid): (K256Signature, RecoveryId) = signing_key
-                    .sign_prehash_recoverable(&prehash)
-                    .map_err(|e| KeyError::Crypto(format!("k256 legacy sign_prehash: {e}")))?;
+                let (sig, recid) = signing_key.sign_prehash_recoverable(&prehash);
                 let mut out = Vec::with_capacity(65);
                 out.extend_from_slice(&sig.to_bytes());
                 out.push(recid.to_byte() + 27);
@@ -332,6 +330,9 @@ pub fn session_config(
             read_timeout_seconds: 600,
             verifier_request_timeout_seconds: 60,
             privatemode_proxy: None,
+            allow_stale_tcb: false,
+            accepted_dstack_kms_root_ca_public_keys: Vec::new(),
+            accepted_dstack_app_ids: None,
         },
     );
     Arc::new(manager.unwrap())

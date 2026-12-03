@@ -26,8 +26,6 @@ pub(crate) mod sse;
 pub mod stream_transform;
 pub mod types;
 
-use std::collections::HashSet;
-
 use axum::{
     http::{header::CONTENT_TYPE, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
@@ -94,8 +92,6 @@ pub struct Middleware {
     /// Keys the consult `prefixHash`; see `request_features::PrefixHashKey`.
     prefix_hash_key: PrefixHashKey,
     cache_salt_key: CacheSaltKey,
-    /// Normalized (lowercased) TEE-only host set; see `MiddlewareConfig::tee_only_domains`.
-    tee_only_domains: HashSet<String>,
 }
 
 impl Middleware {
@@ -110,26 +106,7 @@ impl Middleware {
             send_request_features: config.send_request_features.unwrap_or(true),
             prefix_hash_key,
             cache_salt_key,
-            tee_only_domains: config
-                .tee_only_domains
-                .iter()
-                .map(|d| d.trim().to_ascii_lowercase())
-                .filter(|d| !d.is_empty())
-                .collect(),
         })
-    }
-
-    /// Whether `host` (an already-normalized `Host` domain from
-    /// `request_host_domain`) is a TEE-only host. On these hosts the catalog is
-    /// forced to `?tee=true` and completions are forced to attested serving.
-    pub fn is_tee_only_domain(&self, host: &str) -> bool {
-        self.tee_only_domains.contains(host)
-    }
-
-    /// Whether any TEE-only host is configured. A request whose host cannot
-    /// be resolved must not bypass those hosts (§1.2 fail closed).
-    pub fn has_tee_only_domains(&self) -> bool {
-        !self.tee_only_domains.is_empty()
     }
 
     /// Relay a `/v1/...` catalog request to the control plane, which serves
@@ -148,13 +125,49 @@ impl Middleware {
             }
             Err(err) => {
                 tracing::error!(error = %err, path = control_path, "control catalog request failed");
-                errors::error_response(
-                    Surface::Openai,
-                    502,
-                    errors::error_type(Surface::Openai, 502),
-                    "control plane unavailable",
-                    None,
-                )
+                control_unavailable_response()
+            }
+        }
+    }
+
+    /// Whether the control-plane catalog at `v1_path` lists `model` by `id`.
+    /// Fails closed: an unreachable control plane, a non-200 status, or a body
+    /// that is not an OpenAI-shaped model list is an error response.
+    pub async fn catalog_lists_model(
+        &self,
+        v1_path: &str,
+        api_key_hash: Option<&str>,
+        model: &str,
+    ) -> Result<bool, Response> {
+        #[derive(serde::Deserialize)]
+        struct Catalog {
+            data: Vec<Entry>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Entry {
+            id: String,
+        }
+        let control_path = v1_path.strip_prefix("/v1").unwrap_or(v1_path);
+        let catalog = match self.control.catalog_get(control_path, api_key_hash).await {
+            Ok(catalog) if catalog.status == 200 => catalog,
+            Ok(catalog) => {
+                tracing::error!(
+                    status = catalog.status,
+                    path = control_path,
+                    "control catalog returned non-200"
+                );
+                return Err(control_unavailable_response());
+            }
+            Err(err) => {
+                tracing::error!(error = %err, path = control_path, "control catalog request failed");
+                return Err(control_unavailable_response());
+            }
+        };
+        match serde_json::from_slice::<Catalog>(&catalog.body) {
+            Ok(catalog) => Ok(catalog.data.iter().any(|entry| entry.id == model)),
+            Err(err) => {
+                tracing::error!(error = %err, path = control_path, "control catalog is not a model list");
+                Err(control_unavailable_response())
             }
         }
     }
@@ -181,6 +194,16 @@ impl Middleware {
         apply_request_id_header(&mut response, endpoint_path, &request_id);
         response
     }
+}
+
+fn control_unavailable_response() -> Response {
+    errors::error_response(
+        Surface::Openai,
+        502,
+        errors::error_type(Surface::Openai, 502),
+        "control plane unavailable",
+        None,
+    )
 }
 
 #[cfg(test)]
@@ -222,7 +245,6 @@ mod tests {
             control_post_timeout_ms: Some(2_000),
             sse_keepalive_ms: None,
             send_request_features: None,
-            tee_only_domains: Vec::new(),
         })
         .unwrap();
 
@@ -249,31 +271,10 @@ mod tests {
             control_post_timeout_ms: Some(200),
             sse_keepalive_ms: None,
             send_request_features: None,
-            tee_only_domains: Vec::new(),
         })
         .unwrap();
 
         let response = middleware.handle_catalog("/v1/models", None).await;
         assert_eq!(response.status().as_u16(), 502);
-    }
-
-    #[test]
-    fn is_tee_only_domain_matches_normalized_hosts() {
-        let middleware = new_middleware(&MiddlewareConfig {
-            control_url: "http://control.invalid".to_string(),
-            control_token: None,
-            control_timeout_ms: Some(200),
-            control_post_timeout_ms: Some(200),
-            sse_keepalive_ms: None,
-            send_request_features: None,
-            tee_only_domains: vec!["Tee.Example.com".to_string(), "  ".to_string()],
-        })
-        .unwrap();
-        // Config entries are lowercased on load; the lookup key is an
-        // already-normalized host from `request_host_domain`.
-        assert!(middleware.is_tee_only_domain("tee.example.com"));
-        assert!(!middleware.is_tee_only_domain("api.example.com"));
-        // Blank entries are dropped, so an empty host never matches.
-        assert!(!middleware.is_tee_only_domain(""));
     }
 }

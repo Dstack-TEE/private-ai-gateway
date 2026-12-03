@@ -11,8 +11,10 @@ import sys
 from typing import Any
 
 if __package__ == "scripts.provider_verifier":
+    from ..dstack_os_image import resolve_os_image
     from ..verifier_http import ResponseTooLarge, read_bounded_body
 else:
+    from dstack_os_image import resolve_os_image
     from verifier_http import ResponseTooLarge, read_bounded_body
 
 __all__ = [
@@ -36,6 +38,11 @@ __all__ = [
     "is_uuid_like",
     "provider_options",
     "request_timeout_seconds",
+    "allow_stale_tcb",
+    "require_accepted_app_id",
+    "require_accepted_kms",
+    "require_production_os_image",
+    "require_tcb_status",
     "tdx_debug_enabled",
     "tdx_session_material",
     "verified_nras_gpu_claims",
@@ -206,6 +213,99 @@ def tdx_debug_enabled(quote_bytes: bytes) -> bool:
     if len(td_attributes) != 8:
         raise ValueError(f"invalid TDX td_attributes length: {len(td_attributes)}")
     return td_attributes[0] != 0
+
+
+def allow_stale_tcb(options: dict[str, str]) -> bool:
+    """True when the gateway's static config admits a stale, non-revoked TCB."""
+    return options.get("allow_stale_tcb") == "true"
+
+
+def require_tcb_status(status: Any, allow_stale: bool) -> str:
+    """Return a verified quote's TCB status if policy accepts it, else raise.
+
+    Only `UpToDate` passes. `allow_stale` admits any reported status except `Revoked`.
+    """
+    if not isinstance(status, str) or not status:
+        raise ValueError("verified quote reports no TCB status")
+    if status != "UpToDate" and (not allow_stale or status == "Revoked"):
+        raise ValueError(f"platform TCB status is {status}, not UpToDate")
+    return status
+
+
+ACCEPTED_KMS_ROOT_CA_OPTION = "accepted_dstack_kms_root_ca_public_key:"
+
+
+def require_accepted_kms(key_provider_info: Any, options: dict[str, str]) -> str:
+    """Return the attested KMS root CA public key if the static allowlist has it, else raise.
+
+    `key_provider_info` is the verified `app_info` field: hex of the measured
+    `key-provider` event payload, `{"name":"kms","id":"<DER SPKI hex>"}`.
+    """
+    accepted = {
+        key[len(ACCEPTED_KMS_ROOT_CA_OPTION):]
+        for key, value in options.items()
+        if key.startswith(ACCEPTED_KMS_ROOT_CA_OPTION) and value == "true"
+    }
+    if not accepted:
+        raise ValueError("gateway config accepts no KMS root CA public keys")
+    if not isinstance(key_provider_info, str) or not key_provider_info:
+        raise ValueError("verified boot reports no key provider")
+    try:
+        provider = json.loads(bytes.fromhex(key_provider_info))
+    except ValueError as exc:
+        raise ValueError(f"verified key provider info is not hex-encoded JSON: {exc}") from None
+    if not isinstance(provider, dict) or provider.get("name") != "kms":
+        name = provider.get("name") if isinstance(provider, dict) else None
+        raise ValueError(f"key provider is {name!r}, not a KMS")
+    root_ca = provider.get("id")
+    if not isinstance(root_ca, str) or root_ca not in accepted:
+        raise ValueError(f"KMS root CA public key {root_ca!r} is not accepted")
+    return root_ca
+
+
+ACCEPTED_APP_ID_OPTION = "accepted_dstack_app_id:"
+APP_IDS_ENFORCED_OPTION = "accepted_dstack_app_ids_enforced"
+
+
+def require_accepted_app_id(app_id: Any, kms_root_ca: str, options: dict[str, str]) -> str:
+    """Return the attested dstack app ID if the static allowlist accepts it under this KMS, else raise.
+
+    `app_id` is the verified `app_info` field: hex of the measured `app-id`
+    event. Without `accepted_dstack_app_ids` in the gateway config any app ID
+    passes; an empty allowlist rejects every app.
+    """
+    if not isinstance(app_id, str) or not app_id:
+        raise ValueError("verified boot reports no app ID")
+    if options.get(APP_IDS_ENFORCED_OPTION) != "true":
+        return app_id
+    accepted = {
+        key[len(ACCEPTED_APP_ID_OPTION):]
+        for key, value in options.items()
+        if key.startswith(ACCEPTED_APP_ID_OPTION) and value == "true"
+    }
+    if not accepted:
+        raise ValueError("gateway config accepts no dstack app IDs")
+    if f"{kms_root_ca}:{app_id}" not in accepted:
+        raise ValueError(f"dstack app ID {app_id!r} is not accepted for its KMS")
+    return app_id
+
+
+def require_production_os_image(os_image_hash: Any) -> dict[str, Any]:
+    """Resolve an attested dstack OS image hash and require a production build.
+
+    A dev build gives the host an operator shell (SSH, serial console). A hash
+    that does not resolve to a published release cannot be classified.
+    """
+    image = resolve_os_image(os_image_hash) if os_image_hash else None
+    if image is None:
+        raise ValueError(
+            f"dstack OS image {os_image_hash or '(none)'} does not resolve to a published release"
+        )
+    if image.get("is_dev") is not False:
+        raise ValueError(
+            f"dstack OS image {os_image_hash} is a dev build (version {image.get('version')})"
+        )
+    return image
 
 
 _NONCE_HEX_RE = re.compile(r"^[0-9a-f]{64}$")

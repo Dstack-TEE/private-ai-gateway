@@ -223,6 +223,13 @@ Complete screenshots, support/privacy URLs, age rating, content rights, pricing
 (free), United States-only storefront availability, privacy answers, export
 compliance, and reviewer notes in ASC.
 
+Before merging a stable release PR, update [Mac App Store release notes](../packaging/app-store/release_notes.txt).
+Put the marketing version on the first line and write the English (US) What's
+New below it, with one user-visible change per line. Cover features, interface
+improvements, and fixes Mac App Store users can see. Omit CLI, Linux, Windows,
+install-script, and CI changes. The workflow requires the file's version to
+match the release tag before it can stage the version.
+
 Complete the signed Mac and TestFlight gates above before promoting a stable
 release. The stable `Desktop release` run then uploads the build and calls
 `Desktop Mac App Store Review` automatically. The review workflow verifies the
@@ -252,16 +259,12 @@ When the version has yet to be staged, the summary explains when doctor can
 evaluate it. Once the plan and blockers have been reviewed, dispatch again with
 **dry run** disabled to stage and submit the existing build.
 
-Leave the optional `whats_new` input empty to collect desktop-scoped and unscoped
-Features and Bug Fixes from the target release and all intervening prerelease
-sections, stopping at the previous stable release. The default removes internal
-scopes, other categories, Markdown and issue/commit references, deduplicates
-entries, and puts each change on a `• ` line. To supply your own release notes,
-set `whats_new`; it preserves your text after trimming surrounding whitespace.
-The GitHub dispatch form is single-line: use literal `\n` or ` • ` between
-changes (for example, `First change\nSecond change`); both become newlines.
-Actual multiline input is also accepted. Both paths require non-empty text of
-at most 4000 characters.
+The job summary shows the planned What's New. You can preview the notes from a
+branch with **dry run** enabled. Branch previews only validate the inputs and
+display the notes. Leave the optional `whats_new` input empty to use the file.
+For a manual dispatch, set `whats_new` to override the file. Use literal `\n`,
+` • `, or actual newlines between changes. Keep the text non-empty and at most
+4000 characters.
 
 Enable automatic submission in this order.
 

@@ -1064,6 +1064,46 @@ mod tests {
     }
 
     #[test]
+    fn ed25519_v2_receipt_keeps_its_key_signature_and_strict_verification() {
+        use ed25519_dalek::{Signer, SigningKey};
+
+        let report = vector_report();
+        let receipt = vector_receipt_envelope();
+        let mut receipt_key = serde_json::from_value::<crate::aci::types::KeyedPublicKey>(
+            report.attestation.workload_keyset["receipt_signing_keys"][0].clone(),
+        )
+        .unwrap();
+        let payload = receipt_signing_input(&receipt).unwrap();
+        let signature = hex::decode(receipt["signature"].as_str().unwrap()).unwrap();
+        let signing_key = SigningKey::from_bytes(&[2; 32]);
+        assert_eq!(
+            hex::encode(signing_key.verifying_key().to_bytes()),
+            receipt_key.public_key_hex
+        );
+        assert_eq!(signing_key.sign(&payload).to_bytes().as_slice(), signature);
+        assert!(verify_receipt_signature(&receipt_key, &payload, &signature));
+        assert!(!verify_receipt_signature(
+            &receipt_key,
+            b"tampered",
+            &signature
+        ));
+
+        // The identity point is a small-order public key. A signature with
+        // R equal to the identity and S equal to zero satisfies the group
+        // equation, but strict verification must reject it.
+        let mut identity = [0u8; 32];
+        identity[0] = 1;
+        receipt_key.public_key_hex = hex::encode(identity);
+        let mut weak_signature = [0u8; 64];
+        weak_signature[..32].copy_from_slice(&identity);
+        assert!(!verify_receipt_signature(
+            &receipt_key,
+            &payload,
+            &weak_signature
+        ));
+    }
+
+    #[test]
     fn receipt_two_requires_matching_digest_and_unexpired_keyset() {
         use ed25519_dalek::Signer;
 

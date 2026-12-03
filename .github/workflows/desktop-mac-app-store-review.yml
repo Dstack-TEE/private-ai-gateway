@@ -29,13 +29,17 @@ on:
         required: false
         type: string
       dry_run:
-        description: Plan the staging without changing App Store Connect
+        description: Preview staging on main or preview What's New on another branch
         required: true
         default: true
         type: boolean
 
 permissions:
   contents: read
+
+env:
+  ASC_REVIEW_VERSION: ${{ inputs.version }}
+  REVIEW_BUILD_NUMBER: ${{ inputs.build_number }}
 
 concurrency:
   # Different releases can reuse the same editable Mac App Store version.
@@ -44,25 +48,12 @@ concurrency:
   queue: max
 
 jobs:
-  review:
+  release-notes:
     runs-on: ubuntu-24.04
-    environment: app-store-review
-    timeout-minutes: 60
-    permissions:
-      contents: read
-    env:
-      ASC_REVIEW_DRY_RUN: ${{ inputs.dry_run }}
-      ASC_REVIEW_VERSION: ${{ inputs.version }}
-      REVIEW_BUILD_NUMBER: ${{ inputs.build_number }}
+    timeout-minutes: 5
+    outputs:
+      whats_new: ${{ steps.notes.outputs.whats_new }}
     steps:
-      - name: Initialize temporary review workspace
-        shell: bash
-        run: |
-          set -euo pipefail
-          ASC_REVIEW_ROOT="$RUNNER_TEMP/app-store-review"
-          mkdir -p "$ASC_REVIEW_ROOT"
-          printf 'ASC_REVIEW_ROOT=%s\n' "$ASC_REVIEW_ROOT" >> "$GITHUB_ENV"
-
       - name: Validate release inputs
         shell: bash
         run: |
@@ -72,6 +63,72 @@ jobs:
           [[ "$ASC_REVIEW_VERSION" =~ $semver ]] || { echo 'version must be a semantic version' >&2; exit 1; }
           [[ "$REVIEW_BUILD_NUMBER" =~ $build_number ]] || { echo 'build_number must contain one to three integer components' >&2; exit 1; }
           [[ "${#REVIEW_BUILD_NUMBER}" -le 18 ]] || { echo 'build_number must be at most 18 characters' >&2; exit 1; }
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Read Mac App Store What's New
+        id: notes
+        shell: bash
+        env:
+          REVIEW_WHATS_NEW: ${{ github.ref_type != 'tag' && inputs.whats_new || '' }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PYTHON'
+          import os
+          from pathlib import Path
+          from uuid import uuid4
+
+          version = os.environ["ASC_REVIEW_VERSION"]
+          override = os.environ["REVIEW_WHATS_NEW"]
+          if override:
+              text = override.replace("\\n", "\n").replace(" • ", "\n").strip()
+          else:
+              notes = Path("apps/desktop/packaging/app-store/release_notes.txt")
+              try:
+                  notes_version, _, text = notes.read_text(encoding="utf-8").partition("\n")
+              except (OSError, UnicodeError) as error:
+                  raise SystemExit(f"Unable to read {notes}. Update it for Mac App Store version {version}: {error}") from error
+              if notes_version != version:
+                  raise SystemExit(f"Update {notes} for Mac App Store version {version}. "
+                                   f"The first line must be {version} (found {notes_version!r}).")
+              text = text.strip()
+          if not text:
+              raise SystemExit("What's New must not be empty")
+          if len(text) > 4000:
+              raise SystemExit("What's New exceeds Apple's 4000-character limit")
+
+          delimiter = uuid4().hex
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"whats_new<<{delimiter}\n{text}\n{delimiter}\n")
+          summary = f"### Planned What's New for {version}\n\n"
+          summary += "".join(f"    {line}\n" for line in text.split("\n")) + "\n"
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
+              output.write(summary)
+          print(summary, end="")
+          PYTHON
+
+  review:
+    needs: release-notes
+    # Branch dry runs preview the notes without using the protected review environment.
+    if: ${{ !inputs.dry_run || github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    environment: app-store-review
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      ASC_REVIEW_DRY_RUN: ${{ inputs.dry_run }}
+      REVIEW_WHATS_NEW: ${{ needs.release-notes.outputs.whats_new }}
+    steps:
+      - name: Initialize temporary review workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          ASC_REVIEW_ROOT="$RUNNER_TEMP/app-store-review"
+          mkdir -p "$ASC_REVIEW_ROOT"
+          printf 'ASC_REVIEW_ROOT=%s\n' "$ASC_REVIEW_ROOT" >> "$GITHUB_ENV"
 
       - name: Require main or a stable Desktop release tag on main
         shell: bash
@@ -246,77 +303,13 @@ jobs:
           previous_version="$(jq -er "$JQ_PREVIOUS_VERSION" "$ASC_REVIEW_ROOT/live-versions.json")"
           printf 'ASC_REVIEW_PREVIOUS_VERSION=%s\n' "$previous_version" >> "$GITHUB_ENV"
 
-      - name: Extract What's New from the desktop changelog
-        if: steps.existing.outputs.submitted != 'true'
-        shell: bash
-        env:
-          REVIEW_VERSION: ${{ inputs.version }}
-          REVIEW_WHATS_NEW: ${{ inputs.whats_new }}
-        run: |
-          set -euo pipefail
-          python3 - <<'PYTHON'
-          import os
-          import re
-          from pathlib import Path
-
-          version = os.environ["REVIEW_VERSION"]
-          override = os.environ["REVIEW_WHATS_NEW"]
-          if override:
-              text = override.replace("\\n", "\n").replace(" • ", "\n").strip()
-          else:
-              try:
-                  changelog = Path("apps/desktop/CHANGELOG.md").read_text(encoding="utf-8")
-              except OSError as error:
-                  raise SystemExit(f"Unable to read desktop changelog: {error}") from error
-              headings = list(re.finditer(r"^## \[([^\]]+)\][^\n]*$", changelog, re.MULTILINE))
-              target = next((heading for heading in headings if heading.group(1) == version), None)
-              if target is None:
-                  raise SystemExit(f"No changelog section found for {version}")
-              previous = next((heading for heading in headings
-                               if heading.start() > target.start()
-                               and re.fullmatch(r"\d+\.\d+\.\d+", heading.group(1))), None)
-              changes = changelog[target.end():previous.start() if previous else len(changelog)]
-              category = None
-              entries = []
-              for line in changes.splitlines():
-                  if line.startswith("## "):
-                      category = None
-                  elif line.startswith("### "):
-                      category = line[4:].strip()
-                  elif category in {"Features", "Bug Fixes"}:
-                      bullet = re.match(r"^[*+-]\s+(.+)$", line)
-                      if not bullet:
-                          continue
-                      entry = bullet.group(1)
-                      scope = re.match(r"^(?:\*\*)?([\w-]+):(?:\*\*)?\s*", entry)
-                      if scope:
-                          if scope.group(1) != "desktop":
-                              continue
-                          entry = entry[scope.end():]
-                      entry = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", entry)
-                      entry = re.sub(r"\s*\((?:#\d+|[0-9a-f]{7,40})\)", "", entry)
-                      entry = re.sub(r"(?<!\w)(\*{1,2}|_{1,2}|~~)(.+?)\1(?!\w)", r"\2", entry)
-                      entry = re.sub(r"`([^`]*)`", r"\1", entry).strip()
-                      if entry:
-                          entries.append(entry)
-              text = "\n".join(f"• {entry}" for entry in dict.fromkeys(entries))
-          if not text:
-              raise SystemExit("What's New must not be empty")
-          if len(text) > 4000:
-              raise SystemExit("What's New exceeds Apple's 4000-character limit")
-          output = Path(os.environ["ASC_REVIEW_ROOT"]) / "whats-new.txt"
-          try:
-              output.write_text(text + "\n", encoding="utf-8")
-          except OSError as error:
-              raise SystemExit(f"Unable to write What's New: {error}") from error
-          PYTHON
-
       - name: Stage the App Store version
         if: steps.existing.outputs.submitted != 'true'
         shell: bash
         env: *asc-review-auth
         run: |
           set -euo pipefail
+          : "${REVIEW_WHATS_NEW:?Missing Mac App Store release notes}"
           if [[ "$ASC_REVIEW_DRY_RUN" == true ]]; then
             asc_prefix=(--read-only)
             stage_mode=(--dry-run)
@@ -396,7 +389,7 @@ jobs:
           while IFS= read -r localization_id; do
             output="$ASC_REVIEW_ROOT/localization-${localization_id}.json"
             asc localizations update --id "$localization_id" \
-              --whats-new "$(cat "$ASC_REVIEW_ROOT/whats-new.txt")" --output json > "$output"
+              --whats-new "$REVIEW_WHATS_NEW" --output json > "$output"
             jq -e --arg id "$localization_id" '.data.id == $id' "$output" >/dev/null
           done < <(jq -er '.data[].id' "$ASC_REVIEW_ROOT/localizations.json")
 

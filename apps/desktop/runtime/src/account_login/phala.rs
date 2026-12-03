@@ -64,6 +64,7 @@ pub(super) async fn phala_at(
                 account_name: Some(account),
                 images: None,
                 funding: None,
+                overflow_to_credits: None,
                 scope: Some(Box::new(AccountScope {
                     workspace: Some(workspace),
                     workspace_slug: Some(string(

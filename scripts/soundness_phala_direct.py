@@ -16,6 +16,16 @@ Pins:
     fingerprint), an app_compose that is not the RTMR3-measured compose (even with
     a self-consistent info.compose_hash), a missing measured compose hash, and a
     dstack failure are each rejected;
+  - the platform must run a production dstack OS image with an UpToDate TCB: a
+    dev or unresolvable image, a missing TCB status, and a Revoked TCB are always
+    rejected; an OutOfDate TCB passes only with the gateway's allow_stale_tcb;
+  - the CVM must boot its keys from a KMS whose root CA public key is in the
+    gateway's static allowlist: an unlisted key, a non-KMS key provider, a
+    missing or malformed key provider, and an empty allowlist are rejected;
+  - when the gateway config sets accepted_dstack_app_ids, the measured app ID
+    must be listed for the attested KMS: an unlisted app ID, an app ID listed
+    only under another KMS, and an empty allowlist are rejected; a missing app
+    ID is always rejected;
   - GPUs follow the attested num_gpus: a CVM with GPUs needs the measured
     boot-time GPU attestation in CC or Protected PCIe mode (a missing event,
     a bad outcome, a device count other than num_gpus, or an event emitted
@@ -51,12 +61,27 @@ from confidential_verifier.verifiers import nvidia as nvidia_mod  # noqa: E402
 ADDR = "11" * 20  # 20-byte ECDSA signing address (no 0x)
 FP = "ab" * 32  # genuine custom-domain SPKI fingerprint
 URL_ORIGIN = "https://model-a.phala.example"
-# A real seeded dstack OS image hash (dev image 0.5.9) so the genuine path resolves
-# production_os_image offline from dstack_os_image.KNOWN_OS_IMAGES.
+# Real seeded dstack OS image hashes, so OS resolution stays offline via
+# dstack_os_image.KNOWN_OS_IMAGES: production 0.6.5 and dev 0.5.9.
+SEED_PROD_HASH = "4771a29e03e93f0e2d5e37174cd8bb1112942c9689deb36b16c5df9e183d8623"
 SEED_DEV_HASH = "0e09f2bcb510c682b461d16b97192c710886db582852991e05146291063f890b"
 APP_COMPOSE = "services: []"
 # The compose-hash event the stub dstack verifier reports as replayed into RTMR3.
 MEASURED_COMPOSE_HASH = hashlib.sha256(APP_COMPOSE.encode()).hexdigest()
+# Published dstack KMS root CA public keys (DER SPKI hex).
+PHALA_KMS_CA = "3059301306072a8648ce3d020106082a8648ce3d03010703420004e8e325a477b0bf22800dc927a46c68638938d283fe73d1f9028eeac7028193f3470122193875f598b7addc503e534712ab437b4120776bbac32ddf8897f844ee"
+BASE_KMS_CA = "3059301306072a8648ce3d020106082a8648ce3d030107034200048bf84f52911056474c207cb50b4e8010d984f8975ea57b8f0c8b17502181c283e93a68a9864ad19f629508cc699f125be3871ec2e26ab0597e5bca4e29b7425f"
+ETHEREUM_KMS_CA = "3059301306072a8648ce3d020106082a8648ce3d03010703420004daad2c8833eae6d5912fdc9b1d088caa771120fab387a019acced35f40951561a97621078a66008aaa15c51420086960be14b24dc326b5c012038fdd68812710"
+PUBLISHED_KMS_CAS = (PHALA_KMS_CA, BASE_KMS_CA, ETHEREUM_KMS_CA)
+# app_info.key_provider_info as dstack-verifier 0.6.3 returned it for a live
+# Phala model CVM: hex of the measured key-provider event payload.
+PHALA_KEY_PROVIDER_INFO = "7b226e616d65223a226b6d73222c226964223a223330353933303133303630373261383634386365336430323031303630383261383634386365336430333031303730333432303030346538653332356134373762306266323238303064633932376134366336383633383933386432383366653733643166393032386565616337303238313933663334373031323231393338373566353938623761646463353033653533343731326162343337623431323037373662626163333264646638383937663834346565227d"
+# The measured app-id event the stub dstack verifier reports (hex, no 0x).
+APP_ID = "7d9b2e9c0f8a4e5d6c3b2a1908f7e6d5c4b3a291"
+
+
+def _key_provider_info(name: str, provider_id: str) -> str:
+    return json.dumps({"name": name, "id": provider_id}, separators=(",", ":")).encode().hex()
 
 
 RUNTIME_EVENT = 0x08000001
@@ -142,10 +167,23 @@ def _make_requests_get(report_builder):
 
 
 class _StubDstack:
-    def __init__(self, url=None, *, is_valid=True, os_image_hash=SEED_DEV_HASH, compose_hash=MEASURED_COMPOSE_HASH):
+    def __init__(
+        self,
+        url=None,
+        *,
+        is_valid=True,
+        os_image_hash=SEED_PROD_HASH,
+        compose_hash=MEASURED_COMPOSE_HASH,
+        tcb_status="UpToDate",
+        key_provider_info=PHALA_KEY_PROVIDER_INFO,
+        app_id=APP_ID,
+    ):
         self._is_valid = is_valid
+        self._app_id = app_id
         self._os_image_hash = os_image_hash
         self._compose_hash = compose_hash
+        self._tcb_status = tcb_status
+        self._key_provider_info = key_provider_info
 
     def verify(self, quote, event_log, vm_config):
         if not self._is_valid:
@@ -159,7 +197,14 @@ class _StubDstack:
             app_info["os_image_hash"] = self._os_image_hash
         if self._compose_hash is not None:
             app_info["compose_hash"] = self._compose_hash
-        return {"is_valid": True, "details": {"tcb_status": "UpToDate", "app_info": app_info}}
+        if self._key_provider_info is not None:
+            app_info["key_provider_info"] = self._key_provider_info
+        if self._app_id is not None:
+            app_info["app_id"] = self._app_id
+        details = {"app_info": app_info}
+        if self._tcb_status is not None:
+            details["tcb_status"] = self._tcb_status
+        return {"is_valid": True, "details": details}
 
 
 def _stub_gpu(ok=True):
@@ -177,15 +222,21 @@ def _run(
     report_builder,
     dstack_valid=True,
     gpu_ok=True,
-    os_image_hash=SEED_DEV_HASH,
+    os_image_hash=SEED_PROD_HASH,
     compose_hash=MEASURED_COMPOSE_HASH,
     accepted_subjects=(),
+    tcb_status="UpToDate",
+    allow_stale_tcb=False,
+    key_provider_info=PHALA_KEY_PROVIDER_INFO,
+    accepted_kms_cas=PUBLISHED_KMS_CAS,
+    app_id=APP_ID,
+    accepted_app_ids=None,
 ) -> dict:
     """Run verify_phala_direct with stubs and return the emitted JSON result.
 
     OS-image resolution stays offline: seeded hashes resolve from
     KNOWN_OS_IMAGES, and DSTACK_OS_IMAGE_OFFLINE blocks any network for unseeded
-    ones (so an unknown hash yields production_os_image=None).
+    ones (so an unknown hash cannot resolve).
     """
     orig_get = requests_mod.get
     orig_dstack = dstack_mod.DstackVerifier
@@ -193,7 +244,13 @@ def _run(
     orig_offline = os.environ.get("DSTACK_OS_IMAGE_OFFLINE")
     requests_mod.get = _make_requests_get(report_builder)
     dstack_mod.DstackVerifier = lambda url=None: _StubDstack(
-        url, is_valid=dstack_valid, os_image_hash=os_image_hash, compose_hash=compose_hash
+        url,
+        is_valid=dstack_valid,
+        os_image_hash=os_image_hash,
+        compose_hash=compose_hash,
+        tcb_status=tcb_status,
+        key_provider_info=key_provider_info,
+        app_id=app_id,
     )
     nvidia_mod.NvidiaGpuVerifier = _stub_gpu(gpu_ok)
     os.environ["DSTACK_OS_IMAGE_OFFLINE"] = "1"
@@ -205,6 +262,13 @@ def _run(
         "provider_options": {
             "phala_direct_bearer_token": "tok",
             **{f"phala_direct_accepted_subject:{subject}": "true" for subject in accepted_subjects},
+            **({"allow_stale_tcb": "true"} if allow_stale_tcb else {}),
+            **{f"accepted_dstack_kms_root_ca_public_key:{key}": "true" for key in accepted_kms_cas},
+            **({"accepted_dstack_app_ids_enforced": "true"} if accepted_app_ids is not None else {}),
+            **{
+                f"accepted_dstack_app_id:{kms}:{listed}": "true"
+                for kms, listed in (accepted_app_ids or ())
+            },
         },
         "timeout_seconds": 5,
     }
@@ -244,16 +308,19 @@ def check() -> list[str]:
         if claims.get("gpu_verified") is not True:
             f.append("genuine: expected gpu_verified true for a fresh GPU pass")
         # OS-image provenance: the attested os_image_hash resolves (offline, from the
-        # seed map) to a known dev image, so production_os_image must be False — not
-        # None, and never a fake True.
-        if claims.get("os_image_hash") != SEED_DEV_HASH:
+        # seed map) to a production image.
+        if claims.get("os_image_hash") != SEED_PROD_HASH:
             f.append(f"genuine: os_image_hash not surfaced ({claims.get('os_image_hash')!r})")
-        if claims.get("os_image_is_dev") is not True:
-            f.append("genuine: seeded dev image must surface os_image_is_dev=true")
-        if claims.get("production_os_image") is not False:
-            f.append("genuine: a dev image must yield production_os_image=false")
-        if claims.get("os_image_version") != "0.5.9":
+        if claims.get("os_image_is_dev") is not False:
+            f.append("genuine: production image must surface os_image_is_dev=false")
+        if claims.get("production_os_image") is not True:
+            f.append("genuine: production image must yield production_os_image=true")
+        if claims.get("os_image_version") != "0.6.5":
             f.append("genuine: os_image_version not surfaced from resolved metadata")
+        if claims.get("kms_root_ca_public_key") != PHALA_KMS_CA:
+            f.append(f"genuine: kms_root_ca_public_key not surfaced ({claims.get('kms_root_ca_public_key')!r})")
+        if claims.get("app_id") != APP_ID:
+            f.append(f"genuine: app_id not surfaced ({claims.get('app_id')!r})")
         if out.get("verifier_id") != "private-ai-verifier/phala-direct/v1":
             f.append(f"genuine: unexpected verifier_id {out.get('verifier_id')!r}")
         if claims.get("compose_hash_verified") is not True:
@@ -347,13 +414,88 @@ def check() -> list[str]:
         ):
             f.append(f"prod-image-{version}: expected verified with production OS, got {out!r}")
 
-    # --- an unresolvable os_image_hash (unknown + offline) stays undecided (None) ---
-    out = _run(report_builder=lambda n: _report(n), os_image_hash="ff" * 32)
-    claims = out.get("provider_claims") or {}
-    if out.get("result") != "verified":
-        f.append(f"unknown-image: GPU/OS are not gates, expected verified, got {out!r}")
-    elif claims.get("production_os_image") is not None or claims.get("os_image_is_dev") is not None:
-        f.append(f"unknown-image: unresolved hash must be undecided None, got {claims!r}")
+    # --- a dev OS image, an unresolvable one (unknown + offline), and none are rejected ---
+    for label, image_hash, reason in [
+        ("dev-image", SEED_DEV_HASH, "dev build"),
+        ("unknown-image", "ff" * 32, "does not resolve"),
+        ("no-image", None, "does not resolve"),
+    ]:
+        out = _run(report_builder=lambda n: _report(n), os_image_hash=image_hash)
+        if (
+            out.get("result") != "failed"
+            or out.get("failure") != "policy_rejected"
+            or reason not in (out.get("reason") or "")
+        ):
+            f.append(f"{label}: expected policy rejection citing {reason!r}, got {out!r}")
+
+    # --- only UpToDate passes; allow_stale_tcb admits a stale TCB but never a
+    # revoked or missing one ---
+    tcb_cases = [
+        ("tcb-out-of-date", "OutOfDate", False, None),
+        ("tcb-revoked", "Revoked", False, None),
+        ("tcb-missing", None, False, None),
+        ("tcb-out-of-date-allowed", "OutOfDate", True, "OutOfDate"),
+        ("tcb-revoked-allowed", "Revoked", True, None),
+        ("tcb-missing-allowed", None, True, None),
+    ]
+    for label, status, allow, recorded in tcb_cases:
+        out = _run(report_builder=lambda n: _report(n), tcb_status=status, allow_stale_tcb=allow)
+        if recorded is None:
+            if out.get("result") != "failed" or out.get("failure") != "policy_rejected":
+                f.append(f"{label}: expected policy rejection, got {out!r}")
+        elif (
+            out.get("result") != "verified"
+            or (out.get("provider_claims") or {}).get("tcb_status") != recorded
+        ):
+            f.append(f"{label}: expected verified with tcb_status {recorded!r}, got {out!r}")
+
+    # --- each published KMS passes when listed; anything else is rejected ---
+    for label, root_ca in [("kms-phala", PHALA_KMS_CA), ("kms-base", BASE_KMS_CA), ("kms-ethereum", ETHEREUM_KMS_CA)]:
+        out = _run(report_builder=lambda n: _report(n), key_provider_info=_key_provider_info("kms", root_ca))
+        if out.get("result") != "verified" or (out.get("provider_claims") or {}).get("kms_root_ca_public_key") != root_ca:
+            f.append(f"{label}: expected verified with kms_root_ca_public_key {root_ca!r}, got {out!r}")
+    kms_cases = [
+        ("kms-unlisted", _key_provider_info("kms", "30" * 91), PUBLISHED_KMS_CAS, "is not accepted"),
+        ("kms-listed-elsewhere", PHALA_KEY_PROVIDER_INFO, (BASE_KMS_CA, ETHEREUM_KMS_CA), "is not accepted"),
+        ("kms-uppercase-id", _key_provider_info("kms", PHALA_KMS_CA.upper()), PUBLISHED_KMS_CAS, "is not accepted"),
+        ("kms-local-provider", _key_provider_info("local", PHALA_KMS_CA), PUBLISHED_KMS_CAS, "not a KMS"),
+        ("kms-missing", None, PUBLISHED_KMS_CAS, "no key provider"),
+        ("kms-empty", "", PUBLISHED_KMS_CAS, "no key provider"),
+        ("kms-not-hex", "zz", PUBLISHED_KMS_CAS, "not hex-encoded JSON"),
+        ("kms-not-json", b"kms".hex(), PUBLISHED_KMS_CAS, "not hex-encoded JSON"),
+        ("kms-empty-allowlist", PHALA_KEY_PROVIDER_INFO, (), "accepts no KMS root CA public keys"),
+    ]
+    for label, info, accepted, reason in kms_cases:
+        out = _run(report_builder=lambda n: _report(n), key_provider_info=info, accepted_kms_cas=accepted)
+        if (
+            out.get("result") != "failed"
+            or out.get("failure") != "policy_rejected"
+            or reason not in (out.get("reason") or "")
+        ):
+            f.append(f"{label}: expected policy rejection citing {reason!r}, got {out!r}")
+
+    # --- the app ID allowlist pins (KMS, app ID) pairs when configured ---
+    other_app = "11" * 20
+    out = _run(report_builder=lambda n: _report(n), accepted_app_ids=[(PHALA_KMS_CA, other_app), (PHALA_KMS_CA, APP_ID)])
+    if out.get("result") != "verified" or (out.get("provider_claims") or {}).get("app_id") != APP_ID:
+        f.append(f"app-id-listed: expected verified with app_id {APP_ID!r}, got {out!r}")
+    app_cases = [
+        ("app-id-unlisted", APP_ID, [(PHALA_KMS_CA, other_app)], "is not accepted"),
+        ("app-id-other-kms", APP_ID, [(BASE_KMS_CA, APP_ID)], "is not accepted"),
+        ("app-id-uppercase", APP_ID.upper(), [(PHALA_KMS_CA, APP_ID)], "is not accepted"),
+        ("app-id-empty-allowlist", APP_ID, [], "accepts no dstack app IDs"),
+        ("app-id-missing", None, [(PHALA_KMS_CA, APP_ID)], "no app ID"),
+        ("app-id-missing-unpinned", None, None, "no app ID"),
+        ("app-id-empty", "", None, "no app ID"),
+    ]
+    for label, measured, accepted, reason in app_cases:
+        out = _run(report_builder=lambda n: _report(n), app_id=measured, accepted_app_ids=accepted)
+        if (
+            out.get("result") != "failed"
+            or out.get("failure") != "policy_rejected"
+            or reason not in (out.get("reason") or "")
+        ):
+            f.append(f"{label}: expected policy rejection citing {reason!r}, got {out!r}")
 
     # --- missing tls_cert_fingerprint (old proxy that ignored version=2) ---
     out = _run(report_builder=lambda n: _report(n, report_fp=None))

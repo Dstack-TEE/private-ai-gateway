@@ -715,15 +715,12 @@ pub fn dcap_report_data(report: &dcap_qvl::quote::Report) -> &[u8; 64] {
         dcap_qvl::quote::Report::SgxEnclave(report) => &report.report_data,
         dcap_qvl::quote::Report::TD10(report) => &report.report_data,
         dcap_qvl::quote::Report::TD15(report) => &report.base.report_data,
+        dcap_qvl::quote::Report::TD15Ex(report) => &report.base.base.report_data,
     }
 }
 
 pub(super) fn dcap_rtmr3(report: &dcap_qvl::quote::Report) -> Option<&[u8; 48]> {
-    match report {
-        dcap_qvl::quote::Report::TD10(report) => Some(&report.rt_mr3),
-        dcap_qvl::quote::Report::TD15(report) => Some(&report.base.rt_mr3),
-        dcap_qvl::quote::Report::SgxEnclave(_) => None,
-    }
+    report.as_td10().map(|report| &report.rt_mr3)
 }
 
 #[cfg(test)]

@@ -1,0 +1,33 @@
+{
+  "schema": "gateway-measurements/v2",
+  "release": "gateway-rapid-2026-12-01-3",
+  "domains": [
+    "rapid.api.redpill.ai",
+    "rapid.inference.phala.com"
+  ],
+  "app": {
+    "compose_hash": "666d1ad7dec0cf27b19f99f5f1fe68c4199ccd9ed86fd8076f9bad947a12f54f",
+    "app_id": "6c752eebdf0bb2333e3fa1fabf3daf5c90a2f3c7",
+    "repo_url": "https://github.com/Dstack-TEE/private-ai-gateway.git",
+    "repo_commit": "437faf113ccd82b6a4e3568bbcbc49e1fe121dee",
+    "launcher_image": "ghcr.io/redpill-ai/private-ai-launcher@sha256:c083ff9e6a5ddf10f6c9e9bb1f74cc618deebecfea5208b563c574399db4637c"
+  },
+  "kms": {
+    "ca_public_key": "3059301306072a8648ce3d020106082a8648ce3d030107034200048bf84f52911056474c207cb50b4e8010d984f8975ea57b8f0c8b17502181c283e93a68a9864ad19f629508cc699f125be3871ec2e26ab0597e5bca4e29b7425f",
+    "k256_public_key": "02a335aea3df11d46ae0a373d3f26fbd1d208572ecc87e630e618dac693b7af721"
+  },
+  "os": {
+    "image": "dstack-0.5.15",
+    "image_hash": "4597735f1a38ad8ec9f781356b88737fc052062deb7c9aaa4be89bf1b35643ca",
+    "mrtd": "20038376b145055508e1a8538a864857e8180f989ea8aac4954d432c494872aa48e6946b381fe6bb28d8b9e703ed65d3",
+    "rtmr0": "d6118f0eeb30e9d9178d2b9106dddd002d979b6fa79bdec415051afae2021384c29a32d2f6454fa369617598378ffb5e",
+    "rtmr1": "786417fa26b5d90d1289025506055e511ff09fd608f4727bb3cf159279a52af23117b6248024d0b186aceabebf6f86ec",
+    "rtmr2": "255b32bf5ea23ac7f1d2b94926a500abb532d6f640d26dd5c07eff7011bac2f271420a433a4c0041cad889009296ffae",
+    "vcpus": 16,
+    "memory_bytes": 34359738368
+  },
+  "tls": {
+    "rapid.api.redpill.ai": "1825c290b9ef055604ad57985033ca0abae4308bb810f9d58da37504cb4382eb",
+    "rapid.inference.phala.com": "de5cafce408e2b97102093abfafe1cd15edcb6ace552148f365c4165c773993e"
+  }
+}

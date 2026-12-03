@@ -38,7 +38,7 @@ export function useAgents(state: AppState, backendReady: boolean) {
       // A service that can't be checked counts as not running, as in the backend.
       if (!await desktopApi.agentServiceRunning(agentId).catch(() => false)) return;
       if (await confirm({
-        title: "Restart Codex to apply?",
+        title: "Stop Codex's background service?",
         message: "Codex's background service still has the previous settings. Stopping it ends running Codex sessions; it starts again the next time you open Codex.",
         confirmLabel: "Stop Codex Service",
         cancelLabel: "Later",

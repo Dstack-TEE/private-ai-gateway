@@ -1,8 +1,9 @@
 """Sanitized public evidence and offline release/HTTP regression tests.
 
 The fixture is based on a report captured from tee.redpill.ai on 2026-11-05.
-It contains an example Compose, a recomputed compose event, and an unsigned
-quote header and body with the corresponding replay results.
+It contains an example Compose, only the runtime events needed for extraction
+plus a synthetic event after system-ready, and an unsigned quote header and
+body with the corresponding replay results.
 """
 
 import copy
@@ -24,13 +25,20 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from cryptography.x509.oid import NameOID
+from eth_keys import keys
+from eth_utils import keccak
 
 from scripts import gateway_measurements as gm
 
 FIXTURES = Path(__file__).parent / "fixtures"
 REPORT = gm.read_json(FIXTURES / "gateway-attestation.json")
 EXPECTED = gm.read_json(FIXTURES / "gateway-measurements.json")
+LEGACY = gm.read_json(FIXTURES / "gateway-measurements-v1.json")
 RELEASE = EXPECTED["release"]
+# A different root, for drift tests.
+OTHER_K256_ROOT = keys.PrivateKey(b"\x99" * 32).public_key.to_compressed_bytes().hex()
+# The sanitized fixture's custody chains are signed by this throwaway key .
+FIXTURE_K256_ROOT = keys.PrivateKey(b"\x11" * 32).public_key.to_compressed_bytes().hex()
 
 
 def release(snapshot=EXPECTED, *, prerelease=False, published_at=None):
@@ -60,14 +68,39 @@ class MeasurementsTests(unittest.TestCase):
         self.assertEqual(actual, EXPECTED)
         self.assertEqual(hashlib.sha256(app.encode()).hexdigest(), EXPECTED["app"]["compose_hash"])
         self.assertEqual(json.loads(app)["docker_compose_file"], compose)
-        with tempfile.TemporaryDirectory(prefix="extract-") as out:
-            with redirect_stdout(io.StringIO()):
-                result = gm.main(["extract", "--attestation", str(FIXTURES / "gateway-attestation.json"),
-                                  "--release", RELEASE, "--out", out])
-            self.assertEqual(result, 0)
-            self.assertEqual(gm.read_json(Path(out) / "measurements.json"), EXPECTED)
-            self.assertEqual((Path(out) / "app_compose.json").read_text(), app)
-            self.assertEqual((Path(out) / "docker-compose.yml").read_text(), compose)
+        for tag in (RELEASE, "gateway-stable-2026-11-04", "gateway-rapid-2026-11-04-2"):
+            with self.subTest(tag=tag), tempfile.TemporaryDirectory(prefix="extract-") as out:
+                with redirect_stdout(io.StringIO()):
+                    result = gm.main(["extract", "--attestation", str(FIXTURES / "gateway-attestation.json"),
+                                      "--release", tag, "--out", out])
+                self.assertEqual(result, 0)
+                self.assertEqual(gm.read_json(Path(out) / "measurements.json"), {**EXPECTED, "release": tag})
+                self.assertEqual((Path(out) / "app_compose.json").read_text(), app)
+                self.assertEqual((Path(out) / "docker-compose.yml").read_text(), compose)
+
+    def test_extract_and_render_only_selected_domains(self):
+        with tempfile.TemporaryDirectory(prefix="extract-") as out, redirect_stdout(io.StringIO()):
+            args = ["extract", "--attestation", str(FIXTURES / "gateway-attestation.json"),
+                    "--release", RELEASE, "--domains", "tee.redpill.ai,api.redpill.ai", "--out", out]
+            self.assertEqual(gm.main(args), 0)
+            snapshot = gm.read_json(Path(out) / "measurements.json")
+        domains = ["api.redpill.ai", "tee.redpill.ai"]
+        self.assertEqual(snapshot, {**EXPECTED, "domains": domains,
+                                    "tls": {hostname: EXPECTED["tls"][hostname] for hostname in domains}})
+        self.assertNotIn("inference.phala.com", gm.render(snapshot))
+
+    def test_extract_rejects_domain_absent_from_keyset(self):
+        with tempfile.TemporaryDirectory(prefix="extract-") as out, redirect_stderr(io.StringIO()) as error:
+            args = ["extract", "--attestation", str(FIXTURES / "gateway-attestation.json"),
+                    "--release", RELEASE, "--domains", "tee.redpill.ai,missing.example.com", "--out", out]
+            self.assertEqual(gm.main(args), 1)
+            self.assertIn("domain absent from attested TLS keyset: missing.example.com", error.getvalue())
+            self.assertEqual(list(Path(out).iterdir()), [])
+
+    def test_extract_rejects_invalid_release_tags(self):
+        for tag in ("gateway-beta-2026-11-04", "gateway-rapid-2026-11-04-0"):
+            with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, "invalid gateway release tag"):
+                gm.extract(REPORT, tag)
 
     def test_event_log_and_vm_json_strings(self):
         report = copy.deepcopy(REPORT)
@@ -75,6 +108,23 @@ class MeasurementsTests(unittest.TestCase):
         evidence["event_log"] = json.dumps(evidence["event_log"])
         evidence["vm_config"] = json.loads(evidence["vm_config"])
         self.assertEqual(gm.extract(report, RELEASE)[0], EXPECTED)
+
+    def test_stripped_event_log_extracts_the_same_measurements(self):
+        report = copy.deepcopy(REPORT)
+        for event in report["attestation"]["evidence"]["event_log"]:
+            if event["imr"] == 3:
+                event["digest"] = ""
+            else:
+                event["event_payload"] = ""
+        self.assertEqual(gm.extract(report, RELEASE)[0], EXPECTED)
+
+    def test_rejects_wrong_runtime_digest_even_if_replay_matches(self):
+        report = copy.deepcopy(REPORT)
+        event = report["attestation"]["evidence"]["event_log"][-1]
+        event["digest"] = "00" * 48
+        update_quote_replay(report)
+        with self.assertRaisesRegex(ValueError, "event payload digest mismatch"):
+            gm.extract(report, RELEASE)
 
     def test_rejects_replay_mismatch_for_each_register(self):
         for imr in range(4):
@@ -101,7 +151,8 @@ class MeasurementsTests(unittest.TestCase):
     def test_rejects_duplicate_boot_event_even_if_replay_matches(self):
         report = copy.deepcopy(REPORT)
         events = report["attestation"]["evidence"]["event_log"]
-        events.insert(-1, copy.deepcopy(next(event for event in events if event.get("event") == "compose-hash")))
+        compose_event = next(event for event in events if event.get("event") == "compose-hash")
+        events.insert(events.index(compose_event), copy.deepcopy(compose_event))
         update_quote_replay(report)
         with self.assertRaisesRegex(ValueError, "duplicate boot event"):
             gm.extract(report, RELEASE)
@@ -225,6 +276,228 @@ class MeasurementsTests(unittest.TestCase):
             self.assertNotIn("Traceback", error.getvalue())
 
 
+class ReleaseNotesTests(unittest.TestCase):
+    maxDiff = None
+
+    def render_cli(self, *args):
+        with redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()) as error:
+            result = gm.main(list(args))
+        self.assertEqual(result, 0, error.getvalue())
+        return output.getvalue()
+
+    def test_stable_notice_compares_legacy_values_and_formats_the_window(self):
+        old = copy.deepcopy(LEGACY)
+        old["release"] = "gateway-prod-2026-05-31"
+        new = copy.deepcopy(EXPECTED)
+        new["release"] = "gateway-stable-2026-06-01"
+        new["app"]["compose_hash"] = "ab" * 32
+        removed_domain = "inference.phala.com"
+        new["domains"].remove(removed_domain)
+        del new["tls"][removed_domain]
+        changes = "- Update the gateway.\n- Keep existing clients supported.\n"
+        reason = "This release has a shortened notice period to apply security fixes sooner."
+        raw_compose = b"services: {}\r\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            previous = Path(tmp) / "previous.json"
+            current = Path(tmp) / "measurements.json"
+            changes_file = Path(tmp) / "changes.md"
+            compose_file = Path(tmp) / "docker-compose.yml"
+            previous.write_text(gm.json_text(old), encoding="utf-8")
+            current.write_text(gm.json_text(new), encoding="utf-8")
+            changes_file.write_text(changes, encoding="utf-8")
+            compose_file.write_bytes(raw_compose)
+            args = (
+                "render", str(current), "--format", "stable-notice", "--previous", str(previous),
+                "--changes-file", str(changes_file), "--docker-compose", str(compose_file),
+                "--window-start", "2026-06-01T23:00:00Z", "--window-end", "2026-06-02T02:00:00Z",
+            )
+            notice = self.render_cli(*args, "--shortened-notice-reason", reason)
+            self.assertNotIn("shortened notice period", self.render_cli(*args))
+        self.assertIn("Stable channel measurements for the RedPill gateway (`api.redpill.ai`, `tee.redpill.ai`).", notice)
+        self.assertIn("scheduled for 2026-06-01 16:00–19:00 PDT (2026-06-01 23:00 UTC–2026-06-02 02:00 UTC)", notice)
+        self.assertIn(f"[{old['release']}](https://github.com/Dstack-TEE/private-ai-gateway/releases/tag/{old['release']})",
+                      notice)
+        self.assertIn(f"\n\n{reason}\n\n", notice)
+        self.assertIn(f"### What changes\n\n{changes}\n### Measurements", notice)
+        self.assertIn(f"| Value | Current ([{old['release']}]", notice)
+        self.assertIn(") | Scheduled |\n", notice)
+        self.assertIn(
+            f"| Compose hash `sha256(app_compose)` | `{old['app']['compose_hash']}` | "
+            f"`{new['app']['compose_hash']}` (**new**) |", notice,
+        )
+        self.assertIn(f"| KMS CA public key (P-256) | `{old['kms']['root_key']}` | Unchanged |", notice)
+        self.assertIn(f"| KMS root public key (secp256k1) | — | `{new['kms']['k256_public_key']}` |", notice)
+        self.assertIn(f"| TLS SPKI SHA-256 · {removed_domain} | `{old['tls'][removed_domain]}` | — |", notice)
+        self.assertIn(f"The raw compose file's SHA-256 is `{hashlib.sha256(raw_compose).hexdigest()}`", notice)
+
+    def assert_published_notes(self, tag, previous, note_format, rolled_out_at, raw_compose_hash,
+                               *, short_notice=False, extra=()):
+        fixtures = FIXTURES / "gateway-release-notes"
+        published = (fixtures / f"{tag}.md.txt").read_text(encoding="utf-8")
+        introduction, _, body = published.partition("### What changes\n\n")
+        changes, _, _ = body.partition("\n\n### Measurements")
+        if short_notice:
+            reason = introduction.split("\n\n")[2]
+            extra = (*extra, "--shortened-notice-reason", reason)
+        with tempfile.TemporaryDirectory() as tmp:
+            changes_file = Path(tmp) / "changes.md"
+            changes_file.write_text(changes + "\n", encoding="utf-8")
+            notes = self.render_cli(
+                "render", str(fixtures / f"{tag}.json"), "--format", note_format,
+                "--previous", str(fixtures / f"{previous}.json"), "--changes-file", str(changes_file),
+                "--rolled-out-at", rolled_out_at, "--previous-hash-state", "rollback",
+                "--docker-compose-sha256", raw_compose_hash, *extra,
+            )
+        self.assertEqual(notes.rstrip(), published.rstrip())
+
+    def test_rolled_out_stable_notes_match_published_release(self):
+        self.assert_published_notes(
+            "gateway-stable-2026-12-01", "gateway-prod-2026-11-23", "stable-release", "2026-12-01T09:47:00-08:00",
+            "2c5c1848dbda792b0212f80c46beb35a1fa40b3883d1cfbd60d6dcb9fde030e4", short_notice=True,
+            extra=("--window-start", "2026-12-01T07:00:00-08:00", "--window-end", "2026-12-01T11:00:00-08:00"),
+        )
+
+    def test_rapid_notes_match_published_release(self):
+        self.assert_published_notes(
+            "gateway-rapid-2026-12-01-3", "gateway-rapid-2026-12-01-2", "rapid-release", "2026-12-01T05:59:00-08:00",
+            "4c730d7177e89262d71b1cdbb6140eafc05c183cbc1e15a256e3f8ca9a451648",
+        )
+
+    def test_status_reports_the_window_and_removed_previous_hash(self):
+        status = self.render_cli(
+            "status", "--previous", str(FIXTURES / "gateway-measurements.json"),
+            "--rolled-out-at", "2026-12-01T09:47:00-08:00", "--previous-hash-state", "removed",
+            "--window-start", "2026-12-01T15:00:00Z", "--window-end", "2026-12-01T19:00:00Z",
+        )
+        self.assertIn("rolled out on 2026-12-01 09:47 PST (rollout window 07:00–11:00 PST).", status)
+        self.assertTrue(status.endswith(
+            f"You can remove its compose hash `{EXPECTED['app']['compose_hash']}` from your allowlist; "
+            "it is no longer allowed on-chain.\n"
+        ))
+
+    def test_superseded_banner_supports_both_hash_states(self):
+        tag = "gateway-stable-2026-12-01"
+        for state, wording in (("rollback", "stays allowed on-chain for a short rollback period"),
+                               ("removed", "is no longer allowed on-chain")):
+            with self.subTest(state=state):
+                banner = self.render_cli("superseded", "--release", tag, "--rolled-out-at", "2026-12-01T17:47:00Z",
+                                         "--previous-hash-state", state)
+                self.assertEqual(
+                    banner, f"**Superseded** by [{tag}](https://github.com/Dstack-TEE/private-ai-gateway/releases/tag/{tag}), "
+                    f"rolled out on 2026-12-01 09:47 PST. The compose hash below {wording}.\n",
+                )
+
+    def test_status_rejects_incomplete_and_reversed_windows(self):
+        args = ("status", "--previous", str(FIXTURES / "gateway-measurements.json"),
+                "--rolled-out-at", "2026-12-01T17:47:00Z", "--previous-hash-state", "rollback",
+                "--window-start", "2026-12-01T17:00:00Z")
+        for extra, message in (((), "provide both --window-start and --window-end"),
+                               (("--window-end", "2026-12-01T16:00:00Z"), "must be later")):
+            with self.subTest(extra=extra), redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()) as error:
+                self.assertEqual(gm.main([*args, *extra]), 1)
+                self.assertEqual(output.getvalue(), "")
+                self.assertIn(message, error.getvalue())
+
+
+class KmsRootTests(unittest.TestCase):
+    def test_k256_root_is_recovered_from_custody_chain_not_the_ca_key(self):
+        measurements = gm.extract(REPORT, RELEASE)[0]
+        self.assertEqual(measurements["kms"]["k256_public_key"], FIXTURE_K256_ROOT)
+        self.assertNotEqual(measurements["kms"]["k256_public_key"], measurements["kms"]["ca_public_key"])
+        self.assertEqual(gm.extract(REPORT, RELEASE)[0], EXPECTED)
+
+    def test_recovery_id_offset_27_is_accepted(self):
+        report = copy.deepcopy(REPORT)
+        for entry in report["attestation"]["evidence"]["key_custody"]["keys"]:
+            for index, signature in enumerate(entry["signature_chain"]):
+                raw = bytearray.fromhex(signature)
+                raw[64] += 27
+                entry["signature_chain"][index] = raw.hex()
+        self.assertEqual(gm.extract(report, RELEASE)[0], EXPECTED)
+
+    def test_wrong_app_id_does_not_recover_the_root(self):
+        evidence = REPORT["attestation"]["evidence"]
+        app_id = bytes.fromhex(EXPECTED["app"]["app_id"])
+        self.assertEqual(gm.kms_k256_root(evidence, app_id), FIXTURE_K256_ROOT)
+        self.assertNotEqual(gm.kms_k256_root(evidence, bytes(20)), FIXTURE_K256_ROOT)
+
+    def test_rejects_entries_that_recover_different_roots(self):
+        report = copy.deepcopy(REPORT)
+        entries = report["attestation"]["evidence"]["key_custody"]["keys"]
+        app_id = bytes.fromhex(EXPECTED["app"]["app_id"])
+        other_root = keys.PrivateKey(b"\x99" * 32)
+        app_key = gm.recover_k256(
+            f"{entries[1]['purpose']}:{entries[1]['kms_public_key']}".encode(), entries[1]["signature_chain"][0])
+        entries[1]["signature_chain"][1] = other_root.sign_msg_hash(
+            keccak(b"dstack-kms-issued:" + app_id + app_key)).to_bytes().hex()
+        with self.assertRaisesRegex(ValueError, "different KMS roots"):
+            gm.extract(report, RELEASE)
+
+    def test_rejects_missing_or_malformed_custody(self):
+        mutations = {
+            "missing": lambda evidence: evidence.pop("key_custody"),
+            "provider": lambda evidence: evidence["key_custody"].update(provider="other"),
+            "no receipt": lambda evidence: evidence["key_custody"].update(keys=evidence["key_custody"]["keys"][1:]),
+            "short chain": lambda evidence: evidence["key_custody"]["keys"][0]["signature_chain"].pop(),
+            "bad recovery id": lambda evidence: evidence["key_custody"]["keys"][0]["signature_chain"].__setitem__(
+                1, evidence["key_custody"]["keys"][0]["signature_chain"][1][:128] + "07"),
+        }
+        for name, mutate in mutations.items():
+            report = copy.deepcopy(REPORT)
+            mutate(report["attestation"]["evidence"])
+            with self.subTest(name), self.assertRaises(ValueError):
+                gm.extract(report, RELEASE)
+
+    def test_cli_error_is_clean_without_custody(self):
+        report = copy.deepcopy(REPORT)
+        del report["attestation"]["evidence"]["key_custody"]
+        with tempfile.TemporaryDirectory() as out:
+            path = Path(out) / "no-custody.json"
+            path.write_text(json.dumps(report))
+            error = io.StringIO()
+            with redirect_stderr(error):
+                self.assertEqual(gm.main(["extract", "--attestation", str(path), "--release", RELEASE, "--out", out]), 1)
+        self.assertIn("key custody", error.getvalue())
+
+    def test_cli_error_is_clean_with_an_invalid_custody_signature(self):
+        report = copy.deepcopy(REPORT)
+        chain = report["attestation"]["evidence"]["key_custody"]["keys"][0]["signature_chain"]
+        chain[0] = "00" * 32 + chain[0][64:]
+        with tempfile.TemporaryDirectory() as out:
+            path = Path(out) / "invalid-custody-signature.json"
+            path.write_text(json.dumps(report))
+            error = io.StringIO()
+            with redirect_stderr(error):
+                self.assertEqual(gm.main(["extract", "--attestation", str(path), "--release", RELEASE, "--out", out]), 1)
+        self.assertIn("error: invalid KMS custody signature", error.getvalue())
+        self.assertNotIn("Traceback", error.getvalue())
+
+    def test_render_labels_both_kms_keys(self):
+        rendered = gm.render(EXPECTED)
+        self.assertIn(f"| kms.k256_public_key | `{FIXTURE_K256_ROOT}` |", rendered)
+        self.assertIn(f"| kms.ca_public_key | `{EXPECTED['kms']['ca_public_key']}` |", rendered)
+        self.assertNotIn("root_key", rendered)
+
+    def test_schema_versions_do_not_mix_kms_fields(self):
+        self.assertEqual(gm.validate(LEGACY), None)
+        self.assertEqual(gm.validate(EXPECTED), None)
+        legacy_with_new = copy.deepcopy(LEGACY)
+        legacy_with_new["kms"]["k256_public_key"] = FIXTURE_K256_ROOT
+        current_with_old = copy.deepcopy(EXPECTED)
+        current_with_old["kms"]["root_key"] = current_with_old["kms"].pop("ca_public_key")
+        for snapshot in (legacy_with_new, current_with_old):
+            with self.assertRaisesRegex(ValueError, "invalid kms fields"):
+                gm.validate(snapshot)
+        for value in ("zz", "02" * 20, EXPECTED["kms"]["ca_public_key"]):
+            bad = copy.deepcopy(EXPECTED)
+            bad["kms"]["k256_public_key"] = value
+            with self.assertRaises(ValueError):
+                gm.validate(bad)
+
+    def test_legacy_render_keeps_root_key_label(self):
+        self.assertIn(f"| kms.root_key | `{LEGACY['kms']['root_key']}` |", gm.render(LEGACY))
+
+
 class CheckTests(unittest.TestCase):
     def run_check(self, releases=None, assets=None, reports=None, *, paginated=False, served_spkis=None,
                   attestation_failures=None, summary=False):
@@ -283,6 +556,52 @@ class CheckTests(unittest.TestCase):
             self.assertIn(f"{hostname}: matches {RELEASE}", output)
             self.assertIn(f"https://{hostname}/v1/aci/attestation", calls)
 
+    def test_checks_only_published_domains_from_both_channels(self):
+        stable_domains = EXPECTED["domains"]
+        rapid_domains = ["rapid.api.redpill.ai", "rapid.inference.phala.com"]
+        stable_report = copy.deepcopy(REPORT)
+        rapid_report = copy.deepcopy(REPORT)
+        unpublished = {"domain": "unpublished.example.com", "spki_sha256": "ee" * 32}
+        stable_report["attestation"]["workload_keyset"]["tls_public_keys"].append(unpublished)
+        rapid_report["attestation"]["workload_keyset"]["tls_public_keys"] = [
+            {"domain": rapid_domains[0], "spki_sha256": "aa" * 32},
+            {"domain": rapid_domains[1], "spki_sha256": "bb" * 32},
+            unpublished,
+        ]
+        stable = {**EXPECTED, "release": "gateway-stable-2026-11-04"}
+        rapid, _, _ = gm.extract(rapid_report, "gateway-rapid-2026-11-04", domains=rapid_domains)
+        result, output, error, calls = self.run_check(
+            releases=[release(stable), release(rapid)],
+            assets={snapshot["release"]: snapshot for snapshot in (stable, rapid)},
+            reports={**dict.fromkeys(stable_domains, stable_report), **dict.fromkeys(rapid_domains, rapid_report)},
+        )
+        self.assertEqual((result, error), (0, ""))
+        for snapshot in (stable, rapid):
+            for hostname in snapshot["domains"]:
+                self.assertIn(f"{hostname}: matches {snapshot['release']}", output)
+        self.assertCountEqual([url for url in calls if url.endswith("/v1/aci/attestation")],
+                              [f"https://{hostname}/v1/aci/attestation" for hostname in stable_domains + rapid_domains])
+
+    def test_published_v1_asset_still_matches_live_v2_measurements(self):
+        result, output, error, _ = self.run_check(assets={RELEASE: LEGACY})
+        self.assertEqual((result, error), (0, ""))
+        self.assertIn(f"tee.redpill.ai: matches {RELEASE}", output)
+
+    def test_v1_asset_with_different_ca_key_is_drift(self):
+        snapshot = copy.deepcopy(LEGACY)
+        snapshot["kms"]["root_key"] = "aa" * 91
+        result, _, error, _ = self.run_check(assets={RELEASE: snapshot})
+        self.assertEqual(result, 1)
+        self.assertIn("-    \"root_key\"", error)
+
+    def test_v2_asset_with_different_k256_root_is_drift(self):
+        snapshot = copy.deepcopy(EXPECTED)
+        snapshot["kms"]["k256_public_key"] = OTHER_K256_ROOT
+        result, _, error, _ = self.run_check(assets={RELEASE: snapshot})
+        self.assertEqual(result, 1)
+        self.assertIn(OTHER_K256_ROOT, error)
+        self.assertIn(FIXTURE_K256_ROOT, error)
+
     def test_mismatch_reports_diff_and_continues_every_domain(self):
         snapshot = copy.deepcopy(EXPECTED)
         snapshot["tls"]["tee.redpill.ai"] = "ff" * 32
@@ -323,22 +642,25 @@ class CheckTests(unittest.TestCase):
         self.assertIn("no accepted release matches", error)
 
     def test_higher_full_release_tag_wins_with_earlier_publication_time(self):
-        latest = {**EXPECTED, "release": "gateway-prod-2026-11-06"}
-        older = copy.deepcopy(EXPECTED)
-        older["tls"]["tee.redpill.ai"] = "ee" * 32
-        result, output, error, calls = self.run_check(
-            releases=[release(older), release(latest, published_at="2026-11-04T00:00:00Z")],
-            assets={RELEASE: older, latest["release"]: latest},
-        )
-        self.assertEqual((result, error), (0, ""))
-        self.assertIn(f"tee.redpill.ai: matches {latest['release']}", output)
-        self.assertNotIn(f"https://fixture.invalid/{RELEASE}.json", calls)
+        for older_prefix, latest_prefix in (("prod", "stable"), ("stable", "prod")):
+            with self.subTest(latest_prefix=latest_prefix):
+                older_tag = f"gateway-{older_prefix}-2026-11-04"
+                latest_tag = f"gateway-{latest_prefix}-2026-11-06"
+                older = {**EXPECTED, "release": older_tag, "tls": {**EXPECTED["tls"], "tee.redpill.ai": "ee" * 32}}
+                latest = {**EXPECTED, "release": latest_tag}
+                result, output, error, calls = self.run_check(
+                    releases=[release(older), release(latest, published_at="2026-11-04T00:00:00Z")],
+                    assets={older_tag: older, latest_tag: latest},
+                )
+                self.assertEqual((result, error), (0, ""))
+                self.assertIn(f"tee.redpill.ai: matches {latest_tag}", output)
+                self.assertNotIn(f"https://fixture.invalid/{older_tag}.json", calls)
 
     def test_same_day_release_sequences_sort_numerically(self):
         suffixed = copy.deepcopy(EXPECTED)
         suffixed["release"] = f"{RELEASE}-10"
         older = copy.deepcopy(EXPECTED)
-        older["release"] = f"{RELEASE}-2"
+        older["release"] = "gateway-stable-2026-11-04-2"
         older["tls"]["tee.redpill.ai"] = "ee" * 32
         result, output, error, _ = self.run_check(
             releases=[release(older), release(suffixed)],
@@ -346,6 +668,21 @@ class CheckTests(unittest.TestCase):
         )
         self.assertEqual((result, error), (0, ""))
         self.assertIn(f"tee.redpill.ai: matches {RELEASE}-10", output)
+
+    def test_full_stable_tag_supersedes_legacy_tag_with_same_date_and_sequence(self):
+        legacy_tag = "gateway-prod-2026-12-02"
+        stable_tag = "gateway-stable-2026-12-02"
+        legacy = {**EXPECTED, "release": legacy_tag}
+        stable = {**EXPECTED, "release": stable_tag}
+        for prerelease in (False, True):
+            with self.subTest(legacy_prerelease=prerelease):
+                result, output, error, calls = self.run_check(
+                    releases=[release(legacy, prerelease=prerelease), release(stable)],
+                    assets={legacy_tag: legacy, stable_tag: stable},
+                )
+                self.assertEqual((result, error), (0, ""))
+                self.assertIn(f"tee.redpill.ai: matches {stable_tag}", output)
+                self.assertNotIn(f"https://fixture.invalid/{legacy_tag}.json", calls)
 
     def test_older_prerelease_tag_cannot_authorize_rollback_even_if_announced_later(self):
         published = copy.deepcopy(EXPECTED)
@@ -395,6 +732,52 @@ class CheckTests(unittest.TestCase):
         result, _, error, _ = self.run_check(releases=[release(old, published_at="2026-11-04T00:00:00Z"),
                                                      draft, desktop, release()])
         self.assertEqual((result, error), (0, ""))
+
+    def test_latest_full_release_and_newer_prereleases_are_selected_per_channel(self):
+        stable = {**EXPECTED, "kms": {**EXPECTED["kms"], "k256_public_key": OTHER_K256_ROOT}}
+        stable_next = {**EXPECTED, "release": "gateway-stable-2026-11-06"}
+        rapid_hostname = "rapid.api.redpill.ai"
+        rapid_report = copy.deepcopy(REPORT)
+        keyset = rapid_report["attestation"]["workload_keyset"]
+        keyset["tls_public_keys"] = [{**keyset["tls_public_keys"][0], "domain": rapid_hostname}]
+        rapid, _, _ = gm.extract(rapid_report, "gateway-rapid-2026-11-10")
+        rapid_next = {**rapid, "release": "gateway-rapid-2026-11-12"}
+        rapid_old = {**rapid, "release": "gateway-rapid-2026-11-09"}
+        assets = {snapshot["release"]: snapshot for snapshot in (stable, stable_next, rapid, rapid_next)}
+        result, output, error, calls = self.run_check(
+            releases=[release(rapid_next, prerelease=True), release(rapid), release(rapid_old, prerelease=True),
+                      release(stable_next, prerelease=True), release(stable)],
+            assets=assets, reports={rapid_hostname: rapid_report},
+        )
+        self.assertEqual((result, error), (0, ""))
+        self.assertIn(f"tee.redpill.ai: matches {stable_next['release']}", output)
+        self.assertIn(f"{rapid_hostname}: matches {rapid['release']}", output)
+        self.assertCountEqual([url for url in calls if url.startswith("https://fixture.invalid/")],
+                              [f"https://fixture.invalid/{tag}.json" for tag in assets])
+
+    def test_channel_without_a_full_release_does_not_contribute_prereleases(self):
+        rapid = {**EXPECTED, "release": "gateway-rapid-2026-11-06"}
+        prerelease = release(prerelease=True)
+        result, output, error, calls = self.run_check(
+            releases=[prerelease, release(rapid)], assets={rapid["release"]: rapid},
+        )
+        self.assertEqual((result, error), (0, ""))
+        self.assertIn(f"tee.redpill.ai: matches {rapid['release']}", output)
+        self.assertNotIn(f"https://fixture.invalid/{RELEASE}.json", calls)
+
+        result, _, error, calls = self.run_check(releases=[prerelease, release(rapid, prerelease=True)])
+        self.assertEqual(result, 1)
+        self.assertIn("no published gateway release found in either channel", error)
+        self.assertEqual(len(calls), 1)
+
+    def test_hostname_in_both_channels_fails_before_live_requests(self):
+        rapid = {**EXPECTED, "release": "gateway-rapid-2026-11-06"}
+        result, _, error, calls = self.run_check(
+            releases=[release(), release(rapid)], assets={RELEASE: EXPECTED, rapid["release"]: rapid}, summary=True,
+        )
+        self.assertEqual(result, 1)
+        self.assertIn("api.redpill.ai appears in both Stable and Rapid release measurements", error)
+        self.assertFalse(any("/v1/aci/attestation" in url for url in calls))
 
     def test_missing_release_asset_is_clear_error_before_live_requests(self):
         result, _, error, calls = self.run_check(releases=[{**release(), "assets": []}])

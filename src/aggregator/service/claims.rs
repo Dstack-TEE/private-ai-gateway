@@ -392,10 +392,11 @@ impl ProviderClaimMapper for GenericClaims {
 
 /// Platform TCB freshness as an honest tri-state from the verifier's reported
 /// `tcb_status` (TDX/SEV `TcbStatus`): `UpToDate` asserts, any other reported
-/// status refutes — the quote proves a stale TCB even though the gateway does
-/// not hard-reject it — and an absent status is Unknown. Freshness is never
-/// asserted by policy: a verifier that does not surface a status leaves the
-/// claim Unknown, because we cannot prove it is current, not because it is.
+/// status refutes — the quote proves a stale TCB that the verifier admitted
+/// (PhalaDirect only under the static `allow_stale_tcb`) — and an absent status
+/// is Unknown. Freshness is never asserted by policy: a verifier that does not
+/// surface a status leaves the claim Unknown, because we cannot prove it is
+/// current, not because it is.
 pub(super) fn tcb_up_to_date_claim(event: &UpstreamVerifiedEvent) -> Claim {
     let status = event
         .provider_claims
@@ -416,12 +417,9 @@ pub(super) fn tcb_up_to_date_claim(event: &UpstreamVerifiedEvent) -> Claim {
 }
 
 /// OS-image provenance from the attested `os_image_hash`. Phala-direct resolves
-/// that hash to dstack's published image and reads its prod-vs-dev flag, so
-/// `production_os_image` is a verifier-derived verdict: a known production image
-/// asserts; a dev image (SSH / serial console enabled — an operator shell that
-/// defeats the confidentiality guarantee) **refutes**, recorded rather than
-/// hard-rejected; an unresolved hash stays Unknown. Providers that surface no
-/// such fact are Unknown.
+/// that hash to dstack's published image and rejects a dev build (SSH / serial
+/// console, an operator shell) or an unresolvable hash, so its sessions assert.
+/// A reported `false` refutes; providers that surface no such fact are Unknown.
 pub(super) fn os_known_good_claim(event: &UpstreamVerifiedEvent) -> Claim {
     let production = event
         .provider_claims

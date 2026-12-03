@@ -310,6 +310,10 @@ struct PhalaDirectMaterial {
     _os_image_is_dev: Nullable<bool>,
     #[serde(rename = "production_os_image")]
     _production_os_image: Nullable<bool>,
+    #[serde(rename = "kms_root_ca_public_key")]
+    _kms_root_ca_public_key: String,
+    #[serde(rename = "app_id")]
+    _app_id: String,
     #[serde(rename = "gpu_evidence_nonce_matched")]
     _gpu_evidence_nonce_matched: Nullable<bool>,
     #[serde(rename = "gpu_verified")]

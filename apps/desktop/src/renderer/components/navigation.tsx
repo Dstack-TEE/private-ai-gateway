@@ -4,8 +4,8 @@ import { RotateCw } from "lucide-react";
 import { brand } from "../brand/brand";
 import { Button } from "./ui/button";
 import { SidebarMenu, SidebarMenuItem, SidebarMenuButton } from "./ui/sidebar";
-import { overlaidTitleBar, titleBarDragRegion } from "../lib/environment";
-import { useShell } from "../lib/shell";
+import { macOS, overlaidTitleBar, platform, titleBarDragRegion } from "../lib/environment";
+import { PAGE_SHORTCUTS, useShell } from "../lib/shell";
 import { useDocumentTitle } from "../hooks/use-document-title";
 import { BrandMark } from "./brand";
 import { ProtectedControl, ProtectionStatus } from "./protection";
@@ -32,13 +32,14 @@ export function Sidebar({ navigationRef }: { navigationRef: RefObject<HTMLElemen
       <div className="mx-1.5 mb-5 flex min-h-9.5 items-center gap-2.25 overflow-hidden font-semibold whitespace-nowrap max-[620px]:justify-center" {...titleBarDragRegion}>
         <BrandMark className="pointer-events-none size-9" />
         <span className="pointer-events-none flex min-w-0 flex-col gap-0.5 overflow-hidden text-sm leading-4.5 text-ellipsis max-[780px]:text-xs max-[620px]:hidden">
-          <span className="truncate">{brand.productName}</span>
+          {/* The name wraps rather than truncates in the narrow sidebar of the 720 px minimum window. */}
+          <span className="whitespace-normal">{brand.productName}</span>
           <small className="text-xs leading-4 font-normal text-muted-foreground">{brand.byline}</small>
         </span>
       </div>
       <nav ref={navigationRef} className="grid w-full gap-0.5" aria-label="Main navigation">
         <SidebarMenu>
-        {pages.map((page) => {
+        {pages.map((page, index) => {
           const Icon = page.icon;
           return (
             <SidebarMenuItem key={page.id}><SidebarMenuButton
@@ -46,6 +47,7 @@ export function Sidebar({ navigationRef }: { navigationRef: RefObject<HTMLElemen
               render={<Link to={page.to} />}
               isActive={current === page.id}
               aria-label={page.title}
+              aria-keyshortcuts={platform && index < PAGE_SHORTCUTS.length ? `${macOS ? "Meta" : "Control"}+${index + 1}` : undefined}
             >
               <Icon size={18} aria-hidden="true" />
               <span>{page.title}</span>

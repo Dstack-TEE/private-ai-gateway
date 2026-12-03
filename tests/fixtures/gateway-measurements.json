@@ -1,5 +1,5 @@
 {
-  "schema": "gateway-measurements/v1",
+  "schema": "gateway-measurements/v2",
   "release": "gateway-prod-2026-11-04",
   "domains": [
     "api.redpill.ai",
@@ -14,7 +14,8 @@
     "launcher_image": "ghcr.io/redpill-ai/private-ai-launcher@sha256:c083ff9e6a5ddf10f6c9e9bb1f74cc618deebecfea5208b563c574399db4637c"
   },
   "kms": {
-    "root_key": "3059301306072a8648ce3d020106082a8648ce3d030107034200048844eb42ccdf8c52fd4f174f362fcb9bbd19c45fd48f1edec2d8f1ca23536ec1a74021b4cee610c074f8294d431b2b7fee2c39e5333fdaf0a4522d43fb159d9f"
+    "ca_public_key": "3059301306072a8648ce3d020106082a8648ce3d030107034200048844eb42ccdf8c52fd4f174f362fcb9bbd19c45fd48f1edec2d8f1ca23536ec1a74021b4cee610c074f8294d431b2b7fee2c39e5333fdaf0a4522d43fb159d9f",
+    "k256_public_key": "034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa"
   },
   "os": {
     "image": "dstack-0.5.9-bd369a8c",

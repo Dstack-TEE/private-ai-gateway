@@ -11,8 +11,8 @@ publish = false
 hex = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
-sha2 = "0.10"
-thiserror = "1"
+sha2 = "0.11"
+thiserror = "2"
 
 [lints.rust]
 unused_must_use = "deny"

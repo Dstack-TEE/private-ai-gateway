@@ -79,6 +79,8 @@ export interface DesktopApi {
   saveNotificationSettings(config: NotificationPreferences): UiResult<"save_notification_settings">;
   requestNotificationPermission(): Promise<NotificationPermissionStatus>;
   openNotificationSettings(): Promise<void>;
+  /** Selects the settings file in the system file manager; desktop only. */
+  revealSettingsFile(): Promise<void>;
   getState(): UiResult<"get_state">;
   resetSettings(): UiResult<"reset_settings">;
   onSettingsReset(listener: () => void): () => void;
@@ -99,7 +101,7 @@ export interface DesktopApi {
   saveConfiguration(profile: ConfidentialProfileInput, key?: string): UiResult<"save_configuration">;
   beginAccountLogin(profile: ConfidentialProfileInput): UiResult<"begin_account_login">;
   pollAccountLogin(id: string): UiResult<"poll_account_login">;
-  saveAccountLogin(id: string, profile: ConfidentialProfileInput, workspaceId?: number, funding?: AccountFunding): UiResult<"save_account_login">;
+  saveAccountLogin(id: string, profile: ConfidentialProfileInput, workspaceId?: number, funding?: AccountFunding, overflowToCredits?: boolean): UiResult<"save_account_login">;
   getAccountDetails(profileId: string): UiResult<"get_account_details">;
   getAccountBalance(target: AccountBalanceTarget): UiResult<"get_account_balance">;
   openOrganization(organizationSlug: string): Promise<void>;

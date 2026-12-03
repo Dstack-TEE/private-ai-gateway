@@ -316,6 +316,14 @@ pub enum ProfileAuth {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         funding: Option<AccountFunding>,
+        /// Whether a subscription key bills the account balance beyond the plan.
+        #[serde(
+            rename = "overflowToCredits",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[ts(optional)]
+        overflow_to_credits: Option<bool>,
     },
 }
 
@@ -688,8 +696,10 @@ impl DistributionCapabilities {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "kebab-case")]
 pub enum NavigationTarget {
-    Settings,
+    Overview,
     Agents,
+    Usage,
+    Settings,
     Profiles,
     ProfileSetup,
     /// The confirmation to stop everything and quit.

@@ -444,12 +444,13 @@ per-field bindings below (Appendix A). Field rules:
 verification, `sev_snp` means AMD SEV-SNP report verification, and any other
 value requires a published verifier extension. The `evidence` object is
 interpreted under the verifier policy. Under the dstack `tdx` policy, for
-example, `evidence` carries the `quote`, its `quote_report_data`, the boot
-`event_log` (a JSON-encoded RTMR event array), the booted `app_compose`,
-the `vm_config`, KMS `key_custody`, and a `downstream_tls_binding` naming
-which keyset TLS entry clients of this deployment pin — letting a verifier
-replay the log to the quote's RTMR3 and match `sha256(app_compose)` to the
-measured `compose-hash`.
+example, `evidence` carries the `quote`, its `quote_report_data`, the
+`event_log` (a JSON-encoded array of boot and runtime RTMR events), the
+booted `app_compose`, the `vm_config`, KMS `key_custody`, and a
+`downstream_tls_binding` naming which keyset TLS entry clients of this
+deployment pin. A verifier can replay the log to the quote's RTMR3 and
+match `sha256(app_compose)` to the measured `compose-hash`. Each RTMR3
+runtime digest is SHA-384 of the event's versioned canonical preimage.
 
 When the keyset contains domain-scoped TLS entries, the client requests
 the report through a hostname the keyset lists, so the SPKI it pins is the
@@ -1099,6 +1100,11 @@ Limits that remain after every §9 check passes:
 
 - Every guarantee is enforced by the measured code itself. Verification
   identifies that code (§9.1(4)) but cannot vouch for it.
+- With attestation-gated KMS custody (§3.3), every workload the KMS and
+  application policy admit can obtain the same keys over their lifetime.
+  The privacy claim covers that admitted set, not only the verified
+  release, so a verifier policy needs to evaluate the policy behind the key
+  provider and application identity.
 - No non-repudiation: `served_at` is self-asserted, and nothing orders or
   timestamps receipts. Durable proof needs an external transparency log.
 - `gpu_attested` proves a genuine CC GPU, not its binding to the serving

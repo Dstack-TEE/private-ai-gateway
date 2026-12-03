@@ -10,8 +10,8 @@
 
 use std::io::{self, Read};
 
+use k256::ecdsa::signature::hazmat::PrehashVerifier;
 use k256::ecdsa::{RecoveryId, Signature as K256Signature, VerifyingKey as K256VerifyingKey};
-use k256::EncodedPoint;
 use private_ai_gateway::aci::types::AttestationReport;
 use serde_json::Value;
 use sha3::{Digest as Sha3Digest, Keccak256};
@@ -133,8 +133,7 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
 
 fn compressed_k256_public_key_hex(public_key_hex: &str) -> Result<String, String> {
     let bytes = decode_hex(public_key_hex)?;
-    let point = EncodedPoint::from_bytes(&bytes).map_err(|e| e.to_string())?;
-    let key = K256VerifyingKey::from_encoded_point(&point).map_err(|e| e.to_string())?;
+    let key = K256VerifyingKey::from_sec1_bytes(&bytes).map_err(|e| e.to_string())?;
     Ok(hex::encode(key.to_sec1_bytes()))
 }
 
@@ -148,8 +147,12 @@ fn recover_k256_public_key(message: &[u8], signature: &[u8]) -> Result<K256Verif
     let sig = K256Signature::from_slice(&signature[..64]).map_err(|e| e.to_string())?;
     let recovery_id = RecoveryId::from_byte(normalize_recovery_byte(signature[64]))
         .ok_or_else(|| "invalid recovery id".to_string())?;
-    let digest = Keccak256::new_with_prefix(message);
-    K256VerifyingKey::recover_from_digest(digest, &sig, recovery_id).map_err(|e| e.to_string())
+    let digest = Keccak256::digest(message);
+    let key = K256VerifyingKey::recover_from_prehash(&digest, &sig, recovery_id)
+        .map_err(|e| e.to_string())?;
+    key.verify_prehash(&digest, &sig)
+        .map_err(|e| e.to_string())?;
+    Ok(key)
 }
 
 fn normalize_recovery_byte(byte: u8) -> u8 {

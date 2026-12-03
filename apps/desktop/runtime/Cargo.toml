@@ -39,9 +39,9 @@ thiserror = "2"
 reqwest = { version = "0.13", default-features = false, features = ["form", "json", "rustls-no-provider"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 tower = { version = "0.5", features = ["limit"] }
-tower-http = { version = "0.6", features = ["timeout"] }
-rusqlite = { version = "0.40", features = ["bundled", "fallible_uint"] }
-rusqlite_migration = { version = "2", default-features = false }
+tower-http = { version = "0.7.1", features = ["timeout"] }
+rusqlite = { version = "0.43", features = ["bundled", "fallible_uint"] }
+rusqlite_migration = { version = "2.9", default-features = false }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["preserve_order"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "signal", "macros", "net"] }
@@ -67,7 +67,7 @@ futures-util = "0.3"
 zbus = { version = "6", default-features = false, features = ["proxy", "tokio"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Power", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Power", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 futures-util = "0.3"

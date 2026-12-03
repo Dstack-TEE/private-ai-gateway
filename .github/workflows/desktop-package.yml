@@ -263,6 +263,7 @@ jobs:
 
       - name: Build non-macOS package
         if: runner.os != 'macOS'
+        shell: bash
         working-directory: apps/desktop
         env: *updater-signing
         run: npm run dist -- --bundles ${{ matrix.bundles }}
@@ -438,8 +439,17 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $makensis = Join-Path $env:LOCALAPPDATA 'tauri/NSIS/makensis.exe'
-          if (!(Test-Path -LiteralPath $makensis -PathType Leaf)) { throw 'Tauri-managed makensis.exe is missing' }
+          # Tauri 2.13 searches NSIS_PATH or PATH before downloading its own NSIS.
+          $makensis = if ($env:NSIS_PATH) {
+            Join-Path $env:NSIS_PATH 'makensis.exe'
+          } else {
+            (Get-Command makensis.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+          }
+          if (!$makensis -or !(Test-Path -LiteralPath $makensis -PathType Leaf)) {
+            # Bundler 2.11 keeps its downloaded compiler in a versioned cache.
+            $makensis = Join-Path $env:LOCALAPPDATA 'tauri/NSIS-3.13/makensis.exe'
+          }
+          if (!(Test-Path -LiteralPath $makensis -PathType Leaf)) { throw 'makensis.exe is missing' }
           node scripts/windows-startup-gate-smoke.mjs $makensis
           if ($LASTEXITCODE -ne 0) { throw 'Windows startup-gate smoke failed' }
 

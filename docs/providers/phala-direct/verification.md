@@ -32,13 +32,57 @@ For each verification, the adapter:
 3. Rejects a debug TD: the TUD byte of `TD_ATTRIBUTES` (quote offset 168) must be zero.
 4. Sends the quote, event log, and VM configuration to the dstack verifier and requires `is_valid: true`. The dstack verifier replays the event log against the quote's RTMRs.
 5. Requires `app_compose` and checks that `SHA256(UTF8(app_compose))` equals the `compose-hash` event in the verified event log. If configured, also requires the hash to match a [compose pin](#compose-pins).
-6. Checks the CVM's [GPUs](#gpus) against its attested GPU count.
-7. Parses `report_data` from the verified quote and checks the signing-address, TLS-fingerprint, and nonce layout above.
-8. Sends available NVIDIA evidence to NRAS and records the nonce-matched result as supplemental metadata.
-9. Resolves the attested dstack OS-image hash as described in [How the OS image is classified](#how-the-os-image-is-classified).
-10. Emits the report's TLS fingerprint as the channel binding.
+6. Requires the dstack verifier's TCB status to be `UpToDate`. When the gateway's static config sets [`allow_stale_tcb`](../../configuration-reference.md#static-fields), any reported status except `Revoked` passes.
+7. Resolves the attested dstack OS-image hash as described in [How the OS image is checked](#how-the-os-image-is-checked) and rejects a development image or a hash that does not resolve.
+8. Requires the CVM to have booted its keys from an accepted [KMS](#kms) and, when configured, to run as an accepted [app ID](#app-id) under that KMS.
+9. Checks the CVM's [GPUs](#gpus) against its attested GPU count.
+10. Parses `report_data` from the verified quote and checks the signing-address, TLS-fingerprint, and nonce layout above.
+11. Sends available NVIDIA evidence to NRAS and records the nonce-matched result as supplemental metadata.
+12. Emits the report's TLS fingerprint as the channel binding.
 
-Steps 1 through 7 and 10 gate the result. The bridge records the runtime GPU check, TCB status, and OS classification as supplemental evidence.
+Every step except 11 gates the result. The runtime GPU check is supplemental evidence.
+
+## KMS
+
+At boot, dstack OS records where the CVM got its keys as the RTMR3 runtime event `key-provider`. For a KMS, the payload names the KMS by its root CA public key, hex of the DER SubjectPublicKeyInfo:
+
+```json
+{"name":"kms","id":"3059301306072a8648ce3d0201..."}
+```
+
+The dstack verifier replays this event against the quote and returns the payload, hex-encoded, as `app_info.key_provider_info`. The adapter reads it only from there. It requires `name` `kms` and an `id` listed in the gateway's static [`accepted_dstack_kms_root_ca_public_keys`](../../configuration-reference.md#static-fields). A missing or unreadable key provider, a non-KMS provider, an unlisted key, and an empty list all fail verification.
+
+By default the gateway accepts the Phala, Base and Ethereum KMSes whose root CA public keys Phala Cloud publishes at [cloud.phala.com/reference-values](https://cloud.phala.com/reference-values). Setting the field replaces that list. For example, a gateway that accepts only the Phala KMS sets:
+
+```json
+{
+  "accepted_dstack_kms_root_ca_public_keys": [
+    "3059301306072a8648ce3d020106082a8648ce3d03010703420004e8e325a477b0bf22800dc927a46c68638938d283fe73d1f9028eeac7028193f3470122193875f598b7addc503e534712ab437b4120776bbac32ddf8897f844ee"
+  ]
+}
+```
+
+## App ID
+
+A dstack client trusts the pair of key provider and app ID. The KMS and the app's on-chain policy behind that pair decide which composes, OS images, and devices may obtain the app's keys. The KMS check alone admits every app that KMS serves.
+
+The dstack verifier replays the RTMR3 `app-id` event and returns it as `app_info.app_id`, lowercase hex without `0x`. The adapter requires it to be present and records it as the `app_id` claim.
+
+When the gateway's static [`accepted_dstack_app_ids`](../../configuration-reference.md#static-fields) is set, the adapter also requires the app ID to be listed under the attested KMS root CA public key. An unlisted app ID, an app ID listed only under another KMS, and an empty object fail as `policy_rejected`. The runtime upstream table cannot set or widen this list; its `app-id:` subjects are ignored by this adapter.
+
+The field is unset by default, which leaves the app ID unchecked so that existing deployments keep routing. Set it on any gateway that serves TEE-only routes. For example, a gateway that accepts one app under the Phala KMS sets:
+
+```json
+{
+  "accepted_dstack_app_ids": {
+    "3059301306072a8648ce3d020106082a8648ce3d03010703420004e8e325a477b0bf22800dc927a46c68638938d283fe73d1f9028eeac7028193f3470122193875f598b7addc503e534712ab437b4120776bbac32ddf8897f844ee": [
+      "<40 lowercase hex app ID>"
+    ]
+  }
+}
+```
+
+The adapter does not add OS-image, compose, or TCB pins for the app beyond the checks above. Those are governed by the KMS and app policy behind the pinned pair.
 
 ## GPUs
 
@@ -88,11 +132,13 @@ The attested-session layer reads these `provider_claims` keys, so their names an
 | `compose_hash` | The RTMR3-verified dstack compose hash. |
 | `compose_hash_verified` | `true` |
 | `tdx_debug_mode` | `false`, because debug TDs are rejected. |
-| `tcb_status` | The dstack verifier's TCB status, such as `UpToDate`. |
+| `tcb_status` | The dstack verifier's TCB status: `UpToDate`, or a stale status admitted by `allow_stale_tcb`. |
 | `os_image_hash` | The attested dstack OS-image hash. |
-| `os_image_version` | The resolved image version, or `null`. |
-| `os_image_is_dev` | The resolved `is_dev` flag, or `null`. |
-| `production_os_image` | `true` for a production image, `false` for a development image, `null` when the hash cannot be resolved. |
+| `os_image_version` | The resolved image version. |
+| `os_image_is_dev` | `false`, because development images are rejected. |
+| `production_os_image` | `true`, because only production images pass. |
+| `kms_root_ca_public_key` | The accepted root CA public key of the KMS the CVM booted its keys from. |
+| `app_id` | The RTMR3-measured dstack app ID. Listed under `kms_root_ca_public_key` when `accepted_dstack_app_ids` is set. |
 | `num_gpus` | The attested GPU count. |
 | `gpu_boot_attestation` | The accepted boot-time result (`devices`, `cc_mode`, `devtools`, `dbgstat`, `secboot`, `evidence_sha256`), or `null` for a CPU-only CVM. |
 | `gpu_verified` | `true` only when NRAS accepts the runtime evidence and the GPU nonce matches. |
@@ -105,20 +151,20 @@ The attested-session layer reads these `provider_claims` keys, so their names an
 | Claim | Mapping |
 | --- | --- |
 | `tee_attested` | Asserted as hardware-proven from the verified TDX quote and bound TLS channel. |
-| `tcb_up_to_date` | Hardware-proven from the dstack verifier's TCB status: asserted for `UpToDate`, refuted for any other reported status, unknown when absent. |
-| `os_known_good` | Verifier-derived: asserted for a resolved production dstack image, refuted for a resolved development image, unknown when resolution fails. |
+| `tcb_up_to_date` | Hardware-proven from the dstack verifier's TCB status: asserted for `UpToDate`, refuted for a stale status admitted by `allow_stale_tcb`. |
+| `os_known_good` | Asserted as verifier-derived: the attested image resolved to a production dstack release. |
 | `gpu_attested` | Hardware-proven: asserted from the boot-time GPU attestation, which the quote binds to the serving CVM, and refuted for a CPU-only CVM. It does not show which GPU served a request. |
 | `serving_software_known_good` | Unknown. Compose pins identify the measured compose bytes. A pinned compose can still refer to mutable image tags. |
 | `model_weights_provenance` | Unknown. |
 
-## How the OS image is classified
+## How the OS image is checked
 
-The classification is bound to the attestation, so the image download server cannot change it:
+The check is bound to the attestation, so the image download server cannot change it:
 
 1. The dstack verifier returns `app_info.os_image_hash` and reports `is_valid` only after it reproduces MRTD and the RTMRs from that exact image.
 2. dstack defines `os_image_hash` as `SHA256(sha256sum.txt)`, and that manifest pins `SHA256(metadata.json)`. Flipping the `is_dev` flag in `metadata.json` would change the manifest and therefore the attested hash.
 3. `resolve_os_image` in `scripts/dstack_os_image.py` looks the hash up in the reviewed `KNOWN_OS_IMAGES` map, then in an on-disk cache, and otherwise downloads `https://download.dstack.org/os-images/mr_<os_image_hash>.tar.gz`. It checks both digest equalities before it reads `is_dev`.
-4. `production_os_image` is `not is_dev`. A hash that cannot be resolved stays `null`; it is never treated as production.
+4. A development image (`is_dev: true`, with SSH and a serial console) is rejected. A hash that cannot be resolved, for example because the download fails, is rejected too.
 
 Production dstack versions 0.6.6, 0.6.5, 0.6.3, and 0.5.15 resolve locally by their verified hashes.
 
@@ -128,13 +174,10 @@ Check an image, or produce a new `KNOWN_OS_IMAGES` entry, with:
 uv run python scripts/dstack_os_image.py <os_image_hash>
 ```
 
-The adapter records the classification and does not enforce it. A relying party that requires a production image must apply a claims policy.
-
 ## Limitations
 
 - Middleware injects a per-user `cache_salt`: PIG/vllm-router pass it through to SGLang/vLLM for engine-enforced isolation; SGLang storage tiers (HiCache/Mooncake) require ≥ 0.5.20 so storage keys include the salt. See [Prefix-cache isolation](../../prefix-cache-isolation.md).
-- A non-current TCB state is recorded rather than rejected by the bridge.
-- Production-versus-development OS classification is recorded rather than enforced, so a verified channel can carry a session that refutes `os_known_good`.
+- A dstack release missing from `KNOWN_OS_IMAGES` and the on-disk cache is resolved by downloading its image archive during verification. If the download fails, verification fails.
 - Compose pins cover the measured compose bytes. Individual container images are outside the pin check.
 - The measured production Compose exports container and kernel logs outside the CVM with credential-only redaction. Whether the exported logs carry request content is outside the scope of adapter verification.
 - The boot-time GPU attestation describes the GPUs at boot. The runtime NRAS check is an online existence and nonce check that is not bound to the serving CVM. Neither proves which GPU served a request.
@@ -170,13 +213,24 @@ It runs `scripts/soundness_phala_direct.py`, which stubs the HTTP fetch, dstack 
 | CPU-only CVM with `nvidia_payload` | Rejected. |
 | GPU nonce mismatch | Verified with `gpu_evidence_nonce_matched: false` and `gpu_verified: false`. |
 | NRAS failure | Verified with `gpu_verified: false`. |
-| Unresolvable OS image | Verified with `production_os_image: null`. |
+| TCB status `OutOfDate` | Rejected; verified with `tcb_status: OutOfDate` when `allow_stale_tcb` is set. |
+| TCB status `Revoked` or missing | Rejected, even when `allow_stale_tcb` is set. |
+| Development OS image | Rejected. |
+| Unresolvable or missing OS image hash | Rejected. |
+| Key provider is the Phala, Base, or Ethereum KMS, and that key is listed | Verified with its `kms_root_ca_public_key`. |
+| KMS key not in `accepted_dstack_kms_root_ca_public_keys` | Rejected. |
+| Non-KMS key provider, or a missing or unreadable `key_provider_info` | Rejected. |
+| Empty `accepted_dstack_kms_root_ca_public_keys` | Rejected. |
+| `accepted_dstack_app_ids` lists the measured app ID under the attested KMS | Verified with its `app_id`. |
+| App ID not listed, listed only under another KMS, or listed in a different case | Rejected. |
+| Empty `accepted_dstack_app_ids` | Rejected. |
+| Missing or empty `app_info.app_id`, with or without `accepted_dstack_app_ids` | Rejected. |
 | Seeded production OS image | Verified with `production_os_image: true` and its version from the seed. |
 | OS-image archive with a flipped `is_dev` or a wrong hash | Rejected by `resolve_os_image`. |
 
 `tests/soundness_report_data.rs` covers the shared `report_data` binding logic.
 
-For a live endpoint, start a trusted dstack verifier. Set `ORIGIN` and `MODEL_ID` for the endpoint under test. Export `PROVIDER_BEARER_TOKEN` if the endpoint requires authentication.
+For a live endpoint, start a trusted dstack verifier. Set `ORIGIN` and `MODEL_ID` for the endpoint under test, and `KMS_ROOT_CA` to the root CA public key of the [KMS](#kms) you accept. Export `PROVIDER_BEARER_TOKEN` if the endpoint requires authentication.
 
 ```sh
 export DSTACK_VERIFIER_URL='http://localhost:8080'
@@ -185,6 +239,7 @@ jq -n \
   --arg origin "${ORIGIN:?Set the HTTPS origin}" \
   --arg model "${MODEL_ID:?Set the canonical model ID}" \
   --arg hash "$request_hash" \
+  --arg kms "${KMS_ROOT_CA:?Set an accepted KMS root CA public key}" \
   '{
     api_version: "aci.provider-verifier.request.v1",
     provider: "phala-direct",
@@ -194,7 +249,10 @@ jq -n \
     forwarded_body_hash: $hash,
     required: true,
     timeout_seconds: 300,
-    provider_options: {phala_direct_bearer_token: env.PROVIDER_BEARER_TOKEN}
+    provider_options: {
+      phala_direct_bearer_token: env.PROVIDER_BEARER_TOKEN,
+      ("accepted_dstack_kms_root_ca_public_key:" + $kms): "true"
+    }
   }' | uv run python scripts/private_ai_provider_verifier.py
 ```
 

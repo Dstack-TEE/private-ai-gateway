@@ -426,6 +426,150 @@ printf '%s' '{"result":"failed","failure":"provenance_not_accepted"}'
     );
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn static_phala_direct_policy_reaches_bridge() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    const TEST_DIR: &str = "ACI_STALE_TCB_TEST_DIR";
+    const ALLOW: &str = "ACI_STALE_TCB_TEST_ALLOW";
+    const KMS: &str = "ACI_KMS_ROOT_CA_TEST_KEYS";
+    const APP_IDS: &str = "ACI_DSTACK_APP_IDS_TEST";
+    const APP_ID: &str = "0123456789abcdef0123456789abcdef01234567";
+    const PHALA_KMS_CA: &str = "3059301306072a8648ce3d020106082a8648ce3d03010703420004e8e325a477b0bf22800dc927a46c68638938d283fe73d1f9028eeac7028193f3470122193875f598b7addc503e534712ab437b4120776bbac32ddf8897f844ee";
+    const BASE_KMS_CA: &str = "3059301306072a8648ce3d020106082a8648ce3d030107034200048bf84f52911056474c207cb50b4e8010d984f8975ea57b8f0c8b17502181c283e93a68a9864ad19f629508cc699f125be3871ec2e26ab0597e5bca4e29b7425f";
+    if let Some(directory) = std::env::var_os(TEST_DIR) {
+        let mut options = runtime_options(UpstreamVerifierMode::None);
+        options.allow_stale_tcb = std::env::var(ALLOW).unwrap() == "true";
+        options.accepted_dstack_kms_root_ca_public_keys = std::env::var(KMS)
+            .unwrap()
+            .split(',')
+            .filter(|key| !key.is_empty())
+            .map(str::to_owned)
+            .collect();
+        options.accepted_dstack_app_ids =
+            serde_json::from_str(&std::env::var(APP_IDS).unwrap()).unwrap();
+        let manager =
+            UpstreamConfigManager::load(PathBuf::from(directory).join("upstreams.json"), options)
+                .unwrap();
+        manager
+            .verifier()
+            .verify(UpstreamVerificationRequest {
+                upstream_name: "phala".into(),
+                url_origin: Some("https://phala.example".into()),
+                model_id: "upstream".into(),
+                forwarded_body_hash: crate::aci::digest::sha256_hex(b""),
+                required: true,
+            })
+            .await;
+        return;
+    }
+
+    let pinned = BTreeMap::from([(PHALA_KMS_CA.to_string(), vec![APP_ID.to_string()])]);
+    for (allow, kms_keys, app_ids) in [
+        (false, vec![], None),
+        (true, vec![PHALA_KMS_CA, BASE_KMS_CA], Some(pinned)),
+        (false, vec![PHALA_KMS_CA], Some(BTreeMap::new())),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let config =
+            test_upstream_config("phala", UpstreamProvider::PhalaDirect, "public", "upstream");
+        fs::write(
+            directory.path().join("upstreams.json"),
+            serde_json::to_vec(&[config]).unwrap(),
+        )
+        .unwrap();
+        let uv = directory.path().join("uv");
+        fs::write(
+            &uv,
+            r#"#!/bin/sh
+set -e
+/bin/cat > "$ACI_STALE_TCB_TEST_DIR/bridge-request.json"
+printf '%s' '{"result":"failed","failure":"policy_rejected"}'
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&uv, fs::Permissions::from_mode(0o700)).unwrap();
+
+        // Isolate PATH so parallel tests still use the real bridge command.
+        let output = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .env(TEST_DIR, directory.path())
+            .env(ALLOW, allow.to_string())
+            .env(KMS, kms_keys.join(","))
+            .env(APP_IDS, serde_json::to_string(&app_ids).unwrap())
+            .env("PATH", directory.path())
+            .args([
+                "--exact",
+                "aggregator::upstream_config::tests::static_phala_direct_policy_reaches_bridge",
+            ])
+            .kill_on_drop(true)
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+
+        let request: serde_json::Value = serde_json::from_slice(
+            &fs::read(directory.path().join("bridge-request.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(request["provider"], "phala-direct");
+        let expected = if allow {
+            serde_json::json!("true")
+        } else {
+            serde_json::Value::Null
+        };
+        assert_eq!(
+            request["provider_options"]["allow_stale_tcb"], expected,
+            "allow={allow}"
+        );
+        let kms_options: std::collections::BTreeMap<_, _> = request["provider_options"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(key, _)| key.starts_with("accepted_dstack_kms_root_ca_public_key:"))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        let expected_kms: std::collections::BTreeMap<_, _> = kms_keys
+            .iter()
+            .map(|key| {
+                (
+                    format!("accepted_dstack_kms_root_ca_public_key:{key}"),
+                    serde_json::json!("true"),
+                )
+            })
+            .collect();
+        assert_eq!(kms_options, expected_kms, "kms={kms_keys:?}");
+        let app_options: BTreeMap<_, _> = request["provider_options"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(key, _)| key.starts_with("accepted_dstack_app_id"))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        let mut expected_apps: BTreeMap<_, _> = app_ids
+            .iter()
+            .flatten()
+            .flat_map(|(kms, ids)| {
+                ids.iter()
+                    .map(move |id| (format!("accepted_dstack_app_id:{kms}:{id}"), "true"))
+            })
+            .map(|(key, value)| (key, serde_json::json!(value)))
+            .collect();
+        if app_ids.is_some() {
+            expected_apps.insert(
+                "accepted_dstack_app_ids_enforced".to_string(),
+                serde_json::json!("true"),
+            );
+        }
+        assert_eq!(app_options, expected_apps, "app_ids={app_ids:?}");
+    }
+}
+
 #[test]
 fn parse_secret_ai_allows_an_unpinned_workload() {
     let config = parse_config_text(
@@ -605,6 +749,9 @@ fn runtime_options(verifier_mode: UpstreamVerifierMode) -> UpstreamRuntimeOption
         read_timeout_seconds: 600,
         verifier_request_timeout_seconds: 60,
         privatemode_proxy: None,
+        allow_stale_tcb: false,
+        accepted_dstack_kms_root_ca_public_keys: Vec::new(),
+        accepted_dstack_app_ids: None,
     }
 }
 
@@ -1232,7 +1379,7 @@ async fn aci_service_models_share_one_verification_per_period() {
     cfg.accepted_subjects = Some(vec!["test-subject".to_string()]);
     let root = k256::ecdsa::SigningKey::from_slice(&[1; 32]).unwrap();
     cfg.accepted_dstack_kms_root_public_keys = Some(vec![hex::encode(
-        root.verifying_key().to_encoded_point(false).as_bytes(),
+        root.verifying_key().to_sec1_point(false).as_bytes(),
     )]);
     cfg.models.extend([
         ("b".to_string(), "y".to_string()),

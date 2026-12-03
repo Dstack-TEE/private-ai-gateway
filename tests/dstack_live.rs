@@ -127,8 +127,8 @@ fn recover_k256_public_key(message: &[u8], signature_hex: &str) -> K256Verifying
     }
     let recid = RecoveryId::from_byte(recovery_byte).unwrap();
     let sig = K256Signature::from_slice(&signature[..64]).unwrap();
-    let digest = Keccak256::new_with_prefix(message);
-    K256VerifyingKey::recover_from_digest(digest, &sig, recid).unwrap()
+    let digest = Keccak256::digest(message);
+    K256VerifyingKey::recover_from_prehash(&digest, &sig, recid).unwrap()
 }
 
 /// Recover the KMS root from the receipt-key custody chain: the chain covers
@@ -278,6 +278,7 @@ async fn dstack_live_aci_report_and_receipt_chain_verify() {
         repo_commit: Some("deadbeefdeadbeefdeadbeefdeadbeefdeadbeef".to_string()),
         image_digest: None,
         image_provenance: None,
+        extensions: Default::default(),
     };
     cfg.keyset_not_after = u64::MAX;
     cfg.service_capabilities = ServiceCapabilities {
@@ -407,6 +408,7 @@ async fn dstack_live_aci_service_upstream_verifier_accepts_real_aci_service() {
         repo_commit: Some("deadbeefdeadbeefdeadbeefdeadbeefdeadbeef".to_string()),
         image_digest: None,
         image_provenance: None,
+        extensions: Default::default(),
     };
     cfg.tls_public_keys = Some(vec![TlsSpki {
         domain: None,

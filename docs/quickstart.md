@@ -81,8 +81,11 @@ curl -sS "$ACI_URL/v1/aci/attestation?nonce=$(openssl rand -hex 32)" \
 ```
 
 To check custody of the receipt-signing key (id-5), add the measured app ID
-and the dstack KMS root key you trust. The app ID is the `app-id` event in the
-report's RTMR3 event log:
+and the dstack KMS secp256k1 (k256) root public key you trust. The app ID is the
+`app-id` event in the report's RTMR3 event log. A production release publishes both
+values as `app.app_id` and `kms.k256_public_key` in
+[its measurements](gateway-measurements.md#verify-the-receipt-key-custody); the KMS
+CA public key is a different key and is rejected:
 
 ```bash
 curl -sS "$ACI_URL/v1/aci/attestation?nonce=$(openssl rand -hex 32)" \
@@ -91,7 +94,7 @@ curl -sS "$ACI_URL/v1/aci/attestation?nonce=$(openssl rand -hex 32)" \
 
 pap verify "$ACI_URL" \
   --accept-subject app-id:0x<app-id> \
-  --accept-dstack-kms-root-public-key <kms-root-public-key>
+  --accept-dstack-kms-root-public-key <kms-k256-root-public-key>
 ```
 
 id-5 then requires the receipt key's KMS signature chain to end at that root

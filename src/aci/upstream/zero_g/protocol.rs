@@ -9,6 +9,7 @@ use hpke::aead::{AeadCtxR, ChaCha20Poly1305};
 use hpke::kdf::HkdfSha256;
 use hpke::kem::X25519HkdfSha256;
 use hpke::{Deserializable, Kem as _, OpModeR, OpModeS, PskBundle, Serializable};
+use k256::ecdsa::signature::hazmat::PrehashVerifier;
 use k256::ecdsa::{RecoveryId, Signature, VerifyingKey};
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -360,7 +361,8 @@ pub(super) fn recover_signer(text: &str, signature: &str) -> Result<String, Prot
         .finalize();
     let key =
         VerifyingKey::recover_from_prehash(&digest, &sig, recovery_id).map_err(|_| invalid())?;
-    let point = key.to_encoded_point(false);
+    key.verify_prehash(&digest, &sig).map_err(|_| invalid())?;
+    let point = key.to_sec1_point(false);
     Ok(format!(
         "0x{}",
         hex::encode(&Keccak256::digest(&point.as_bytes()[1..])[12..])

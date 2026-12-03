@@ -6,7 +6,6 @@
 
 use aci_protocol::types::WorkloadKeyset;
 use k256::ecdsa::{RecoveryId, Signature as K256Signature, VerifyingKey as K256VerifyingKey};
-use k256::EncodedPoint;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sha3::Keccak256;
@@ -14,7 +13,7 @@ use sha3::Keccak256;
 use crate::decode_hex;
 
 mod event_log;
-pub use event_log::DstackEventLog;
+pub use event_log::{restore_rtmr3_digests, DstackEventLog};
 
 /// An event log whose replay matched a quote's RTMR3. Only
 /// [`verify_dstack_event_log`] builds one, so a measurement read from it is
@@ -283,9 +282,7 @@ fn recover_k256_public_key(message: &[u8], signature: &[u8]) -> Result<K256Verif
 /// A secp256k1 public key (compressed or uncompressed hex) in compressed hex.
 pub fn compressed_k256_public_key_hex(public_key_hex: &str) -> Result<String, String> {
     let public_key = decode_hex(public_key_hex)?;
-    let point = EncodedPoint::from_bytes(public_key)
-        .map_err(|e| format!("invalid secp256k1 public key: {e}"))?;
-    let key = K256VerifyingKey::from_encoded_point(&point)
+    let key = K256VerifyingKey::from_sec1_bytes(&public_key)
         .map_err(|e| format!("invalid secp256k1 public key: {e}"))?;
     Ok(hex::encode(key.to_sec1_bytes()))
 }
@@ -293,6 +290,31 @@ pub fn compressed_k256_public_key_hex(public_key_hex: &str) -> Result<String, St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovers_legacy_dstack_custody_signature() {
+        // Signed with k256 0.13.4 and SHA-3 0.10.9. The recovery byte is
+        // encoded as v=27 (0x1b), as accepted by the custody verifier.
+        const APP_ID: &str = "0404040404040404040404040404040404040404";
+        const APP_PUBLIC_KEY: &str =
+            "024d4b6cd1361032ca9bd2aeb9d900aa4d45d9ead80ac9423374c451a7254d0766";
+        const SIGNATURE: &str = concat!(
+            "e5dc84b50389f95eb1f783986bbcaffaa1e8f9b34f7b32c89b41cd3b6818a62b3b",
+            "ab7d52439ad6c1ffdb154687a9bef4998a76df810d7ca4ae035d0363e5db4c1b",
+        );
+        const ROOT_PUBLIC_KEY: &str =
+            "031b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f";
+
+        let message = [
+            b"dstack-kms-issued:".as_slice(),
+            &hex::decode(APP_ID).unwrap(),
+            &hex::decode(APP_PUBLIC_KEY).unwrap(),
+        ]
+        .concat();
+        let signature = hex::decode(SIGNATURE).unwrap();
+        let recovered = recover_k256_public_key(&message, &signature).unwrap();
+        assert_eq!(hex::encode(recovered.to_sec1_bytes()), ROOT_PUBLIC_KEY);
+    }
 
     fn signed_custody() -> (WorkloadKeyset, Value, Vec<u8>, String, String, String) {
         use aci_protocol::types::KeyedPublicKey;
@@ -304,9 +326,8 @@ mod tests {
         let app_id = vec![4; 20];
         let public = |key: &SigningKey| hex::encode(key.verifying_key().to_sec1_bytes());
         let sign = |key: &SigningKey, message: &[u8]| {
-            let (signature, recovery) = key
-                .sign_digest_recoverable(Keccak256::new_with_prefix(message))
-                .unwrap();
+            let (signature, recovery) =
+                key.sign_digest_recoverable(Keccak256::new_with_prefix(message));
             let mut bytes = signature.to_vec();
             bytes.push(recovery.to_byte());
             hex::encode(bytes)
@@ -333,7 +354,7 @@ mod tests {
             "provider": "dstack-kms", "keys": [{
                 "role": "receipt", "public_key": "11".repeat(32), "purpose": purpose,
                 // Normalization must agree with the compressed signed value.
-                "kms_public_key": hex::encode(kms.verifying_key().to_encoded_point(false).as_bytes()),
+                "kms_public_key": hex::encode(kms.verifying_key().to_sec1_point(false).as_bytes()),
                 "signature_chain": [sign(&app, format!("{purpose}:{}", public(&kms)).as_bytes()),
                     sign(&root, &app_message)],
             }],

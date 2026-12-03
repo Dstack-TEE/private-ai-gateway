@@ -1,31 +1,52 @@
 # Gateway release measurements
 
-Production deployment releases use `gateway-prod-YYYY-MM-DD` tags (with a `-N` suffix for a second
-release on the same date) in
+Gateway deployment releases are listed in
 [Dstack-TEE/private-ai-gateway](https://github.com/Dstack-TEE/private-ai-gateway/releases).
+Stable releases use `gateway-stable-YYYY-MM-DD` tags and are announced as
+prereleases three days before rollout. Earlier Stable releases use
+`gateway-prod-YYYY-MM-DD` tags. Rapid releases use
+`gateway-rapid-YYYY-MM-DD` tags and are published as full releases at rollout,
+without advance notice. Both channels use a `-N` suffix for additional releases
+on the same date.
+
 Each release carries `measurements.json`, `app_compose.json`, and
 `docker-compose.yml` assets. The JSON asset is the source of release measurement
 values for release notes, documentation, and the live drift monitor. Older
 releases may lack it; the monitor fails clearly when a required asset is missing.
 
+To check receipt-key custody with `pap verify`, pass `kms.k256_public_key` from
+this asset (the "kms.k256_public_key" row of the release notes) to
+`--accept-dstack-kms-root-public-key`. Do not pass `kms.ca_public_key`: it is a
+P-256 key, and `pap` rejects it as an invalid secp256k1 key. See
+[Verify the receipt-key custody](#verify-the-receipt-key-custody).
+
 ## Extract and render
 
-Use the repository's locked Python environment:
+Use the repository's locked Python environment. For a Stable release, run the
+following commands.
 
 ```sh
 uv sync --locked
 uv run --locked python scripts/gateway_measurements.py extract \
-  --url https://tee.redpill.ai --release gateway-prod-YYYY-MM-DD \
+  --url https://tee.redpill.ai --release gateway-stable-YYYY-MM-DD \
+  --domains api.redpill.ai,tee.redpill.ai,inference.phala.com \
   --out /tmp/gateway-release
 uv run --locked python scripts/gateway_measurements.py render \
   /tmp/gateway-release/measurements.json
 ```
 
-Replace the release date with the deployment's release tag. `extract` writes
-the three assets to `--out` (default: the current directory) and prints the
-measurements JSON. `render` prints a Markdown values table. A maintainer reviews
-the assets and attaches them to the matching release; the script does not upload
-or publish releases.
+For a Rapid release, use `--url https://rapid.api.redpill.ai`,
+`--release gateway-rapid-YYYY-MM-DD`, and
+`--domains rapid.api.redpill.ai,rapid.inference.phala.com`.
+
+Pass your channel's public hostname list for every release extraction. Each
+listed hostname must appear in the attested TLS keyset. `measurements.json` and
+the rendered notes include TLS pins for exactly those hostnames. Omitting
+`--domains` includes every hostname in the attested keyset.
+
+`extract` writes the three assets to `--out` (default: the current directory)
+and prints the measurements JSON. By default, `render` prints a Markdown values
+table. A maintainer reviews the assets and attaches them to the matching release.
 
 For captured public evidence, replace `--url` with `--attestation report.json`.
 For a specific replica, add `--resolve tee.redpill.ai:IP_ADDRESS` to `--url`.
@@ -49,28 +70,121 @@ compares the peer certificate's SPKI on the attestation HTTPS connection with
 the matching release snapshot's TLS fingerprint. This establishes the served
 key's identity; key custody remains part of deployment review.
 
+## Render release notes
+
+Put the public Markdown for **What changes** in `changes.md`, including any
+release-specific paragraphs that follow the bullets. Use the preceding
+release's `measurements.json` for `--previous`. Pass the raw Compose asset
+with `--docker-compose` or its known SHA-256 with `--docker-compose-sha256`.
+Timestamps accept ISO 8601 with an explicit UTC offset or `Z`.
+
+For a scheduled Stable rollout, pass the start and end of the notice window.
+The notes show the window in Pacific time and UTC and compare the current
+values with the new ones.
+
+```sh
+uv run --locked python scripts/gateway_measurements.py render measurements.json \
+  --format stable-notice --previous previous.json --changes-file changes.md \
+  --docker-compose docker-compose.yml \
+  --window-start 2026-12-01T07:00:00-08:00 --window-end 2026-12-01T11:00:00-08:00
+```
+
+For a shortened notice, pass the full public explanation as
+`--shortened-notice-reason "This rollout has a shortened notice period to apply security fixes sooner."`
+
+After a Stable rollout, use `--format stable-release` with the actual rollout
+time and the previous compose hash's on-chain state. Keep both window
+timestamps to show the announced window in the status line.
+
+For Rapid, use measurements extracted from live attestation and verified
+against every listed hostname. Supply the actual rollout time and the previous
+compose hash's on-chain state.
+
+```sh
+uv run --locked python scripts/gateway_measurements.py render measurements.json \
+  --format rapid-release --previous previous.json --changes-file changes.md \
+  --docker-compose docker-compose.yml \
+  --rolled-out-at 2026-12-01T05:59:00-08:00 --previous-hash-state rollback
+```
+
+Use `rollback` while the previous hash stays allowed for rollback and
+`removed` once it is no longer allowed on-chain.
+
+Generate a replacement status line after rollout. Pass `--window-start` and
+`--window-end` together to include the originally announced window.
+
+```sh
+uv run --locked python scripts/gateway_measurements.py status \
+  --previous previous.json --rolled-out-at 2026-12-01T09:47:00-08:00 \
+  --window-start 2026-12-01T07:00:00-08:00 --window-end 2026-12-01T11:00:00-08:00 \
+  --previous-hash-state rollback
+```
+
+Generate a banner for the preceding release with the new release's tag.
+
+```sh
+uv run --locked python scripts/gateway_measurements.py superseded \
+  --release gateway-stable-2026-12-01 --rolled-out-at 2026-12-01T09:47:00-08:00 \
+  --previous-hash-state removed
+```
+
+These commands print Markdown to stdout. Full notes include a read-only
+allowlist check using `curl` against the public Base RPC endpoint.
+
 ## Asset schema
 
-`schema` is `gateway-measurements/v1`; `release` identifies the release tag;
+`schema` is `gateway-measurements/v2`; `release` identifies the release tag;
 `domains` lists the public serving hostnames monitored by the workflow. Hashes
 and public keys use hex.
 
 | Object | Fields |
 | --- | --- |
 | `app` | `compose_hash` (SHA-256), `app_id`, `repo_url`, `repo_commit`, `launcher_image` |
-| `kms` | `root_key` (the public `id` in the measured `key-provider` event) |
+| `kms` | `ca_public_key` (the KMS CA public key: the P-256 SPKI in the `id` of the measured `key-provider` event), `k256_public_key` (the KMS secp256k1 root public key, compressed, recovered from the report's receipt-key custody chain) |
 | `os` | `image`, `image_hash` (SHA-256), `mrtd`, `rtmr0`, `rtmr1`, `rtmr2` (SHA-384 measurements), `vcpus`, `memory_bytes` |
 | `tls` | Map of domain to leaf certificate SPKI SHA-256 |
 
 RTMR3 is replayed during extraction but is omitted from the stable schema:
 the asset records its relevant application, OS image, and KMS root identities.
+For stripped dstack GetQuote logs, extraction recomputes RTMR3 digests from
+each runtime event and uses the supplied digests for RTMR0 through RTMR2.
 
-To prepare a compose change before rollout:
+Releases published before the v2 schema carry `gateway-measurements/v1`, whose
+`kms` object has only `root_key`. That value is the same P-256 key that v2 names
+`ca_public_key`; it is not a secp256k1 key and cannot be passed to
+`--accept-dstack-kms-root-public-key`. The tools read both versions, and the
+drift check compares a v1 snapshot on the fields it records.
+
+## Verify the receipt-key custody
+
+`k256_public_key` is the root that `pap verify --accept-dstack-kms-root-public-key`
+expects. `extract` recovers it from every `key_custody.keys[].signature_chain` in
+the report. Each chain holds two 65-byte recoverable secp256k1 signatures over
+Keccak-256 digests: the first signs `{purpose}:{kms_public_key}` and yields the
+app key; the second signs `dstack-kms-issued:` followed by the measured `app-id`
+bytes and the app key, and yields the root. All entries must recover the same
+root. The tool does not check the receipt key against the attested keyset or
+decide whether the root is trustworthy; `pap verify` does the first, and you do
+the second.
+
+Compare the value with an independent source before you trust it: the
+"k256 public key" row for your KMS on the Phala Cloud reference-values page, or
+the first field (`k256Pubkey`) of `kmsInfo()` on the KMS contract. The CA public
+key is the other value on that page.
+
+```sh
+pap verify https://tee.redpill.ai \
+  --accept-subject app-id:0x<app.app_id> \
+  --accept-dstack-kms-root-public-key <kms.k256_public_key>
+```
+
+To prepare a Stable compose change before rollout:
 
 ```sh
 uv run --locked python scripts/gateway_measurements.py extract \
   --attestation report.json --compose new-docker-compose.yml \
-  --release gateway-prod-YYYY-MM-DD --out /tmp/gateway-scheduled
+  --domains api.redpill.ai,tee.redpill.ai,inference.phala.com \
+  --release gateway-stable-YYYY-MM-DD --out /tmp/gateway-scheduled
 ```
 
 The tool first validates the captured report, replaces `docker_compose_file`,
@@ -87,15 +201,19 @@ uv run --locked python scripts/gateway_measurements.py check
 # Optional: --repo owner/repo (defaults to Dstack-TEE/private-ai-gateway)
 ```
 
-The check selects the full production release with the highest rollout tag and
-accepts production prereleases with higher tags. It sorts tags by date, then by
-the numeric suffix, which defaults to 1. GitHub's publication timestamp can
-reflect the prerelease announcement before promotion. Older tags cannot extend
-acceptance of an earlier deployment. The check loads each `measurements.json`,
-then fetches public `/v1/aci/attestation` evidence from every domain in those assets.
-Each domain must match one complete accepted snapshot, comparing every schema
-field except `release`; domain ordering is ignored. The SPKI observed in the TLS
-handshake on that same connection must also match that snapshot's value for
+For each channel, the check selects the full release with the highest rollout
+tag and accepts that channel's prereleases with higher tags. It sorts tags by
+date, then by the numeric suffix, which defaults to 1. It ranks `gateway-stable-*`
+above `gateway-prod-*` when the date and suffix match. GitHub's publication
+timestamp can reflect the prerelease announcement before promotion. The check
+skips a channel until its first full release and requires at least one full
+release overall. It loads each `measurements.json`, then fetches public
+`/v1/aci/attestation` evidence from every domain in those assets. Each domain
+must appear in only one channel's accepted snapshots and match one complete
+snapshot from that channel. The check compares every schema field except
+`release` and compares TLS pins for the domains listed in that snapshot.
+It ignores domain ordering. The SPKI observed in the TLS handshake on
+that same connection must also match that snapshot's value for
 the domain. Missing peer-certificate evidence fails closed. A rollout can serve the old
 snapshot on one domain and a prerelease snapshot on another. Individual fields
 from different releases cannot be combined to pass. Promoting the new release
