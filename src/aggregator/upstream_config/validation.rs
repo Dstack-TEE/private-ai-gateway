@@ -144,6 +144,16 @@ fn valid_tdx_boot_chain_subject(value: &str) -> bool {
         })
 }
 
+/// `gcp-cs-image:sha256:<64 lowercase hex>`: Google Cloud Confidential Space
+/// measured `submods.container.image_digest` pin required for `trustedrouter`.
+fn valid_gcp_cs_image_subject(value: &str) -> bool {
+    value
+        .strip_prefix("gcp-cs-image:sha256:")
+        .is_some_and(|hex| {
+            hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+}
+
 pub(super) fn snapshot_for(path: &Path, state: &ConfiguredUpstreams) -> UpstreamConfigSnapshot {
     UpstreamConfigSnapshot {
         config_path: path.display().to_string(),
@@ -270,6 +280,27 @@ pub(super) fn validate_config(config: &[UpstreamConfig]) -> Result<(), UpstreamC
             if let Some(bad) = subjects.iter().find(|s| !valid_tdx_measurement_subject(s)) {
                 return Err(UpstreamConfigError::InvalidConfig(format!(
                     "upstream {:?} provider armet-ai accepted_subjects entry {bad:?} must be tdx-measurement:sha256:<64 lowercase hex>",
+                    upstream.name
+                )));
+            }
+        }
+        if upstream.provider == UpstreamProvider::TrustedRouter {
+            if !valid_root_https_origin(&upstream.base_url) {
+                return Err(UpstreamConfigError::InvalidConfig(format!(
+                    "upstream {:?} provider trustedrouter requires a root HTTPS base_url without userinfo, query, or fragment",
+                    upstream.name
+                )));
+            }
+            let subjects = upstream.accepted_subjects.as_deref().unwrap_or_default();
+            if subjects.is_empty() {
+                return Err(UpstreamConfigError::InvalidConfig(format!(
+                    "upstream {:?} provider trustedrouter requires at least one accepted_subjects image digest pin",
+                    upstream.name
+                )));
+            }
+            if let Some(bad) = subjects.iter().find(|s| !valid_gcp_cs_image_subject(s)) {
+                return Err(UpstreamConfigError::InvalidConfig(format!(
+                    "upstream {:?} provider trustedrouter accepted_subjects entry {bad:?} must be gcp-cs-image:sha256:<64 lowercase hex>",
                     upstream.name
                 )));
             }

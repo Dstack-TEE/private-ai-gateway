@@ -19,7 +19,8 @@ use crate::aci::verifier::{
     AciServiceUpstreamVerifier, AciServiceVerifierPolicy, ArmetAiProviderVerifier,
     ChutesProviderVerifier, NearAiProviderVerifier, PhalaDirectProviderVerifier,
     PreverifiedUpstreamVerifier, PrivatemodeProviderVerifier, RoutingUpstreamVerifier,
-    SecretAiProviderVerifier, TinfoilProviderVerifier, ZeroGProviderVerifier,
+    SecretAiProviderVerifier, TinfoilProviderVerifier, TrustedRouterProviderVerifier,
+    ZeroGProviderVerifier,
 };
 use crate::aggregator::service::UpstreamVerifier;
 
@@ -91,7 +92,8 @@ pub(super) fn provider_cache_salt_field(provider: UpstreamProvider) -> Option<Ca
         UpstreamProvider::OpenAiCompatible
         | UpstreamProvider::Anthropic
         | UpstreamProvider::AciService
-        | UpstreamProvider::SecretAi => None,
+        | UpstreamProvider::SecretAi
+        | UpstreamProvider::TrustedRouter => None,
     }
 }
 
@@ -109,7 +111,8 @@ pub(super) fn provider_is_tee(provider: UpstreamProvider) -> bool {
         | UpstreamProvider::Privatemode
         | UpstreamProvider::PhalaDirect
         | UpstreamProvider::ArmetAi
-        | UpstreamProvider::ZeroGPrivateComputer => true,
+        | UpstreamProvider::ZeroGPrivateComputer
+        | UpstreamProvider::TrustedRouter => true,
     }
 }
 
@@ -190,7 +193,8 @@ fn build_provider_backend(
         | UpstreamProvider::NearAi
         | UpstreamProvider::SecretAi
         | UpstreamProvider::PhalaDirect
-        | UpstreamProvider::ArmetAi => {
+        | UpstreamProvider::ArmetAi
+        | UpstreamProvider::TrustedRouter => {
             let mut backend = OpenAICompatibleBackend::new_with_timeouts(
                 cfg.base_url.clone(),
                 connect_timeout_seconds,
@@ -393,6 +397,13 @@ pub(super) fn build_verifier(
                 }
                 Arc::new(verifier)
             }
+            UpstreamProvider::TrustedRouter => Arc::new(
+                TrustedRouterProviderVerifier::new_with_cache(
+                    request_timeout_seconds,
+                    cache_seconds,
+                )
+                .with_accepted_subjects(cfg.accepted_subjects.clone().unwrap_or_default()),
+            ),
         };
         router = router.add_route(
             cfg.name.clone(),

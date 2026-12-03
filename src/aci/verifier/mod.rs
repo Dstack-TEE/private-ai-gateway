@@ -61,7 +61,8 @@ pub use privatemode::PrivatemodeProviderVerifier;
 pub use providers::{
     ArmetAiProviderVerifier, ChutesProviderVerifier, NearAiProviderVerifier,
     PhalaDirectProviderVerifier, RoutingUpstreamVerifier, SecretAiProviderVerifier,
-    TinfoilProviderVerifier, PUBLISHED_DSTACK_KMS_ROOT_CA_PUBLIC_KEYS,
+    TinfoilProviderVerifier, TrustedRouterProviderVerifier,
+    PUBLISHED_DSTACK_KMS_ROOT_CA_PUBLIC_KEYS,
 };
 pub use quote::QuoteStepError;
 pub use report::{

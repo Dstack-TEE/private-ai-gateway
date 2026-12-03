@@ -621,6 +621,106 @@ impl UpstreamVerifier for ArmetAiProviderVerifier {
     }
 }
 
+/// Verifier for `TrustedRouter` upstreams: a Google Cloud Confidential Space
+/// gateway origin. The external bridge fetches a fresh nonce-bound OIDC RS256
+/// JWT from `/attestation`, verifies its signature against Google's JWKS,
+/// checks Confidential Space security posture (`secboot`, `dbgstat`, `swname`,
+/// `hwmodel`, non-revoked TCB), requires `submods.container.image_digest` to
+/// match an operator pin (`accepted_subjects`), requires `eat_nonce` to bind
+/// both the challenge nonce and the live TLS leaf certificate on that same
+/// connection, and emits the leaf's `tls_spki_sha256` with router scope.
+#[derive(Debug, Clone)]
+pub struct TrustedRouterProviderVerifier {
+    verifier: ExternalProviderVerifier,
+}
+
+impl TrustedRouterProviderVerifier {
+    pub fn new(timeout_seconds: u64) -> Self {
+        Self::new_with_cache(timeout_seconds, 0)
+    }
+
+    pub fn new_with_cache(timeout_seconds: u64, cache_ttl_seconds: u64) -> Self {
+        Self {
+            verifier: ExternalProviderVerifier::private_inference(
+                "trustedrouter",
+                UpstreamProvider::TrustedRouter.attestation_scope(),
+                timeout_seconds,
+                cache_ttl_seconds,
+            ),
+        }
+    }
+
+    /// Measured container image digest pins (`gcp-cs-image:sha256:<hex>`).
+    /// The bridge fails closed when none are configured.
+    pub fn with_accepted_subjects(mut self, subjects: impl IntoIterator<Item = String>) -> Self {
+        for subject in subjects {
+            self.verifier = self.verifier.with_option(
+                format!(
+                    "trustedrouter_accepted_subject:{}",
+                    subject.to_ascii_lowercase()
+                ),
+                "true",
+            );
+        }
+        self
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_command(
+        command: Vec<String>,
+        timeout_seconds: u64,
+    ) -> Result<Self, ProviderVerifierConfigError> {
+        Ok(Self {
+            verifier: ExternalProviderVerifier::with_command(
+                "trustedrouter",
+                UpstreamProvider::TrustedRouter.attestation_scope(),
+                command,
+                timeout_seconds,
+            )?,
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_command_and_cache(
+        command: Vec<String>,
+        timeout_seconds: u64,
+        cache_ttl_seconds: u64,
+    ) -> Result<Self, ProviderVerifierConfigError> {
+        Ok(Self {
+            verifier: ExternalProviderVerifier::with_command_and_cache(
+                "trustedrouter",
+                UpstreamProvider::TrustedRouter.attestation_scope(),
+                command,
+                timeout_seconds,
+                cache_ttl_seconds,
+            )?,
+        })
+    }
+}
+
+#[async_trait]
+impl UpstreamVerifier for TrustedRouterProviderVerifier {
+    async fn verify(&self, request: UpstreamVerificationRequest) -> UpstreamVerifiedEvent {
+        self.verifier.verify(request).await
+    }
+
+    fn cached(&self, request: &UpstreamVerificationRequest) -> Option<UpstreamVerifiedEvent> {
+        self.verifier.cached(request)
+    }
+
+    fn cache_remaining(&self, request: &UpstreamVerificationRequest) -> Option<Duration> {
+        self.verifier.cache_remaining(request)
+    }
+
+    async fn refresh(&self, request: UpstreamVerificationRequest) -> UpstreamVerifiedEvent {
+        self.verifier.refresh(request).await
+    }
+
+    fn invalidate(&self, request: &UpstreamVerificationRequest) {
+        self.verifier.invalidate(request);
+    }
+}
+
 struct RoutedUpstreamVerifier {
     origin: String,
     verifier: Arc<dyn UpstreamVerifier>,

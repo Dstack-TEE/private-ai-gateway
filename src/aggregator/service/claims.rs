@@ -25,6 +25,7 @@ pub(super) fn claim_mapper(provider_type: Option<&str>) -> &'static dyn Provider
         Some("tinfoil") => &TinfoilClaims,
         Some("secret-ai") => &SecretAiClaims,
         Some("armet-ai") => &ArmetAiClaims,
+        Some("trustedrouter") => &TrustedRouterClaims,
         Some("near-ai") | Some("chutes") | Some("phala-direct") | Some("0g-private-computer") => {
             &IntelTdxClaims
         }
@@ -300,6 +301,70 @@ pub(super) fn armet_ai_software_claim(event: &UpstreamVerifiedEvent) -> Claim {
             ClaimSource::VerifierDerived,
             format!(
                 "measured TD (MRTD, RTMR0-3, launch configuration) matches operator-configured \
+                 pin {subject}"
+            ),
+        ),
+        None => Claim::unknown(),
+    }
+}
+
+/// trustedrouter: a Google Cloud Confidential Space OIDC RS256 JWT whose
+/// `eat_nonce` binds the challenge nonce and the live TLS leaf certificate,
+/// with `submods.container.image_digest` matching an operator pin. Because the
+/// gateway verifies Google's signed attestation token rather than a raw
+/// Intel/AMD hardware quote directly, `tee_attested` and `tcb_up_to_date` are
+/// `VerifierDerived`, never `HardwareProven`. Downstream model providers and
+/// GPUs are outside this gateway attestation, so `gpu_attested`,
+/// `os_known_good`, and `model_weights_provenance` stay `Unknown`.
+pub(super) struct TrustedRouterClaims;
+impl ProviderClaimMapper for TrustedRouterClaims {
+    fn claims(&self, event: &UpstreamVerifiedEvent) -> SessionClaims {
+        SessionClaims {
+            tee_attested: Claim::asserted(
+                ClaimSource::VerifierDerived,
+                format!(
+                    "{} verified the Google Cloud Confidential Space OIDC JWT and bound the \
+                     gateway TLS channel",
+                    event.verifier_id
+                ),
+            ),
+            tcb_up_to_date: trustedrouter_tcb_claim(event),
+            serving_software_known_good: trustedrouter_software_claim(event),
+            ..SessionClaims::default()
+        }
+    }
+}
+
+pub(super) fn trustedrouter_tcb_claim(event: &UpstreamVerifiedEvent) -> Claim {
+    let status = event
+        .provider_claims
+        .as_ref()
+        .and_then(|claims| claims.get("tcb_status"))
+        .and_then(Value::as_str);
+    match status {
+        Some(status) if status.eq_ignore_ascii_case("uptodate") => Claim::asserted(
+            ClaimSource::VerifierDerived,
+            format!("Google Confidential Space JWT reports platform TCB status {status}"),
+        ),
+        Some(status) => Claim::refuted(
+            ClaimSource::VerifierDerived,
+            format!("Google Confidential Space JWT reports platform TCB status {status}"),
+        ),
+        None => Claim::unknown(),
+    }
+}
+
+pub(super) fn trustedrouter_software_claim(event: &UpstreamVerifiedEvent) -> Claim {
+    let subject = event
+        .provider_claims
+        .as_ref()
+        .and_then(|claims| claims.get("accepted_subject"))
+        .and_then(Value::as_str);
+    match subject {
+        Some(subject) => Claim::asserted(
+            ClaimSource::VerifierDerived,
+            format!(
+                "measured Confidential Space container image digest matches operator-configured \
                  pin {subject}"
             ),
         ),
@@ -621,7 +686,7 @@ mod claim_mapping_tests {
             let mut unknown = claims.clone();
             unknown["session_material_version"] = json!(format!("{provider}/2"));
             assert!(!reviewed_profile(Some(provider), &id, &unknown));
-            for wrong in ["armet-ai", "secret-ai", "custom"] {
+            for wrong in ["armet-ai", "secret-ai", "trustedrouter", "custom"] {
                 assert!(!reviewed_profile(Some(wrong), &id, claims));
             }
         }
@@ -955,6 +1020,69 @@ mod claim_mapping_tests {
             ClaimStatus::Unknown
         );
         assert_eq!(unpinned.gpu_attested.status, ClaimStatus::Unknown);
+    }
+
+    #[test]
+    fn trustedrouter_claims_are_verifier_derived_and_never_overclaim() {
+        let subject = format!("gcp-cs-image:sha256:{}", "2b".repeat(32));
+        let claims = session_claims_for_event(&event(
+            Some("trustedrouter"),
+            VerificationResult::Verified,
+            Some(json!({
+                "accepted_subject": subject,
+                "tcb_status": "UpToDate",
+                "hwmodel": "GCP_INTEL_TDX",
+                // Even if extra fields appear, GPU/OS/weights stay Unknown.
+                "gpu_verified": true,
+                "production_os_image": true,
+            })),
+        ));
+        assert_eq!(claims.tee_attested.status, ClaimStatus::Asserted);
+        assert_eq!(
+            claims.tee_attested.source,
+            Some(ClaimSource::VerifierDerived)
+        );
+        assert_eq!(claims.tcb_up_to_date.status, ClaimStatus::Asserted);
+        assert_eq!(
+            claims.tcb_up_to_date.source,
+            Some(ClaimSource::VerifierDerived)
+        );
+        assert_eq!(
+            claims.serving_software_known_good.status,
+            ClaimStatus::Asserted
+        );
+        assert_eq!(
+            claims.serving_software_known_good.source,
+            Some(ClaimSource::VerifierDerived)
+        );
+        assert_eq!(claims.gpu_attested.status, ClaimStatus::Unknown);
+        assert_eq!(claims.os_known_good.status, ClaimStatus::Unknown);
+        assert_eq!(claims.model_weights_provenance.status, ClaimStatus::Unknown);
+
+        let stale = session_claims_for_event(&event(
+            Some("trustedrouter"),
+            VerificationResult::Verified,
+            Some(json!({
+                "accepted_subject": subject,
+                "tcb_status": "OutOfDate",
+            })),
+        ));
+        assert_eq!(stale.tcb_up_to_date.status, ClaimStatus::Refuted);
+        assert_eq!(
+            stale.tcb_up_to_date.source,
+            Some(ClaimSource::VerifierDerived)
+        );
+
+        let sev_no_tcb = session_claims_for_event(&event(
+            Some("trustedrouter"),
+            VerificationResult::Verified,
+            Some(json!({"hwmodel": "GCP_AMD_SEV_ES"})),
+        ));
+        assert_eq!(sev_no_tcb.tcb_up_to_date.status, ClaimStatus::Unknown);
+        assert_eq!(
+            sev_no_tcb.serving_software_known_good.status,
+            ClaimStatus::Unknown
+        );
     }
 
     #[test]

@@ -122,6 +122,10 @@ fn provider_attestation_scopes() {
     assert_eq!(UpstreamProvider::Tinfoil.attestation_scope(), PerRouter);
     assert_eq!(UpstreamProvider::SecretAi.attestation_scope(), PerRouter);
     assert_eq!(UpstreamProvider::Privatemode.attestation_scope(), PerRouter);
+    assert_eq!(
+        UpstreamProvider::TrustedRouter.attestation_scope(),
+        PerRouter
+    );
     assert_eq!(UpstreamProvider::PhalaDirect.attestation_scope(), PerModel);
     assert_eq!(UpstreamProvider::ArmetAi.attestation_scope(), PerModel);
     assert_eq!(UpstreamProvider::Chutes.attestation_scope(), PerInstance);
@@ -229,6 +233,79 @@ fn parse_armet_ai_requires_a_well_formed_measurement_pin() {
             base_url,
         ))
         .expect_err("armet-ai must reject an origin the verifier cannot bind");
+        assert!(
+            err.to_string().contains("requires a root HTTPS base_url"),
+            "{base_url:?}: {err}"
+        );
+    }
+}
+
+#[test]
+fn parse_trustedrouter_requires_a_well_formed_image_pin_and_root_https_origin() {
+    let pin = format!("gcp-cs-image:sha256:{}", "2b".repeat(32));
+    let config_with = |subjects: &str, base_url: &str| {
+        format!(
+            r#"[{{
+              "name": "trustedrouter-primary",
+              "provider": "trustedrouter",
+              "base_url": "{base_url}",
+              "models": {{"tr/e2e": "trustedrouter/e2e"}}{subjects}
+            }}]"#
+        )
+    };
+
+    let ok = parse_config_text(&config_with(
+        &format!(r#", "accepted_subjects": ["{pin}"]"#),
+        "https://api.confidential.trustedrouter.com",
+    ))
+    .expect("a pinned HTTPS trustedrouter upstream is valid");
+    assert_eq!(ok[0].provider, UpstreamProvider::TrustedRouter);
+    assert_eq!(ok[0].accepted_subjects, Some(vec![pin.clone()]));
+    assert_eq!(
+        serde_json::to_value(ok[0].provider).unwrap(),
+        "trustedrouter"
+    );
+
+    for subjects in ["", r#", "accepted_subjects": []"#] {
+        let err = parse_config_text(&config_with(
+            subjects,
+            "https://api.confidential.trustedrouter.com",
+        ))
+        .expect_err("trustedrouter without an image pin must be rejected");
+        assert!(
+            err.to_string()
+                .contains("requires at least one accepted_subjects"),
+            "{subjects:?}: {err}"
+        );
+    }
+
+    for bad in [
+        "app-id:0xabc".to_string(),
+        format!("sha256:{}", "2b".repeat(32)),
+        format!("gcp-cs-image:sha256:{}", "2B".repeat(32)),
+        format!("gcp-cs-image:sha256:{}", "2b".repeat(31)),
+    ] {
+        let err = parse_config_text(&config_with(
+            &format!(r#", "accepted_subjects": ["{pin}", "{bad}"]"#),
+            "https://api.confidential.trustedrouter.com",
+        ))
+        .expect_err("malformed trustedrouter pin must be rejected");
+        assert!(
+            err.to_string().contains("must be gcp-cs-image:sha256:"),
+            "{bad:?}: {err}"
+        );
+    }
+
+    for base_url in [
+        "http://api.trustedrouter.com",
+        "https://user@api.trustedrouter.com",
+        "https://api.trustedrouter.com/v1",
+    ] {
+        let err = parse_config_text(&config_with(
+            &format!(r#", "accepted_subjects": ["{pin}"]"#),
+            base_url,
+        ))
+        .expect_err("trustedrouter must reject a non-root or non-HTTPS origin");
         assert!(
             err.to_string().contains("requires a root HTTPS base_url"),
             "{base_url:?}: {err}"
@@ -1557,6 +1634,7 @@ fn cache_salt_provider_mapping_uses_stable_serde_tags() {
         UpstreamProvider::Anthropic,
         UpstreamProvider::AciService,
         UpstreamProvider::SecretAi,
+        UpstreamProvider::TrustedRouter,
     ] {
         assert!(builders::provider_cache_salt_field(provider).is_none());
     }
