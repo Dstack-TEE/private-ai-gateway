@@ -1643,3 +1643,164 @@ async fn assert_buffered_receipt_uses_current_keyset(direct: bool) {
     assert_eq!(document["workload_keyset_digest"], renewed_digest);
     assert_eq!(document["served_at"], 1_000);
 }
+
+// --- the signed list of accepted releases ---
+
+const ACCEPTED_HASH: &str = "6cbd1c6a463e005e43740aaf52059202585e15c634d1871bc42ee3122910994f";
+
+fn service_with_accepted_releases(enforce: bool) -> (AciService, ReceivedBody) {
+    use private_ai_gateway::aggregator::accepted_releases::{
+        AcceptedReleaseList, AcceptedReleases,
+    };
+    let list = serde_json::json!({
+        "schema": "accepted-releases/v2",
+        "sequence": 3,
+        "workloads": {"embed": {
+            "models": ["org/embed"],
+            "enforce": enforce,
+            "releases": [{"release": "embed/2026-01-01", "compose_hashes": {"node-a": ACCEPTED_HASH}}],
+        }},
+    })
+    .to_string();
+    let (upstream, received) = StubUpstream::new(br#"{"id":"chat-1"}"#);
+    let mut cfg = AciServiceConfig::for_test();
+    cfg.service_capabilities = ServiceCapabilities {
+        supported_e2ee_versions: vec![],
+        serving: "aggregator".to_string(),
+        ..Default::default()
+    };
+    cfg.accepted_releases = Some(Arc::new(AcceptedReleases::fixed(
+        AcceptedReleaseList::parse(&list).unwrap(),
+    )));
+    let svc = AciService::new(
+        Arc::new(StaticKeyProvider::default()),
+        Arc::new(StubQuoter::default()),
+        Arc::new(upstream),
+        Arc::new(InMemoryReceiptStore::default()),
+        cfg,
+        Arc::new(FixedClock(1_700_000_000)),
+    )
+    .unwrap();
+    (svc, received)
+}
+
+fn phala_direct_event(compose_hash: &str) -> UpstreamVerifiedEvent {
+    UpstreamVerifiedEvent {
+        provider_type: Some("phala-direct".to_string()),
+        verifier_id: "private-ai-verifier/phala-direct/v1".to_string(),
+        provider_claims: Some(serde_json::json!({
+            "compose_hash": compose_hash,
+            "compose_hash_verified": true,
+        })),
+        ..verified_event("stub-upstream", "x")
+    }
+}
+
+async fn forward_for_model(
+    svc: &AciService,
+    user_model: Option<&str>,
+    aci_required: bool,
+    event: UpstreamVerifiedEvent,
+) -> Result<private_ai_gateway::aggregator::service::ForwardResult, ServiceError> {
+    use private_ai_gateway::aggregator::service::{ChatCompletionRequest, GatewayRequestContext};
+    svc.forward_chat_completion_request(ChatCompletionRequest {
+        form: None,
+        context: GatewayRequestContext {
+            user_model: user_model.map(str::to_string),
+            ..Default::default()
+        },
+        endpoint_path: "/v1/chat/completions",
+        received_body: br#"{"model":"x","messages":[]}"#,
+        forwarded_body: None,
+        aci_required,
+        aci_session_ids: Vec::new(),
+        upstream_verification_event: Some(event),
+        requester: None,
+        e2ee: None,
+    })
+    .await
+}
+
+#[tokio::test]
+async fn an_enforced_model_is_refused_on_an_upstream_that_is_not_an_accepted_release() {
+    let (svc, received) = service_with_accepted_releases(true);
+    let other = "22".repeat(32);
+    // A verified upstream of the right kind, running something the list does not accept.
+    let err = forward_for_model(&svc, Some("org/embed"), true, phala_direct_event(&other))
+        .await
+        .unwrap_err();
+    match err {
+        ServiceError::UpstreamVerification(UpstreamVerificationError::VerifierFailed(failure)) => {
+            assert_eq!(failure, VerificationFailure::ProvenanceNotAccepted);
+        }
+        other => panic!("expected VerifierFailed, got {other:?}"),
+    }
+    // A verified upstream of another kind: the route chosen does not lift the check.
+    let tinfoil = UpstreamVerifiedEvent {
+        provider_type: Some("tinfoil".to_string()),
+        ..verified_event("stub-upstream", "x")
+    };
+    assert!(forward_for_model(&svc, Some("org/embed"), true, tinfoil)
+        .await
+        .is_err());
+    assert!(
+        received.lock().unwrap().is_none(),
+        "nothing may reach the upstream"
+    );
+}
+
+#[tokio::test]
+async fn an_accepted_release_serves_an_enforced_model_and_its_session_names_the_release() {
+    let (svc, received) = service_with_accepted_releases(true);
+    let result = forward_for_model(
+        &svc,
+        Some("Org/Embed"),
+        true,
+        phala_direct_event(ACCEPTED_HASH),
+    )
+    .await
+    .unwrap();
+    assert!(received.lock().unwrap().is_some());
+    let verified = payload_event(&result.receipt, "upstream.verified");
+    let session_id = verified["session_id"]
+        .as_str()
+        .expect("receipt cites a session");
+    let session = svc.get_attested_session(session_id).unwrap();
+    assert_eq!(
+        session.document().claims.extra["accepted_release"],
+        "embed/2026-01-01"
+    );
+    assert_eq!(svc.accepted_releases().unwrap()["sequence"], 3);
+}
+
+#[tokio::test]
+async fn the_accepted_releases_check_refuses_only_what_the_list_enforces() {
+    let other = "22".repeat(32);
+    // Enforced model, request that does not require verification: recorded only.
+    let (svc, _) = service_with_accepted_releases(true);
+    assert!(
+        forward_for_model(&svc, Some("org/embed"), false, phala_direct_event(&other))
+            .await
+            .is_ok()
+    );
+    // A model the list does not name.
+    assert!(
+        forward_for_model(&svc, Some("org/other"), true, phala_direct_event(&other))
+            .await
+            .is_ok()
+    );
+    // A workload that is listed but not enforced.
+    let (svc, _) = service_with_accepted_releases(false);
+    let result = forward_for_model(&svc, Some("org/embed"), true, phala_direct_event(&other))
+        .await
+        .unwrap();
+    let verified = payload_event(&result.receipt, "upstream.verified");
+    let session = svc
+        .get_attested_session(verified["session_id"].as_str().unwrap())
+        .unwrap();
+    assert!(!session
+        .document()
+        .claims
+        .extra
+        .contains_key("accepted_release"));
+}

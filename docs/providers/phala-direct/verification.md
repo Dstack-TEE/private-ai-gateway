@@ -116,6 +116,15 @@ compose pins uses the default compose integrity check. When compose pins are
 present, the RTMR3-verified compose hash must match one of them. The adapter
 emits the verified hash as `compose_hash`.
 
+## Accepted releases
+
+Compose pins are runtime config. When the gateway's static config sets
+[`accepted_releases`](../../configuration-reference.md#accepted-releases), a
+signed list decides as well: for a model the list enforces, a request that
+requires verification is served only by a Phala Direct upstream whose verified
+`compose_hash` the list accepts for that model. The session of an upstream
+whose hash is in the list carries `claims.extra.accepted_release`.
+
 ## Provider claims recorded
 
 The attested-session layer reads these `provider_claims` keys, so their names and meanings are a stable contract.

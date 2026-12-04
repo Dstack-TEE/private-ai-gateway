@@ -56,6 +56,7 @@ pub use appraisal::{
     CustodyEvidence, FailureCause, Outcome, QuoteSource,
 };
 pub use dstack::{dstack_rtmr3_event, verify_dstack_event_log, DstackEventLog, VerifiedEventLog};
+pub(crate) use external::run_verifier_bridge;
 pub use external::ProviderVerifierConfigError;
 pub use privatemode::PrivatemodeProviderVerifier;
 pub use providers::{

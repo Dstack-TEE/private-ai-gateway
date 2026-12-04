@@ -322,10 +322,12 @@ impl AciService {
         let forwarded_body = prepared.request.body.clone();
         let caller_supplied_upstream_event = req.upstream_verification_event.is_some();
         let verification_required = aci_required;
+        let user_model = req.context.user_model.clone();
         let recorded_event = self
             .recorded_upstream_event(
                 &prepared,
                 verification_required,
+                user_model.as_deref(),
                 req.upstream_verification_event,
             )
             .await?;
@@ -341,6 +343,7 @@ impl AciService {
                 &prepared,
                 admission,
                 verification_required,
+                user_model.as_deref(),
                 caller_supplied_upstream_event,
                 &req.aci_session_ids,
                 None,
@@ -556,10 +559,12 @@ impl AciService {
         let forwarded_body = prepared.request.body.clone();
         let caller_supplied_upstream_event = req.upstream_verification_event.is_some();
         let verification_required = aci_required;
+        let user_model = req.context.user_model.clone();
         let recorded_event = self
             .recorded_upstream_event(
                 &prepared,
                 verification_required,
+                user_model.as_deref(),
                 req.upstream_verification_event,
             )
             .await?;
@@ -575,6 +580,7 @@ impl AciService {
                 &prepared,
                 admission,
                 verification_required,
+                user_model.as_deref(),
                 caller_supplied_upstream_event,
                 &req.aci_session_ids,
                 None,
@@ -708,6 +714,7 @@ impl AciService {
         &self,
         prepared: &PreparedUpstreamRequest,
         verification_required: bool,
+        user_model: Option<&str>,
         upstream_verification_event: Option<UpstreamVerifiedEvent>,
     ) -> Result<UpstreamVerifiedEvent, ServiceError> {
         let verification_required =
@@ -730,6 +737,22 @@ impl AciService {
             // may report the upstream result, but the service owns the
             // client-facing decision recorded in the receipt (§7.5).
             event.required = verification_required;
+            // The model the client asked for decides whether an accepted
+            // release must serve it; the route and upstream chosen for the
+            // request do not. A refusal here fails the event, so the gate
+            // below, the receipt and the failover walk treat it like any
+            // other provenance failure. A request that names no model is
+            // held to the list by the model of the upstream chosen for it.
+            let model = user_model.unwrap_or(&prepared.model_id);
+            if let Some(reason) =
+                self.config.accepted_releases.as_ref().and_then(|releases| {
+                    releases.refusal(Some(model), verification_required, event)
+                })
+            {
+                event.result = VerificationResult::Failed;
+                event.failure = VerificationFailure::ProvenanceNotAccepted;
+                event.diagnostic = Some(reason);
+            }
         }
 
         let missing_verifier_result = upstream_verification_event.is_none();
@@ -795,6 +818,7 @@ impl AciService {
         prepared: &PreparedUpstreamRequest,
         mut admission: AdmittedUpstream,
         verification_required: bool,
+        user_model: Option<&str>,
         caller_supplied_event: bool,
         aci_session_ids: &[String],
         receipt_journal: Option<&MiddlewareReceiptJournal>,
@@ -849,31 +873,35 @@ impl AciService {
                     } = admission;
                     drop(sessions);
                     reverify_attempts += 1;
-                    let refreshed = if let UpstreamError::ResponseBindingMismatch { instance_id } =
-                        &err
-                    {
-                        *response_binding_reverified = true;
-                        let Some(verifier) = &self.upstream_verifier else {
-                            return ReverifyOutcome::Failed(err);
+                    let refreshed =
+                        if let UpstreamError::ResponseBindingMismatch { instance_id } = &err {
+                            *response_binding_reverified = true;
+                            let Some(verifier) = &self.upstream_verifier else {
+                                return ReverifyOutcome::Failed(err);
+                            };
+                            let request =
+                                self.upstream_verification_request(prepared, verification_required);
+                            let Some(event) = verifier
+                                .reverify_instance(request, &previous, instance_id)
+                                .await
+                            else {
+                                return ReverifyOutcome::Failed(err);
+                            };
+                            // Middleware may have started its SSE heartbeat during the quote fetch.
+                            if response_started() {
+                                return ReverifyOutcome::Failed(err);
+                            }
+                            self.recorded_upstream_event(
+                                prepared,
+                                verification_required,
+                                user_model,
+                                Some(event),
+                            )
+                            .await
+                        } else {
+                            self.refresh_upstream_event(prepared, verification_required, user_model)
+                                .await
                         };
-                        let request =
-                            self.upstream_verification_request(prepared, verification_required);
-                        let Some(event) = verifier
-                            .reverify_instance(request, &previous, instance_id)
-                            .await
-                        else {
-                            return ReverifyOutcome::Failed(err);
-                        };
-                        // Middleware may have started its SSE heartbeat during the quote fetch.
-                        if response_started() {
-                            return ReverifyOutcome::Failed(err);
-                        }
-                        self.recorded_upstream_event(prepared, verification_required, Some(event))
-                            .await
-                    } else {
-                        self.refresh_upstream_event(prepared, verification_required)
-                            .await
-                    };
                     match refreshed {
                         Ok(event) => {
                             admission = match self.admit_upstream(
@@ -910,9 +938,10 @@ impl AciService {
         &self,
         prepared: &PreparedUpstreamRequest,
         verification_required: bool,
+        user_model: Option<&str>,
     ) -> Result<UpstreamVerifiedEvent, ServiceError> {
         self.invalidate_upstream_event(prepared, verification_required);
-        self.recorded_upstream_event(prepared, verification_required, None)
+        self.recorded_upstream_event(prepared, verification_required, user_model, None)
             .await
     }
 
@@ -1007,10 +1036,22 @@ impl AciService {
         groups
             .into_iter()
             .map(|(instance_key, bindings)| {
-                let claims = match instance_key.as_deref() {
+                let mut claims = match instance_key.as_deref() {
                     Some(id) => per_instance_session_claims(event, id),
                     None => session_claims_for_event(event),
                 };
+                // Name the accepted release this upstream runs, when the
+                // signed list in force has one for its measured compose hash.
+                if let Some(release) = self
+                    .config
+                    .accepted_releases
+                    .as_ref()
+                    .and_then(|releases| releases.release_of(event))
+                {
+                    claims
+                        .extra
+                        .insert("accepted_release".to_string(), Value::String(release));
+                }
                 let lease = self.seal_attested_session(
                     event,
                     identity.clone(),
