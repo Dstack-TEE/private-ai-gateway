@@ -1710,7 +1710,8 @@ async fn forward_for_model(
             ..Default::default()
         },
         endpoint_path: "/v1/chat/completions",
-        received_body: br#"{"model":"x","messages":[]}"#,
+        // The stub upstream takes its model from the body, as a route would.
+        received_body: br#"{"model":"org/embed","messages":[]}"#,
         forwarded_body: None,
         aci_required,
         aci_session_ids: Vec::new(),
@@ -1750,7 +1751,7 @@ async fn an_enforced_model_is_refused_on_an_upstream_that_is_not_an_accepted_rel
 }
 
 #[tokio::test]
-async fn an_accepted_release_serves_an_enforced_model_and_its_session_names_the_release() {
+async fn an_accepted_release_serves_an_enforced_model() {
     let (svc, received) = service_with_accepted_releases(true);
     let result = forward_for_model(
         &svc,
@@ -1761,14 +1762,9 @@ async fn an_accepted_release_serves_an_enforced_model_and_its_session_names_the_
     .await
     .unwrap();
     assert!(received.lock().unwrap().is_some());
-    let verified = payload_event(&result.receipt, "upstream.verified");
-    let session_id = verified["session_id"]
-        .as_str()
-        .expect("receipt cites a session");
-    let session = svc.get_attested_session(session_id).unwrap();
     assert_eq!(
-        session.document().claims.extra["accepted_release"],
-        "embed/2026-01-01"
+        payload_event(&result.receipt, "upstream.verified")["result"],
+        "verified"
     );
     assert_eq!(svc.accepted_releases().unwrap()["sequence"], 3);
 }
@@ -1791,16 +1787,21 @@ async fn the_accepted_releases_check_refuses_only_what_the_list_enforces() {
     );
     // A workload that is listed but not enforced.
     let (svc, _) = service_with_accepted_releases(false);
-    let result = forward_for_model(&svc, Some("org/embed"), true, phala_direct_event(&other))
+    assert!(
+        forward_for_model(&svc, Some("org/embed"), true, phala_direct_event(&other))
+            .await
+            .is_ok()
+    );
+    // A request that names no model is held to the list by the upstream's model.
+    let (svc, received) = service_with_accepted_releases(true);
+    let err = forward_for_model(&svc, None, true, phala_direct_event(&other))
         .await
-        .unwrap();
-    let verified = payload_event(&result.receipt, "upstream.verified");
-    let session = svc
-        .get_attested_session(verified["session_id"].as_str().unwrap())
-        .unwrap();
-    assert!(!session
-        .document()
-        .claims
-        .extra
-        .contains_key("accepted_release"));
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        ServiceError::UpstreamVerification(UpstreamVerificationError::VerifierFailed(
+            VerificationFailure::ProvenanceNotAccepted
+        ))
+    ));
+    assert!(received.lock().unwrap().is_none());
 }

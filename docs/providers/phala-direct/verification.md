@@ -122,8 +122,7 @@ Compose pins are runtime config. When the gateway's static config sets
 [`accepted_releases`](../../configuration-reference.md#accepted-releases), a
 signed list decides as well: for a model the list enforces, a request that
 requires verification is served only by a Phala Direct upstream whose verified
-`compose_hash` the list accepts for that model. The session of an upstream
-whose hash is in the list carries `claims.extra.accepted_release`.
+`compose_hash` the list accepts for that model.
 
 ## Provider claims recorded
 

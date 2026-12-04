@@ -736,7 +736,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             // Try once before serving so a new replica starts from the list
             // now published. On failure the seed, or the list a previous run
             // verified, stays in force and the background task keeps trying.
-            let initial_refresh_succeeded = match puller.refresh().await {
+            let first = tokio::time::timeout(
+                Duration::from_secs(INITIAL_ACCEPTED_RELEASES_REFRESH_SECONDS),
+                puller.refresh(),
+            )
+            .await
+            .unwrap_or_else(|_| Err("timed out".to_string()));
+            let initial_refresh_succeeded = match first {
                 Ok(outcome) => {
                     log_accepted_releases_outcome(&outcome);
                     true
@@ -966,6 +972,11 @@ fn spawn_upstream_pull(puller: UpstreamConfigPuller, initial_pull_succeeded: boo
         }
     });
 }
+
+/// How long startup waits for the first accepted releases refresh. The list
+/// already in force serves meanwhile, so a slow or unreachable list host
+/// delays startup by no more than this.
+const INITIAL_ACCEPTED_RELEASES_REFRESH_SECONDS: u64 = 20;
 
 fn log_accepted_releases_outcome(outcome: &RefreshOutcome) {
     match outcome {

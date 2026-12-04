@@ -150,7 +150,7 @@ to what that list says.
 | Field | Type | Default | Contract |
 | --- | --- | --- | --- |
 | `accepted_releases.url` | string | required | HTTPS URL of the list. |
-| `accepted_releases.signer_identity` | string | required | Identity of the GitHub Actions workflow that signs the list, as written in the signing certificate: `https://github.com/<owner>/<repo>/.github/workflows/<file>@refs/...`. The repository in it is also where the signature is fetched from. |
+| `accepted_releases.signer_identity` | string | required | Identity of the GitHub Actions workflow that signs the list, as written in the signing certificate: `https://github.com/<owner>/<repo>/.github/workflows/<file>.yml@refs/heads/<branch>`. The repository in it is also where the signature is fetched from. Any other shape is a startup error. |
 | `accepted_releases.refresh_seconds` | positive integer | `300` | Polling cadence. Replicas apply ±10% jitter; failures retry with bounded exponential backoff. |
 | `accepted_releases.request_timeout_seconds` | positive integer | `30` | Timeout of each fetch. |
 
@@ -188,7 +188,9 @@ leaves the gateway, with the failure `provenance_not_accepted`; in middleware
 mode the next candidate is tried. The key is the model the client asked for,
 compared without regard to case, and not the route or upstream type chosen for
 the request, so the check cannot be stepped around by routing the model
-elsewhere. A request that names no model is held to the list by the model of
+elsewhere. It holds for the names the list gives a model: list every name a
+model is served under, because a request under another name is not held to the
+list. A request that names no model is held to the list by the model of
 the upstream chosen for it. A model the list does not name, a workload with
 `enforce: false`, and a request that does not require verification are never
 refused by this check. Per-upstream `accepted_subjects` still apply: an
@@ -200,11 +202,12 @@ attestation for its SHA-256 from
 and accepts the list only if a Sigstore bundle shows that `signer_identity`
 signed exactly those bytes on a GitHub-hosted runner. Nothing is trusted
 because of where it was fetched from. Sigstore's trust root is refreshed when
-it can be reached and otherwise taken from the copy shipped with the verifier.
+it can be reached and otherwise taken from the copy already on disk.
 The attestation is fetched only when the list's digest changes.
 
-**Sequence.** `sequence` only moves forward: a verified list with a lower
-`sequence` than the one in force is refused. The seed is the floor, so a
+**Sequence.** `sequence` only moves forward: a verified list whose bytes
+differ from the one in force is refused unless its `sequence` is higher. Every
+change to the list, a revocation included, must raise it. The seed is the floor, so a
 gateway that lost its state cannot be handed an older signed list in which a
 since-revoked release is still accepted. The seed is part of the measured
 deployment and is not signature-checked. Ship a seed at least as new as the
@@ -212,12 +215,15 @@ last revocation.
 
 **Failures.** A failed fetch or verification keeps the list in force; there
 is no expiry. A verified list is kept at `<state_dir>/accepted-releases.json`
-and used at the next start when it is not older than the seed. A failed first
-refresh does not stop startup.
+and used at the next start when it is not older than the seed; failing to
+write it does not stop the list taking effect. Startup waits at most 20
+seconds for the first refresh and continues on the list it has.
 
-**What clients see.** `GET /v1/accepted-releases` returns the list in force.
-The session of a `phala-direct` upstream whose compose hash is in the list
-carries `claims.extra.accepted_release`, the release's name.
+**What clients see.** `GET /v1/accepted-releases` returns the list in force
+and `verified_at`, the Unix time a refresh last confirmed it is the signed
+list now published; `null` means the gateway has not confirmed it since it
+started. A client matches the `compose_hash` in a `phala-direct` session
+against the list to see which release an upstream runs.
 
 Accept a new release before revoking the one it replaces, and turn `enforce`
 on only after every node of the workload runs an accepted release: once it is

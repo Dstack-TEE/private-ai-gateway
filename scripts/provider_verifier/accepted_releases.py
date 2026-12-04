@@ -10,7 +10,8 @@ trust root, says that identity signed them on a GitHub-hosted runner.
 
 The trust root is refreshed from Sigstore when it can be reached, so a key
 rotation there does not strand a gateway on an old list, and falls back to the
-copy shipped with the `sigstore` package when it cannot.
+copy already on disk (the one shipped with the `sigstore` package, or a newer
+one an earlier refresh fetched) when it cannot.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ SCHEMA = "accepted-releases/v2"
 GITHUB_ACTIONS_ISSUER = "https://token.actions.githubusercontent.com"
 MAX_LIST_BYTES = 4 * 1024 * 1024
 MAX_BUNDLE_BYTES = 4 * 1024 * 1024
+MAX_ATTESTATIONS = 8
 _IDENTITY = re.compile(
     r"https://github\.com/(?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+)"
     r"/\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml@refs/heads/[A-Za-z0-9_./-]+"
@@ -65,7 +67,7 @@ def fetch(url: str, timeout: int, limit: int) -> bytes:
 
 
 def trust_root_verifier() -> Any:
-    """A verifier under Sigstore's current trust root, or the packaged one when Sigstore cannot be reached."""
+    """A verifier under Sigstore's current trust root, or the copy on disk when Sigstore cannot be reached."""
     from sigstore.verify import Verifier
 
     try:
@@ -98,6 +100,11 @@ def verify_signature(
         raise AcceptedReleasesError(f"signature not valid for {signer_identity}: {error}") from None
     if payload_type != "application/vnd.in-toto+json" or hashlib.sha256(data).hexdigest() not in subjects:
         raise AcceptedReleasesError("the signed statement is not about these bytes")
+
+
+def _verifier_with_one_trust_root() -> Callable[[bytes, dict[str, Any], str], None]:
+    verifier = trust_root_verifier()
+    return lambda data, bundle, identity: verify_signature(data, bundle, identity, verifier=verifier)
 
 
 def parse(data: bytes) -> dict[str, Any]:
@@ -141,7 +148,7 @@ def load(
     timeout: int = 30,
     known_sha256: str | None = None,
     get: Callable[[str, int, int], bytes] = fetch,
-    verify: Callable[[bytes, dict[str, Any], str], None] = verify_signature,
+    verify: Callable[[bytes, dict[str, Any], str], None] | None = None,
 ) -> dict[str, Any]:
     """Fetch the list and return {result: "unchanged", sha256} or {result: "verified", sha256, list}.
 
@@ -161,16 +168,21 @@ def load(
         attestations = json.loads(get(bundle_url(signer_identity, sha256), timeout, MAX_BUNDLE_BYTES))["attestations"]
     except (ValueError, KeyError, TypeError) as error:
         raise AcceptedReleasesError(f"no readable attestation for the list: {error}") from None
+    if not isinstance(attestations, list) or not attestations:
+        raise AcceptedReleasesError("the signer's repository has no attestation for the list")
     reasons = []
-    for attestation in attestations if isinstance(attestations, list) else []:
+    # One trust root for the whole refresh, and a bound on how many
+    # attestations are tried, so a refresh cannot outlast the caller's timeout.
+    check = verify or _verifier_with_one_trust_root()
+    for attestation in attestations[:MAX_ATTESTATIONS]:
         try:
-            verify(data, attestation["bundle"], signer_identity)
+            check(data, attestation["bundle"], signer_identity)
         except (AcceptedReleasesError, KeyError, TypeError) as error:
             reasons.append(str(error))
             continue
         parse(data)  # refuse a signed list this gateway cannot read
         return {"result": "verified", "sha256": sha256, "list": data.decode("utf-8")}
-    raise AcceptedReleasesError("; ".join(reasons) or "the signer's repository has no attestation for the list")
+    raise AcceptedReleasesError("; ".join(reasons))
 
 
 def run(request: dict[str, Any]) -> dict[str, Any]:

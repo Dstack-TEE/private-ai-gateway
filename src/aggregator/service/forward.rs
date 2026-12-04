@@ -743,7 +743,9 @@ impl AciService {
             // below, the receipt and the failover walk treat it like any
             // other provenance failure. A request that names no model is
             // held to the list by the model of the upstream chosen for it.
-            let model = user_model.unwrap_or(&prepared.model_id);
+            let model = user_model
+                .filter(|model| !model.is_empty())
+                .unwrap_or(&prepared.model_id);
             if let Some(reason) =
                 self.config.accepted_releases.as_ref().and_then(|releases| {
                     releases.refusal(Some(model), verification_required, event)
@@ -1036,22 +1038,10 @@ impl AciService {
         groups
             .into_iter()
             .map(|(instance_key, bindings)| {
-                let mut claims = match instance_key.as_deref() {
+                let claims = match instance_key.as_deref() {
                     Some(id) => per_instance_session_claims(event, id),
                     None => session_claims_for_event(event),
                 };
-                // Name the accepted release this upstream runs, when the
-                // signed list in force has one for its measured compose hash.
-                if let Some(release) = self
-                    .config
-                    .accepted_releases
-                    .as_ref()
-                    .and_then(|releases| releases.release_of(event))
-                {
-                    claims
-                        .extra
-                        .insert("accepted_release".to_string(), Value::String(release));
-                }
                 let lease = self.seal_attested_session(
                     event,
                     identity.clone(),
