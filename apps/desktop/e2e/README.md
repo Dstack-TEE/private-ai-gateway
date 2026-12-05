@@ -137,6 +137,8 @@ the same nvm prefix. All rows check the CLI version, that the enabled login
 service starts the upgraded backend, and that a saved Private AI Proxy
 preference survives. Live runs connect OpenCode and make a request before
 the upgrade, then check the connection and make a request after relogin.
+The installed CLI supplies the RedPill preset during profile setup, so the
+upgrade exercises the previous release's saved profile.
 Keyless runs compare the user's OpenCode configuration. Afterward the
 package removal hook or the documented script/npm uninstall sequence must
 remove the service and command links and strictly restore the user's
