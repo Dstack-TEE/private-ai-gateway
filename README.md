@@ -26,8 +26,8 @@ curl -fsSL https://redpill.ai/private-ai-proxy/install.sh | sh
 
 On Windows, run `irm https://redpill.ai/private-ai-proxy/install.ps1 | iex` in
 PowerShell. The [install guide](docs/private-ai-proxy-install.md) covers
-Homebrew, npm, GitHub Releases, signed APT and RPM repositories, and the Mac App
-Store. You also need system `curl`.
+Homebrew, npm, GitHub Releases, signed APT, RPM, and pacman repositories, and
+the Mac App Store. You also need system `curl`.
 
 For help with Private AI Proxy, email [support@redpill.ai](mailto:support@redpill.ai).
 
