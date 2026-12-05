@@ -131,6 +131,18 @@ uv run --locked python scripts/gateway_measurements.py superseded \
 These commands print Markdown to stdout. Full notes include a read-only
 allowlist check using `curl` against the public Base RPC endpoint.
 
+## Sigstore record
+
+The [release attestation workflow](../.github/workflows/gateway-release-attestation.yml)
+runs hourly from `main`. For each immutable `gateway-stable-*` and
+`gateway-rapid-*` release, it checks the three assets against GitHub's release
+attestation, signs them once with an in-toto release attestation in the public
+Sigstore log, and adds a **Sigstore record** section to the notes. The section
+links the Rekor entry and each file's digest search and gives a
+`gh attestation verify` command. When you replace the notes with newly rendered
+ones, the next run adds the section back without signing again. Dispatch the
+workflow with a `tag` input to process one release now.
+
 ## Asset schema
 
 `schema` is `gateway-measurements/v2`; `release` identifies the release tag;
