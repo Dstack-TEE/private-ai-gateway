@@ -172,8 +172,9 @@ GNOME's Style setting). Choose `light` or `dark` for a fixed appearance.
 
 Set `update-channel` to `stable` or `beta` with `pap settings set`, or choose the
 channel in desktop settings. Direct installations default to the channel of
-the installed build. APT, DNF, and Zypper installations follow the repositories
-enabled in the package manager. See [Updates by installation](distribution.md#updates-by-installation).
+the installed build. Installations with an APT, DNF, Zypper, or pacman
+repository follow the channel configured in the package manager. See
+[Updates by installation](distribution.md#updates-by-installation).
 
 ## Syncing between devices
 

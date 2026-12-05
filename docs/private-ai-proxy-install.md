@@ -408,7 +408,7 @@ Homebrew formula are detected through their package managers.
 | Linux DEB package | Use Settings > About for the desktop app or `pap update` for the CLI. If the APT repository is configured, follow the APT command shown there. |
 | Linux RPM package | Use Settings > About for the desktop app or `pap update` for the CLI. If the RPM repository is configured, follow the package manager command shown there. Older desktop RPMs may need a [manual upgrade](#verify-linux-packages) first. |
 | Arch package with the pacman repository | Run `sudo pacman -Syu`. |
-| Arch package from GitHub Releases | Run `pap update` for both desktop and CLI-only installs. For manual installation, follow [Verify Linux packages](#verify-linux-packages). |
+| Arch package without the pacman repository | Run `pap update` for both desktop and CLI-only installs. For manual installation, follow [Verify Linux packages](#verify-linux-packages). |
 | npm, pnpm, Bun, or Yarn Classic | Run `pap update` and follow the command for your package manager. The npm command uses the prefix where this copy is installed. On Windows, stop the background service with the first command before running the package manager to unlock the executable. |
 | Homebrew | For the CLI, run `pap update` to see the formula upgrade command. For the app, run `brew upgrade --cask dstack-tee/private-ai/private-ai-proxy`. |
 | Windows PowerShell installer | Run `pap update`. After the CLI exits, the verified installer replaces it in its existing installation directory. |
@@ -417,7 +417,7 @@ Homebrew formula are detected through their package managers.
 ## Uninstall
 
 To remove a Linux package repository after uninstalling the desktop app or CLI,
-remove the source files for the channels you enabled.
+remove the configuration for the channels you enabled.
 
 - APT: Remove `/etc/apt/sources.list.d/private-ai-proxy.sources` and, if enabled,
   `/etc/apt/sources.list.d/private-ai-proxy-beta.sources`. Then remove
@@ -426,6 +426,8 @@ remove the source files for the channels you enabled.
   `/etc/yum.repos.d/private-ai-proxy-beta.repo`.
 - Zypper: Run `sudo zypper removerepo private-ai-proxy` and, if enabled,
   `sudo zypper removerepo private-ai-proxy-beta`.
+- pacman: See [pacman on Arch Linux](#pacman-on-arch-linux) to remove the
+  repository section and its key.
 
 Before removing a CLI installation without a removal hook, quit the desktop
 app if open and run the following as the user who ran Private AI Proxy. If
