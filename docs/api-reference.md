@@ -527,6 +527,14 @@ of any client-supplied `tee` parameter. In middleware mode, a request with a
 bearer key also relays the key's SHA-256 as `x-api-key-hash`; see the
 [control-plane contract](control-plane-contract.md#catalog-endpoints).
 
+## Key usage
+
+In middleware mode, `GET /v1/usage` relays `/usage` to the control plane with
+the caller's key hash and query string. The gateway returns the control plane's
+status, body, and `Cache-Control` header. If the control plane is unreachable,
+the gateway returns `502` with `Cache-Control: no-store`. Direct mode returns
+`404`.
+
 ## Canonical ACI endpoints
 
 | Method and path | Authentication | Response |

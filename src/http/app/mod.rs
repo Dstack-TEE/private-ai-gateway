@@ -24,6 +24,8 @@
 //!   middleware only.
 //! * `GET  /v1/embeddings/models` - embedding model catalog (control-plane
 //!   middleware only).
+//! * `GET  /v1/usage` - relay usage for the caller's key to the control plane
+//!   (control-plane middleware only).
 //! * `GET  /health` - unauthenticated liveness probe for load balancers and
 //!   orchestrators; reports only that the process is serving requests.
 //! * `GET  /v1/metrics` - expose aggregator-owned Prometheus metrics.
@@ -104,7 +106,7 @@ use handlers::{
     admin_put_upstreams, attestation_report, attested_session, audio_speech, audio_transcriptions,
     chat_completions, completions, embeddings, embeddings_models, health, images_edits,
     images_generations, messages, metrics, models, models_subpath, receipt_by_chat_id, rerank,
-    responses, root, systemone,
+    responses, root, systemone, usage,
 };
 
 /// Serve the public entry, wrapping each connection's IO with a write-idle
@@ -229,6 +231,7 @@ fn build_router_inner(
         .route("/v1/models", get(models))
         .route("/v1/models/*rest", get(models_subpath))
         .route("/v1/embeddings/models", get(embeddings_models))
+        .route("/v1/usage", get(usage))
         .route("/v1/chat/completions", post(chat_completions))
         .route("/v1/completions", post(completions))
         .route("/v1/embeddings", post(embeddings))

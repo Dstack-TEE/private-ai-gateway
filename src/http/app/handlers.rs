@@ -207,6 +207,28 @@ pub(super) async fn embeddings_models(
         .await
 }
 
+// Usage is owned by the control plane and is relayed for the caller's key.
+// Only meaningful in the control-plane middleware topology.
+pub(super) async fn usage(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response {
+    let Some(middleware) = state.middleware.clone() else {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "usage is not available in direct-upstream mode",
+        );
+    };
+    middleware
+        .handle_catalog(
+            &catalog_path("/v1/usage", query),
+            caller_key_hash(&headers).as_deref(),
+        )
+        .await
+}
+
 pub(super) async fn metrics(State(state): State<AppState>) -> Response {
     match state.service.metrics() {
         Ok(snapshot) => {
