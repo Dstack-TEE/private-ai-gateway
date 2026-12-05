@@ -382,7 +382,7 @@ fn legacy_presets_load_on_rapid_and_keep_their_credentials() {
 [profiles.work]
 name = "Work"
 provider = "redpill"
-remote-url = "https://tee.redpill.ai" # Account gateway
+remote-url = "https://TEE.redpill.ai/" # Account gateway
 auth = { kind = "oauth", account-id = "user_1", scope = { workspace-id = 7 } }
 
 [profiles.personal]
@@ -439,7 +439,7 @@ remote-url = "https://tee.redpill.ai"
         .unwrap();
     let saved = config_text(dir.path());
     let expected = original
-        .replacen("https://tee.redpill.ai", "https://rapid.api.redpill.ai", 1)
+        .replace("https://TEE.redpill.ai/", "https://rapid.api.redpill.ai")
         .replace(
             "https://inference.phala.com",
             "https://rapid.inference.phala.com",

@@ -410,9 +410,10 @@ pub fn parse(text: &str) -> Result<Parsed<Config>, String> {
     Ok(parsed)
 }
 
-/// The replacement for an exact legacy preset URL in settings or a profile backup.
+/// The replacement for a legacy preset URL that matches after normalization.
 pub fn migrated_preset_url(provider: ServiceProvider, url: &str) -> Option<&'static str> {
-    match (provider, url) {
+    let url = normalize_url(url).ok()?;
+    match (provider, url.as_str()) {
         (ServiceProvider::Phala, "https://inference.phala.com")
         | (ServiceProvider::Redpill, "https://tee.redpill.ai") => provider.preset_url(),
         _ => None,
@@ -791,16 +792,24 @@ mod tests {
     }
 
     #[test]
-    fn legacy_preset_migration_requires_both_the_provider_and_the_exact_url() {
+    fn legacy_preset_migration_requires_both_the_provider_and_the_normalized_url() {
+        let parse_profile = |remote_url| {
+            parse(&format!(
+                "[profiles.work]\nname = \"Work\"\nprovider = \"redpill\"\nremote-url = {remote_url:?}\n"
+            ))
+        };
+        for remote_url in ["https://tee.redpill.ai/", "https://TEE.redpill.ai"] {
+            let parsed = parse_profile(remote_url).unwrap();
+            assert_eq!(
+                parsed.value.profiles["work"].remote_url,
+                "https://rapid.api.redpill.ai"
+            );
+        }
         for remote_url in [
             "https://inference.phala.com",
-            "https://tee.redpill.ai/",
             "https://tee.redpill.ai/proxy",
         ] {
-            let text = format!(
-                "[profiles.work]\nname = \"Work\"\nprovider = \"redpill\"\nremote-url = {remote_url:?}\n"
-            );
-            assert!(parse(&text)
+            assert!(parse_profile(remote_url)
                 .unwrap_err()
                 .contains("The RedPill preset must use https://rapid.api.redpill.ai"));
         }

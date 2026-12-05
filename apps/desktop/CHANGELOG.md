@@ -1,11 +1,5 @@
 # Changelog
 
-## Unreleased
-
-### Features
-
-* **desktop:** use Rapid gateway endpoints for the RedPill and Phala presets and carry over saved API keys and account sign-ins.
-
 ## [0.12.2](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.12.1...desktop-v0.12.2) (2026-12-01)
 
 
