@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.13.0-beta.1](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.12.2...desktop-v0.13.0-beta.1) (2026-12-05)
+
+
+### Features
+
+* **desktop:** add the package repository when installing a downloaded DEB or RPM ([#754](https://github.com/Dstack-TEE/private-ai-gateway/issues/754)) ([4f212ae](https://github.com/Dstack-TEE/private-ai-gateway/commit/4f212ae30cf74f39c0f6d7e985fcb9821300e628))
+* **desktop:** let RedPill subscription keys use balance beyond the plan ([bfcd1a7](https://github.com/Dstack-TEE/private-ai-gateway/commit/bfcd1a706c1ec6d750217aa1b2ef4d37184c6410))
+* **desktop:** let RedPill subscription keys use balance beyond the plan ([e3f8d55](https://github.com/Dstack-TEE/private-ai-gateway/commit/e3f8d55cf6dd18989791ee8c3b1102cbc3fea4db))
+* **desktop:** publish a signed pacman repository for pacman -Syu updates ([#752](https://github.com/Dstack-TEE/private-ai-gateway/issues/752)) ([488c955](https://github.com/Dstack-TEE/private-ai-gateway/commit/488c955300f20ea00e00dcc46d8be057392fdee7))
+* **desktop:** relay Local API key usage ([9de1107](https://github.com/Dstack-TEE/private-ai-gateway/commit/9de110790a9040b736d14427c51575bd6f284bc5))
+* **desktop:** relay Local API key usage ([6edd98a](https://github.com/Dstack-TEE/private-ai-gateway/commit/6edd98a1a3e7fb070faa3a88a951af3a1366c2a6))
+* **desktop:** use Rapid gateway presets ([eebcf10](https://github.com/Dstack-TEE/private-ai-gateway/commit/eebcf10258afc98c5c9f644fc79e2779ff65b03f))
+* **desktop:** use Rapid gateway presets ([916387f](https://github.com/Dstack-TEE/private-ai-gateway/commit/916387fcd7d2ebe1f872760de6d2b5b372425ca3))
+
+
+### Bug Fixes
+
+* **deps:** gate desktop dependencies on RustSec advisories ([#736](https://github.com/Dstack-TEE/private-ai-gateway/issues/736)) ([30aee17](https://github.com/Dstack-TEE/private-ai-gateway/commit/30aee17c0b08112404026e794bb3de478cf64bea))
+* **deps:** move off yanked pin-project-lite 0.2.18 ([#759](https://github.com/Dstack-TEE/private-ai-gateway/issues/759)) ([f032bac](https://github.com/Dstack-TEE/private-ai-gateway/commit/f032baca2c6a994fcc55566695c03c9b38388287))
+* **desktop:** hide unavailable key-profile usage ([22fa75d](https://github.com/Dstack-TEE/private-ai-gateway/commit/22fa75d4e2258ba7dd120a94c243813e4f31aa99))
+* **desktop:** normalize legacy preset URLs before migration ([60e1e40](https://github.com/Dstack-TEE/private-ai-gateway/commit/60e1e4093613aa184ecc75888edbb971925ae8bf))
+* **desktop:** preserve key usage when a refresh fails ([ebe1e61](https://github.com/Dstack-TEE/private-ai-gateway/commit/ebe1e6182ada9e0df6af2e881b6e2763937fb946))
+* **desktop:** preserve key-profile usage on transient failures ([9884bcd](https://github.com/Dstack-TEE/private-ai-gateway/commit/9884bcde19016443fdcdeb8869864a07a8db77f9))
+* **desktop:** save the accepted balance use after key issuance ([a2e2ba5](https://github.com/Dstack-TEE/private-ai-gateway/commit/a2e2ba57c6b53953a6d90a180f9de885cdcbd686))
+* **desktop:** stop usage responses after credential revocation ([daca82d](https://github.com/Dstack-TEE/private-ai-gateway/commit/daca82dd845bf04bc78fea25334c44d5199b6716))
+* **scripts:** publish the k256 KMS root in gateway measurements ([5ad6f2f](https://github.com/Dstack-TEE/private-ai-gateway/commit/5ad6f2f452465254330d6347ff7e3bc2492a4be6))
+
 ## [0.12.2](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.12.1...desktop-v0.12.2) (2026-12-01)
 
 
