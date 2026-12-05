@@ -3,10 +3,10 @@ mod billing;
 mod http;
 mod phala;
 mod redpill;
-pub(crate) use billing::account_balance;
 pub use billing::account_details;
 #[cfg(test)]
 use billing::*;
+pub(crate) use billing::{account_balance, key_usage};
 use http::*;
 use phala::*;
 pub(crate) use redpill::transition_credential;

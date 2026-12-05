@@ -1,4 +1,8 @@
 use super::*;
+use agent_bridge::proxy::VerifiedService;
+use axum::body::{to_bytes, Body};
+use axum::http::{header, HeaderValue, Request};
+use std::sync::Arc;
 
 pub async fn account_details(key: &str) -> Result<AccountLoginDetails, Error> {
     let account = response(client()?.get(ACCOUNT_URL).bearer_auth(key)).await?;
@@ -51,12 +55,14 @@ pub(super) fn parse_account_balance(
         ServiceProvider::Phala => {
             let credits = data.get("credits").ok_or("Missing balance response")?;
             Ok(Some(AccountBalance {
-                balance_usd: amount(credits, "balance")?,
+                balance_usd: Some(amount(credits, "balance")?),
                 can_top_up: true,
                 organization_id: None,
                 granted_usd: Some(amount(credits, "granted_balance")?),
                 used_percent: None,
                 resets_at: None,
+                plan_name: None,
+                subscription_inactive: false,
                 scope: AccountScope {
                     workspace_slug: Some(string(
                         data.get("workspace").ok_or("Missing workspace")?,
@@ -71,7 +77,7 @@ pub(super) fn parse_account_balance(
             }))
         }
         _ => Ok(Some(AccountBalance {
-            balance_usd: amount(data, "balance_usd")?,
+            balance_usd: Some(amount(data, "balance_usd")?),
             can_top_up: data
                 .get("can_top_up")
                 .and_then(Value::as_bool)
@@ -88,6 +94,8 @@ pub(super) fn parse_account_balance(
                 .and_then(Value::as_str)
                 .and_then(desktop_core::account::subscription_reset_at)
                 .map(str::to_owned),
+            plan_name: string(data, "plan_name").ok(),
+            subscription_inactive: false,
             scope: AccountScope {
                 organization_id: Some(string(data, "organization_id")?),
                 organization_slug: Some(string(data, "organization_slug")?),
@@ -101,4 +109,74 @@ pub(super) fn parse_account_balance(
             },
         })),
     }
+}
+
+pub(crate) async fn key_usage(
+    service: Arc<dyn VerifiedService>,
+    key: &str,
+) -> Result<Option<AccountBalance>, Error> {
+    let mut bearer = HeaderValue::from_str(&format!("Bearer {key}"))
+        .map_err(|_| "Cannot build the account usage request")?;
+    bearer.set_sensitive(true);
+    let request = Request::get("/v1/usage")
+        .header(header::AUTHORIZATION, bearer)
+        .body(Body::empty())
+        .map_err(|_| "Cannot build the account usage request")?;
+    timeout(Duration::from_secs(35), async {
+        let response = service.call(request, None).await;
+        let status = response.status();
+        if matches!(
+            status,
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+        ) {
+            return Ok(None);
+        }
+        let bytes = to_bytes(response.into_body(), 65_536)
+            .await
+            .map_err(|_| "Account response interrupted")?;
+        let data = serde_json::from_slice(&bytes);
+        if !status.is_success() {
+            return Err(account_error(status, &data.unwrap_or(Value::Null)));
+        }
+        parse_key_usage(&data.map_err(|_| "Invalid account response")?)
+    })
+    .await
+    .map_err(|_| "Account service could not be reached")?
+}
+
+pub(super) fn parse_key_usage(data: &Value) -> Result<Option<AccountBalance>, Error> {
+    let subscription_inactive = data["isValid"].as_bool() == Some(false)
+        && data["status"].as_str() == Some("subscription_inactive");
+    let quota = &data["quota"];
+    let (balance_usd, used_percent, resets_at, plan_name) = if subscription_inactive {
+        (None, None, None, None)
+    } else if quota["unit"].as_str() == Some("%") {
+        let used = quota["used"]
+            .as_u64()
+            .filter(|percent| *percent <= 100)
+            .ok_or("Invalid balance response")?;
+        let reset = data["rate_limits"][0]["reset_at"]
+            .as_str()
+            .and_then(desktop_core::account::subscription_reset_at)
+            .map(str::to_owned);
+        (None, Some(used as u8), reset, string(data, "planName").ok())
+    } else if data["unit"].as_str() == Some("USD") && !data["remaining"].is_null() {
+        let remaining = data["remaining"]
+            .as_number()
+            .ok_or("Invalid balance response")?;
+        (Some(remaining.to_string()), None, None, None)
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(AccountBalance {
+        balance_usd,
+        can_top_up: false,
+        organization_id: None,
+        granted_usd: None,
+        scope: AccountScope::default(),
+        used_percent,
+        resets_at,
+        plan_name,
+        subscription_inactive,
+    }))
 }

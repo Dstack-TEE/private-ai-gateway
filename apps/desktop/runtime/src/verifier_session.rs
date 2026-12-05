@@ -21,7 +21,7 @@ use crate::usage::UsageStore;
 use crate::Error;
 use aci_protocol::types::ServiceCapabilities;
 use agent_bridge::catalog::{Catalog, Surface};
-use agent_bridge::proxy::{ProxyEvent, ProxyState, Session};
+use agent_bridge::proxy::{ProxyEvent, ProxyState, Session, VerifiedService};
 use desktop_core::config as settings_config;
 use desktop_core::contracts::{
     AppState, CatalogSummary, ConfidentialProfile, ListenConfig, ModelSummary, RequestActivity,
@@ -73,7 +73,7 @@ pub enum VerifierEvent {
     Ready {
         identity: IdentityEvent,
         remote_url: String,
-        service: Arc<dyn agent_bridge::proxy::VerifiedService>,
+        service: Arc<dyn VerifiedService>,
     },
     IdentityUpdated {
         identity: IdentityEvent,
@@ -157,7 +157,7 @@ struct RuntimeState {
     epoch: u64,
     catalog_read: u64,
     catalog: Option<Catalog>,
-    service: Option<Arc<dyn agent_bridge::proxy::VerifiedService>>,
+    service: Option<Arc<dyn VerifiedService>>,
     /// The verifier reported a verified identity for this generation.
     identity_ready: bool,
     /// A settings verification may attest and discover models, but it never
@@ -768,6 +768,30 @@ impl SessionManager {
         } else {
             Reverified::Changed
         }
+    }
+
+    /// The running verifier for this exact saved profile and credential.
+    pub(crate) fn protected_service(
+        &self,
+        profile: &ConfidentialProfile,
+    ) -> Option<Arc<dyn VerifiedService>> {
+        let runtime = self.lock().ok()?;
+        let state = &runtime.state;
+        // Settings can be read while a profile change is being applied. Use
+        // the verifier's own base URL and the published credential identity.
+        if runtime.task.is_none()
+            || !state.is_protected()
+            || state.active_profile_id != profile.id
+            || state.remote_url.as_deref() != Some(profile.remote_url.as_str())
+            || !state.profiles.iter().any(|active| {
+                active.id == profile.id
+                    && active.auth == profile.auth
+                    && active.credential_ref == profile.credential_ref
+            })
+        {
+            return None;
+        }
+        runtime.service.clone()
     }
 
     /// Whether the verified session's service can still be reached. Blocks the

@@ -17,6 +17,7 @@ type BalanceIdentity = {
   provider: ServiceProvider;
   target: AccountBalanceTarget;
   credentialRef?: string;
+  gatewayUrl?: string;
 };
 
 type Props = {
@@ -32,9 +33,9 @@ type Props = {
   disabled?: boolean;
 };
 
-export function balanceCacheKey({ provider, target, credentialRef }: BalanceIdentity) {
+export function balanceCacheKey({ provider, target, credentialRef, gatewayUrl }: BalanceIdentity) {
   const id = target.kind === "login" ? target.id : target.profileId;
-  return `${provider}:${target.kind}:${id}:${credentialRef ?? ""}`;
+  return `${provider}:${target.kind}:${id}:${credentialRef ?? ""}:${gatewayUrl ?? ""}`;
 }
 
 export function accountBalanceQuery(identity: BalanceIdentity) {
@@ -63,7 +64,8 @@ export function AccountBalanceValue(props: BalanceIdentity & { enabled: boolean;
   const reportFailure = useReportFailure();
   const { opening, openPage } = useAccountPage((error) => reportFailure("Could not open billing", error));
   if (!balance) return null;
-  if (props.funding === "subscription") {
+  if (balance.subscriptionInactive) return <WeeklyUsage balance={balance} />;
+  if (props.funding === "subscription" || balance.balanceUsd == null) {
     return balance.usedPercent != null ? <WeeklyUsage balance={balance} /> : null;
   }
   return <BillingBalanceButton balance={balance} provider={props.provider} busy={isFetching || opening} disabled={opening}
@@ -99,8 +101,9 @@ const resetDate = new Intl.DateTimeFormat(undefined, {
 
 function WeeklyUsage({ balance }: { balance: AccountBalance }) {
   const reset = balance.resetsAt ? new Date(balance.resetsAt) : undefined;
+  const plan = balance.planName ? `${balance.planName} · ` : "";
   return <div className="text-xs">
-    <p className="font-medium">Weekly subscription usage · {balance.usedPercent}% used</p>
+    <p className="font-medium">{balance.subscriptionInactive ? "Subscription inactive" : `${plan}Weekly subscription usage · ${balance.usedPercent}% used`}</p>
     {reset && Number.isFinite(reset.getTime()) && <p className="text-muted-foreground">Resets <time dateTime={balance.resetsAt ?? undefined}>{resetDate.format(reset)}</time></p>}
   </div>;
 }
@@ -112,10 +115,11 @@ function BillingBalanceButton({ balance, provider, busy, disabled = false, onOpe
   disabled?: boolean;
   onOpen(scopeSlug: string): void;
 }) {
+  const promoId = useId();
+  if (balance.balanceUsd == null) return null;
   const scopeSlug = provider === "phala" ? balance.scope.workspaceSlug : balance.scope.organizationSlug;
   const amount = currency(Number(balance.balanceUsd));
   const canOpen = balance.canTopUp && Boolean(scopeSlug);
-  const promoId = useId();
   const promo = balance.grantedUsd != null && Number(balance.grantedUsd) > 0 ? `${currency(Number(balance.grantedUsd))} promo credits` : undefined;
   const button = <Button type="button" variant="outline" size="sm" className="tabular-nums"
     aria-label={canOpen ? `Current balance: ${amount}. Open billing` : `Current balance: ${amount}`}

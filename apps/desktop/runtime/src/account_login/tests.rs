@@ -70,7 +70,7 @@ fn billing_permissions_hide_denied_balances_and_bind_links_to_the_organization()
     let balance = parse_account_balance(&ServiceProvider::Redpill, StatusCode::OK, &data)
         .unwrap()
         .unwrap();
-    assert_eq!(balance.balance_usd, "0");
+    assert_eq!(balance.balance_usd.as_deref(), Some("0"));
     assert_eq!(balance.used_percent, None);
     assert_eq!(balance.resets_at, None);
     let phala = parse_account_balance(&ServiceProvider::Phala, StatusCode::OK,
@@ -130,9 +130,12 @@ fn redpill_balance_keeps_credit_balance_and_only_accepts_valid_subscription_usag
             .unwrap()
     };
     let active = parse(&data);
-    assert_eq!(active.balance_usd, "12.50");
+    assert_eq!(active.balance_usd.as_deref(), Some("12.50"));
     assert_eq!(active.used_percent, Some(0));
     assert_eq!(active.resets_at.as_deref(), Some("2026-11-27T09:00:00Z"));
+    assert_eq!(active.plan_name, None);
+    data["plan_name"] = json!("Pro");
+    assert_eq!(parse(&data).plan_name.as_deref(), Some("Pro"));
     data["used_percent"] = Value::Null;
     data["resets_at"] = Value::Null;
     let inactive = parse(&data);
@@ -143,7 +146,98 @@ fn redpill_balance_keeps_credit_balance_and_only_accepts_valid_subscription_usag
     let malformed = parse(&data);
     assert_eq!(malformed.used_percent, None);
     assert_eq!(malformed.resets_at, None);
-    assert_eq!(malformed.balance_usd, "12.50");
+    assert_eq!(malformed.balance_usd.as_deref(), Some("12.50"));
+}
+
+#[test]
+fn key_subscription_usage_reads_plan_percent_and_weekly_reset() {
+    let reset = "2026-12-07T08:00:00.000Z";
+    let balance = parse_key_usage(&json!({
+        "mode": "quota_limited", "isValid": true, "status": "active", "planName": "Pro",
+        "quota": {"limit": 100, "used": 20, "remaining": 80, "unit": "%"},
+        "rate_limits": [{"window": "7d", "limit": 100, "used": 20, "remaining": 80, "reset_at": reset}]
+    }))
+    .unwrap()
+    .unwrap();
+    assert_eq!(balance.used_percent, Some(20));
+    assert_eq!(balance.resets_at.as_deref(), Some(reset));
+    assert_eq!(balance.plan_name.as_deref(), Some("Pro"));
+    assert_eq!(balance.balance_usd, None);
+    assert_eq!(balance.scope, AccountScope::default());
+    assert!(!balance.subscription_inactive);
+}
+
+#[test]
+fn key_balance_uses_top_level_usd_and_never_allows_top_up() {
+    let balance = parse_key_usage(&json!({
+        "mode": "quota_limited", "isValid": true, "status": "active", "planName": "Balance",
+        "unit": "USD", "remaining": 12.25,
+        "quota": {"limit": 30, "used": 4.1, "remaining": 25.9, "unit": "USD"}
+    }))
+    .unwrap()
+    .unwrap();
+    assert_eq!(balance.balance_usd.as_deref(), Some("12.25"));
+    assert_eq!(balance.plan_name, None);
+    assert_eq!(balance.used_percent, None);
+    assert_eq!(balance.scope, AccountScope::default());
+    assert!(!balance.can_top_up);
+
+    assert!(parse_key_usage(&json!({
+        "mode": "unrestricted", "isValid": true, "status": "active", "planName": "Balance",
+        "unit": "USD"
+    }))
+    .unwrap()
+    .is_none());
+}
+
+#[test]
+fn lapsed_key_subscription_has_no_usage_or_balance() {
+    let balance = parse_key_usage(&json!({
+        "isValid": false, "status": "subscription_inactive",
+        "expires_at": "2026-11-30T08:00:00.000Z"
+    }))
+    .unwrap()
+    .unwrap();
+    assert!(balance.subscription_inactive);
+    assert_eq!(balance.used_percent, None);
+    assert_eq!(balance.balance_usd, None);
+}
+
+#[tokio::test]
+async fn key_usage_hides_missing_routes_and_denied_keys_with_non_json_bodies() {
+    use agent_bridge::proxy::{ForwardContext, VerifiedResponse, VerifiedService};
+    use axum::{body::Body, http::Request, response::IntoResponse};
+
+    struct UsageService(StatusCode);
+    impl VerifiedService for UsageService {
+        fn call(
+            self: Arc<Self>,
+            request: Request<Body>,
+            context: Option<ForwardContext>,
+        ) -> VerifiedResponse {
+            assert!(context.is_none());
+            assert_eq!(request.method(), "GET");
+            assert_eq!(request.uri(), "/v1/usage");
+            assert_eq!(request.headers()["authorization"], "Bearer test-key");
+            Box::pin(async move { (self.0, "Unavailable").into_response() })
+        }
+    }
+    for status in [
+        StatusCode::UNAUTHORIZED,
+        StatusCode::FORBIDDEN,
+        StatusCode::NOT_FOUND,
+    ] {
+        assert!(key_usage(Arc::new(UsageService(status)), "test-key")
+            .await
+            .unwrap()
+            .is_none());
+    }
+    assert!(key_usage(
+        Arc::new(UsageService(StatusCode::SERVICE_UNAVAILABLE)),
+        "test-key"
+    )
+    .await
+    .is_err());
 }
 
 async fn serve_test_app(app: Router) -> (String, AbortOnDropHandle<()>) {
