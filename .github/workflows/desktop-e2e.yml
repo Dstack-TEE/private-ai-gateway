@@ -8,6 +8,11 @@ on:
       - '.github/workflows/desktop-e2e*.yml'
       - '.github/workflows/desktop-package.yml'
       - 'apps/desktop/e2e/**'
+      - 'apps/desktop/packaging/linux-*.txt'
+      - 'apps/desktop/packaging/linux-signing-key.asc'
+      - 'apps/desktop/scripts/package-linux.mjs'
+      - 'apps/desktop/src-tauri/installer/linux-*.sh'
+      - 'apps/desktop/src-tauri/installer/linux-deb-templates'
   schedule:
     - cron: "17 11 * * *" # nightly, 4:17 AM PDT
   workflow_dispatch:
@@ -41,12 +46,12 @@ jobs:
   package:
     name: Build current Linux packages
     if: >-
-      github.event_name != 'pull_request' && inputs.matrix != 'native' && !startsWith(inputs.matrix, 'macos-') && !startsWith(inputs.matrix, 'windows-')
+      inputs.matrix != 'native' && !startsWith(inputs.matrix, 'macos-') && !startsWith(inputs.matrix, 'windows-')
       && inputs.matrix != 'ubuntu-npm-nvm' && inputs.tag == ''
     uses: ./.github/workflows/desktop-package.yml
     with:
       package_only: true
-      platforms: ${{ inputs.matrix == '' && '["linux-x64","linux-arm64"]' || '["linux-x64"]' }}
+      platforms: ${{ github.event_name != 'pull_request' && inputs.matrix == '' && '["linux-x64","linux-arm64"]' || '["linux-x64"]' }}
 
   published-tag:
     name: Verify the requested desktop release
