@@ -943,10 +943,10 @@ the TEE must themselves be attested, as in Protected PCIe mode.
 
 How a verifier establishes that accelerator evidence is fresh, covers every
 attached accelerator, and belongs to this channel is its own policy (§1.3).
-Without TEE-I/O (PCIe TDISP), an accelerator is not hardware-bound to the
-CPU TEE, so the binding comes from software: an attestation the TEE's
-measured code runs at boot and the quote covers, or evidence the verifier
-ties to the quote through a nonce or digest in its report data.
+The strongest evidence is a boot-time attestation: measured code inside
+the TEE attests every attached accelerator before the workload starts, and
+the quote covers the result. A verifier may also accept accelerator
+evidence tied to the quote through a nonce or digest in its report data.
 
 Receipts do not embed claims. They cite the session that carries them
 (§7.5). §9.2 defines the shallow and deep audits over it.
@@ -1122,9 +1122,6 @@ Limits that remain after every §9 check passes:
   provider and application identity.
 - No non-repudiation: `served_at` is self-asserted, and nothing orders or
   timestamps receipts. Durable proof needs an external transparency log.
-- `no_unattested_accelerators` rests on a software binding between the
-  accelerators and the CPU TEE, not a hardware one (§8.3). It does not show
-  which accelerator served a request.
 - The service sees client IPs, credentials, and timing. An OHTTP relay
   (RFC 9458) in front hides the asker.
 

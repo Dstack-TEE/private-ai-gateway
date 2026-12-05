@@ -110,14 +110,12 @@ what was checked.
   *what is serving* and *what happened*; deployments needing client
   unlinkability compose an OHTTP relay in front of an ACI service without
   protocol changes (spec §11).
-- **NVIDIA attestation (NRAS, nvtrust) and the GPU-binding gap.** Hopper-era
-  GPU attestation cannot be hardware-bound to the serving CVM; every system
-  bridges it in software (nonce conventions) or checks it transitively at
-  boot. ACI states the binding in the artifact itself: the
+- **NVIDIA attestation (NRAS, nvtrust).** ACI's
   `no_unattested_accelerators` claim asserts only when every accelerator
-  attached to a TEE that sees the plaintext is attested, and its `source` and `reason` record how
-  the verifier tied the evidence to the quote. PCIe TDISP / TEE-I/O on
-  Blackwell-class platforms is the forward path (spec §8.3).
+  attached to a TEE that sees the plaintext is attested. The strongest form
+  is a boot-time attestation by measured code inside the TEE, recorded in
+  the quote before the workload starts, which dstack provides. The claim's
+  `source` and `reason` record how the verifier established it (spec §8.3).
 - **Sigstore and OpenSSF Model Signing.** Source provenance in ACI reports
   is verifier-policy territory; Sigstore-logged builds and reproducible
   images are the expected evidence, as Tinfoil and NEAR already practice.
