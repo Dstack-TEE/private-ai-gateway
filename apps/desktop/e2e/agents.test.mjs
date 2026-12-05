@@ -22,7 +22,6 @@ const MODEL = "z-ai/glm-5.3-flash";
 const PROMPT = "Reply with exactly: PAP-OK";
 const REPLY = "PAP-OK";
 const REPLY_TIMEOUT = 240_000;
-const SERVICE_URL = "https://rapid.api.redpill.ai";
 // Phases of a protection session that lost its verified service.
 const OUTAGE_PHASES = ["reconnecting", "interrupted"];
 const HOME = os.homedir();
@@ -130,6 +129,7 @@ const STEPS = ["detected", "reply", "usage", "restored", "revoked"];
 const results = new Map(AGENTS.map((agent) => [agent.id, {}]));
 const session = {};
 let localApiUrl;
+let serviceHost;
 
 function spawn(command, args, { input, env, stdio, timeout = 120_000 } = {}) {
   return spawnSync(command, args, {
@@ -198,8 +198,7 @@ function reachable(host) {
 // this line; the test then waits until the service is unreachable or back.
 async function setNetwork(state) {
   console.log(`::pap-e2e network ${state}`);
-  const host = new URL(SERVICE_URL).hostname;
-  await waitFor(`the network to go ${state}`, async () => (await reachable(host)) === (state === "up"));
+  await waitFor(`the network to go ${state}`, async () => (await reachable(serviceHost)) === (state === "up"));
 }
 
 async function step(row, name, check) {
@@ -436,10 +435,9 @@ async function verifyDsh() {
   }
 }
 
+// Let the installed version supply its RedPill preset, including before upgrades.
 const addProfile = (id, name) =>
-  pap(["profiles", "add", "--id", id, "--name", name, "--provider", "redpill", "--url", SERVICE_URL, "--key-stdin", "--yes"], {
-    input: apiKey,
-  });
+  pap(["profiles", "add", "--id", id, "--name", name, "--provider", "redpill", "--key-stdin", "--yes"], { input: apiKey });
 
 before(async () => {
   assert.ok(apiKey, "Pass the RedPill API key on stdin");
@@ -452,6 +450,7 @@ before(async () => {
     localApiUrl = status.gateway.proxyUrl;
     return;
   }
+  serviceHost = new URL(papJson("profiles", "show", "redpill").remoteUrl).hostname;
   // A second verified profile for the same service: switching to it during
   // the outage restarts protection, which then cannot verify. Adding it may
   // restart protection on it, and a switch is refused until that settles.
