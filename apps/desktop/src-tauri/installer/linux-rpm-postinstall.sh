@@ -1,10 +1,6 @@
 #!/bin/sh
 configure_repository() (
-    defaults=/etc/default/private-ai-proxy
-    if [ -f "$defaults" ] &&
-        grep -Eq '^[[:space:]]*repo_add_once[[:space:]]*=[[:space:]]*"false"[[:space:]]*($|#)' "$defaults"; then
-        exit 0
-    fi
+    grep -qsE '^[[:space:]]*repo_add_once[[:space:]]*=[[:space:]]*"false"[[:space:]]*($|#)' /etc/default/private-ai-proxy && exit 0
 
     directory=/etc/yum.repos.d
     if { [ -d /etc/zypp/repos.d ] && command -v zypper >/dev/null 2>&1; } ||
@@ -19,49 +15,15 @@ configure_repository() (
     [ ! -e "$target" ] && [ ! -L "$target" ] || exit 0
     uri='@REPO_URL@/rpm'
 
-    # Preserve a known ID even when disabled to avoid duplicating it.
-    existing_repo() (
-        set -f
-        enabled=1
-        matching_url=0
-        in_baseurl=0
-        while read -r line || [ -n "$line" ]; do
-            case "$line" in
-                ''|\#*|\;*) continue ;;
-                '[private-ai-proxy]'|'[private-ai-proxy-beta]') exit 0 ;;
-                \[*)
-                    [ "$enabled:$matching_url" != 1:1 ] || exit 0
-                    enabled=1
-                    matching_url=0
-                    in_baseurl=0
-                    ;;
-                enabled[[:space:]=]*)
-                    set -- ${line#*=}
-                    case "${1:-}" in 0|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo]|[Oo][Ff][Ff]) enabled=0 ;; *) enabled=1 ;; esac
-                    in_baseurl=0
-                    ;;
-                baseurl[[:space:]=]*)
-                    in_baseurl=1
-                    line=${line#*=}
-                    ;;
-                *=*) in_baseurl=0 ;;
-            esac
-            [ "$in_baseurl" = 1 ] || continue
-            for url in $line; do
-                case "$url" in
-                    \#*|\;*) break ;;
-                    "$uri"|"$uri"/*) matching_url=1 ;;
-                esac
-            done
-        done
-        [ "$enabled:$matching_url" = 1:1 ]
-    )
-
-    # Read both directories without invoking a package manager in its transaction.
+    # Preserve URLs and IDs even when disabled to avoid overriding existing configuration.
     for source in /etc/yum.repos.d/*.repo /etc/zypp/repos.d/*.repo; do
         [ -f "$source" ] || continue
-        [ -r "$source" ] || exit 1
-        if existing_repo < "$source"; then exit 0; fi
+        grep -qF -e "$uri" -e '[private-ai-proxy]' -e '[private-ai-proxy-beta]' -- "$source"
+        case $? in
+            0) exit 0 ;;
+            1) ;;
+            *) exit 1 ;;
+        esac
     done
 
     # DNF 4 needs a separate per-repository keyring to verify metadata and can
@@ -86,7 +48,7 @@ EOF
     if [ '@RPM_BETA_REPO@' = yes ]; then
         printf '\n' >> "$temporary" && write_repo private-ai-proxy-beta beta >> "$temporary" || exit 1
     fi
-    chmod 0644 "$temporary" && ln -T -- "$temporary" "$target"
+    chmod 0644 "$temporary" && mv -nT -- "$temporary" "$target"
 )
 
 configure_repository ||
