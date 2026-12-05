@@ -84,7 +84,8 @@ token. All inference routes require a verified session and a model from its cata
 `GET /v1/usage` accepts any active Local API token and reads the profile key's
 usage from the verified gateway. The Local API forwards the query and returns
 the gateway's status, body, and `Cache-Control` without caching or recording
-the lookup in Usage.
+the lookup in Usage. The response body stops streaming if credentials or the
+verified session are revoked during delivery.
 
 System One and image generation accept native buffered JSON.
 Image generation additionally requires the model to advertise `image` in

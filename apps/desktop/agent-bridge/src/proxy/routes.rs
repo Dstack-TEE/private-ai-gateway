@@ -97,7 +97,7 @@ async fn usage(State(state): State<Arc<ProxyState>>, headers: HeaderMap, uri: Ur
 
     // As with catalog reads, no attribution is needed for the verifier.
     match call_verified(lease.service, request, None, &delivery).await {
-        Ok(response) => response,
+        Ok(response) => response.map(|body| deliver_body(body, delivery, || None)),
         Err(rejection) => rejection.response(surface),
     }
 }

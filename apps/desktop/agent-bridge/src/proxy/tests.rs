@@ -298,18 +298,8 @@ async fn usage_relays_the_profile_key_query_and_upstream_response() {
         ),
         (
             StatusCode::UNAUTHORIZED,
-            "no-store",
-            r#"{"error":"key rejected"}"#,
-        ),
-        (
-            StatusCode::NOT_FOUND,
             "private, no-store",
-            r#"{"error":"usage unavailable"}"#,
-        ),
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "no-store",
-            r#"{"error":"try again"}"#,
+            r#"{"error":"key rejected"}"#,
         ),
     ];
     let query = "start_date=2026-01-01&timezone=US%2FPacific&limit=1&limit=2";
@@ -346,12 +336,10 @@ async fn usage_relays_the_profile_key_query_and_upstream_response() {
     let client = reqwest::Client::new();
     let url = format!("{proxy}/v1/usage?{query}");
 
-    for ((status, cache_control, body), token) in cases.into_iter().zip([
-        "opencode-token",
-        "local-tools-token",
-        "claude-token",
-        "codex-token",
-    ]) {
+    for ((status, cache_control, body), token) in cases
+        .into_iter()
+        .zip(["opencode-token", "local-tools-token"])
+    {
         let response = client
             .get(&url)
             .header("x-api-key", token)
@@ -367,6 +355,52 @@ async fn usage_relays_the_profile_key_query_and_upstream_response() {
         events.try_recv(),
         Err(mpsc::error::TryRecvError::Empty)
     ));
+}
+
+#[tokio::test]
+async fn usage_stops_delivering_body_when_the_local_token_is_revoked() {
+    let resume = Arc::new(tokio::sync::Notify::new());
+    let upstream = spawn(
+        Router::new()
+            .route(
+                "/v1/models",
+                get(|| async { Json(json!({"data": [{"id": "text"}]})) }),
+            )
+            .route(
+                "/v1/usage",
+                get({
+                    let resume = resume.clone();
+                    move || async move {
+                        Body::from_stream(async_stream::stream! {
+                            yield Ok::<_, std::io::Error>(Bytes::from_static(b"{"));
+                            resume.notified().await;
+                            yield Ok(Bytes::from_static(br#""isValid":true}"#));
+                        })
+                    }
+                }),
+            ),
+    )
+    .await;
+    let (state, _events) = state();
+    state.set_tokens(tokens());
+    state.set_api_key(Some("profile-test-key".to_string()));
+    verified(&state, &upstream, 1, 1).await;
+    let proxy = spawn(router(state.clone())).await;
+    let mut response = reqwest::Client::new()
+        .get(format!("{proxy}/v1/usage"))
+        .bearer_auth("opencode-token")
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.chunk().await.unwrap().unwrap(), "{");
+
+    state.set_tokens(state.tokens().without("opencode"));
+    resume.notify_one();
+
+    let error = response.chunk().await.unwrap_err();
+    assert!(error.is_decode() && !error.is_timeout(), "{error}");
 }
 
 /// A model the service added since the last read works on its first

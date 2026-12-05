@@ -953,18 +953,16 @@ async fn forward(
             builder = builder.header(name.as_str(), value.as_bytes());
         }
     }
-    let mut stream = upstream.into_body().into_data_stream();
-    let event_state = state.clone();
     let event_request_id = request_id;
     let event_session_id = session_id.to_string();
     let event_agent = agent.to_string();
     let event_path = path.to_string();
     let event_model = model;
     let event_receipt_id = receipt_id;
-    let body = async_stream::stream! {
-        let mut report = UsageReport {
+    let body = deliver_body(upstream.into_body(), delivery, move || {
+        Some(UsageReport {
             capture: Some(UsageCapture::new(streamed, surface)),
-            state: event_state,
+            state,
             event: ProxyEvent {
                 generation,
                 request_id: event_request_id,
@@ -989,13 +987,34 @@ async fn forward(
                 cache_write_tokens: None,
                 cost_usd: None,
             },
-        };
+        })
+    });
+    builder.body(body).unwrap_or_else(|_| {
+        error_response(
+            surface,
+            StatusCode::BAD_GATEWAY,
+            "upstream_unreachable",
+            "The verified gateway returned an unusable response",
+        )
+    })
+}
+
+fn deliver_body(
+    upstream: Body,
+    delivery: CancellationToken,
+    make_report: impl FnOnce() -> Option<UsageReport> + Send + 'static,
+) -> Body {
+    let mut stream = upstream.into_data_stream();
+    Body::from_stream(async_stream::stream! {
+        let mut report = make_report();
         loop {
             let chunk = tokio::select! {
                 biased;
                 _ = delivery.cancelled() => {
-                    report.event.status = 502;
-                    report.event.detail = "Response stream interrupted because protection or credentials were revoked".into();
+                    if let Some(report) = &mut report {
+                        report.event.status = 502;
+                        report.event.detail = "Response stream interrupted because protection or credentials were revoked".into();
+                    }
                     yield Err(std::io::Error::other("Response delivery revoked"));
                     break;
                 }
@@ -1004,25 +1023,21 @@ async fn forward(
             let Some(chunk) = chunk else { break; };
             match chunk {
                 Ok(bytes) => {
-                    if let Some(capture) = &mut report.capture { capture.push(&bytes); }
+                    if let Some(capture) = report.as_mut().and_then(|report| report.capture.as_mut()) {
+                        capture.push(&bytes);
+                    }
                     yield Ok::<Bytes, std::io::Error>(bytes);
                 }
                 Err(error) => {
-                    report.event.status = 502;
-                    report.event.detail = "Upstream response stream interrupted".into();
+                    if let Some(report) = &mut report {
+                        report.event.status = 502;
+                        report.event.detail = "Upstream response stream interrupted".into();
+                    }
                     yield Err(std::io::Error::other(error));
                     break;
                 }
             }
         }
-    };
-    builder.body(Body::from_stream(body)).unwrap_or_else(|_| {
-        error_response(
-            surface,
-            StatusCode::BAD_GATEWAY,
-            "upstream_unreachable",
-            "The verified gateway returned an unusable response",
-        )
     })
 }
 
