@@ -61,7 +61,7 @@ case "$row" in
     dnf -y "$action" "$package"
     ;;
   arch-pacman-opencode)
-    pacman -U --noconfirm "$packages"/private-ai-proxy-cli-*.pkg.tar.zst
+    bash /e2e/container/install-pacman-repo.sh "$action" "$packages/private-ai-proxy-cli-$version-linux-x64.pkg.tar.zst"
     ;;
   ubuntu-script-npm)
     channel=stable

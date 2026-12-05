@@ -179,6 +179,13 @@ if [[ "$phase" == prepare ]]; then
   else
     echo "::notice::[$row] No published stable desktop release older than $PAP_E2E_RELEASE_TAG"
   fi
+  if [[ "$row" == arch-pacman-opencode && -z "$PAP_E2E_PUBLISHED_TAG" ]]; then
+    # Detection requires the official server. Keep the file repo first and
+    # check the candidate's CLI with networking disabled.
+    printf 'Server = https://pkg.redpill.ai/arch/stable/$arch\n' >> /etc/pacman.conf
+    unshare --net runuser -u tester -- env HOME=/home/tester "$pap" update |
+      grep -Fx 'sudo pacman -Syu'
+  fi
   exit 0
 fi
 

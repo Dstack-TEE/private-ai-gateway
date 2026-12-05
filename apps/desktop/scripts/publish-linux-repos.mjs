@@ -8,7 +8,7 @@ const { PKG_REPO_R2_ENDPOINT: endpoint, PKG_REPO_R2_BUCKET: bucket } = process.e
 if (!root || !endpoint || !bucket) {
   throw new Error("Set PKG_REPO_R2_ENDPOINT and PKG_REPO_R2_BUCKET and supply the repository directory");
 }
-const immutable = (key) => /^(apt\/pool\/|rpm\/.+\.rpm$)|\/by-hash\/|\/repodata\/(?!repomd\.xml)/.test(key);
+const immutable = (key) => /^(apt\/pool\/|rpm\/.+\.rpm$|arch\/.+\.pkg\.tar\.zst(?:\.sig)?$)|\/by-hash\/|\/repodata\/(?!repomd\.xml)/.test(key);
 const validKey = (key) => typeof key === "string" && /^[\w.-]+(?:\/[\w.-]+)*$/.test(key)
   && !key.split("/").some((part) => part === "." || part === "..");
 const listFile = ".repo-generations.json";
@@ -37,11 +37,12 @@ function upload(verb, patterns, cache) {
 }
 
 const longCache = "public, max-age=31536000, immutable";
-upload("sync", ["apt/pool/*", "rpm/*/*.rpm"], longCache);
+upload("sync", ["apt/pool/*", "rpm/*/*.rpm", "arch/*/*/*.pkg.tar.zst", "arch/*/*/*.pkg.tar.zst.sig"], longCache);
 upload("sync", ["*/by-hash/*", "*/repodata/*-*"], longCache);
 upload("cp", ["key.asc", "*-archive-keyring.gpg", "*/Packages*", "*/repomd.xml.key"], "no-cache");
-upload("cp", ["*/Release", "*/Release.gpg", "*/repomd.xml", "*/repomd.xml.asc"], "no-cache");
-upload("cp", ["*/InRelease", "apt/*.sources", "rpm/*.repo"], "no-cache");
+upload("cp", ["*/Release", "*/Release.gpg", "*/repomd.xml", "*/repomd.xml.asc",
+  "arch/*/*/*.db", "arch/*/*/*.db.sig", "arch/*/*/*.files", "arch/*/*/*.files.sig"], "no-cache");
+upload("cp", ["*/InRelease", "apt/*.sources", "rpm/*.repo", "arch/*.conf"], "no-cache");
 
 const current = files.filter(immutable);
 const keep = new Set([...current, ...previous.current]);

@@ -555,10 +555,11 @@ Only a manifest with every desktop target advances a feed.
 | Linux desktop DEB without its repository | `linux-<arch>-deb` | In-app: `pkexec dpkg -i` (then zenity/kdialog with `sudo -S`, then `sudo`) | The owned backend is stopped first. The relaunched app starts the new backend using the packaged systemd user service when enabled |
 | Linux desktop RPM without its repository | `linux-<arch>-rpm` | In-app: [reuse the registered key or import the embedded release certificate](#linux-release-signing), then run `rpm -U`. Privileged operations use `pkexec` with the same fallbacks as DEB | As DEB |
 | Arch User Repository desktop and CLI packages | Stable releases | Update with an AUR helper or rebuild with `makepkg`. The app shows the AUR package details | The next launch starts the new backend |
-| Arch desktop package | Version from `latest.json` | Settings > About directs users to `pap update`, which verifies the package against the signed `SHA256SUMS` before `sudo pacman -U ./<file>` | `pap update` restarts the backend after installation |
+| Arch desktop or CLI package with the pacman repository | Configured repository | Run `sudo pacman -Syu`. Settings > About and `pap update` show this command | The next launch starts the new backend |
+| Arch desktop package without its repository | Version from `latest.json` | Settings > About directs users to `pap update`, which verifies the package against the signed `SHA256SUMS` before `sudo pacman -U ./<file>` | `pap update` restarts the backend after installation |
 | CLI-only DEB without its repository | Same | `pap update` verifies the DEB against the release's signed `SHA256SUMS`, then runs `sudo apt install ./<file>` | `pap update` restarts the backend after installation |
 | CLI-only RPM without its repository | Same | `pap update` verifies the RPM against the signed `SHA256SUMS`, then runs `sudo rpm -U ./<file>` with the release key | As above |
-| CLI-only Arch | Same | `pap update` verifies the package against the signed `SHA256SUMS`, then runs `sudo pacman -U ./<file>` | As above |
+| CLI-only Arch without its repository | Same | `pap update` verifies the package against the signed `SHA256SUMS`, then runs `sudo pacman -U ./<file>` | As above |
 | Homebrew formula | Homebrew tap | `pap update` prints `brew upgrade private-ai-proxy` | Close any running processes before upgrading |
 | npm, pnpm, Bun, Yarn Classic | Version from `latest.json` | `pap update` prints the manager’s global command. npm targets the prefix of the installed wrapper | As above |
 | Official Windows install script | Same | `pap update` verifies the tagged installer and schedules it to run in the recorded install directory once the CLI exits | The installer stops the running backend in update mode, replaces the directory, and restarts protection with the saved session |
@@ -574,7 +575,7 @@ turns protection back on. Installing without a running backend does not start on
 
 The CLI reads the installer receipt before querying Linux package ownership
 through dpkg, RPM, or pacman. If the package manager reports an enabled APT,
-DNF, or Zypper repository for Private AI Proxy, the repository sets the update
+DNF, Zypper, or pacman repository for Private AI Proxy, the repository sets the update
 channel and the CLI and desktop app show its upgrade command. Direct Arch
 installs still use the selected feed and verified release package.
 
@@ -660,7 +661,7 @@ not bit-reproducible even when package entry times are fixed.
 The [install guide](../../../docs/private-ai-proxy-install.md#verify-linux-packages)
 shows how to verify release assets.
 
-### APT and RPM repositories
+### APT, RPM, and pacman repositories
 
 [Publish Linux package repositories](../../../.github/workflows/linux-repos.yml)
 runs after the desktop release publishes its assets. It can also be dispatched
@@ -668,22 +669,31 @@ from the default branch to rebuild the repositories. It uses the
 `desktop-release` environment's existing OpenPGP signing key,
 `PKG_REPO_R2_ACCESS_KEY_ID`, and `PKG_REPO_R2_SECRET_ACCESS_KEY` along with the
 `PKG_REPO_R2_ENDPOINT` and `PKG_REPO_R2_BUCKET` variables. The repository URL in
-`packaging/linux-repository-url.txt` is shared with the CLI's APT detection.
+`packaging/linux-repository-url.txt` is shared with APT and pacman detection.
 
-The build reconstructs the latest five signed stable and ten signed beta
-versions from public GitHub release assets. It verifies `SHA256SUMS.asc`
+The APT and RPM build reconstructs the latest five signed stable and ten
+signed beta versions from public GitHub release assets. It verifies `SHA256SUMS.asc`
 against the release certificate and checks every package against that list.
 Keep published assets immutable. APT uses `apt-ftparchive` and publishes
 `InRelease`, `Release.gpg` and by-hash package indexes. The RPM trees use
 `createrepo_c`, signed `repomd.xml`, and package and metadata signature
 checks. The beta source adds prereleases alongside the stable source.
 
+For pacman, the same signed checksum list covers each package and its detached
+signature. A pinned Arch Linux container runs `repo-add --include-sigs`.
+The publisher signs and serves the `.db` and `.files` archives as regular
+files. Stable carries the newest stable release and beta carries the newest
+release across both channels. Installers configure just one pacman repository
+because pacman chooses the first repository that lists a package. See the
+[Arch install guide](../../../docs/private-ai-proxy-install.md#pacman-on-arch-linux)
+for setting up pacman's keyring and repository.
+
 The publisher uploads packages and content-addressed indexes before updating
 signed metadata. Immutable files use a one-year cache lifetime. Mutable
 metadata, keyrings and source files use `no-cache`. Keep these cache directives
 on the custom domain. The publisher keeps immutable files from the preceding
 generation so clients already reading its metadata can finish their update.
-A fresh request during the RPM metadata and detached-signature update can be
+A fresh request during an RPM or pacman metadata and detached-signature update can be
 rejected and succeed on retry.
 
 The APT source uses a keyring installed by the administrator under

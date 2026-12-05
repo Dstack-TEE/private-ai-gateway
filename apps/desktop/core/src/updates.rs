@@ -457,6 +457,7 @@ impl NativeOwner {
 enum LinuxRepository {
     Apt,
     Dnf,
+    Pacman,
     Zypper,
 }
 
@@ -514,6 +515,24 @@ impl LinuxRepository {
         Some((Self::Zypper, Self::rpm_channel(aliases)?))
     }
 
+    fn pacman_channel(
+        repos: &str,
+        servers: impl Fn(&str) -> Option<String>,
+    ) -> Option<UpdateChannel> {
+        let prefix = format!("{LINUX_REPOSITORY_URL}/arch/");
+        [
+            ("private-ai-proxy-beta", UpdateChannel::Beta),
+            (PACKAGE_NAME, UpdateChannel::Stable),
+        ]
+        .into_iter()
+        .find_map(|(id, channel)| {
+            let configured = repos.lines().any(|line| line.trim() == id)
+                && servers(id)
+                    .is_some_and(|urls| urls.lines().any(|url| url.trim().starts_with(&prefix)));
+            configured.then_some(channel)
+        })
+    }
+
     fn upgrade(self, installation: Installation) -> String {
         let package = if installation == Installation::DesktopLinuxRepo {
             PACKAGE_NAME.to_owned()
@@ -523,6 +542,7 @@ impl LinuxRepository {
         match self {
             Self::Apt => format!("sudo apt update && sudo apt install --only-upgrade {package}"),
             Self::Dnf => format!("sudo dnf upgrade --refresh {package}"),
+            Self::Pacman => "sudo pacman -Syu".into(),
             Self::Zypper => format!("sudo zypper refresh && sudo zypper update {package}"),
         }
     }
@@ -548,6 +568,13 @@ fn linux_repository() -> Option<(LinuxRepository, UpdateChannel)> {
             ))
         }
         Installation::Rpm => LinuxRepository::rpm_repository(),
+        Installation::Pacman => {
+            let repos = ownership_query("pacman-conf", &["--repo-list"])?;
+            let channel = LinuxRepository::pacman_channel(&repos, |id| {
+                ownership_query("pacman-conf", &[&format!("--repo={id}"), "Server"])
+            })?;
+            Some((LinuxRepository::Pacman, channel))
+        }
         _ => None,
     }
 }
@@ -614,13 +641,11 @@ pub fn installation() -> Installation {
     }
     if let Some(owner) = NativeOwner::current() {
         return match (owner.manager, owner.desktop) {
-            (Installation::Pacman, true) => Installation::DesktopPacman,
             (Installation::Aur, true) => Installation::DesktopAur,
             (_, true) if linux_repository().is_some() => Installation::DesktopLinuxRepo,
+            (Installation::Pacman, true) => Installation::DesktopPacman,
             (_, true) => Installation::DesktopApp,
-            (Installation::Deb | Installation::Rpm, false) if linux_repository().is_some() => {
-                Installation::LinuxRepo
-            }
+            (_, false) if linux_repository().is_some() => Installation::LinuxRepo,
             (manager, false) => manager,
         };
     }
@@ -1354,6 +1379,51 @@ mod tests {
             LinuxRepository::Zypper.upgrade(Installation::LinuxRepo),
             "sudo zypper refresh && sudo zypper update private-ai-proxy-cli"
         );
+    }
+
+    #[test]
+    fn pacman_repository_requires_a_matching_server_and_prefers_beta() {
+        let repos = "core\n private-ai-proxy\nextra\nprivate-ai-proxy-beta\n";
+        let server = |id: &str| match id {
+            PACKAGE_NAME => Some(format!("{LINUX_REPOSITORY_URL}/arch/stable/x86_64\n")),
+            "private-ai-proxy-beta" => Some(format!(
+                "https://mirror.example/repo\n{LINUX_REPOSITORY_URL}/arch/beta/x86_64\n"
+            )),
+            _ => panic!("unexpected repository query for {id}"),
+        };
+        assert_eq!(
+            LinuxRepository::pacman_channel(repos, server),
+            Some(UpdateChannel::Beta)
+        );
+        assert_eq!(
+            LinuxRepository::pacman_channel(repos, |id| {
+                if id == "private-ai-proxy-beta" {
+                    Some(format!("{LINUX_REPOSITORY_URL}/arch-other/"))
+                } else {
+                    server(id)
+                }
+            }),
+            Some(UpdateChannel::Stable)
+        );
+        assert_eq!(
+            LinuxRepository::pacman_channel(repos, |_| Some("file:///local/repo".into())),
+            None
+        );
+        assert_eq!(
+            LinuxRepository::pacman_channel("private-ai-proxy-other\n", server),
+            None
+        );
+        assert_eq!(LinuxRepository::pacman_channel(repos, |_| None), None);
+    }
+
+    #[test]
+    fn pacman_repository_uses_a_full_system_upgrade() {
+        for installation in [Installation::LinuxRepo, Installation::DesktopLinuxRepo] {
+            assert_eq!(
+                LinuxRepository::Pacman.upgrade(installation),
+                "sudo pacman -Syu"
+            );
+        }
     }
 
     #[test]

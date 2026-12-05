@@ -113,8 +113,11 @@ target. Use `--from-tag` locally or `from_tag` in a dispatch to select a
 different older stable release. A run with no eligible release logs the
 reason and exercises clean install and uninstall.
 
-The DEB and Arch rows install verified package files with APT and pacman.
-There is currently no APT repository row. The Fedora 41 row covers the
+The DEB row installs a verified local package with APT. The Arch row signs
+both packages and a local repository with a throwaway key, requires package
+and database signatures, and upgrades with `pacman -Syu`. For candidate
+packages, it also checks that `pap update` shows that command while offline.
+The Fedora 41 row covers the
 local-file DNF upgrade. Fedora 43 also uses DNF for the unsigned same-run
 packages in the pre-tag gate. On a signed tag run, Fedora 43 runs
 `rpm -U <file>` with stock RPM 6 settings and no pre-imported key, as the
