@@ -1,7 +1,7 @@
 import { useId } from "react";
 import { ArrowLeftRight, Ellipsis, ExternalLink } from "lucide-react";
-import type { AccountBalance, AccountBalanceTarget, AccountFunding, AccountImages, AccountScope, ServiceProvider } from "../../shared/contracts";
-import { queryOptions, useMutation, useQuery } from "@tanstack/react-query";
+import type { AccountBalance, AccountFunding, AccountImages, AccountScope, ServiceProvider } from "../../shared/contracts";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { currency } from "../lib/usage-presentation";
 import { Avatar, AvatarFallback, AvatarImage } from "./ui/avatar";
 import { Button } from "./ui/button";
@@ -11,14 +11,7 @@ import { Item, ItemActions, ItemContent, ItemTitle } from "./ui/item";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./ui/dropdown-menu";
 
 import { desktopApi, distributionCapabilities } from "../lib/environment";
-
-/** Whose balance: the account behind a profile's credential, or behind a sign-in. */
-type BalanceIdentity = {
-  provider: ServiceProvider;
-  target: AccountBalanceTarget;
-  credentialRef?: string;
-  gatewayUrl?: string;
-};
+import { accountBalanceQuery, type BalanceIdentity } from "../lib/account-balance";
 
 type Props = {
   provider: ServiceProvider;
@@ -33,24 +26,9 @@ type Props = {
   disabled?: boolean;
 };
 
-export function balanceCacheKey({ provider, target, credentialRef, gatewayUrl }: BalanceIdentity) {
-  const id = target.kind === "login" ? target.id : target.profileId;
-  return `${provider}:${target.kind}:${id}:${credentialRef ?? ""}:${gatewayUrl ?? ""}`;
-}
-
-export function accountBalanceQuery(identity: BalanceIdentity) {
-  return queryOptions({
-    queryKey: ["account-balance", balanceCacheKey(identity)],
-    queryFn: () => desktopApi.getAccountBalance(identity.target),
-    staleTime: 30_000,
-    retry: false,
-    meta: { errorTitle: "Could not read the account balance" },
-  });
-}
-
 export function useAccountBalance({ enabled, ...identity }: BalanceIdentity & { enabled: boolean }) {
   return useQuery({
-    ...accountBalanceQuery(identity),
+    ...accountBalanceQuery(identity, desktopApi.getAccountBalance),
     enabled,
     refetchInterval: enabled ? 60_000 : false,
     // Returning from the billing page shows the balance it changed.

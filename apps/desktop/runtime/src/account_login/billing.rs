@@ -115,60 +115,63 @@ pub(crate) async fn key_usage(
     service: Arc<dyn VerifiedService>,
     key: &str,
 ) -> Result<Option<AccountBalance>, Error> {
-    let mut bearer = HeaderValue::from_str(&format!("Bearer {key}"))
-        .map_err(|_| "Cannot build the account usage request")?;
-    bearer.set_sensitive(true);
-    let request = Request::get("/v1/usage")
-        .header(header::AUTHORIZATION, bearer)
-        .body(Body::empty())
-        .map_err(|_| "Cannot build the account usage request")?;
+    let unavailable = |reason: &'static str| {
+        tracing::debug!(reason, "Key usage unavailable");
+        Error::from(reason)
+    };
     timeout(Duration::from_secs(35), async {
+        let mut bearer = HeaderValue::from_str(&format!("Bearer {key}"))
+            .map_err(|_| unavailable("cannot build request"))?;
+        bearer.set_sensitive(true);
+        let request = Request::get("/v1/usage")
+            .header(header::AUTHORIZATION, bearer)
+            .body(Body::empty())
+            .map_err(|_| unavailable("cannot build request"))?;
         let response = service.call(request, None).await;
         let status = response.status();
-        if matches!(
-            status,
-            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
-        ) {
-            return Ok(None);
+        if !status.is_success() {
+            tracing::debug!(status = status.as_u16(), "Key usage unavailable");
+            return match status {
+                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => {
+                    Ok(None)
+                }
+                _ => Err("Key usage request failed".into()),
+            };
         }
         let bytes = to_bytes(response.into_body(), 65_536)
             .await
-            .map_err(|_| "Account response interrupted")?;
-        let data = serde_json::from_slice(&bytes);
-        if !status.is_success() {
-            return Err(account_error(status, &data.unwrap_or(Value::Null)));
-        }
-        parse_key_usage(&data.map_err(|_| "Invalid account response")?)
+            .map_err(|_| unavailable("cannot read response body"))?;
+        let balance = serde_json::from_slice(&bytes)
+            .map_err(|_| "invalid JSON")
+            .and_then(|data| parse_key_usage(&data).ok_or("no usable data"))
+            .inspect_err(|&reason| tracing::debug!(reason, "Key usage unavailable"))
+            .ok();
+        Ok(balance)
     })
     .await
-    .map_err(|_| "Account service could not be reached")?
+    .map_err(|_| unavailable("request timed out"))?
 }
 
-pub(super) fn parse_key_usage(data: &Value) -> Result<Option<AccountBalance>, Error> {
+pub(super) fn parse_key_usage(data: &Value) -> Option<AccountBalance> {
     let subscription_inactive = data["isValid"].as_bool() == Some(false)
         && data["status"].as_str() == Some("subscription_inactive");
     let quota = &data["quota"];
     let (balance_usd, used_percent, resets_at, plan_name) = if subscription_inactive {
         (None, None, None, None)
     } else if quota["unit"].as_str() == Some("%") {
-        let used = quota["used"]
-            .as_u64()
-            .filter(|percent| *percent <= 100)
-            .ok_or("Invalid balance response")?;
+        let used = quota["used"].as_u64().filter(|percent| *percent <= 100)?;
         let reset = data["rate_limits"][0]["reset_at"]
             .as_str()
             .and_then(desktop_core::account::subscription_reset_at)
             .map(str::to_owned);
         (None, Some(used as u8), reset, string(data, "planName").ok())
-    } else if data["unit"].as_str() == Some("USD") && !data["remaining"].is_null() {
-        let remaining = data["remaining"]
-            .as_number()
-            .ok_or("Invalid balance response")?;
+    } else if data["unit"].as_str() == Some("USD") {
+        let remaining = data["remaining"].as_number()?;
         (Some(remaining.to_string()), None, None, None)
     } else {
-        return Ok(None);
+        return None;
     };
-    Ok(Some(AccountBalance {
+    Some(AccountBalance {
         balance_usd,
         can_top_up: false,
         organization_id: None,
@@ -178,5 +181,5 @@ pub(super) fn parse_key_usage(data: &Value) -> Result<Option<AccountBalance>, Er
         resets_at,
         plan_name,
         subscription_inactive,
-    }))
+    })
 }

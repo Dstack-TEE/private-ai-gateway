@@ -157,7 +157,6 @@ fn key_subscription_usage_reads_plan_percent_and_weekly_reset() {
         "quota": {"limit": 100, "used": 20, "remaining": 80, "unit": "%"},
         "rate_limits": [{"window": "7d", "limit": 100, "used": 20, "remaining": 80, "reset_at": reset}]
     }))
-    .unwrap()
     .unwrap();
     assert_eq!(balance.used_percent, Some(20));
     assert_eq!(balance.resets_at.as_deref(), Some(reset));
@@ -174,7 +173,6 @@ fn key_balance_uses_top_level_usd_and_never_allows_top_up() {
         "unit": "USD", "remaining": 12.25,
         "quota": {"limit": 30, "used": 4.1, "remaining": 25.9, "unit": "USD"}
     }))
-    .unwrap()
     .unwrap();
     assert_eq!(balance.balance_usd.as_deref(), Some("12.25"));
     assert_eq!(balance.plan_name, None);
@@ -186,7 +184,6 @@ fn key_balance_uses_top_level_usd_and_never_allows_top_up() {
         "mode": "unrestricted", "isValid": true, "status": "active", "planName": "Balance",
         "unit": "USD"
     }))
-    .unwrap()
     .is_none());
 }
 
@@ -196,19 +193,26 @@ fn lapsed_key_subscription_has_no_usage_or_balance() {
         "isValid": false, "status": "subscription_inactive",
         "expires_at": "2026-11-30T08:00:00.000Z"
     }))
-    .unwrap()
     .unwrap();
     assert!(balance.subscription_inactive);
     assert_eq!(balance.used_percent, None);
     assert_eq!(balance.balance_usd, None);
 }
 
-#[tokio::test]
-async fn key_usage_hides_missing_routes_and_denied_keys_with_non_json_bodies() {
-    use agent_bridge::proxy::{ForwardContext, VerifiedResponse, VerifiedService};
-    use axum::{body::Body, http::Request, response::IntoResponse};
+#[tokio::test(start_paused = true)]
+async fn key_usage_distinguishes_absent_usage_from_failed_refreshes() {
+    use agent_bridge::proxy::{ForwardContext, VerifiedResponse, VerifiedService, VerifierRefusal};
+    use axum::{body::Body, http::Request, response::IntoResponse, Extension};
 
-    struct UsageService(StatusCode);
+    enum UsageBody {
+        Text(&'static str),
+        VerifierUnavailable,
+        Oversized,
+        Interrupted,
+        Pending,
+    }
+
+    struct UsageService(StatusCode, UsageBody);
     impl VerifiedService for UsageService {
         fn call(
             self: Arc<Self>,
@@ -219,25 +223,86 @@ async fn key_usage_hides_missing_routes_and_denied_keys_with_non_json_bodies() {
             assert_eq!(request.method(), "GET");
             assert_eq!(request.uri(), "/v1/usage");
             assert_eq!(request.headers()["authorization"], "Bearer test-key");
-            Box::pin(async move { (self.0, "Unavailable").into_response() })
+            assert!(request.headers()["authorization"].is_sensitive());
+            Box::pin(async move {
+                let body = match self.1 {
+                    UsageBody::Text(text) => Body::from(text),
+                    UsageBody::VerifierUnavailable => {
+                        return (
+                            self.0,
+                            Extension(VerifierRefusal::NotSent),
+                            "Verification changed before the request was sent",
+                        )
+                            .into_response();
+                    }
+                    UsageBody::Oversized => Body::from(format!(
+                        r#"{{"unit":"USD","remaining":5,"padding":"{}"}}"#,
+                        "x".repeat(65_536)
+                    )),
+                    UsageBody::Interrupted => Body::from_stream(futures_util::stream::iter([
+                        Ok(r#"{"unit":"USD","remaining":5}"#),
+                        Err(std::io::Error::other("interrupted")),
+                    ])),
+                    UsageBody::Pending => Body::from_stream(futures_util::stream::pending::<
+                        Result<&'static str, std::io::Error>,
+                    >()),
+                };
+                (self.0, body).into_response()
+            })
         }
     }
-    for status in [
-        StatusCode::UNAUTHORIZED,
-        StatusCode::FORBIDDEN,
-        StatusCode::NOT_FOUND,
+
+    use UsageBody::*;
+    for (case, status, body) in [
+        ("denied key", StatusCode::UNAUTHORIZED, Text("Unavailable")),
+        ("forbidden key", StatusCode::FORBIDDEN, Text("Unavailable")),
+        ("missing route", StatusCode::NOT_FOUND, Text("Unavailable")),
+        ("non-JSON body", StatusCode::OK, Text("Unavailable")),
+        ("unknown shape", StatusCode::OK, Text(r#"{"usage":[]}"#)),
+        (
+            "missing percent used",
+            StatusCode::OK,
+            Text(r#"{"quota":{"unit":"%"}}"#),
+        ),
+        (
+            "percent used above 100",
+            StatusCode::OK,
+            Text(r#"{"quota":{"unit":"%","used":101}}"#),
+        ),
+        (
+            "non-numeric USD remaining",
+            StatusCode::OK,
+            Text(r#"{"unit":"USD","remaining":"5"}"#),
+        ),
     ] {
-        assert!(key_usage(Arc::new(UsageService(status)), "test-key")
-            .await
-            .unwrap()
-            .is_none());
+        let result = key_usage(Arc::new(UsageService(status, body)), "test-key").await;
+        assert!(matches!(result, Ok(None)), "{case}: {result:?}");
     }
-    assert!(key_usage(
-        Arc::new(UsageService(StatusCode::SERVICE_UNAVAILABLE)),
-        "test-key"
-    )
-    .await
-    .is_err());
+
+    for (case, status, body) in [
+        (
+            "redirect",
+            StatusCode::FOUND,
+            Text(r#"{"unit":"USD","remaining":5}"#),
+        ),
+        (
+            "control plane unavailable",
+            StatusCode::SERVICE_UNAVAILABLE,
+            Text("Unavailable"),
+        ),
+        ("bad gateway", StatusCode::BAD_GATEWAY, Text("Unavailable")),
+        (
+            "verifier unavailable",
+            StatusCode::SERVICE_UNAVAILABLE,
+            VerifierUnavailable,
+        ),
+        ("timeout", StatusCode::OK, Pending),
+        ("oversized body", StatusCode::OK, Oversized),
+        ("interrupted body", StatusCode::OK, Interrupted),
+    ] {
+        let result = key_usage(Arc::new(UsageService(status, body)), "test-key").await;
+        assert!(result.is_err(), "{case}: {result:?}");
+    }
 }
 
 async fn serve_test_app(app: Router) -> (String, AbortOnDropHandle<()>) {
