@@ -133,7 +133,13 @@ impl Middleware {
             }
             Err(err) => {
                 tracing::error!(error = %err, path = control_path, "control catalog request failed");
-                control_unavailable_response()
+                let mut response = control_unavailable_response();
+                if control_path.split('?').next() == Some("/usage") {
+                    response
+                        .headers_mut()
+                        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                }
+                response
             }
         }
     }
@@ -282,7 +288,19 @@ mod tests {
         })
         .unwrap();
 
-        let response = middleware.handle_catalog("/v1/models", None).await;
-        assert_eq!(response.status().as_u16(), 502);
+        for (path, cache_control) in [
+            ("/v1/models", None),
+            ("/v1/usage?days=30", Some("no-store")),
+        ] {
+            let response = middleware.handle_catalog(path, None).await;
+            assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+            assert_eq!(
+                response
+                    .headers()
+                    .get(CACHE_CONTROL)
+                    .and_then(|value| value.to_str().ok()),
+                cache_control
+            );
+        }
     }
 }

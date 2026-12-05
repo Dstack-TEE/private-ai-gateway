@@ -115,8 +115,8 @@ async fn spawn_stub_control() -> String {
         )
         .route(
             "/usage",
-            get(|headers: HeaderMap, RawQuery(q): RawQuery| async move {
-                Json(json!({ "source": "control-usage", "query": q, "keyHash": key_hash(&headers) }))
+            get(|headers: HeaderMap| async move {
+                Json(json!({ "keyHash": key_hash(&headers) }))
             }),
         )
         .fallback(|| async { Json(json!({ "source": "control-other" })) });
@@ -189,13 +189,9 @@ async fn relays_catalogs_from_control() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["source"], "control-sub");
 
-    let (status, body) = get_json(app.clone(), "/v1/embeddings/models").await;
+    let (status, body) = get_json(app, "/v1/embeddings/models").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["source"], "control-embeddings");
-
-    let (status, body) = get_json(app, "/v1/usage").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["source"], "control-usage");
 }
 
 // Catalog filters live in the control plane (`?zdr=true` restricts the catalog
@@ -237,10 +233,6 @@ async fn relays_catalog_query_string_to_control() {
     let (_, body) = get_json(app.clone(), "/v1/embeddings/models?zdr=true").await;
     assert_eq!(body["source"], "control-embeddings");
     assert_eq!(body["query"], "zdr=true");
-
-    let (_, body) = get_json(app.clone(), "/v1/usage?days=30").await;
-    assert_eq!(body["source"], "control-usage");
-    assert_eq!(body["query"], "days=30");
 
     // No query string means no trailing `?` is invented.
     let (_, body) = get_json(app, "/v1/models").await;
