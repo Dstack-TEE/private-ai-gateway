@@ -1,5 +1,5 @@
 use super::*;
-use desktop_core::{config::Appearance, contracts::ServiceProvider};
+use desktop_core::{config::Appearance, contracts::ProfileAuth};
 
 fn open(dir: &Path) -> Settings {
     let (settings, problems) = Settings::open(dir.join("config"));
@@ -370,6 +370,83 @@ fn removed_os_policy_keys_load_and_are_dropped_on_the_next_write() {
         .unwrap();
     let text = config_text(dir.path());
     assert!(!text.contains("require-production-os"), "{text}");
+}
+
+#[test]
+fn legacy_presets_load_on_rapid_and_keep_their_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_dir = dir.path().join("config");
+    fs::create_dir(&config_dir).unwrap();
+    let original = r#"active-profile = "work"
+
+[profiles.work]
+name = "Work"
+provider = "redpill"
+remote-url = "https://tee.redpill.ai" # Account gateway
+auth = { kind = "oauth", account-id = "user_1", scope = { workspace-id = 7 } }
+
+[profiles.personal]
+name = "Personal"
+provider = "phala"
+remote-url = "https://inference.phala.com"
+
+[profiles.custom]
+name = "Custom"
+provider = "custom"
+remote-url = "https://tee.redpill.ai"
+"#;
+    let credentials = "[profiles.work]\napi-key = \"test-account-key\"\n\
+                       [profiles.personal]\napi-key = \"test-manual-key\"\n";
+    let credentials_path = config_dir.join(CREDENTIALS_FILE);
+    fs::write(config_dir.join(CONFIG_FILE), original).unwrap();
+    private_fs::write_private_atomic(&credentials_path, credentials, Some(None)).unwrap();
+
+    let settings = open(dir.path());
+    let snapshot = settings.snapshot().unwrap();
+    let profiles = &snapshot.config.profiles;
+    assert_eq!(settings.files().error, None);
+    assert_eq!(snapshot.config.active_profile, "work");
+    assert_eq!(profiles["work"].remote_url, "https://rapid.api.redpill.ai");
+    assert_eq!(
+        profiles["personal"].remote_url,
+        "https://rapid.inference.phala.com"
+    );
+    assert_eq!(profiles["custom"].remote_url, "https://tee.redpill.ai");
+    let ProfileAuth::OAuth {
+        account_id, scope, ..
+    } = &profiles["work"].auth
+    else {
+        panic!("expected an OAuth profile");
+    };
+    assert_eq!(account_id, "user_1");
+    assert_eq!(scope.as_ref().unwrap().workspace_id, Some(7));
+    assert_eq!(profiles["personal"].auth, ProfileAuth::ApiKey);
+    assert_eq!(
+        settings.profile_key("work").unwrap().as_deref(),
+        Some("test-account-key")
+    );
+    assert_eq!(
+        settings.profile_key("personal").unwrap().as_deref(),
+        Some("test-manual-key")
+    );
+    assert_eq!(config_text(dir.path()), original);
+
+    settings
+        .update_config(|config| {
+            config.connect_on_launch = true;
+            Ok(())
+        })
+        .unwrap();
+    let saved = config_text(dir.path());
+    let expected = original
+        .replacen("https://tee.redpill.ai", "https://rapid.api.redpill.ai", 1)
+        .replace(
+            "https://inference.phala.com",
+            "https://rapid.inference.phala.com",
+        );
+    assert_eq!(saved.replace("connect-on-launch = true\n", ""), expected);
+    assert_eq!(fs::read_to_string(credentials_path).unwrap(), credentials);
+    assert!(settings.up_to_date());
 }
 
 #[test]

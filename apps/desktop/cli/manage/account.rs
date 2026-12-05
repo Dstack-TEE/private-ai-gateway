@@ -312,7 +312,7 @@ mod tests {
             "id": "work",
             "name": "Work",
             "provider": "redpill",
-            "remoteUrl": "https://tee.redpill.ai",
+            "remoteUrl": "https://rapid.api.redpill.ai",
             "auth": {"kind": "oauth", "accountId": "test", "funding": "credits"},
             "credentialSaved": true
         }))
@@ -335,7 +335,7 @@ mod tests {
                 "id": "work",
                 "name": "Work",
                 "provider": "redpill",
-                "remoteUrl": "https://tee.redpill.ai",
+                "remoteUrl": "https://rapid.api.redpill.ai",
                 "auth": {"kind": "oauth", "accountId": "test", "funding": funding, "overflowToCredits": true},
                 "credentialSaved": true
             }))

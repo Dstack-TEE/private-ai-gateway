@@ -666,7 +666,7 @@ error: Pass the web UI password with --value-stdin or at the hidden prompt, not 
     fs::create_dir_all(&settings).unwrap();
     fs::write(
         settings.join("config.toml"),
-        "[profiles.t]\nname = \"T\"\nprovider = \"redpill\"\nremote-url = \"https://tee.redpill.ai\"\n",
+        "[profiles.t]\nname = \"T\"\nprovider = \"redpill\"\nremote-url = \"https://rapid.api.redpill.ai\"\n",
     )
     .unwrap();
     fails(1, &["profiles", "add", "--id", "t", "--name", "T"]).stderr_eq(str![[r#"
@@ -681,7 +681,7 @@ fn management_with_a_backend() {
     let backend = Backend::start();
     let root = backend.directory.path();
     let backup = root.join("profiles.json");
-    let profiles = r#"{"version":1,"profiles":[{"name":"Work","provider":"phala","remoteUrl":"https://inference.phala.com"}]}"#;
+    let profiles = r#"{"version":1,"profiles":[{"name":"Work","provider":"phala","remoteUrl":"https://rapid.inference.phala.com"}]}"#;
     fs::write(&backup, profiles).unwrap();
     let backup = backup.to_str().unwrap();
     let exported = root.join("exported.json");
@@ -702,11 +702,11 @@ fn management_with_a_backend() {
     let fails = |code: i32, args: &[&str]| pap(args).assert().code(code).stdout_eq("");
 
     json(&["settings", "show"]).stdout_eq(str![[r#"
-{"files":{"config":"[ROOT]/home/.private-ai-proxy/Config/config.toml","credentials":"[ROOT]/home/.private-ai-proxy/Config/credentials.toml","error":null,"warnings":[]},"settings":{"active-profile":"[PROFILE]","connect-on-launch":false,"appearance":"system","notifications":{"enabled":true,"gateway":true,"local-api":true,"verification":true},"local-api":{"listen-address":"127.0.0.1","allow-network-access":false,"port":0},"web-ui":{"enabled":false,"listen-address":"127.0.0.1","allow-network-access":false,"port":4182},"profiles":{"[PROFILE]":{"name":"Work","provider":"phala","remote-url":"https://inference.phala.com"}}},"webUi":{"enabled":false,"listenAddress":"127.0.0.1","allowNetworkAccess":false,"port":4182}}
+{"files":{"config":"[ROOT]/home/.private-ai-proxy/Config/config.toml","credentials":"[ROOT]/home/.private-ai-proxy/Config/credentials.toml","error":null,"warnings":[]},"settings":{"active-profile":"[PROFILE]","connect-on-launch":false,"appearance":"system","notifications":{"enabled":true,"gateway":true,"local-api":true,"verification":true},"local-api":{"listen-address":"127.0.0.1","allow-network-access":false,"port":0},"web-ui":{"enabled":false,"listen-address":"127.0.0.1","allow-network-access":false,"port":4182},"profiles":{"[PROFILE]":{"name":"Work","provider":"phala","remote-url":"https://rapid.inference.phala.com"}}},"webUi":{"enabled":false,"listenAddress":"127.0.0.1","allowNetworkAccess":false,"port":4182}}
 
 "#]]);
     json(&["profiles", "list"]).stdout_eq(str![[r#"
-[{"id":"[PROFILE]","name":"Work","provider":"phala","remoteUrl":"https://inference.phala.com","auth":{"kind":"apiKey"},"credentialSaved":false}]
+[{"id":"[PROFILE]","name":"Work","provider":"phala","remoteUrl":"https://rapid.inference.phala.com","auth":{"kind":"apiKey"},"credentialSaved":false}]
 
 "#]]);
     json(&["profiles", "import", backup, "--yes"]).stdout_eq(str![[r#"
@@ -714,7 +714,7 @@ fn management_with_a_backend() {
 
 "#]]);
     json(&["profiles", "show", &profile]).stdout_eq(str![[r#"
-{"id":"[PROFILE]","name":"Work","provider":"phala","remoteUrl":"https://inference.phala.com","auth":{"kind":"apiKey"},"credentialSaved":false}
+{"id":"[PROFILE]","name":"Work","provider":"phala","remoteUrl":"https://rapid.inference.phala.com","auth":{"kind":"apiKey"},"credentialSaved":false}
 
 "#]]);
     json(&["profiles", "export", "--output", exported]).stdout_eq(str![[r#"
@@ -734,7 +734,7 @@ error: Profile not found
 
 "#]]);
     json(&["profiles", "remove", &profile, "--yes"]).stdout_eq(str![[r#"
-{"backendInstance":"[..]","sequence":[..],"clientKeyRevision":0,"wakeMonitorAvailable":true,"status":"stopped","configurationVerification":false,"proxyUrl":"http://127.0.0.1:[PORT]","checks":[],"activity":[],"reconnecting":false,"verificationFailed":false,"sessionActive":false,"sessionUsage":{"requests":0,"inputTokens":0,"outputTokens":0,"cacheReadTokens":0,"cacheWriteTokens":0,"costUsd":0.0,"protected":0,"blockedLocally":0,"failedProof":0},"usageRevision":0,"config":{"remoteUrl":"https://tee.redpill.ai"},"profiles":[],"activeProfileId":"","localApi":{"listenAddress":"127.0.0.1","allowNetworkAccess":false,"port":[PORT]},"apiKeySaved":false,"webUi":{"enabled":false,"listenAddress":"127.0.0.1","allowNetworkAccess":false,"port":4182},"configFiles":{"configPath":"[ROOT]/home/.private-ai-proxy/Config/config.toml","credentialsPath":"[ROOT]/home/.private-ai-proxy/Config/credentials.toml","warnings":[],"revision":4},"agentsRevision":0,"protection":{"phase":"profileRequired","title":"Not protected","tone":"neutral","action":{"operation":"setUpProfile","label":"Add Profile…","enabled":true}}}
+{"backendInstance":"[..]","sequence":[..],"clientKeyRevision":0,"wakeMonitorAvailable":true,"status":"stopped","configurationVerification":false,"proxyUrl":"http://127.0.0.1:[PORT]","checks":[],"activity":[],"reconnecting":false,"verificationFailed":false,"sessionActive":false,"sessionUsage":{"requests":0,"inputTokens":0,"outputTokens":0,"cacheReadTokens":0,"cacheWriteTokens":0,"costUsd":0.0,"protected":0,"blockedLocally":0,"failedProof":0},"usageRevision":0,"config":{"remoteUrl":"https://rapid.api.redpill.ai"},"profiles":[],"activeProfileId":"","localApi":{"listenAddress":"127.0.0.1","allowNetworkAccess":false,"port":[PORT]},"apiKeySaved":false,"webUi":{"enabled":false,"listenAddress":"127.0.0.1","allowNetworkAccess":false,"port":4182},"configFiles":{"configPath":"[ROOT]/home/.private-ai-proxy/Config/config.toml","credentialsPath":"[ROOT]/home/.private-ai-proxy/Config/credentials.toml","warnings":[],"revision":4},"agentsRevision":0,"protection":{"phase":"profileRequired","title":"Not protected","tone":"neutral","action":{"operation":"setUpProfile","label":"Add Profile…","enabled":true}}}
 
 "#]]);
 
@@ -791,7 +791,7 @@ For more information, try '--help'.
         .assert()
         .success()
         .stdout_eq(str![[r#"
-{"backendInstance":"[..]","sequence":[..],"clientKeyRevision":0,"wakeMonitorAvailable":true,"status":"stopped","configurationVerification":false,"proxyUrl":"http://127.0.0.1:[PORT]","checks":[],"activity":[],"reconnecting":false,"verificationFailed":false,"sessionActive":false,"sessionUsage":{"requests":0,"inputTokens":0,"outputTokens":0,"cacheReadTokens":0,"cacheWriteTokens":0,"costUsd":0.0,"protected":0,"blockedLocally":0,"failedProof":0},"usageRevision":0,"config":{"remoteUrl":"https://tee.redpill.ai"},"profiles":[],"activeProfileId":"","localApi":{"listenAddress":"127.0.0.1","allowNetworkAccess":false,"port":[PORT]},"apiKeySaved":false,"webUi":{"enabled":false,"listenAddress":"127.0.0.1","allowNetworkAccess":false,"port":4182},"configFiles":{"configPath":"[ROOT]/home/.private-ai-proxy/Config/config.toml","credentialsPath":"[ROOT]/home/.private-ai-proxy/Config/credentials.toml","warnings":[],"revision":6},"agentsRevision":0,"protection":{"phase":"profileRequired","title":"Not protected","tone":"neutral","action":{"operation":"setUpProfile","label":"Add Profile…","enabled":true}}}
+{"backendInstance":"[..]","sequence":[..],"clientKeyRevision":0,"wakeMonitorAvailable":true,"status":"stopped","configurationVerification":false,"proxyUrl":"http://127.0.0.1:[PORT]","checks":[],"activity":[],"reconnecting":false,"verificationFailed":false,"sessionActive":false,"sessionUsage":{"requests":0,"inputTokens":0,"outputTokens":0,"cacheReadTokens":0,"cacheWriteTokens":0,"costUsd":0.0,"protected":0,"blockedLocally":0,"failedProof":0},"usageRevision":0,"config":{"remoteUrl":"https://rapid.api.redpill.ai"},"profiles":[],"activeProfileId":"","localApi":{"listenAddress":"127.0.0.1","allowNetworkAccess":false,"port":[PORT]},"apiKeySaved":false,"webUi":{"enabled":false,"listenAddress":"127.0.0.1","allowNetworkAccess":false,"port":4182},"configFiles":{"configPath":"[ROOT]/home/.private-ai-proxy/Config/config.toml","credentialsPath":"[ROOT]/home/.private-ai-proxy/Config/credentials.toml","warnings":[],"revision":6},"agentsRevision":0,"protection":{"phase":"profileRequired","title":"Not protected","tone":"neutral","action":{"operation":"setUpProfile","label":"Add Profile…","enabled":true}}}
 
 "#]]);
 

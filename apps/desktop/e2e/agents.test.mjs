@@ -22,7 +22,7 @@ const MODEL = "z-ai/glm-5.3-flash";
 const PROMPT = "Reply with exactly: PAP-OK";
 const REPLY = "PAP-OK";
 const REPLY_TIMEOUT = 240_000;
-const SERVICE_URL = "https://tee.redpill.ai";
+const SERVICE_URL = "https://rapid.api.redpill.ai";
 // Phases of a protection session that lost its verified service.
 const OUTAGE_PHASES = ["reconnecting", "interrupted"];
 const HOME = os.homedir();

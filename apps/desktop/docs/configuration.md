@@ -51,6 +51,11 @@ The service generates the web UI password when none is set; see
 [Web UI](cli.md#web-ui). A `password-hash` in its place comes from an earlier
 version and keeps signing in until a new password replaces it.
 
+Existing RedPill and Phala profiles with their previous preset URLs use the
+Rapid endpoints when loaded. The next settings write saves the new URLs.
+Version 1 profile backups with the previous preset URLs can still be imported.
+Saved API keys and account sign-ins carry over.
+
 Usage history, agent connection records, agent tokens, caches, locks and logs
 are state, not settings; they stay in the app data directory. So does
 `local-state.json` (owner-only), which holds secrets that describe this device

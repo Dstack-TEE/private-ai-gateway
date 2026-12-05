@@ -2313,7 +2313,7 @@ async fn a_managed_rotation_is_not_reported_as_a_failed_verification() {
 #[tokio::test]
 #[ignore]
 async fn stale_pin_heals_against_live_service() {
-    let base = "https://inference.phala.com";
+    let base = "https://rapid.inference.phala.com";
     let (tx, _rx) = mpsc::unbounded_channel();
     let state = state_over(base.to_string(), tx);
     let stale = "00".repeat(32);

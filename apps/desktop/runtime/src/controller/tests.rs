@@ -143,7 +143,7 @@ fn completed_authorization_is_staged_until_explicit_save_and_bound_to_its_provid
             id: "profile-test".into(),
             name: "Phala".into(),
             provider: ServiceProvider::Phala,
-            remote_url: "https://inference.phala.com".into(),
+            remote_url: "https://rapid.inference.phala.com".into(),
         };
         let auth = ProfileAuth::OAuth {
             account_id: "account-test".into(),
@@ -198,7 +198,7 @@ fn completed_authorization_is_staged_until_explicit_save_and_bound_to_its_provid
         assert!(runtime.state().profiles.is_empty());
         let different_provider = ConfidentialProfileInput {
             provider: ServiceProvider::Redpill,
-            remote_url: "https://tee.redpill.ai".into(),
+            remote_url: "https://rapid.api.redpill.ai".into(),
             ..profile
         };
         assert_eq!(
@@ -263,7 +263,7 @@ fn offline_removal_queues_cleanup_and_uncommitted_retirement_preserves_active_ke
                 settings_config::Profile {
                     name: "Test".into(),
                     provider: ServiceProvider::Redpill,
-                    remote_url: "https://tee.redpill.ai".into(),
+                    remote_url: "https://rapid.api.redpill.ai".into(),
                     auth: ProfileAuth::OAuth {
                         account_id: "user_test".into(),
                         account_name: None,
@@ -514,7 +514,7 @@ fn busy_save_is_a_definite_rejection_not_an_unknown_operation() {
         id: "profile-test".into(),
         name: "Test".into(),
         provider: desktop_core::contracts::ServiceProvider::Redpill,
-        remote_url: "https://tee.redpill.ai".into(),
+        remote_url: "https://rapid.api.redpill.ai".into(),
     };
     let result = runtime
         .begin_account_save(
@@ -800,7 +800,7 @@ fn recovery_keeps_agent_routes_and_tokens_but_pauses_their_requests() {
         api_key_saved: true,
         session_active: true,
         config: StartConfig {
-            remote_url: "https://inference.phala.com".into(),
+            remote_url: "https://rapid.inference.phala.com".into(),
         },
         ..Default::default()
     };
@@ -1146,7 +1146,7 @@ fn network_loss_revokes_session_and_manual_stop_cancels_recovery() {
             ..Default::default()
         },
         config: StartConfig {
-            remote_url: "https://inference.phala.com".into(),
+            remote_url: "https://rapid.inference.phala.com".into(),
         },
         ..Default::default()
     });
@@ -1533,7 +1533,7 @@ fn an_address_change_reconnects_only_a_remote_service() {
     }
     runtime
         .manager
-        .restore_snapshot(verified("https://inference.phala.com"));
+        .restore_snapshot(verified("https://rapid.inference.phala.com"));
     runtime.system_resumed();
     assert!(runtime
         .recover_network()
@@ -1571,13 +1571,17 @@ fn clearing_an_account_key_queues_its_revocation() {
         .update_config(|settings| {
             settings.upsert(
                 "account".into(),
-                profile(ServiceProvider::Redpill, "https://tee.redpill.ai", account),
+                profile(
+                    ServiceProvider::Redpill,
+                    "https://rapid.api.redpill.ai",
+                    account,
+                ),
             )?;
             settings.upsert(
                 "manual".into(),
                 profile(
                     ServiceProvider::Phala,
-                    "https://inference.phala.com",
+                    "https://rapid.inference.phala.com",
                     ProfileAuth::ApiKey,
                 ),
             )?;
@@ -1901,7 +1905,7 @@ fn an_address_change_restarts_only_a_session_whose_service_stopped_answering() {
         let started = runtime
             .manager
             .start(StartConfig {
-                remote_url: "https://inference.phala.com".into(),
+                remote_url: "https://rapid.inference.phala.com".into(),
             })
             .unwrap();
         executor
@@ -1943,7 +1947,7 @@ fn verifying_the_protecting_profile_does_not_interrupt_it() {
         id: "work".into(),
         name: "Work".into(),
         provider: ServiceProvider::Custom,
-        remote_url: "https://inference.phala.com".into(),
+        remote_url: "https://rapid.inference.phala.com".into(),
     };
     executor
         .block_on(runtime.save_configuration(input(), Some("sk-test-key-0123456789".into())))

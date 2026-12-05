@@ -477,7 +477,7 @@ fn service_disable_succeeds_without_a_windows_backend_login_service() {
 fn agents_connect_starts_protection_only_with_consent_and_outside_dry_run() {
     let backend = Backend::start();
     let backup = backend.directory.path().join("profiles-connect.json");
-    fs::write(&backup, r#"{"version":1,"profiles":[{"name":"Work","provider":"phala","remoteUrl":"https://inference.phala.com"}]}"#).unwrap();
+    fs::write(&backup, r#"{"version":1,"profiles":[{"name":"Work","provider":"phala","remoteUrl":"https://rapid.inference.phala.com"}]}"#).unwrap();
     backend.run(&["profiles", "import", backup.to_str().unwrap(), "--yes"]);
     backend.run(&["agents", "connect", "codex", "--dry-run"]);
     assert_eq!(backend.run(&["status"])["gateway"]["sessionActive"], false);
@@ -1810,7 +1810,7 @@ fn reset_settings_preserves_user_data_and_requires_explicit_consent() {
     let _default_port = port_lock(4180);
     let backend = Backend::start();
     let backup = backend.directory.path().join("profiles-reset.json");
-    fs::write(&backup, r#"{"version":1,"profiles":[{"name":"Work","provider":"phala","remoteUrl":"https://inference.phala.com"}]}"#).unwrap();
+    fs::write(&backup, r#"{"version":1,"profiles":[{"name":"Work","provider":"phala","remoteUrl":"https://rapid.inference.phala.com"}]}"#).unwrap();
     backend.run(&["profiles", "import", backup.to_str().unwrap(), "--yes"]);
     backend.run(&["settings", "set", "appearance", "dark", "--yes"]);
     backend.run(&["settings", "set", "connect-on-launch", "true", "--yes"]);
@@ -1888,7 +1888,7 @@ fn two_cli_clients_share_state_and_disconnect_does_not_stop_service() {
     assert_eq!(state["gateway"]["clientKeyRevision"], 1);
     assert_eq!(state["gateway"]["clientKeyAvailable"], true);
     let backup = backend.directory.path().join("profiles.json");
-    fs::write(&backup, r#"{"version":1,"profiles":[{"name":"Work","provider":"phala","remoteUrl":"https://inference.phala.com"}]}"#).unwrap();
+    fs::write(&backup, r#"{"version":1,"profiles":[{"name":"Work","provider":"phala","remoteUrl":"https://rapid.inference.phala.com"}]}"#).unwrap();
     backend.run(&["profiles", "import", backup.to_str().unwrap(), "--yes"]);
     let exported = backend.directory.path().join("exported.json");
     backend.run(&["profiles", "export", "--output", exported.to_str().unwrap()]);

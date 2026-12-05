@@ -35,7 +35,7 @@ Then call Chat Completions as usual. Replace `YOUR_API_KEY` and `MODEL_ID`
 with values from your provider:
 
 ```bash
-pap curl https://tee.redpill.ai/v1/chat/completions -- \
+pap curl https://rapid.api.redpill.ai/v1/chat/completions -- \
   --fail-with-body \
   --no-buffer \
   --header "Authorization: Bearer YOUR_API_KEY" \
@@ -67,7 +67,7 @@ channel-binding checks; [Verified providers](#verified-providers) says what
 those checks prove for each provider. See
 [Make a request fail closed](#make-a-request-fail-closed).
 
-`tee.redpill.ai` is a live deployment operated outside this repository, and
+`rapid.api.redpill.ai` is a live deployment operated outside this repository, and
 this project does not issue its API keys. The [quickstart](docs/quickstart.md)
 walks through inspecting the evidence, pinning a release, and verifying a
 response receipt, which `pap curl` does not do.
