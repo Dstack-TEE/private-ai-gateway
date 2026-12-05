@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.0-beta.2](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.13.0-beta.1...desktop-v0.13.0-beta.2) (2026-12-05)
+
+
+### Bug Fixes
+
+* **desktop:** serve update feeds from pkg.redpill.ai ([#762](https://github.com/Dstack-TEE/private-ai-gateway/issues/762)) ([5dd743b](https://github.com/Dstack-TEE/private-ai-gateway/commit/5dd743b8bf1280acd76a1115db8a0cb5ab0d4924))
+
 ## [0.13.0-beta.1](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.12.2...desktop-v0.13.0-beta.1) (2026-12-05)
 
 
