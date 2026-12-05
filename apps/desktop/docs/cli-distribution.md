@@ -267,6 +267,16 @@ release order and key rotation procedure.
 [Updates by installation](distribution.md#updates-by-installation) describes
 how every installation updates.
 
+| Installation | Updates |
+| --- | --- |
+| DEB | Downloads configure the signed APT repository by default. Use `apt upgrade` after refreshing the package lists. |
+| RPM | Downloads configure the signed RPM repository by default. Use `dnf upgrade` or `zypper update`. |
+
+`pap update` shows the upgrade command for both automatic and manual
+repository setups. See the [APT](../../../docs/private-ai-proxy-install.md#apt-on-debian-and-ubuntu)
+and [DNF and Zypper](../../../docs/private-ai-proxy-install.md#dnf-and-zypper)
+instructions for opting out.
+
 AppImage is intentionally unsupported. Its temporary mount cannot provide a
 stable executable lifetime for a background service that survives the UI process. Existing
 AppImage installations cannot automatically change bundle type and require a

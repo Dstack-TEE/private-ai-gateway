@@ -221,8 +221,25 @@ without `--omit=optional` or `--no-optional`.
 
 ## APT on Debian and Ubuntu
 
-The signed APT and RPM repositories are available starting with the 0.12.0
-stable release.
+Installing or upgrading to a current desktop or CLI DEB configures the signed
+APT repository automatically. It uses the keyring shipped in
+`/usr/share/keyrings/private-ai-proxy-archive-keyring.gpg`. A prerelease DEB
+adds both the stable and beta suites when it creates the source. Future
+updates arrive through `sudo apt update && sudo apt upgrade`.
+
+To opt out before installing, preseed debconf for the package you are
+installing. Use `private-ai-proxy-cli` in place of `private-ai-proxy` for
+the CLI-only DEB.
+
+```sh
+echo 'private-ai-proxy shared/private-ai-proxy/add-repository boolean false' | sudo debconf-set-selections
+```
+
+APT sources already pointing to this repository are kept as configured. You
+can also set up the repository manually before installing the package or when
+you have opted out. If a package has already created the source, remove it
+before replacing it with the manual setup below. When using the generated
+source, edit its `Suites:` line to add or remove `beta`.
 
 Bootstrap the repository key and verify its primary fingerprint before installing
 it. The fingerprint must be `1857 9A14 41C5 278F B2B1 A943 060C 5C65 1FC4 6140`.
@@ -256,6 +273,19 @@ uninstalling the package. Repeat the key setup when the repository certificate
 is rotated.
 
 ## DNF and Zypper
+
+Installing or upgrading to a current desktop or CLI RPM configures the signed
+repository in `/etc/yum.repos.d/` on DNF systems or `/etc/zypp/repos.d/` on
+Zypper systems. The repository uses the key shipped in the package. A prerelease
+RPM adds the beta repository alongside stable when it creates the configuration.
+Future updates arrive through `sudo dnf upgrade` or `sudo zypper update`.
+
+To opt out before installing, set `repo_add_once="false"` in
+`/etc/default/private-ai-proxy`. The opt-out applies to both packages.
+An existing manual configuration is preserved. Follow the steps below
+to set up the repository manually, including on systems that have opted out.
+If a package has already created the repo file, remove it before replacing
+it with the manual configuration.
 
 Verify the repository key against the same primary fingerprint shown above.
 DNF may also request confirmation of the key for repository metadata.
@@ -400,13 +430,14 @@ The install scripts automatically write or refresh `.private-ai-proxy-receipt`
 next to the executable on each normal upgrade. Only Unix script installs last
 laid down by an older installer without receipt support need a one-time rerun
 with their original install and bin directories. Linux native packages and the
-Homebrew formula are detected through their package managers.
+Homebrew formula are detected through their package managers. `pap update`
+recognizes both automatic and manual repository setups when the source is enabled.
 
 | Installation | How to update |
 | --- | --- |
 | macOS or Linux install script | Run `pap update`. If a managed command link is missing from PATH, rerun the [installer](#macos-and-linux) with the original directories. |
-| Linux DEB package | Use Settings > About for the desktop app or `pap update` for the CLI. If the APT repository is configured, follow the APT command shown there. |
-| Linux RPM package | Use Settings > About for the desktop app or `pap update` for the CLI. If the RPM repository is configured, follow the package manager command shown there. Older desktop RPMs may need a [manual upgrade](#verify-linux-packages) first. |
+| Linux DEB package | The signed repository is enabled by default. Run `sudo apt update && sudo apt upgrade`. If you opted out, use Settings > About or `pap update` for direct updates. |
+| Linux RPM package | The signed repository is enabled by default. Run `sudo dnf upgrade` or `sudo zypper update`. If you opted out, use Settings > About or `pap update` for direct updates. Older desktop RPMs may need a [manual upgrade](#verify-linux-packages) first. |
 | Arch package with the pacman repository | Run `sudo pacman -Syu`. |
 | Arch package without the pacman repository | Run `pap update` for both desktop and CLI-only installs. For manual installation, follow [Verify Linux packages](#verify-linux-packages). |
 | npm, pnpm, Bun, or Yarn Classic | Run `pap update` and follow the command for your package manager. The npm command uses the prefix where this copy is installed. On Windows, stop the background service with the first command before running the package manager to unlock the executable. |
@@ -415,6 +446,11 @@ Homebrew formula are detected through their package managers.
 | Desktop app | Check for updates in Settings > About. For Mac App Store installs, use the App Store. |
 
 ## Uninstall
+
+Uninstalling the desktop or CLI package removes the repository file created
+by the package. Use `sudo apt purge private-ai-proxy` (or
+`private-ai-proxy-cli`) to also clear its debconf configuration. The RPM opt-out
+in `/etc/default/private-ai-proxy` persists until you remove it.
 
 To remove a Linux package repository after uninstalling the desktop app or CLI,
 remove the configuration for the channels you enabled.

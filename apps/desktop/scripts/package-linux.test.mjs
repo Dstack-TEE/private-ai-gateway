@@ -53,7 +53,7 @@ test("rpm orders prereleases before their release and after earlier packages", {
   assert.equal(rpmCompare(beta, stable), -1);
 });
 
-const nfpmAvailable = available("nfpm") && available("dpkg-deb") && available("bsdtar");
+const nfpmAvailable = available("nfpm") && available("dpkg-deb") && available("bsdtar") && available("gpg");
 // libarchive reads RPM and Arch packages alike.
 const member = (file, name) => execFileSync("bsdtar", ["-xOf", file, name], { encoding: "utf8" });
 const pkginfo = (file) => member(file, ".PKGINFO");
@@ -107,7 +107,7 @@ test("the Tauri payload and dependencies ship with signed updater packages", { s
     assert.deepEqual(packages, [deb, rpm, arch]);
     assert.deepEqual((await readdir(release)).sort(), [deb, `${deb}.sig`, arch, rpm, `${rpm}.sig`].map((file) => path.basename(file)).sort());
     assert.equal(output("dpkg-deb", ["-f", deb, "Version"]), "1.2.3~beta.4");
-    assert.equal(output("dpkg-deb", ["-f", deb, "Depends"]), debDepends);
+    assert.equal(output("dpkg-deb", ["-f", deb, "Depends"]), `${debDepends}, debconf (>= 0.5) | debconf-2.0`);
     assert.equal(output("dpkg-deb", ["-f", deb, "Provides"]), "private-ai-proxy-cli (= 1.2.3~beta.4)");
     assert.equal(output("dpkg-deb", ["-f", deb, "Conflicts"]), "private-ai-proxy-cli");
     const unit = "usr/lib/systemd/user/private-ai-proxy.service";
@@ -134,7 +134,8 @@ test("the Tauri payload and dependencies ship with signed updater packages", { s
     assert.doesNotMatch(debListing(deb), /^(?!.* 2026-01-01 00:00 ).+$/m);
     // The pre-removal hook preserves upgrades and cleans up user services on removal.
     assert.match(output("dpkg-deb", ["-I", deb]), /^ +\d+ bytes, +\d+ lines +\* +prerm +#!\/bin\/sh$/m);
-    assert.doesNotMatch(output("dpkg-deb", ["-I", deb]), /preinst|postinst|postrm/);
+    assert.doesNotMatch(output("dpkg-deb", ["-I", deb]), /preinst/);
+    assert.match(output("dpkg-deb", ["-I", deb, "postinst"]), /^Suites: stable beta$/m);
     const uninstall = /run_for_user service disable --for-uninstall/;
     assert.match(output("dpkg-deb", ["-I", deb, "prerm"]), uninstall);
     execFileSync("sh", ["-c", 'dpkg-deb -I "$1" prerm | sh -s failed-upgrade 0.1.7~beta.4', "sh", deb]);
@@ -144,7 +145,7 @@ test("the Tauri payload and dependencies ship with signed updater packages", { s
       assert.equal(query("%{PACKAGER}"), maintainer);
       assert.equal(
         query("[%{FILENAMES}|%{FILEMODES:perms}|%{FILELINKTOS}\n]").replace(/\|l[-rwx]{9}\|/g, "|link|"),
-        "/usr/bin/aci|link|private-ai-proxy\n/usr/bin/pap|link|private-ai-proxy\n/usr/bin/private-ai-proxy|-rwxr-xr-x|\n/usr/bin/private-ai-proxy-desktop|-rwxr-xr-x|\n/usr/lib/systemd/user/private-ai-proxy.service|-rw-r--r--|\n/usr/share/applications/Private AI Proxy.desktop|-rw-r--r--|",
+        "/usr/bin/aci|link|private-ai-proxy\n/usr/bin/pap|link|private-ai-proxy\n/usr/bin/private-ai-proxy|-rwxr-xr-x|\n/usr/bin/private-ai-proxy-desktop|-rwxr-xr-x|\n/usr/lib/systemd/user/private-ai-proxy.service|-rw-r--r--|\n/usr/share/applications/Private AI Proxy.desktop|-rw-r--r--|\n/usr/share/keyrings/private-ai-proxy-archive-keyring.asc|-rw-r--r--|",
       );
       assert.match(output("rpm", ["-qp", "--requires", rpm]), /^libwebkit2gtk-4\.1\.so\.0\(\)\(64bit\)$/m);
       assert.match(output("rpm", ["-qp", "--requires", rpm]), /^test-package >= 1\.0$/m);
@@ -188,7 +189,7 @@ test("CLI packages keep executables in libexec, alias symlinks", { skip: !nfpmAv
     assert.equal(output("dpkg-deb", ["-f", deb, "Replaces"]), "private-ai-proxy");
     assert.equal(output("dpkg-deb", ["-f", deb, "Provides"]), "");
     const listing = debListing(deb);
-    assert.doesNotMatch(listing, /private-ai-proxy-archive-keyring\.gpg/);
+    assert.match(listing, /-rw-r--r-- root\/root .* \.\/usr\/share\/keyrings\/private-ai-proxy-archive-keyring\.gpg$/m);
     assert.match(listing, /\.\/usr\/bin\/private-ai-proxy -> \.\.\/libexec\/private-ai-proxy\/private-ai-proxy$/m);
     assert.match(listing, /\.\/usr\/bin\/pap -> private-ai-proxy$/m);
     assert.match(listing, /\.\/usr\/bin\/aci -> private-ai-proxy$/m);

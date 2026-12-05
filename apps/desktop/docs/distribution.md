@@ -551,7 +551,7 @@ Only a manifest with every desktop target advances a feed.
 | Windows desktop via WinGet | WinGet or the signed NSIS updater | Upgrade with WinGet or in the desktop app | Close the app for package manager upgrades |
 | Windows CLI via WinGet | WinGet stable package | `pap update` prints the WinGet upgrade command | Existing processes must close before upgrading |
 | Windows NSIS (current user) | `windows-<arch>` (the updater falls back from `windows-<arch>-nsis`) | In-app: the signed setup runs with `/P /UPDATE /R` | The app stops the owned backend for an update. The installer checks that the backend has exited, preserves connected agents and the user `PATH` entry, and relaunches the app to resume protection. If a check fails before any file is replaced, it relaunches the installed app instead |
-| Linux packages with an APT, DNF, or Zypper repository | Enabled stable and beta repositories | `pap update` and Settings > About show the package manager’s upgrade command | The next launch starts the new backend |
+| Linux DEB or RPM with a repository | Enabled stable and beta repositories, configured automatically by downloaded packages unless opted out | `pap update` and Settings > About show the APT, DNF, or Zypper upgrade command | The next launch starts the new backend |
 | Linux desktop DEB without its repository | `linux-<arch>-deb` | In-app: `pkexec dpkg -i` (then zenity/kdialog with `sudo -S`, then `sudo`) | The owned backend is stopped first. The relaunched app starts the new backend using the packaged systemd user service when enabled |
 | Linux desktop RPM without its repository | `linux-<arch>-rpm` | In-app: [reuse the registered key or import the embedded release certificate](#linux-release-signing), then run `rpm -U`. Privileged operations use `pkexec` with the same fallbacks as DEB | As DEB |
 | Arch User Repository desktop and CLI packages | Stable releases | Update with an AUR helper or rebuild with `makepkg`. The app shows the AUR package details | The next launch starts the new backend |
@@ -669,7 +669,8 @@ from the default branch to rebuild the repositories. It uses the
 `desktop-release` environment's existing OpenPGP signing key,
 `PKG_REPO_R2_ACCESS_KEY_ID`, and `PKG_REPO_R2_SECRET_ACCESS_KEY` along with the
 `PKG_REPO_R2_ENDPOINT` and `PKG_REPO_R2_BUCKET` variables. The repository URL in
-`packaging/linux-repository-url.txt` is shared with APT and pacman detection.
+`packaging/linux-repository-url.txt` is shared by the DEB and RPM installers
+and by APT and pacman detection.
 
 The APT and RPM build reconstructs the latest five signed stable and ten
 signed beta versions from public GitHub release assets. It verifies `SHA256SUMS.asc`
@@ -696,11 +697,12 @@ generation so clients already reading its metadata can finish their update.
 A fresh request during an RPM or pacman metadata and detached-signature update can be
 rejected and succeed on retry.
 
-The APT source uses a keyring installed by the administrator under
-`/etc/apt/keyrings` so the repository stays valid after removing either
-package. During a planned rotation, publish the certificate with both signing
-subkeys and ask APT users to refresh their repository keyring before the
-signer changes.
+The published APT source for manual setup uses the administrator's keyring
+under `/etc/apt/keyrings`. The DEB and RPM installers use their packaged
+keyrings under `/usr/share/keyrings` and remove the repository files they
+created when the package is removed. During a planned rotation, publish
+the certificate with both signing subkeys and ensure users have the updated
+keyring before the signer changes.
 
 ### Arch User Repository
 
