@@ -253,6 +253,156 @@ async fn verified(state: &ProxyState, upstream: &str, generation: u64, epoch: u6
     });
 }
 
+#[tokio::test]
+async fn usage_requires_an_active_local_token_and_a_verified_session() {
+    let (state, mut events) = state();
+    state.set_tokens(tokens());
+    let proxy = spawn(router(state)).await;
+    let client = reqwest::Client::new();
+    let url = format!("{proxy}/v1/usage");
+
+    let response = client.get(&url).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let response = client
+        .get(&url)
+        .bearer_auth("inactive-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    let response = client
+        .get(&url)
+        .bearer_auth("opencode-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "gateway_not_verified");
+    assert!(matches!(
+        events.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+}
+
+#[tokio::test]
+async fn usage_relays_the_profile_key_query_and_upstream_response() {
+    use std::sync::atomic::AtomicUsize;
+
+    let cases = [
+        (
+            StatusCode::OK,
+            "no-store",
+            r#"{"mode":"quota_limited","isValid":true}"#,
+        ),
+        (
+            StatusCode::UNAUTHORIZED,
+            "private, no-store",
+            r#"{"error":"key rejected"}"#,
+        ),
+    ];
+    let query = "start_date=2026-01-01&timezone=US%2FPacific&limit=1&limit=2";
+    let calls = Arc::new(AtomicUsize::new(0));
+    let upstream = spawn(
+        Router::new()
+            .route(
+                "/v1/models",
+                get(|| async { Json(json!({"data": [{"id": "text"}]})) }),
+            )
+            .route(
+                "/v1/usage",
+                get({
+                    let calls = calls.clone();
+                    move |uri: Uri, headers: HeaderMap| {
+                        let index = calls.fetch_add(1, Ordering::SeqCst);
+                        async move {
+                            assert_eq!(uri.query(), Some(query));
+                            assert_eq!(headers[header::AUTHORIZATION], "Bearer profile-test-key");
+                            assert!(!headers.contains_key("x-api-key"));
+                            let (status, cache_control, body) = cases[index];
+                            (status, [(header::CACHE_CONTROL, cache_control)], body)
+                        }
+                    }
+                }),
+            ),
+    )
+    .await;
+    let (state, mut events) = state();
+    state.set_tokens(tokens());
+    state.set_api_key(Some("profile-test-key".to_string()));
+    verified(&state, &upstream, 1, 1).await;
+    let proxy = spawn(router(state)).await;
+    let client = reqwest::Client::new();
+    let url = format!("{proxy}/v1/usage?{query}");
+
+    for ((status, cache_control, body), token) in cases
+        .into_iter()
+        .zip(["opencode-token", "local-tools-token"])
+    {
+        let response = client
+            .get(&url)
+            .header("x-api-key", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], cache_control);
+        assert_eq!(response.bytes().await.unwrap().as_ref(), body.as_bytes());
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), cases.len());
+    assert!(matches!(
+        events.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+}
+
+#[tokio::test]
+async fn usage_stops_delivering_body_when_the_local_token_is_revoked() {
+    let resume = Arc::new(tokio::sync::Notify::new());
+    let upstream = spawn(
+        Router::new()
+            .route(
+                "/v1/models",
+                get(|| async { Json(json!({"data": [{"id": "text"}]})) }),
+            )
+            .route(
+                "/v1/usage",
+                get({
+                    let resume = resume.clone();
+                    move || async move {
+                        Body::from_stream(async_stream::stream! {
+                            yield Ok::<_, std::io::Error>(Bytes::from_static(b"{"));
+                            resume.notified().await;
+                            yield Ok(Bytes::from_static(br#""isValid":true}"#));
+                        })
+                    }
+                }),
+            ),
+    )
+    .await;
+    let (state, _events) = state();
+    state.set_tokens(tokens());
+    state.set_api_key(Some("profile-test-key".to_string()));
+    verified(&state, &upstream, 1, 1).await;
+    let proxy = spawn(router(state.clone())).await;
+    let mut response = reqwest::Client::new()
+        .get(format!("{proxy}/v1/usage"))
+        .bearer_auth("opencode-token")
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.chunk().await.unwrap().unwrap(), "{");
+
+    state.set_tokens(state.tokens().without("opencode"));
+    resume.notify_one();
+
+    let error = response.chunk().await.unwrap_err();
+    assert!(error.is_decode() && !error.is_timeout(), "{error}");
+}
+
 /// A model the service added since the last read works on its first
 /// request; a misspelled one costs a single read.
 #[tokio::test]

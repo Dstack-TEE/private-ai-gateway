@@ -835,51 +835,10 @@ async fn forward(
             rejection,
         );
     }
-    // Once the verifier call is polled, bytes may have reached the remote service even
-    // if revocation, timeout, or a connection failure prevents a response.
-    // Those failures must never be described as a local rejection.
-    let call = async move {
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            service.clone().call(request, Some(context))
-        })) {
-            Ok(future) => std::panic::AssertUnwindSafe(future).catch_unwind().await,
-            Err(panic) => Err(panic),
-        }
-    };
-    let sent = tokio::select! {
-        biased;
-        _ = delivery.cancelled() => None,
-        result = tokio::time::timeout(VERIFIER_CALL_TIMEOUT, call) => Some(result),
-    };
-    let Some(sent) = sent else {
-        let rejection = Rejection::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "revoked",
-            "Credentials or the verified session were revoked before the service answered; \
-             whether the request was delivered is unknown",
-        );
-        return reject_after_send(
-            &state, generation, request_id, session_id, agent, path, model, surface, rejection,
-        );
-    };
-    let upstream = match sent {
-        Ok(Ok(response)) => response,
-        Ok(Err(_)) => {
-            let rejection = Rejection::new(
-                StatusCode::BAD_GATEWAY,
-                "upstream_unreachable",
-                "The verified upstream handler failed before returning a response",
-            );
-            return reject_after_send(
-                &state, generation, request_id, session_id, agent, path, model, surface, rejection,
-            );
-        }
-        Err(_) => {
-            let rejection = Rejection::new(
-                StatusCode::GATEWAY_TIMEOUT,
-                "upstream_timeout",
-                "The verified upstream did not return a response in time",
-            );
+    // Once the verifier call is polled, bytes may have reached the service.
+    let upstream = match call_verified(service, request, Some(context), &delivery).await {
+        Ok(response) => response,
+        Err(rejection) => {
             return reject_after_send(
                 &state, generation, request_id, session_id, agent, path, model, surface, rejection,
             );
@@ -994,18 +953,16 @@ async fn forward(
             builder = builder.header(name.as_str(), value.as_bytes());
         }
     }
-    let mut stream = upstream.into_body().into_data_stream();
-    let event_state = state.clone();
     let event_request_id = request_id;
     let event_session_id = session_id.to_string();
     let event_agent = agent.to_string();
     let event_path = path.to_string();
     let event_model = model;
     let event_receipt_id = receipt_id;
-    let body = async_stream::stream! {
-        let mut report = UsageReport {
+    let body = deliver_body(upstream.into_body(), delivery, move || {
+        Some(UsageReport {
             capture: Some(UsageCapture::new(streamed, surface)),
-            state: event_state,
+            state,
             event: ProxyEvent {
                 generation,
                 request_id: event_request_id,
@@ -1030,13 +987,34 @@ async fn forward(
                 cache_write_tokens: None,
                 cost_usd: None,
             },
-        };
+        })
+    });
+    builder.body(body).unwrap_or_else(|_| {
+        error_response(
+            surface,
+            StatusCode::BAD_GATEWAY,
+            "upstream_unreachable",
+            "The verified gateway returned an unusable response",
+        )
+    })
+}
+
+fn deliver_body(
+    upstream: Body,
+    delivery: CancellationToken,
+    make_report: impl FnOnce() -> Option<UsageReport> + Send + 'static,
+) -> Body {
+    let mut stream = upstream.into_data_stream();
+    Body::from_stream(async_stream::stream! {
+        let mut report = make_report();
         loop {
             let chunk = tokio::select! {
                 biased;
                 _ = delivery.cancelled() => {
-                    report.event.status = 502;
-                    report.event.detail = "Response stream interrupted because protection or credentials were revoked".into();
+                    if let Some(report) = &mut report {
+                        report.event.status = 502;
+                        report.event.detail = "Response stream interrupted because protection or credentials were revoked".into();
+                    }
                     yield Err(std::io::Error::other("Response delivery revoked"));
                     break;
                 }
@@ -1045,26 +1023,60 @@ async fn forward(
             let Some(chunk) = chunk else { break; };
             match chunk {
                 Ok(bytes) => {
-                    if let Some(capture) = &mut report.capture { capture.push(&bytes); }
+                    if let Some(capture) = report.as_mut().and_then(|report| report.capture.as_mut()) {
+                        capture.push(&bytes);
+                    }
                     yield Ok::<Bytes, std::io::Error>(bytes);
                 }
                 Err(error) => {
-                    report.event.status = 502;
-                    report.event.detail = "Upstream response stream interrupted".into();
+                    if let Some(report) = &mut report {
+                        report.event.status = 502;
+                        report.event.detail = "Upstream response stream interrupted".into();
+                    }
                     yield Err(std::io::Error::other(error));
                     break;
                 }
             }
         }
-    };
-    builder.body(Body::from_stream(body)).unwrap_or_else(|_| {
-        error_response(
-            surface,
-            StatusCode::BAD_GATEWAY,
-            "upstream_unreachable",
-            "The verified gateway returned an unusable response",
-        )
     })
+}
+
+async fn call_verified(
+    service: Arc<dyn VerifiedService>,
+    request: Request<Body>,
+    context: Option<ForwardContext>,
+    delivery: &CancellationToken,
+) -> Result<Response, Rejection> {
+    let call = async move {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            service.call(request, context)
+        })) {
+            Ok(future) => std::panic::AssertUnwindSafe(future).catch_unwind().await,
+            Err(panic) => Err(panic),
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = delivery.cancelled() => Err(Rejection::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "revoked",
+            "Credentials or the verified session were revoked before the service answered; \
+             whether the request was delivered is unknown",
+        )),
+        result = tokio::time::timeout(VERIFIER_CALL_TIMEOUT, call) => match result {
+            Ok(Ok(response)) => Ok(response),
+            Ok(Err(_)) => Err(Rejection::new(
+                StatusCode::BAD_GATEWAY,
+                "upstream_unreachable",
+                "The verified upstream handler failed before returning a response",
+            )),
+            Err(_) => Err(Rejection::new(
+                StatusCode::GATEWAY_TIMEOUT,
+                "upstream_timeout",
+                "The verified upstream did not return a response in time",
+            )),
+        },
+    }
 }
 
 /// Standard hop-by-hop names plus whatever the `Connection` header names.

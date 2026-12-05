@@ -74,12 +74,19 @@ audited afterward; an audit failure updates Usage but cannot retract bytes that
 were already delivered. Usage keeps each checked receipt, shown in the request's
 receipt details and printed by [`pap usage show <id> --receipt`](docs/cli.md#coverage).
 
-The Local API exposes `GET /v1/models`, plus `POST /v1/chat/completions`,
-`POST /v1/messages`, `POST /v1/messages/count_tokens`, `POST /v1/responses`,
-`POST /v1/responses/compact`, `POST /v1/systemone`,
+The Local API exposes `GET /v1/models` and `GET /v1/usage`, plus
+`POST /v1/chat/completions`, `POST /v1/messages`, `POST /v1/messages/count_tokens`,
+`POST /v1/responses`, `POST /v1/responses/compact`, `POST /v1/systemone`,
 `POST /v1/images/generations`, and `POST /v1/audio/transcriptions`. System One,
 image generation, and audio transcription are available only to the local-tools
-token; all inference routes require a verified session and a model from its catalog.
+token. All inference routes require a verified session and a model from its catalog.
+
+`GET /v1/usage` accepts any active Local API token and reads the profile key's
+usage from the verified gateway. The Local API forwards the query and returns
+the gateway's status, body, and `Cache-Control` without caching or recording
+the lookup in Usage. The response body stops streaming if credentials or the
+verified session are revoked during delivery.
+
 System One and image generation accept native buffered JSON.
 Image generation additionally requires the model to advertise `image` in
 `output_modalities` and the remote gateway to support the endpoint. Image
