@@ -119,7 +119,9 @@ fn resolve(profile: &ProfileConfiguration) -> Result<ConfidentialProfile, String
             id: "import-validation".into(),
             name: profile.name.clone(),
             provider: profile.provider,
-            remote_url: profile.remote_url.clone(),
+            remote_url: config::migrated_preset_url(profile.provider, &profile.remote_url)
+                .unwrap_or(&profile.remote_url)
+                .to_owned(),
         },
         None,
     )
@@ -215,9 +217,15 @@ mod tests {
         let mut settings = Config::default();
         assert_eq!(backup().merge(&mut settings).unwrap().imported, 1);
         assert_eq!(settings.profiles[0].verified_at, None);
+        assert_eq!(
+            settings.profiles[0].remote_url,
+            "https://rapid.inference.phala.com"
+        );
         let id = settings.active_profile.clone();
         assert!(settings.profiles.contains_key(&id));
-        assert_eq!(backup().merge(&mut settings).unwrap().skipped, 1);
+        let mut current = backup();
+        current.profiles[0].remote_url = "https://rapid.inference.phala.com".into();
+        assert_eq!(current.merge(&mut settings).unwrap().skipped, 1);
         assert_eq!(settings.active_profile, id);
         let mut invalid = backup();
         invalid.profiles[0].remote_url = "http://untrusted.example".into();

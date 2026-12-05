@@ -263,7 +263,7 @@ async fn ready_event_loads_catalog_before_opening_the_session() {
     ));
     let started = manager
         .start(StartConfig {
-            remote_url: "https://inference.phala.com".into(),
+            remote_url: "https://rapid.inference.phala.com".into(),
         })
         .unwrap();
     let identity = identity_event(serde_json::json!({
@@ -287,7 +287,7 @@ async fn ready_event_loads_catalog_before_opening_the_session() {
             proxy.session().generation,
             VerifierEvent::Ready {
                 identity,
-                remote_url: "https://inference.phala.com".into(),
+                remote_url: "https://rapid.inference.phala.com".into(),
                 service: http_service(&base),
             },
         )
@@ -368,7 +368,7 @@ async fn a_failed_reverification_retires_the_verifier_for_a_retry() {
     ));
     let started = manager
         .start(StartConfig {
-            remote_url: "https://inference.phala.com".into(),
+            remote_url: "https://rapid.inference.phala.com".into(),
         })
         .unwrap();
     let session_id = started.session_id.unwrap();
@@ -624,7 +624,7 @@ fn unexpected_termination_revokes_forwarding_and_requests_reconnect() {
     ));
     manager
         .start(StartConfig {
-            remote_url: "https://inference.phala.com".into(),
+            remote_url: "https://rapid.inference.phala.com".into(),
         })
         .unwrap();
     let generation = proxy.session().generation;
@@ -663,7 +663,7 @@ fn explicit_stop_stops_the_task_and_ends_the_session() {
     ));
     manager
         .start(StartConfig {
-            remote_url: "https://inference.phala.com".into(),
+            remote_url: "https://rapid.inference.phala.com".into(),
         })
         .unwrap();
     let state = manager.stop().unwrap();
@@ -686,7 +686,7 @@ async fn silent_verifier_times_out_without_stopping_a_completed_verification() {
         AppState::default(),
     ));
     let config = StartConfig {
-        remote_url: "https://inference.phala.com".into(),
+        remote_url: "https://rapid.inference.phala.com".into(),
     };
     manager.start(config.clone()).unwrap();
     tokio::task::yield_now().await;
@@ -731,7 +731,7 @@ fn keyset_change_requests_fresh_verification_without_ending_the_session() {
     ));
     manager
         .start(StartConfig {
-            remote_url: "https://inference.phala.com".into(),
+            remote_url: "https://rapid.inference.phala.com".into(),
         })
         .unwrap();
     manager
@@ -766,7 +766,7 @@ fn a_lost_verification_keeps_the_session_until_stopped() {
             AppState::default(),
         ));
         let config = StartConfig {
-            remote_url: "https://inference.phala.com".into(),
+            remote_url: "https://rapid.inference.phala.com".into(),
         };
         manager.start(config.clone()).unwrap();
         if verification_only {
@@ -833,7 +833,7 @@ fn reconnection_preserves_session_history_but_requires_fresh_verification() {
         AppState::default(),
     ));
     let config = StartConfig {
-        remote_url: "https://inference.phala.com".into(),
+        remote_url: "https://rapid.inference.phala.com".into(),
     };
     manager.restore_snapshot(AppState {
         status: VerificationStatus::Verified,
@@ -880,7 +880,7 @@ fn reconnection_preserves_session_history_but_requires_fresh_verification() {
     assert!(retried.session_active);
     manager.stop_with_reconnect(true).unwrap();
     let candidate = StartConfig {
-        remote_url: "https://tee.redpill.ai".into(),
+        remote_url: "https://rapid.api.redpill.ai".into(),
     };
     let verification = manager.begin_verification(candidate.clone(), true).unwrap();
     assert_eq!(verification.session_id, resumed.session_id);
@@ -1162,7 +1162,7 @@ fn published_and_returned_states_carry_this_backend_and_an_increasing_sequence()
     let initial = manager.snapshot();
     let started = manager
         .start(StartConfig {
-            remote_url: "https://inference.phala.com".into(),
+            remote_url: "https://rapid.inference.phala.com".into(),
         })
         .unwrap();
     let stopped = manager.stop().unwrap();
@@ -1200,7 +1200,7 @@ fn termination_and_failure_revoke_the_session_under_a_new_epoch() {
         AppState::default(),
     ));
     let config = StartConfig {
-        remote_url: "https://inference.phala.com".into(),
+        remote_url: "https://rapid.inference.phala.com".into(),
     };
     let revoked = |epoch| {
         let session = proxy.session();

@@ -447,7 +447,7 @@ async fn failed_authorization_is_terminal_and_repeatable() {
         id: "profile-test".into(),
         name: "Phala".into(),
         provider: ServiceProvider::Phala,
-        remote_url: "https://inference.phala.com".into(),
+        remote_url: "https://rapid.inference.phala.com".into(),
     };
     let presentation = LoginPresentation {
         id: "login-test".into(),
@@ -481,7 +481,7 @@ async fn redpill_requires_an_explicit_accessible_workspace() {
         id: "profile-test".into(),
         name: "RedPill".into(),
         provider: ServiceProvider::Redpill,
-        remote_url: "https://tee.redpill.ai".into(),
+        remote_url: "https://rapid.api.redpill.ai".into(),
     };
     let authorization = Authorization::Redpill {
         access_token: "must-not-be-sent".into(),

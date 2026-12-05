@@ -31,7 +31,7 @@ background service without starting the background service or protection.
 With an API key instead of an account, replace the first step with
 `pap profiles add --id work --name Work`, which asks for
 the key at a hidden prompt. RedPill and Phala profiles always use their
-preset endpoint URLs (`https://tee.redpill.ai` and `https://inference.phala.com`).
+preset endpoint URLs (`https://rapid.api.redpill.ai` and `https://rapid.inference.phala.com`).
 Omitting `--provider` uses RedPill with no `--url` and a custom provider when
 `--url` is supplied. To explicitly select Phala, use `--provider phala`.
 `pap status` shows what protection is doing and why at any time.
@@ -188,7 +188,7 @@ before JSON parsing.
 ### One pinned curl request
 
 ```sh
-pap curl https://tee.redpill.ai/v1/chat/completions -- \
+pap curl https://rapid.api.redpill.ai/v1/chat/completions -- \
   --fail-with-body --no-buffer \
   --header @auth-headers.txt \
   --header 'content-type: application/json' \

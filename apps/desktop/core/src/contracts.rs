@@ -166,8 +166,8 @@ impl ServiceProvider {
 
     pub const fn preset_url(self) -> Option<&'static str> {
         match self {
-            Self::Phala => Some("https://inference.phala.com"),
-            Self::Redpill => Some("https://tee.redpill.ai"),
+            Self::Phala => Some("https://rapid.inference.phala.com"),
+            Self::Redpill => Some("https://rapid.api.redpill.ai"),
             Self::Custom => None,
         }
     }
