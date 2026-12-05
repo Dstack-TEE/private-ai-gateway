@@ -1,9 +1,9 @@
 # Install Private AI Proxy
 
 Private AI Proxy ships as the `pap` CLI and a desktop app. Install the CLI with
-the native script, Homebrew, npm, GitHub Releases, or the signed APT and RPM
+the native script, Homebrew, npm, GitHub Releases, or the signed APT, RPM, and pacman
 repositories. Install the desktop app from the [Mac App Store](https://apps.apple.com/app/private-ai-proxy/id6814051406),
-the Homebrew cask, GitHub Releases, or the signed APT and RPM repositories.
+the Homebrew cask, GitHub Releases, or the signed APT, RPM, and pacman repositories.
 [The CLI reference](../apps/desktop/docs/cli.md) describes `pap` and its aliases.
 
 Private AI Proxy supports macOS 13 or later, Windows, and Linux on arm64 and
@@ -288,6 +288,54 @@ betas, enable both repositories by repeating the repository setup with
 command. Remove or disable the beta repository to return to stable. Your
 package manager will upgrade when a newer stable version is available.
 
+## pacman on Arch Linux
+
+The signed repository carries the desktop app and CLI for x86_64 and aarch64.
+Download the repository key and confirm it shows a single primary key with
+fingerprint `1857 9A14 41C5 278F B2B1 A943 060C 5C65 1FC4 6140`.
+
+```sh
+curl -fsSLO https://pkg.redpill.ai/key.asc &&
+  gpg --show-keys --with-fingerprint key.asc
+```
+
+After verifying the fingerprint, add the key to pacman's keyring and sign it
+locally. Download the stable repository snippet and append it to
+`/etc/pacman.conf`.
+
+```sh
+sudo pacman-key --add key.asc &&
+  sudo pacman-key --lsign-key 18579A1441C5278FB2B1A943060C5C651FC46140 &&
+  curl -fsSLO https://pkg.redpill.ai/arch/private-ai-proxy.conf &&
+  { printf '\n'; cat private-ai-proxy.conf; } | sudo tee -a /etc/pacman.conf
+```
+
+To install the desktop app, which includes `pap`, run the following command.
+
+```sh
+sudo pacman -Syu private-ai-proxy
+```
+
+For the standalone CLI, run this command.
+
+```sh
+sudo pacman -Syu private-ai-proxy-cli
+```
+
+Future `sudo pacman -Syu` runs upgrade Private AI Proxy with the rest of the
+system. To switch to beta, download
+`https://pkg.redpill.ai/arch/private-ai-proxy-beta.conf`, replace the entire
+`[private-ai-proxy]` section with its contents, and run `sudo pacman -Syu`.
+Configure just one of these sections. The beta repository carries whichever
+release is newer between stable and beta. To return to stable, replace
+`[private-ai-proxy-beta]` with the stable snippet. Pacman will upgrade any
+installed beta when a newer stable version is available.
+
+To uninstall, use `sudo pacman -R private-ai-proxy` or
+`sudo pacman -R private-ai-proxy-cli`. If you no longer use the repository,
+remove its section from `/etc/pacman.conf` and delete its trusted key with
+`sudo pacman-key --delete 18579A1441C5278FB2B1A943060C5C651FC46140`.
+
 ## Desktop app and native packages
 
 On macOS, install the desktop app from the
@@ -359,7 +407,8 @@ Homebrew formula are detected through their package managers.
 | macOS or Linux install script | Run `pap update`. If a managed command link is missing from PATH, rerun the [installer](#macos-and-linux) with the original directories. |
 | Linux DEB package | Use Settings > About for the desktop app or `pap update` for the CLI. If the APT repository is configured, follow the APT command shown there. |
 | Linux RPM package | Use Settings > About for the desktop app or `pap update` for the CLI. If the RPM repository is configured, follow the package manager command shown there. Older desktop RPMs may need a [manual upgrade](#verify-linux-packages) first. |
-| Linux Arch package | Run `pap update` for both desktop and CLI-only installs. For manual installation, follow [Verify Linux packages](#verify-linux-packages). |
+| Arch package with the pacman repository | Run `sudo pacman -Syu`. |
+| Arch package from GitHub Releases | Run `pap update` for both desktop and CLI-only installs. For manual installation, follow [Verify Linux packages](#verify-linux-packages). |
 | npm, pnpm, Bun, or Yarn Classic | Run `pap update` and follow the command for your package manager. The npm command uses the prefix where this copy is installed. On Windows, stop the background service with the first command before running the package manager to unlock the executable. |
 | Homebrew | For the CLI, run `pap update` to see the formula upgrade command. For the app, run `brew upgrade --cask dstack-tee/private-ai/private-ai-proxy`. |
 | Windows PowerShell installer | Run `pap update`. After the CLI exits, the verified installer replaces it in its existing installation directory. |
@@ -391,7 +440,8 @@ pap --yes stop --offline --for-uninstall
 | Installation | How to remove it |
 | --- | --- |
 | macOS or Linux install script | Delete the `pap`, `aci`, and `private-ai-proxy` links from the [installer's bin directory](#macos-and-linux) and remove its versioned installation directory. |
-| Linux DEB, RPM, or Arch package | Remove `private-ai-proxy-cli` or `private-ai-proxy` with the package manager. Current packages attempt the cleanup above automatically while preserving the login preference. |
+| Linux DEB or RPM package | Remove `private-ai-proxy-cli` or `private-ai-proxy` with the package manager. Current packages attempt the cleanup above automatically while preserving the login preference. |
+| Arch package | Run `sudo pacman -R private-ai-proxy-cli` or `sudo pacman -R private-ai-proxy`. See [pacman on Arch Linux](#pacman-on-arch-linux) to remove the repository and its key. |
 | npm | Run `npm uninstall --global private-ai-proxy`. |
 | Homebrew | Run `brew uninstall dstack-tee/private-ai/private-ai-proxy` for the CLI or add `--cask` for the app. |
 | WinGet CLI | Run `pap service stop` before `winget uninstall --id DstackTEE.PrivateAIProxy.CLI --exact`. The running background service keeps its executable open and prevents WinGet from removing the package. |

@@ -42,6 +42,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends apt-utils createrepo-c
           npm ci --ignore-scripts
+          docker pull "$(awk '$1 == "FROM" { print $2 }' e2e/container/arch-systemd.Dockerfile)"
       - name: Prepare Linux signing
         env:
           LINUX_SIGNING_KEY: ${{ secrets.LINUX_SIGNING_KEY }}

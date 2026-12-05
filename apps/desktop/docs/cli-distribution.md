@@ -273,7 +273,9 @@ AppImage installations cannot automatically change bundle type and require a
 manual migration to a native package.
 
 Arch packages use the standard `.pkg.tar.zst` format for x86_64 and aarch64.
-Download the package and its matching signature, verify with `gpgv` and the
+Install `private-ai-proxy-cli` from the [signed pacman repository](../../../docs/private-ai-proxy-install.md#pacman-on-arch-linux)
+to get updates with `sudo pacman -Syu`. For a GitHub Releases install,
+download the package and its matching signature, verify with `gpgv` and the
 release keyring, then install the local file with `sudo pacman -U`.
 The [install guide](../../../docs/private-ai-proxy-install.md#verify-linux-packages)
 has the commands for first installs and upgrades.
