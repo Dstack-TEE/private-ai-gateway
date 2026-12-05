@@ -126,7 +126,7 @@ function StatusSurface(): React.JSX.Element {
           <span className="min-w-0 flex-1 truncate text-left">{profile?.name ?? "Add Profile…"}</span>
           {profile && <ChevronDown aria-hidden="true" />}
         </Button>
-        {profile && (profile.auth.kind === "oauth" || profile.credentialSaved) && <AccountBalanceValue
+        {profile && (profile.auth.kind === "oauth" || (protectedNow && profile.credentialSaved)) && <AccountBalanceValue
           provider={profile.provider} target={{ kind: "profile", profileId: profile.id }} credentialRef={profile.credentialRef}
           funding={profile.auth.kind === "oauth" ? profile.auth.funding : undefined}
           gatewayUrl={profile.auth.kind === "apiKey" ? profile.remoteUrl : undefined} enabled={protectedNow} />}

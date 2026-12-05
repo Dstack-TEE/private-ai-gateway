@@ -125,9 +125,9 @@ account, and in Overview while protection is active. The display refreshes
 every minute and whenever the window becomes active, as on
 returning from the billing page.
 While protection is active, Overview also reads usage for a saved API key from
-its gateway's `GET /v1/usage`. Subscription usage includes the plan name when
-available. A reported key balance is read-only. Gateways without this route
-leave the display empty.
+its gateway's `GET /v1/usage` through the running verifier. Subscription usage
+includes the plan name when available. A reported key balance is read-only.
+Gateways without this route leave the display empty.
 The runtime coalesces concurrent windows by login ID or profile ID plus
 credential reference and, for API keys, the gateway URL. Successful results
 live for 30 seconds and failures for 10.

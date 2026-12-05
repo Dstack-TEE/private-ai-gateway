@@ -1769,7 +1769,7 @@ impl proxy::VerifiedService for AnsweringService {
 
     fn call(
         self: Arc<Self>,
-        _: axum::http::Request<axum::body::Body>,
+        request: axum::http::Request<axum::body::Body>,
         _: Option<proxy::ForwardContext>,
     ) -> proxy::VerifiedResponse {
         use axum::response::IntoResponse;
@@ -1779,6 +1779,14 @@ impl proxy::VerifiedService for AnsweringService {
                 std::future::pending::<()>().await;
             }
             if answers == ANSWERS {
+                if request.uri().path() == "/v1/usage" {
+                    assert_eq!(
+                        request.headers()["authorization"],
+                        "Bearer sk-test-key-0123456789"
+                    );
+                    return axum::Json(serde_json::json!({"unit": "USD", "remaining": 5}))
+                        .into_response();
+                }
                 axum::Json(serde_json::json!({"data": [{"id": "model"}]})).into_response()
             } else {
                 let mut refused = axum::http::StatusCode::BAD_GATEWAY.into_response();
@@ -1823,6 +1831,57 @@ impl VerifierLauncher for AnsweringVerifier {
         });
         Ok(Box::new(IdleTask))
     }
+}
+
+#[test]
+fn key_usage_requires_the_protected_gateway_even_when_cached() {
+    use desktop_core::contracts::AccountBalanceTarget;
+
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let launcher = Arc::new(AnsweringVerifier {
+        answers: Arc::new(std::sync::atomic::AtomicU8::new(ANSWERS)),
+    });
+    let runtime = test_runtime_with(&executor, directory.path(), launcher);
+    let input = ConfidentialProfileInput {
+        id: "work".into(),
+        name: "Work".into(),
+        provider: ServiceProvider::Custom,
+        remote_url: "https://tee.invalid".into(),
+    };
+    let balance = || {
+        executor
+            .block_on(runtime.account_balance(AccountBalanceTarget::Profile {
+                profile_id: "work".into(),
+            }))
+            .unwrap()
+    };
+    executor
+        .block_on(runtime.save_configuration(input, Some("sk-test-key-0123456789".into())))
+        .unwrap();
+    assert!(balance().is_none());
+
+    let started = runtime.start(runtime.state().config).unwrap();
+    executor
+        .block_on(runtime.manager.wait_for_verification(
+            started.session_id.as_deref().unwrap(),
+            std::time::Duration::from_secs(5),
+        ))
+        .unwrap();
+    assert_eq!(balance().unwrap().balance_usd.as_deref(), Some("5"));
+
+    // Simulate a settings change before the new gateway reaches the verifier.
+    for url in ["https://other.invalid", "https://tee.invalid"] {
+        runtime
+            .update_config(|config| {
+                config.profiles.get_mut("work").unwrap().remote_url = url.into();
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(balance().is_some(), url == "https://tee.invalid");
+    }
+    runtime.stop().unwrap();
+    assert!(balance().is_none());
 }
 
 /// Containers, VPNs and temporary addresses change the address list all the

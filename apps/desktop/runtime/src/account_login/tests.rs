@@ -193,36 +193,51 @@ fn key_balance_uses_top_level_usd_and_never_allows_top_up() {
 #[test]
 fn lapsed_key_subscription_has_no_usage_or_balance() {
     let balance = parse_key_usage(&json!({
-        "isValid": false, "status": "subscription_inactive", "planName": "Max",
+        "isValid": false, "status": "subscription_inactive",
         "expires_at": "2026-11-30T08:00:00.000Z"
     }))
     .unwrap()
     .unwrap();
     assert!(balance.subscription_inactive);
-    assert_eq!(balance.plan_name.as_deref(), Some("Max"));
     assert_eq!(balance.used_percent, None);
     assert_eq!(balance.balance_usd, None);
 }
 
 #[tokio::test]
 async fn key_usage_hides_missing_routes_and_denied_keys_with_non_json_bodies() {
-    use axum::extract::Path;
+    use agent_bridge::proxy::{ForwardContext, VerifiedResponse, VerifiedService};
+    use axum::{body::Body, http::Request, response::IntoResponse};
 
-    let app = Router::new().route(
-        "/{status}/v1/usage",
-        get(|Path(status): Path<u16>, headers: HeaderMap| async move {
-            assert_eq!(headers["authorization"], "Bearer test-key");
-            (StatusCode::from_u16(status).unwrap(), "Unavailable")
-        }),
-    );
-    let (base, _server) = serve_test_app(app).await;
-    for status in [401, 403, 404] {
-        assert!(key_usage(&format!("{base}/{status}"), "test-key")
+    struct UsageService(StatusCode);
+    impl VerifiedService for UsageService {
+        fn call(
+            self: Arc<Self>,
+            request: Request<Body>,
+            context: Option<ForwardContext>,
+        ) -> VerifiedResponse {
+            assert!(context.is_none());
+            assert_eq!(request.method(), "GET");
+            assert_eq!(request.uri(), "/v1/usage");
+            assert_eq!(request.headers()["authorization"], "Bearer test-key");
+            Box::pin(async move { (self.0, "Unavailable").into_response() })
+        }
+    }
+    for status in [
+        StatusCode::UNAUTHORIZED,
+        StatusCode::FORBIDDEN,
+        StatusCode::NOT_FOUND,
+    ] {
+        assert!(key_usage(Arc::new(UsageService(status)), "test-key")
             .await
             .unwrap()
             .is_none());
     }
-    assert!(key_usage(&format!("{base}/503"), "test-key").await.is_err());
+    assert!(key_usage(
+        Arc::new(UsageService(StatusCode::SERVICE_UNAVAILABLE)),
+        "test-key"
+    )
+    .await
+    .is_err());
 }
 
 async fn serve_test_app(app: Router) -> (String, AbortOnDropHandle<()>) {

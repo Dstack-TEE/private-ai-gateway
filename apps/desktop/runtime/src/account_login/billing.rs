@@ -1,4 +1,8 @@
 use super::*;
+use agent_bridge::proxy::VerifiedService;
+use axum::body::{to_bytes, Body};
+use axum::http::{header, HeaderValue, Request};
+use std::sync::Arc;
 
 pub async fn account_details(key: &str) -> Result<AccountLoginDetails, Error> {
     let account = response(client()?.get(ACCOUNT_URL).bearer_auth(key)).await?;
@@ -26,7 +30,7 @@ pub(crate) async fn account_balance(
             return Err("Balance is only available for Phala and RedPill accounts".into())
         }
     };
-    let (status, data) = request_json(client()?.get(url).bearer_auth(secret), &[]).await?;
+    let (status, data) = request_json(client()?.get(url).bearer_auth(secret)).await?;
     parse_account_balance(provider, status, &data)
 }
 
@@ -107,26 +111,37 @@ pub(super) fn parse_account_balance(
     }
 }
 
-const HIDDEN_KEY_USAGE_STATUSES: &[StatusCode] = &[
-    StatusCode::UNAUTHORIZED,
-    StatusCode::FORBIDDEN,
-    StatusCode::NOT_FOUND,
-];
-
-pub(crate) async fn key_usage(base: &str, key: &str) -> Result<Option<AccountBalance>, Error> {
-    let url = desktop_core::endpoint(base, &["v1", "usage"])?;
-    let (status, data) = request_json(
-        client()?.get(url).bearer_auth(key),
-        HIDDEN_KEY_USAGE_STATUSES,
-    )
-    .await?;
-    if HIDDEN_KEY_USAGE_STATUSES.contains(&status) {
-        return Ok(None);
-    }
-    if !status.is_success() {
-        return Err(account_error(status, &data));
-    }
-    parse_key_usage(&data)
+pub(crate) async fn key_usage(
+    service: Arc<dyn VerifiedService>,
+    key: &str,
+) -> Result<Option<AccountBalance>, Error> {
+    let mut bearer = HeaderValue::from_str(&format!("Bearer {key}"))
+        .map_err(|_| "Cannot build the account usage request")?;
+    bearer.set_sensitive(true);
+    let request = Request::get("/v1/usage")
+        .header(header::AUTHORIZATION, bearer)
+        .body(Body::empty())
+        .map_err(|_| "Cannot build the account usage request")?;
+    timeout(Duration::from_secs(35), async {
+        let response = service.call(request, None).await;
+        let status = response.status();
+        if matches!(
+            status,
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+        ) {
+            return Ok(None);
+        }
+        let bytes = to_bytes(response.into_body(), 65_536)
+            .await
+            .map_err(|_| "Account response interrupted")?;
+        let data = serde_json::from_slice(&bytes);
+        if !status.is_success() {
+            return Err(account_error(status, &data.unwrap_or(Value::Null)));
+        }
+        parse_key_usage(&data.map_err(|_| "Invalid account response")?)
+    })
+    .await
+    .map_err(|_| "Account service could not be reached")?
 }
 
 pub(super) fn parse_key_usage(data: &Value) -> Result<Option<AccountBalance>, Error> {
@@ -134,7 +149,7 @@ pub(super) fn parse_key_usage(data: &Value) -> Result<Option<AccountBalance>, Er
         && data["status"].as_str() == Some("subscription_inactive");
     let quota = &data["quota"];
     let (balance_usd, used_percent, resets_at, plan_name) = if subscription_inactive {
-        (None, None, None, string(data, "planName").ok())
+        (None, None, None, None)
     } else if quota["unit"].as_str() == Some("%") {
         let used = quota["used"]
             .as_u64()

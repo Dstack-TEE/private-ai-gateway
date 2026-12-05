@@ -173,34 +173,48 @@ impl DesktopRuntime {
                     .await
             }
             AccountBalanceTarget::Profile { profile_id } => {
-                // Read the endpoint and its credential together during profile changes.
-                let operation = self.lifecycle.lock().await;
-                let state = self.state();
-                let profile = find_profile(&state, &profile_id).ok_or("Profile not found")?;
-                if !profile.credential_saved {
-                    return Err("Connect the account to view its balance".into());
-                }
+                let snapshot = self.settings.snapshot()?;
+                let profile = self
+                    .settings
+                    .profile_views(&snapshot)
+                    .into_iter()
+                    .find(|profile| profile.id == profile_id)
+                    .ok_or("Profile not found")?;
+                let key = snapshot
+                    .credentials
+                    .profiles
+                    .get(&profile_id)
+                    .map(|credential| credential.api_key.as_str());
                 let credential = profile.credential_ref.as_deref().unwrap_or_default();
-                let key = self
-                    .load_profile_key(&profile_id)?
-                    .ok_or("This profile has no saved credential")?;
-                drop(operation);
-                let gateway = profile
-                    .auth
-                    .is_api_key()
-                    .then_some(profile.remote_url.as_str());
-                let cache_key = match gateway {
-                    Some(url) => format!("profile:{profile_id}:{credential}:{url}"),
-                    None => format!("profile:{profile_id}:{credential}"),
-                };
+                if profile.auth.is_api_key() {
+                    let (Some(key), Some(service)) =
+                        (key, self.manager.protected_service(&profile))
+                    else {
+                        return Ok(None);
+                    };
+                    let url = &profile.remote_url;
+                    let result = self
+                        .balances
+                        .get(
+                            format!("profile:{profile_id}:{credential}:{url}"),
+                            crate::account_login::key_usage(service.clone(), key),
+                        )
+                        .await;
+                    if !self
+                        .manager
+                        .protected_service(&profile)
+                        .is_some_and(|current| Arc::ptr_eq(&current, &service))
+                    {
+                        return Ok(None);
+                    }
+                    return result;
+                }
+                let key = key.ok_or("Connect the account to view its balance")?;
                 self.balances
-                    .get(cache_key, async {
-                        if let Some(url) = gateway {
-                            crate::account_login::key_usage(url, &key).await
-                        } else {
-                            crate::account_login::account_balance(&profile.provider, &key).await
-                        }
-                    })
+                    .get(
+                        format!("profile:{profile_id}:{credential}"),
+                        crate::account_login::account_balance(&profile.provider, key),
+                    )
                     .await
             }
         }
