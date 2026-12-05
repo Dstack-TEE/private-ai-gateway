@@ -406,6 +406,9 @@ jobs:
     uses: ./.github/workflows/desktop-update-feed.yml
     with:
       tag: ${{ github.ref_name }}
+    secrets:
+      PKG_REPO_R2_ACCESS_KEY_ID: ${{ secrets.PKG_REPO_R2_ACCESS_KEY_ID }}
+      PKG_REPO_R2_SECRET_ACCESS_KEY: ${{ secrets.PKG_REPO_R2_SECRET_ACCESS_KEY }}
 
   publish-aur:
     needs: [version, release]

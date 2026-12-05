@@ -4,6 +4,8 @@ name: Desktop release
 # workflow runs only for those tags, so its run number increases only on
 # release tags. Stable tags number their App Store build 100 + that run number
 # (desktop-native.yml); beta tags use a run number but upload nothing.
+# After publishing the versioned GitHub release, desktop-native.yml promotes
+# its update manifests on the package host.
 on:
   push:
     tags:
