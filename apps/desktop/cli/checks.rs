@@ -1256,11 +1256,11 @@ mod tests {
         let record: Value = serde_json::from_slice(&vector_session_bytes()).unwrap();
         let met = RequiredClaim::parse("tee_attested=hardware_proven").unwrap();
         assert!(unmet_claims(&record, &[met]).is_empty());
-        // The fixture's gpu_attested claim is unknown, so requiring it fails.
-        let missing = RequiredClaim::parse("gpu_attested").unwrap();
+        // The fixture's no_unattested_accelerators claim is unknown, so requiring it fails.
+        let missing = RequiredClaim::parse("no_unattested_accelerators").unwrap();
         assert_eq!(
             unmet_claims(&record, &[missing]),
-            vec!["gpu_attested".to_string()]
+            vec!["no_unattested_accelerators".to_string()]
         );
     }
 
@@ -1278,7 +1278,7 @@ mod tests {
                 pinned: None,
                 requires_verified: true,
                 serving: "aggregator",
-                required_claims: &[RequiredClaim::parse("gpu_attested").unwrap()],
+                required_claims: &[RequiredClaim::parse("no_unattested_accelerators").unwrap()],
             },
         );
         assert_eq!(status_of(&t, "upstream-2"), Status::Fail);

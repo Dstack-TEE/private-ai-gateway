@@ -248,7 +248,7 @@ once the same current material is verified and their documents remain valid.
 ## How claims are derived
 
 A session carries six typed claims: `tee_attested`, `tcb_up_to_date`,
-`os_known_good`, `serving_software_known_good`, `gpu_attested`, and
+`os_known_good`, `serving_software_known_good`, `no_unattested_accelerators`, and
 `model_weights_provenance`. Each claim has a status (`asserted`, `refuted`, or
 `unknown`) and, when not `unknown`, a `source` and a `reason`. Current mappers
 use two sources: `hardware_proven`, read from the verified quote or its
@@ -260,8 +260,9 @@ claims from a verified upstream event:
 
 - A `failed` result asserts nothing.
 - The event's stable `provider_type`, distinct from the operator's per-entry
-  `name`, selects one claim mapper. NEAR AI, Chutes, and Phala direct share the
-  Intel TDX mapper. Tinfoil and SecretAI have their own mappers. Privatemode's
+  `name`, selects one claim mapper. NEAR AI, Chutes, and 0G share the Intel
+  TDX mapper. Phala direct uses the same mapping plus its accelerator rule
+  below. Tinfoil, SecretAI, and ArmetAI have their own mappers. Privatemode's
   mapper asserts only `tee_attested` as `verifier_derived`, because its
   manifest observation is not bound to the request's secret. Every other
   verifier, including `aci-service`, uses the generic mapper, which asserts
@@ -278,12 +279,6 @@ Mappers that read these provider-reported facts read them the same way:
   gateway records instead of rejecting. No status leaves it `unknown`.
 - `production_os_image` of `true` asserts `os_known_good` as
   `verifier_derived`, and `false` refutes it.
-- `gpu_verified` of `true` asserts `gpu_attested` as `verifier_derived`.
-  For Chutes it records NRAS's signed, nonce-matched verdict, with the
-  CPU-binding limit above; it must not be read as an authenticated device
-  identity or continuity claim.
-  ArmetAI and SecretAI use mandatory signed GPU checks with their own CPU
-  bindings. `false` is ambiguous and leaves the claim `unknown`.
 
 `model_weights_provenance` is `unknown` for every current verifier. Each
 provider's verification page states which claims its adapter asserts and why:
@@ -294,6 +289,30 @@ provider's verification page states which claims its adapter asserts and why:
 [Privatemode](providers/privatemode/verification.md),
 [SecretAI](providers/secret-ai/verification.md), and
 [Tinfoil](providers/tinfoil/verification.md).
+
+### Accelerators
+
+`no_unattested_accelerators` covers every TEE that sees the plaintext (spec
+§8.3). Only Phala direct asserts it, because its evidence covers the CVM that
+runs the model. The attested `vm_config` must have `num_nvswitches` 0 and
+`hotplug_off` true: dstack OS's boot-time attestation covers GPUs only, and
+with hotplug on the device set can change after boot. Under those conditions
+the claim is asserted as `hardware_proven` from the boot-time attestation of
+every GPU in per-GPU confidential-computing mode, or from `num_gpus` 0.
+
+Every other provider leaves it `unknown`. GPU results such as `gpu_verified`
+stay in `extra`.
+
+| Provider | Why `no_unattested_accelerators` is `unknown` |
+| --- | --- |
+| Phala direct | Unknown only when the attested `vm_config` passes in NVSwitches, leaves hotplug on, or the GPUs run in Protected PCIe mode. |
+| [Chutes](providers/chutes/verification.md) | GPU evidence comes from an unsigned field and is not bound to the attested VM. Nothing compares the evidence count with an attested device count, and 8×H200 instances pass NVSwitches into the VM without switch evidence. |
+| [SecretAI](providers/secret-ai/verification.md) | No attested device count (the SEV-SNP launch measurement does not cover PCI devices) and no measured boot-time GPU gate. |
+| [ArmetAI](providers/armet-ai/verification.md) | The TD binds GPU and NVSwitch evidence into `report_data`, but the gateway verifies only the GPU half and does not check the Protected PCIe topology or mode. |
+| [Tinfoil](providers/tinfoil/verification.md) | The session reaches Tinfoil's router. Its model enclaves attest every GPU at boot, but the gateway pins no reviewed router release, so it cannot rely on the router's enforcement. |
+| [NEAR AI](providers/near-ai/verification.md) | Model CVMs run 8×H200 in Protected PCIe mode with 4 NVSwitches that nothing attests, there is no boot-time GPU gate, and the router does not require GPU evidence. |
+| [Privatemode](providers/privatemode/verification.md) | Workers gate on in-VM GPU attestation, but the proxy runs in dynamic manifest mode, so the manifest in effect is not bound to the session, and no GPU evidence reaches the gateway. |
+| [0G](providers/0g-private-computer/verification.md) | Brokers run dstack 0.5.15 with 8 GPUs and 4 NVSwitches and no boot-time GPU gate, and the adapter does not verify the VM configuration. |
 
 ## Session scope
 

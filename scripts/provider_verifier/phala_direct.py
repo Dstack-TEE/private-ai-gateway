@@ -125,6 +125,8 @@ async def verify_phala_direct(request: dict[str, Any]) -> None:
     from confidential_verifier.verifiers.dstack import (
         DstackVerifier,
         attested_gpu_count,
+        attested_hotplug_off,
+        attested_nvswitch_count,
         verify_report_data,
     )
     from confidential_verifier.verifiers.nearai import _tdx_report_data_hex
@@ -336,15 +338,18 @@ async def verify_phala_direct(request: dict[str, Any]) -> None:
 
     # 4. GPUs, keyed off the attested GPU count.
     num_gpus = attested_gpu_count(vm_config)
-    if num_gpus is None:
-        failed(
-            provider,
-            "PhalaDirect vm_config has no valid num_gpus",
-            failure="evidence_invalid",
-            evidence=evidence,
-            verifier_id=verifier_id,
-        )
-        return
+    num_nvswitches = attested_nvswitch_count(vm_config)
+    hotplug_off = attested_hotplug_off(vm_config)
+    for name, value in (("num_gpus", num_gpus), ("num_nvswitches", num_nvswitches), ("hotplug_off", hotplug_off)):
+        if value is None:
+            failed(
+                provider,
+                f"PhalaDirect vm_config has no valid {name}",
+                failure="evidence_invalid",
+                evidence=evidence,
+                verifier_id=verifier_id,
+            )
+            return
     gpu_boot, gpu_reason = _check_gpus(num_gpus, event_log, nvidia_payload)
     if gpu_reason:
         failed(
@@ -425,9 +430,12 @@ async def verify_phala_direct(request: dict[str, Any]) -> None:
                 # The measured dstack app ID. Checked against the static
                 # allowlist for this KMS when the gateway config sets one.
                 "app_id": app_id,
-                # The attested GPU count and dstack's boot-time attestation
+                # The attested device set: GPU and passed-in NVSwitch counts,
+                # whether hotplug is off, and dstack's boot-time attestation
                 # of those GPUs.
                 "num_gpus": num_gpus,
+                "num_nvswitches": num_nvswitches,
+                "hotplug_off": hotplug_off,
                 "gpu_boot_attestation": gpu_boot and {
                     key: gpu_boot.get(key)
                     for key in ("devices", "cc_mode", "devtools", "dbgstat", "secboot", "evidence_sha256")

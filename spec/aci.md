@@ -917,7 +917,7 @@ Missing evidence is `unknown`: not a pass, not a refutation.
 | Claim | Meaning |
 | --- | --- |
 | `tee_attested` | The channel terminates in a genuine CPU TEE with the recorded identity bound to it. |
-| `gpu_attested` | A confidential-computing GPU attestation was verified for this channel. This attests the GPU exists and is genuine. It does not by itself prove the GPU is bound to the serving CPU TEE. |
+| `no_unattested_accelerators` | No accelerator (GPU or NVSwitch) attached to a TEE that sees this channel's plaintext is outside a verified confidential-computing attestation. `asserted` when every such accelerator's attestation was verified, or when the attested configurations attach none and cannot attach one after boot. `refuted` when one is known to be unattested. `unknown` when the evidence cannot establish either, such as a GPU attestation that does not show it covers every attached accelerator. |
 | `tcb_up_to_date` | Platform TCB freshness as reported by the quote collateral. A stale TCB is `refuted`. |
 | `os_known_good` | The platform/OS image maps to known-good provenance. |
 | `serving_software_known_good` | The serving software maps to reviewed source or signed build artifacts. |
@@ -930,8 +930,23 @@ inside `extra` are a stable contract for a given verifier: consumers may
 depend on them, and a verifier MUST NOT rename or repurpose a published
 key.
 
-How a verifier establishes that GPU evidence is fresh and belongs to this
-channel is its own policy (§1.3).
+Whether the upstream has a GPU at all is not a typed claim but a provider
+fact in `extra`, such as `num_gpus`.
+
+`no_unattested_accelerators` covers every TEE that sees the plaintext on
+this channel. When the upstream is a router or aggregator that forwards
+plaintext to other TEEs, the claim covers every TEE it forwards to, not only
+the router's own machine. NVSwitches on the host, outside the TEE, are
+acceptable only when NVLink traffic between the attested GPUs is encrypted,
+as in Blackwell multi-GPU confidential-computing mode. NVSwitches passed into
+the TEE must themselves be attested, as in Protected PCIe mode.
+
+How a verifier establishes that accelerator evidence is fresh, covers every
+attached accelerator, and belongs to this channel is its own policy (§1.3).
+Without TEE-I/O (PCIe TDISP), an accelerator is not hardware-bound to the
+CPU TEE, so the binding comes from software: an attestation the TEE's
+measured code runs at boot and the quote covers, or evidence the verifier
+ties to the quote through a nonce or digest in its report data.
 
 Receipts do not embed claims. They cite the session that carries them
 (§7.5). §9.2 defines the shallow and deep audits over it.
@@ -1107,8 +1122,9 @@ Limits that remain after every §9 check passes:
   provider and application identity.
 - No non-repudiation: `served_at` is self-asserted, and nothing orders or
   timestamps receipts. Durable proof needs an external transparency log.
-- `gpu_attested` proves a genuine CC GPU, not its binding to the serving
-  CPU TEE (§8.3).
+- `no_unattested_accelerators` rests on a software binding between the
+  accelerators and the CPU TEE, not a hardware one (§8.3). It does not show
+  which accelerator served a request.
 - The service sees client IPs, credentials, and timing. An OHTTP relay
   (RFC 9458) in front hides the asker.
 
@@ -1197,7 +1213,7 @@ these sets requires a published extension document.
 | Signature algorithms | `ed25519` baseline. Keysets may carry more (below) | Ignore a keyset entry whose `algo` is unknown. Reject an artifact signed with one |
 | Receipt event types | `request.received`, `request.forwarded`, `response.returned`, `upstream.verified` | Ignore (§7.4) |
 | Channel binding types | `tls_spki_sha256`, `e2ee_public_key_sha256` | Treat as not enforceable |
-| Claim names | `tee_attested`, `gpu_attested`, `tcb_up_to_date`, `os_known_good`, `serving_software_known_good`, `model_weights_provenance` | Extra facts live in `claims.extra`. Unknown entries are informational |
+| Claim names | `tee_attested`, `no_unattested_accelerators`, `tcb_up_to_date`, `os_known_good`, `serving_software_known_good`, `model_weights_provenance` | Extra facts live in `claims.extra`. Unknown entries are informational |
 | Claim statuses / sources | `asserted`, `refuted`, `unknown` / `hardware_proven`, `verifier_derived`, `provider_asserted`, `operator_asserted` | Treat the claim as `unknown` |
 | TEE types | `tdx`, `sev_snp` | Requires a published verifier extension (§4.2) |
 | Error types | §10 table | Treat as opaque. Act on HTTP status |

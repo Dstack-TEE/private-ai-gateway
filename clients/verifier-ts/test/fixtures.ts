@@ -186,7 +186,7 @@ export const SESSION: SessionRecord = {
   ],
   claims: {
     tee_attested: { status: 'asserted', source: 'hardware_proven', reason: 'example quote verified' },
-    gpu_attested: { status: 'unknown' },
+    no_unattested_accelerators: { status: 'unknown' },
     extra: { tcb_status: 'UpToDate' },
   },
   evidence: {

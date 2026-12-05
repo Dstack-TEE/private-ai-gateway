@@ -30,7 +30,9 @@ Pins:
     boot-time GPU attestation in CC or Protected PCIe mode (a missing event,
     a bad outcome, a device count other than num_gpus, or an event emitted
     after system-ready is rejected); a CPU-only CVM is verified without it but
-    rejected if it carries an nvidia_payload.
+    rejected if it carries an nvidia_payload;
+  - the attested num_nvswitches and hotplug_off are emitted with dstack's
+    defaults (0 and false) when absent; a malformed value is rejected.
 
 No network, no localhost:8080, no NRAS. Run: uv run python scripts/soundness_phala_direct.py
 """
@@ -110,13 +112,14 @@ def _synthetic_quote(report_data_hex: str, debug: bool = False) -> str:
     return (b"\x00" * 48 + bytes(body) + rd + b"\x99" * 16).hex()
 
 
-def _report(nonce_hex: str, *, bind_fp: str = FP, report_fp: str | None = FP, debug: bool = False, app_compose: str = APP_COMPOSE, event_log: str | None = None, num_gpus: int = 2) -> dict:
+def _report(nonce_hex: str, *, bind_fp: str = FP, report_fp: str | None = FP, debug: bool = False, app_compose: str = APP_COMPOSE, event_log: str | None = None, num_gpus: int = 2, vm_config: dict | None = None) -> dict:
     """Build a version-2 report for a given nonce.
 
     bind_fp    : fingerprint mixed into report_data[0:32] (genuine = FP).
     report_fp  : fingerprint advertised in the report body (None ⇒ omit the field).
     debug      : set the TD_ATTRIBUTES TUD byte so the quote reads as debug mode.
     app_compose: compose served in tcb_info; info.compose_hash always matches it.
+    vm_config  : extra attested vm_config fields beside num_gpus.
     """
     first = hashlib.sha256(bytes.fromhex(ADDR) + bytes.fromhex(bind_fp)).digest()
     report_data_hex = (first + bytes.fromhex(nonce_hex)).hex()
@@ -133,7 +136,7 @@ def _report(nonce_hex: str, *, bind_fp: str = FP, report_fp: str | None = FP, de
             "tcb_info": {"app_compose": app_compose},
         },
         "event_log": _event_log() if event_log is None else event_log,
-        "vm_config": json.dumps({"num_gpus": num_gpus}),
+        "vm_config": json.dumps({"num_gpus": num_gpus, **(vm_config or {})}),
         "version": 2,
     }
     if report_fp is not None:
@@ -346,6 +349,19 @@ def check() -> list[str]:
     out = _run(report_builder=lambda n: _report(n, num_gpus=0, event_log=_event_log(None)))
     if out.get("result") != "failed" or "presented GPU evidence" not in (out.get("reason") or ""):
         f.append(f"cpu-only-with-gpu-evidence: expected failure, got {out!r}")
+
+    # --- the attested device set: NVSwitch count and hotplug, with dstack's defaults ---
+    if (claims.get("num_nvswitches"), claims.get("hotplug_off")) != (0, False):
+        f.append(f"vm-config-defaults: expected num_nvswitches 0 and hotplug_off false, got {claims!r}")
+    fixed = {"num_nvswitches": 4, "hotplug_off": True}
+    out = _run(report_builder=lambda n: _report(n, vm_config=fixed))
+    claims = out.get("provider_claims") or {}
+    if out.get("result") != "verified" or (claims.get("num_nvswitches"), claims.get("hotplug_off")) != (4, True):
+        f.append(f"vm-config-device-set: expected num_nvswitches 4 and hotplug_off true, got {out!r}")
+    for bad in ({"num_nvswitches": -1}, {"num_nvswitches": True}, {"hotplug_off": "yes"}):
+        out = _run(report_builder=lambda n, bad=bad: _report(n, vm_config=bad))
+        if out.get("result") != "failed" or "vm_config has no valid" not in (out.get("reason") or ""):
+            f.append(f"vm-config-malformed {bad!r}: expected failure, got {out!r}")
 
     # --- swapped compose: info.compose_hash matches app_compose, but not the RTMR3 event ---
     out = _run(report_builder=lambda n: _report(n, app_compose="services: [evil]"))

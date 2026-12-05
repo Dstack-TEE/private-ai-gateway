@@ -88,7 +88,7 @@ with its binding replaced by:
 has the id:
 
 ```text
-session_id = c9e76e6247b2bf28ce034b7c3b4866b9fe9ce9177e9858ad999503e63ed4f0df
+session_id = 39cf7ae2c80e750d8f6e1b4eb8798363bdf91b4c7befa16655aa22a188bd9eb5
 ```
 
 [`tools/gen-vectors.py`](tools/gen-vectors.py) and `tests/spec_vectors.rs`
