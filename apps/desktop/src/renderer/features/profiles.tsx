@@ -2,7 +2,8 @@ import React, { useRef, useState } from "react";
 import { skipToken, useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAccountLogin } from "../lib/use-account-login";
 import { afterVerification, useSetAppState } from "../lib/use-app-state";
-import { AccountTools, accountBalanceQuery, balanceCacheKey, useAccountBalance } from "../components/account-tools";
+import { AccountTools, useAccountBalance } from "../components/account-tools";
+import { accountBalanceQuery, balanceCacheKey } from "../lib/account-balance";
 import { ToggleGroup, ToggleGroupItem } from "../components/ui/toggle-group";
 import { AuthoredError, errorMessage } from "../lib/error-message";
 import { useCopy } from "../hooks/use-copy";
@@ -284,7 +285,7 @@ export function ProfileEditorDialog({ profile, startAfterSave = false, onClose, 
       if (draft.provider === "redpill") {
         const signedInBalance = await client.fetchQuery(accountBalanceQuery({
           ...balanceIdentity, target: { kind: "login", id: signedIn.login.id },
-        })).catch(() => undefined);
+        }, desktopApi.getAccountBalance)).catch(() => undefined);
         if (signedInBalance?.usedPercent != null) return;
       }
       // As the form does, saving waits while protection verifies.

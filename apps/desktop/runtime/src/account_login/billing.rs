@@ -115,32 +115,41 @@ pub(crate) async fn key_usage(
     service: Arc<dyn VerifiedService>,
     key: &str,
 ) -> Result<Option<AccountBalance>, Error> {
-    let result = timeout(Duration::from_secs(35), async {
-        let mut bearer =
-            HeaderValue::from_str(&format!("Bearer {key}")).map_err(|_| "cannot build request")?;
+    let unavailable = |reason: &'static str| {
+        tracing::debug!(reason, "Key usage unavailable");
+        Error::from(reason)
+    };
+    timeout(Duration::from_secs(35), async {
+        let mut bearer = HeaderValue::from_str(&format!("Bearer {key}"))
+            .map_err(|_| unavailable("cannot build request"))?;
         bearer.set_sensitive(true);
         let request = Request::get("/v1/usage")
             .header(header::AUTHORIZATION, bearer)
             .body(Body::empty())
-            .map_err(|_| "cannot build request")?;
+            .map_err(|_| unavailable("cannot build request"))?;
         let response = service.call(request, None).await;
         let status = response.status();
         if !status.is_success() {
             tracing::debug!(status = status.as_u16(), "Key usage unavailable");
-            return Ok(None);
+            return match status {
+                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => {
+                    Ok(None)
+                }
+                _ => Err("Key usage request failed".into()),
+            };
         }
         let bytes = to_bytes(response.into_body(), 65_536)
             .await
-            .map_err(|_| "cannot read response body")?;
-        let data = serde_json::from_slice(&bytes).map_err(|_| "invalid JSON")?;
-        parse_key_usage(&data).map(Some).ok_or("no usable data")
+            .map_err(|_| unavailable("cannot read response body"))?;
+        let balance = serde_json::from_slice(&bytes)
+            .map_err(|_| "invalid JSON")
+            .and_then(|data| parse_key_usage(&data).ok_or("no usable data"))
+            .inspect_err(|&reason| tracing::debug!(reason, "Key usage unavailable"))
+            .ok();
+        Ok(balance)
     })
     .await
-    .unwrap_or(Err("request timed out"));
-    Ok(result.unwrap_or_else(|reason| {
-        tracing::debug!(reason, "Key usage unavailable");
-        None
-    }))
+    .map_err(|_| unavailable("request timed out"))?
 }
 
 pub(super) fn parse_key_usage(data: &Value) -> Option<AccountBalance> {

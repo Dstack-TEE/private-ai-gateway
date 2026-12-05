@@ -200,7 +200,7 @@ fn lapsed_key_subscription_has_no_usage_or_balance() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn key_usage_hides_unavailable_or_unrecognized_usage() {
+async fn key_usage_distinguishes_absent_usage_from_failed_refreshes() {
     use agent_bridge::proxy::{ForwardContext, VerifiedResponse, VerifiedService, VerifierRefusal};
     use axum::{body::Body, http::Request, response::IntoResponse, Extension};
 
@@ -257,25 +257,6 @@ async fn key_usage_hides_unavailable_or_unrecognized_usage() {
         ("denied key", StatusCode::UNAUTHORIZED, Text("Unavailable")),
         ("forbidden key", StatusCode::FORBIDDEN, Text("Unavailable")),
         ("missing route", StatusCode::NOT_FOUND, Text("Unavailable")),
-        (
-            "redirect",
-            StatusCode::FOUND,
-            Text(r#"{"unit":"USD","remaining":5}"#),
-        ),
-        (
-            "control plane unavailable",
-            StatusCode::SERVICE_UNAVAILABLE,
-            Text("Unavailable"),
-        ),
-        ("bad gateway", StatusCode::BAD_GATEWAY, Text("Unavailable")),
-        (
-            "verifier unavailable",
-            StatusCode::SERVICE_UNAVAILABLE,
-            VerifierUnavailable,
-        ),
-        ("timeout", StatusCode::OK, Pending),
-        ("oversized body", StatusCode::OK, Oversized),
-        ("interrupted body", StatusCode::OK, Interrupted),
         ("non-JSON body", StatusCode::OK, Text("Unavailable")),
         ("unknown shape", StatusCode::OK, Text(r#"{"usage":[]}"#)),
         (
@@ -296,6 +277,31 @@ async fn key_usage_hides_unavailable_or_unrecognized_usage() {
     ] {
         let result = key_usage(Arc::new(UsageService(status, body)), "test-key").await;
         assert!(matches!(result, Ok(None)), "{case}: {result:?}");
+    }
+
+    for (case, status, body) in [
+        (
+            "redirect",
+            StatusCode::FOUND,
+            Text(r#"{"unit":"USD","remaining":5}"#),
+        ),
+        (
+            "control plane unavailable",
+            StatusCode::SERVICE_UNAVAILABLE,
+            Text("Unavailable"),
+        ),
+        ("bad gateway", StatusCode::BAD_GATEWAY, Text("Unavailable")),
+        (
+            "verifier unavailable",
+            StatusCode::SERVICE_UNAVAILABLE,
+            VerifierUnavailable,
+        ),
+        ("timeout", StatusCode::OK, Pending),
+        ("oversized body", StatusCode::OK, Oversized),
+        ("interrupted body", StatusCode::OK, Interrupted),
+    ] {
+        let result = key_usage(Arc::new(UsageService(status, body)), "test-key").await;
+        assert!(result.is_err(), "{case}: {result:?}");
     }
 }
 
