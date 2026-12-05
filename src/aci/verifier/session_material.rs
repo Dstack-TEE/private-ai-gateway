@@ -276,6 +276,10 @@ struct PhalaDirectMaterial {
     #[serde(flatten)]
     tdx: TdxMaterial,
     num_gpus: u64,
+    #[serde(rename = "num_nvswitches")]
+    _num_nvswitches: u64,
+    #[serde(rename = "hotplug_off")]
+    _hotplug_off: bool,
     gpu_boot_attestation: Option<GpuBootAttestation>,
     trust_boundary: String,
     evidence_scope: String,

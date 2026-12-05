@@ -194,8 +194,8 @@ def main() -> int:
             cited_session = next((s for s in sessions if s.get("session_id") == cited), {})
             claims = cited_session.get("claims", {})
             measurement = claims.get("extra", {}).get("measurement")
-            gpu_attested = (claims.get("gpu_attested") or {}).get("status")
-            print(f"  cited session binds: measurement={measurement} gpu_attested={gpu_attested}")
+            no_unattested_accelerators = (claims.get("no_unattested_accelerators") or {}).get("status")
+            print(f"  cited session binds: measurement={measurement} no_unattested_accelerators={no_unattested_accelerators}")
             if not measurement:
                 print("FAIL: cited session does not bind the instance's CPU measurement")
                 return 1
