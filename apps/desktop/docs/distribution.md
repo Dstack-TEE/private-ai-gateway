@@ -207,6 +207,19 @@ In these steps, `<version>` is the stable version being released,
 `<previous>` the stable version before it, `<latest-beta>` the newest beta
 version, and `<next-patch>` the patch version after `<version>`.
 
+#### Seeding the package-host feeds
+
+For the migration, dispatch **Publish desktop update feed**
+(`desktop-update-feed.yml`) from `main` after the migration merges. Use
+`desktop-v0.12.2` and then `desktop-v0.13.0-beta.1` as the `tag` inputs.
+These are existing published releases. The workflow only advances versions,
+so rerunning either tag leaves any newer feed in place.
+
+Verify the public `desktop/stable/latest.json` announces 0.12.2 and that both
+`desktop/beta/latest.json` and `desktop/beta/latest-version` announce
+0.13.0-beta.1, unless a newer release has already advanced them. Confirm all
+three responses carry `Cache-Control: no-cache` before the next desktop release.
+
 #### Pre-tag live E2E gate
 
 Run the full [live E2E candidate gate](#live-end-to-end-test) on the current
@@ -537,19 +550,6 @@ make it immutable. The legacy `desktop-updates-beta` release is immutable
 and frozen. Beta-channel builds up through 0.13.0-beta.1 must update manually
 or switch to the stable channel and wait for a stable version newer than
 their installed build.
-
-#### Seeding the package-host feeds
-
-For the migration, dispatch **Publish desktop update feed**
-(`desktop-update-feed.yml`) from `main` after the migration merges. Use
-`desktop-v0.12.2` and then `desktop-v0.13.0-beta.1` as the `tag` inputs.
-These are existing published releases. The workflow only advances versions,
-so rerunning either tag leaves any newer feed in place.
-
-Verify the public `desktop/stable/latest.json` announces 0.12.2 and that both
-`desktop/beta/latest.json` and `desktop/beta/latest-version` announce
-0.13.0-beta.1, unless a newer release has already advanced them. Confirm all
-three responses carry `Cache-Control: no-cache` before the next desktop release.
 
 The desktop app checks every six hours, after a failed check with backoff from
 one minute, and when **Check for Updates** in Settings > About (or the macOS

@@ -25,7 +25,7 @@ export function releaseConfig(buildDistribution, env = process.env, version = ap
     if (endpoint.protocol !== "https:" || endpoint.username || endpoint.password) {
       throw new Error("The updater endpoint must use HTTPS without embedded credentials");
     }
-    if (endpoint.pathname !== `/desktop/${versionRelease(version).channel}/latest.json` || endpoint.search || endpoint.hash) {
+    if (endpoint.href !== `${endpoint.origin}/desktop/${versionRelease(version).channel}/latest.json`) {
       throw new Error("Updater endpoint does not match the release channel");
     }
   }

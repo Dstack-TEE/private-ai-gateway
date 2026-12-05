@@ -20,6 +20,9 @@ test("updater builds point at their own channel's feed over HTTPS", () => {
   assert.throws(() => releaseConfig("direct", {
     ...updater, TAURI_UPDATER_ENDPOINT: "https://github.com/o/r/releases/download/desktop-updates-beta/latest.json",
   }, "0.2.0-beta.1"), /does not match the release channel/);
+  for (const endpoint of [`${beta}?`, `${beta}#`]) {
+    assert.throws(() => releaseConfig("direct", { ...updater, TAURI_UPDATER_ENDPOINT: endpoint }, "0.2.0-beta.1"), /does not match the release channel/);
+  }
   for (const endpoint of [beta.replace("https:", "http:"), beta.replace("https://", "https://user:secret@")]) {
     assert.throws(() => releaseConfig("direct", { ...updater, TAURI_UPDATER_ENDPOINT: endpoint }, "0.2.0-beta.1"), /HTTPS/);
   }
