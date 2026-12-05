@@ -57,7 +57,8 @@ case "$manager" in
     zypper)
         test ! -e "$source"
         test ! -e /etc/yum.repos.d/private-ai-proxy.repo
-        zypper --non-interactive refresh </dev/null
+        repos=$(zypper --non-interactive --no-refresh repos)
+        [[ "$repos" != *private-ai-proxy* ]]
         ;;
 esac
 if [[ "$manager" != zypper ]]; then
@@ -86,7 +87,8 @@ test "$(sha256sum < "$manual")" = "$original"
 case "$manager" in
     apt)
         # Load all sources together so APT checks for conflicting Signed-By values.
-        apt-get -o APT::Update::Error-Mode=any update
+        apt-get indextargets --no-release-info >/dev/null
+        refresh_repo "$manual"
         ;;
     dnf) dnf -y --repo=private-ai-proxy makecache ;;
     zypper)
