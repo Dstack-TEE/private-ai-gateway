@@ -13,11 +13,7 @@ export function releaseChannel(version, channel = "beta") {
   if (channel === "beta" ? !beta : prerelease !== null) {
     throw new Error(channel === "beta" ? "Beta versions must use x.y.z-beta.n (n >= 1)" : "Stable versions must use x.y.z");
   }
-  return { channel, version, tag: `desktop-v${version}`, feedTag: feedTag(channel), prerelease: channel === "beta" };
-}
-
-export function feedTag(channel) {
-  return `desktop-updates-${channel}`;
+  return { channel, version, tag: `desktop-v${version}`, prerelease: channel === "beta" };
 }
 
 // The version release-please commits to every manifest (release-please-config.json).

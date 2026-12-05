@@ -22,11 +22,11 @@ export function releaseConfig(buildDistribution, env = process.env, version = ap
   }
   if (updaterEndpoint) {
     const endpoint = new URL(updaterEndpoint);
-    if (!endpoint.pathname.endsWith(`/${versionRelease(version).feedTag}/latest.json`)) {
-      throw new Error("Updater endpoint does not match the release channel");
-    }
     if (endpoint.protocol !== "https:" || endpoint.username || endpoint.password) {
       throw new Error("The updater endpoint must use HTTPS without embedded credentials");
+    }
+    if (endpoint.pathname !== `/desktop/${versionRelease(version).channel}/latest.json` || endpoint.search || endpoint.hash) {
+      throw new Error("Updater endpoint does not match the release channel");
     }
   }
   if (windowsCertificateThumbprint && !/^[0-9a-f]{40}$/i.test(windowsCertificateThumbprint)) {

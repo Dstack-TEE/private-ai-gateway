@@ -55,8 +55,18 @@ jobs:
             --json tagName --jq '.[].tagName | select(test("^desktop-v[0-9]+\\.[0-9]+\\.[0-9]+$"))' \
             | sort -V | awk -v latest="$latest" '{ if ($0 == latest) { print previous; exit } previous = $0 }')"
           test -n "$previous"
-          beta="$(gh release download desktop-updates-beta --pattern latest.json --output - | jq -er '.version')"
-          [[ "$beta" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]*)?$ ]]
+          beta_file="$RUNNER_TEMP/beta-latest-version"
+          status="$(curl -sSL -o "$beta_file" -w '%{http_code}' https://pkg.redpill.ai/desktop/beta/latest-version)"
+          if [[ "$status" == 404 && "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            echo "::notice::Skipping beta installation until the package-host feed is seeded"
+            beta=''
+          elif [[ "$status" == 200 ]]; then
+            beta="$(cat "$beta_file")"
+            [[ "$beta" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]*)?$ ]]
+          else
+            echo "::error::Beta update feed returned HTTP $status"
+            exit 1
+          fi
           printf 'latest=%s\nprevious=%s\nbeta=%s\n' "${latest#desktop-v}" "${previous#desktop-v}" "$beta" >> "$GITHUB_OUTPUT"
 
   unix:
@@ -95,6 +105,7 @@ jobs:
           test ! -d "$root/versions/$PREVIOUS"
           test "$(cat "$root/versions/$LATEST/.private-ai-proxy-receipt")" = "$(printf 'unix-script\n%s\n%s' "$LATEST" "$root")"
       - name: Install from the beta feed
+        if: env.BETA != ''
         shell: bash
         run: |
           scripts/install-private-ai-proxy.sh --channel beta --install-dir "$RUNNER_TEMP/beta" --bin-dir "$RUNNER_TEMP/beta-bin"
@@ -134,6 +145,7 @@ jobs:
           & "$installDir\private-ai-proxy.exe" --yes cli uninstall | Out-Null
           if ($LASTEXITCODE -ne 0) { throw 'CLI uninstall failed' }
       - name: Install from the beta feed
+        if: env.BETA != ''
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'

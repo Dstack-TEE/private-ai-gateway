@@ -55,6 +55,7 @@ jobs:
       matrix: ${{ steps.matrix.outputs.include }}
       binaries: ${{ steps.matrix.outputs.binaries }}
       aliases: ${{ steps.matrix.outputs.aliases }}
+      updater_endpoint: ${{ steps.matrix.outputs.updater_endpoint }}
       version: ${{ inputs.version || steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -65,8 +66,13 @@ jobs:
         env:
           LINUX_X64_ONLY: ${{ inputs.linux_x64_only }}
           PLATFORMS: ${{ inputs.platforms || '[]' }}
+          RELEASE_CHANNEL: ${{ inputs.channel }}
         run: |
           manifest=apps/desktop/packaging/distribution.json
+          if [[ -n "$RELEASE_CHANNEL" ]]; then
+            pkg="$(cat apps/desktop/packaging/linux-repository-url.txt)"
+            printf 'updater_endpoint=%s/desktop/%s/latest.json\n' "$pkg" "$RELEASE_CHANNEL" >> "$GITHUB_OUTPUT"
+          fi
           jq -cr --arg linuxOnly "$LINUX_X64_ONLY" --argjson platforms "$PLATFORMS" '
             "binaries=\(.binaries | keys_unsorted | join(" "))",
             "aliases=\(.aliases | join(" "))",
@@ -112,7 +118,7 @@ jobs:
       PAP_BUNDLE_DIR: ${{ github.workspace }}/apps/desktop/target/${{ matrix.bundle_dir }}
       PAP_RUST_CACHE_NAMESPACE: ${{ matrix.os }}
       TAURI_UPDATER_PUBLIC_KEY: ${{ inputs.channel && vars.TAURI_UPDATER_PUBLIC_KEY || '' }}
-      TAURI_UPDATER_ENDPOINT: ${{ inputs.channel && format('https://github.com/Dstack-TEE/private-ai-gateway/releases/download/desktop-updates-{0}/latest.json', inputs.channel) || '' }}
+      TAURI_UPDATER_ENDPOINT: ${{ needs.prepare.outputs.updater_endpoint }}
     strategy:
       fail-fast: false
       matrix:
@@ -719,7 +725,16 @@ jobs:
           # Replay the in-app updater's transaction over the published stable
           # package. The updater stops its own backend first: packages up to
           # 0.1.7-beta.n refuse to upgrade while another of their processes runs.
-          stable_url="$(curl -fsSL https://github.com/Dstack-TEE/private-ai-gateway/releases/download/desktop-updates-stable/latest.json | jq -er --arg target "linux-$(uname -m)-deb" '.platforms[$target].url')"
+          pkg="$(cat packaging/linux-repository-url.txt)"
+          status="$(curl -sSL -o "$scratch/latest.json" -w '%{http_code}' "$pkg/desktop/stable/latest.json")"
+          if [[ "$status" == 404 && "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            echo "::notice::Using the legacy stable feed until the package-host feed is seeded"
+            curl -fsSL -o "$scratch/latest.json" https://github.com/Dstack-TEE/private-ai-gateway/releases/download/desktop-updates-stable/latest.json
+          elif [[ "$status" != 200 ]]; then
+            echo "::error::Stable update feed returned HTTP $status"
+            exit 1
+          fi
+          stable_url="$(jq -er --arg target "linux-$(uname -m)-deb" '.platforms[$target].url' "$scratch/latest.json")"
           curl -fsSL -o "$scratch/stable.deb" "$stable_url"
           sudo apt-get install -y "$scratch/stable.deb"
           sudo dpkg -i "$deb"

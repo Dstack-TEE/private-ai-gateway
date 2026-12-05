@@ -6,6 +6,11 @@ on:
       tag:
         required: true
         type: string
+    secrets:
+      PKG_REPO_R2_ACCESS_KEY_ID:
+        required: true
+      PKG_REPO_R2_SECRET_ACCESS_KEY:
+        required: true
   workflow_dispatch:
     inputs:
       tag:
@@ -16,13 +21,11 @@ on:
 permissions:
   contents: write
 
-# One group per channel: GitHub keeps only one pending run per group, so a
-# shared group could drop a queued publish. A stable publish also writes the
-# beta feed's latest.json; if it overlaps a beta publish, the later upload
-# stands until the next release advances the feed.
+# Stable and beta publishes share the beta feed. Serialize their reads and
+# writes, and queue pending releases so each gets a turn.
 concurrency:
-  group: desktop-update-feed-${{ contains(inputs.tag, '-beta.') && 'beta' || 'stable' }}
-  cancel-in-progress: false
+  group: desktop-update-feed
+  queue: max
 
 jobs:
   publish:
@@ -39,11 +42,18 @@ jobs:
         with:
           ignore-scripts: true
       # The script is idempotent: it re-reads both feeds and uploads only what
-      # is still behind. After a transient GitHub API or asset upload failure,
+      # is still behind. After a transient GitHub or R2 failure,
       # use "Re-run failed jobs" on the release run, which also runs the npm
       # publish that was skipped (see distribution.md).
       - name: Validate and advance the selected channel
         timeout-minutes: 10
         env:
           GH_TOKEN: ${{ github.token }}
+          PKG_REPO_R2_ENDPOINT: ${{ vars.PKG_REPO_R2_ENDPOINT }}
+          PKG_REPO_R2_BUCKET: ${{ vars.PKG_REPO_R2_BUCKET }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.PKG_REPO_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.PKG_REPO_R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
         run: node apps/desktop/scripts/publish-update-feed.mjs

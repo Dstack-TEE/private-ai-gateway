@@ -124,10 +124,11 @@ succeeded, the Direct release proceeds:
    tooling. The verify job generates the SBOMs on every run; they are not
    release assets;
 2. publishes it (stable releases become Latest);
-3. advances the updater feeds. The publish is idempotent, so after a transient
-   GitHub failure use **Re-run failed jobs**, which also runs the npm publish
-   that the failure skipped. Dispatching `desktop-update-feed.yml` on the tag
-   instead leaves `publish-npm` skipped in the release run; then also dispatch
+3. advances the updater feeds on the package host, with an upload-only bridge
+   for the legacy GitHub stable feed. After a transient GitHub or R2 failure,
+   use **Re-run failed jobs**, which also runs the skipped npm publish.
+   Dispatching `desktop-update-feed.yml` separately leaves `publish-npm`
+   skipped in the release run. In that case also dispatch
    `private-ai-proxy-npm.yml` on the tag with `release_tag` set to the tag and
    `publish` enabled;
 4. dispatches the dedicated npm publisher at the release tag and waits for it.
@@ -312,8 +313,13 @@ lists only the commits since the last beta, so curate the notes before merging.
    release](#stopping-a-bad-stable-release) restores, then merge the PR:
 
    ```sh
-   gh release download desktop-updates-stable --pattern latest.json --dir feeds/stable
-   gh release download desktop-updates-beta --pattern latest.json --dir feeds/beta
+   pkg=$(cat apps/desktop/packaging/linux-repository-url.txt)
+   mkdir -p feeds/stable feeds/beta
+   curl -fsSL "$pkg/desktop/stable/latest.json" -o feeds/stable/latest.json
+   curl -fsSL "$pkg/desktop/beta/latest.json" -o feeds/beta/latest.json
+   curl -fsSL "$pkg/desktop/beta/latest-version" -o feeds/beta/latest-version
+   curl -fsSL https://github.com/Dstack-TEE/private-ai-gateway/releases/download/desktop-updates-stable/latest.json \
+     -o feeds/legacy-stable.json
    ```
 
 6. If the tag's `Desktop release` run fails, use only **Re-run failed jobs**,
@@ -364,12 +370,36 @@ release, the feeds and npm are unchanged.
 A stable release advances `latest.json` in both update feeds and
 `latest-version` in the beta feed when it advances.
 
-1. Restore the saved feeds. Installed updates are not rolled back; clients
-   never downgrade.
+1. Stop any in-flight promotion of the bad release before restoring the saved
+   feeds. Clients that already installed the release will keep it until a
+   newer version is available. With the package bucket endpoint, bucket name
+   and write credentials used by the `desktop-release` environment, restore
+   the package-host objects with revalidation enabled:
 
    ```sh
-   gh release upload desktop-updates-stable feeds/stable/latest.json --clobber
-   gh release upload desktop-updates-beta feeds/beta/latest.json feeds/beta/latest-version --clobber
+   export AWS_DEFAULT_REGION=auto
+   export AWS_REQUEST_CHECKSUM_CALCULATION=when_required AWS_RESPONSE_CHECKSUM_VALIDATION=when_required
+   for channel in stable beta; do
+     aws --endpoint-url "$PKG_REPO_R2_ENDPOINT" s3 cp "feeds/$channel/latest.json" \
+       "s3://$PKG_REPO_R2_BUCKET/desktop/$channel/latest.json" --cache-control no-cache --content-type application/json
+   done
+   aws --endpoint-url "$PKG_REPO_R2_ENDPOINT" s3 cp feeds/beta/latest-version \
+     "s3://$PKG_REPO_R2_BUCKET/desktop/beta/latest-version" --cache-control no-cache --content-type text/plain
+   ```
+
+   Restore the legacy stable feed with an asset upload only after confirming
+   it is still a published, mutable release. Stage the backup under the
+   original filename:
+
+   ```sh
+   if [ "$(gh api repos/Dstack-TEE/private-ai-gateway/releases/tags/desktop-updates-stable \
+       --jq '.draft == false and .immutable == false')" = true ]; then
+     mkdir -p feeds/legacy-stable
+     cp feeds/legacy-stable.json feeds/legacy-stable/latest.json
+     gh release upload desktop-updates-stable feeds/legacy-stable/latest.json --clobber
+   else
+     echo "Legacy stable feed is unavailable for rollback" >&2
+   fi
    ```
 
    If the saved copies are unavailable, download `latest.json` from the release
@@ -382,7 +412,7 @@ A stable release advances `latest.json` in both update feeds and
      --jq '[.[] | select(.isPrerelease and (.tagName | startswith("desktop-v")))][0].tagName'
    ```
 
-   If the beta `latest-version` asset is missing from the saved copy, create
+   If the beta `latest-version` file is missing from the saved copy, create
    it from the restored beta manifest's version with
    `jq -r .version feeds/beta/latest.json > feeds/beta/latest-version`.
 
@@ -486,7 +516,7 @@ version. [WinGet first-time contributor checklist](https://github.com/microsoft/
 Direct installations with an in-app updater follow the saved update channel (the desktop app's
 **Update channel** toggle, or `pap settings set update-channel beta|stable`); without a saved
 choice it follows the channel of the running build. Each client reads one
-static Tauri manifest, `desktop-updates-<channel>/latest.json`. Stable releases
+static Tauri manifest at `https://pkg.redpill.ai/desktop/<channel>/latest.json`. Stable releases
 are published to both feeds (as electron-builder's
 `generateUpdatesFilesForAllChannels` does), so beta users also receive a stable
 release that is newer than the latest beta. The stable feed never carries a
@@ -494,10 +524,32 @@ beta. A feed only advances to a newer SemVer version, and switching channels
 never downgrades: a beta build stays installed until the new channel has a newer
 release.
 
-Feeds are the GitHub releases `desktop-updates-beta` and `desktop-updates-stable`.
-`latest.json` lists every platform under Tauri's `<os>-<arch>` and
-`<os>-<arch>-<installer>` keys; its `version` must belong to the feed. Every
-artifact is signed with the updater key and verified before installation.
+The feed files are stored in R2 with `Cache-Control: no-cache` so readers
+revalidate them. `latest.json` lists every platform under Tauri's `<os>-<arch>`
+and `<os>-<arch>-<installer>` keys. Its `version` must belong to the feed.
+Versioned GitHub releases still host the packages, signed with the updater
+key and verified before installation.
+
+The legacy GitHub `desktop-updates-stable` release is an upload-only bridge
+for older stable-channel clients. The publisher checks that it is published
+and mutable before writing either destination. Editing that release can
+make it immutable. The legacy `desktop-updates-beta` release is immutable
+and frozen. Beta-channel builds up through 0.13.0-beta.1 must update manually
+or switch to the stable channel and wait for a stable version newer than
+their installed build.
+
+#### Seeding the package-host feeds
+
+For the migration, dispatch **Publish desktop update feed**
+(`desktop-update-feed.yml`) from `main` after the migration merges. Use
+`desktop-v0.12.2` and then `desktop-v0.13.0-beta.1` as the `tag` inputs.
+These are existing published releases. The workflow only advances versions,
+so rerunning either tag leaves any newer feed in place.
+
+Verify the public `desktop/stable/latest.json` announces 0.12.2 and that both
+`desktop/beta/latest.json` and `desktop/beta/latest-version` announce
+0.13.0-beta.1, unless a newer release has already advanced them. Confirm all
+three responses carry `Cache-Control: no-cache` before the next desktop release.
 
 The desktop app checks every six hours, after a failed check with backoff from
 one minute, and when **Check for Updates** in Settings > About (or the macOS
@@ -541,7 +593,7 @@ password: DEB and RPM packages, whose installer uses pkexec, and a macOS app
 in a folder the user cannot write to.
 
 The CLI install scripts resolve stable through GitHub's latest release
-redirect and read the beta feed's plain-text `latest-version` asset.
+redirect and read beta from `https://pkg.redpill.ai/desktop/beta/latest-version`.
 
 Only a manifest with every desktop target advances a feed.
 

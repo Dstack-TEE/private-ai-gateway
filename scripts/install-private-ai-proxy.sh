@@ -92,7 +92,7 @@ if [ -z "$VERSION" ]; then
     latest=$(curl_get --head --output /dev/null --write-out '%{url_effective}' "https://github.com/$REPOSITORY/releases/latest") || fail "cannot resolve the latest stable release"
     VERSION=${latest#"https://github.com/$REPOSITORY/releases/tag/desktop-v"}
   else
-    VERSION=$(curl_get "https://github.com/$REPOSITORY/releases/download/desktop-updates-beta/latest-version") || fail "cannot read the beta release feed; use --version to select a published release"
+    VERSION=$(curl_get "https://pkg.redpill.ai/desktop/beta/latest-version") || fail "cannot read the beta release feed; use --version to select a published release"
   fi
 fi
 

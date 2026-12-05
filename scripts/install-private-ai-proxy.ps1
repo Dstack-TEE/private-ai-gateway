@@ -62,7 +62,7 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
         }
         $Version = $ReleaseUri.AbsoluteUri.Substring($TagPrefix.Length)
     } else {
-        $FeedUrl = "https://github.com/$Repository/releases/download/desktop-updates-beta/latest-version"
+        $FeedUrl = "https://pkg.redpill.ai/desktop/beta/latest-version"
         $Feed = Invoke-WebRequest -UseBasicParsing -Uri $FeedUrl -TimeoutSec $RequestTimeoutSeconds
         $Reader = [IO.StreamReader]::new($Feed.RawContentStream)
         try { $Version = $Reader.ReadToEnd().Trim() } finally { $Reader.Dispose() }
