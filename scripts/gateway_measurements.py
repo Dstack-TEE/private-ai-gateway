@@ -617,6 +617,12 @@ def render_release_notes(args):
         f"curl -s https://mainnet.base.org -H 'content-type: application/json' -d '{payload}'\n"
         '# "result" ends in ...0001 when the hash is allowed.\n'
         "```",
+        "Check that the attached files are the ones this release published (GitHub signs immutable releases):\n\n"
+        "```bash\n"
+        f"gh release download {measurements['release']} --repo Dstack-TEE/private-ai-gateway\n"
+        + "".join(f"gh release verify-asset {measurements['release']} {name} --repo Dstack-TEE/private-ai-gateway\n"
+                  for name in ("measurements.json", "app_compose.json", "docker-compose.yml"))
+        + "```",
         "Do not pin `instance-id`, `report_data`, RTMR3 or `workload_keyset_digest`; "
         "they vary per instance or change at keyset renewal.",
     ))
