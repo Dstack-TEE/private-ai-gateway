@@ -551,7 +551,7 @@ Only a manifest with every desktop target advances a feed.
 | Windows desktop via WinGet | WinGet or the signed NSIS updater | Upgrade with WinGet or in the desktop app | Close the app for package manager upgrades |
 | Windows CLI via WinGet | WinGet stable package | `pap update` prints the WinGet upgrade command | Existing processes must close before upgrading |
 | Windows NSIS (current user) | `windows-<arch>` (the updater falls back from `windows-<arch>-nsis`) | In-app: the signed setup runs with `/P /UPDATE /R` | The app stops the owned backend for an update. The installer checks that the backend has exited, preserves connected agents and the user `PATH` entry, and relaunches the app to resume protection. If a check fails before any file is replaced, it relaunches the installed app instead |
-| Linux DEB or RPM with a repository | Enabled stable and beta repositories, configured automatically by downloaded packages unless opted out | `pap update` and Settings > About show the APT, DNF, or Zypper upgrade command | The next launch starts the new backend |
+| Linux DEB or RPM with a repository | Stable and beta repositories. Automatic setup for APT and DNF unless opted out. Manual setup for Zypper. | `pap update` and Settings > About show the APT, DNF, or Zypper upgrade command | The next launch starts the new backend |
 | Linux desktop DEB without its repository | `linux-<arch>-deb` | In-app: `pkexec dpkg -i` (then zenity/kdialog with `sudo -S`, then `sudo`) | The owned backend is stopped first. The relaunched app starts the new backend using the packaged systemd user service when enabled |
 | Linux desktop RPM without its repository | `linux-<arch>-rpm` | In-app: [reuse the registered key or import the embedded release certificate](#linux-release-signing), then run `rpm -U`. Privileged operations use `pkexec` with the same fallbacks as DEB | As DEB |
 | Arch User Repository desktop and CLI packages | Stable releases | Update with an AUR helper or rebuild with `makepkg`. The app shows the AUR package details | The next launch starts the new backend |
@@ -699,10 +699,12 @@ rejected and succeed on retry.
 
 The published APT source for manual setup uses the administrator's keyring
 under `/etc/apt/keyrings`. The DEB and RPM installers use their packaged
-keyrings under `/usr/share/keyrings` and remove the repository files they
-created when the package is removed. During a planned rotation, publish
-the certificate with both signing subkeys and ensure users have the updated
-keyring before the signer changes.
+keyrings under `/usr/share/keyrings` for APT and DNF, and remove the repository
+files they created when the package is removed. DNF verifies RPM signatures in
+the automatic configuration and uses HTTPS for metadata. The published manual
+repository configuration also verifies metadata signatures and supports
+Zypper. During a planned rotation, publish the certificate with both signing
+subkeys and ensure users have the updated keyring before the signer changes.
 
 ### Arch User Repository
 

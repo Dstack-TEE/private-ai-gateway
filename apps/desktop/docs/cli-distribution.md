@@ -270,7 +270,7 @@ how every installation updates.
 | Installation | Updates |
 | --- | --- |
 | DEB | Downloads configure the signed APT repository by default. Use `apt upgrade` after refreshing the package lists. |
-| RPM | Downloads configure the signed RPM repository by default. Use `dnf upgrade` or `zypper update`. |
+| RPM | Downloads configure the repository on DNF systems. Use `dnf upgrade`. On openSUSE, add the repository manually and use `zypper update`. |
 
 `pap update` shows the upgrade command for both automatic and manual
 repository setups. See the [APT](../../../docs/private-ai-proxy-install.md#apt-on-debian-and-ubuntu)

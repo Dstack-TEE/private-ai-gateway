@@ -1,20 +1,20 @@
 #!/bin/sh
 configure_repository() (
-    keyring='@KEYRING@.asc'
-    [ -r "$keyring" ] || exit 1
     defaults=/etc/default/private-ai-proxy
     if [ -f "$defaults" ] &&
         grep -Eq '^[[:space:]]*repo_add_once[[:space:]]*=[[:space:]]*"false"[[:space:]]*($|#)' "$defaults"; then
         exit 0
     fi
 
-    if command -v zypper >/dev/null 2>&1 && [ -d /etc/zypp/repos.d ]; then
-        directory=/etc/zypp/repos.d
-    elif [ -d /etc/yum.repos.d ]; then
-        directory=/etc/yum.repos.d
-    else
+    directory=/etc/yum.repos.d
+    if { [ -d /etc/zypp/repos.d ] && command -v zypper >/dev/null 2>&1; } ||
+        [ ! -d "$directory" ] ||
+        ! { command -v dnf >/dev/null 2>&1 || command -v yum >/dev/null 2>&1; }; then
+        printf '%s\n' 'private-ai-proxy: skipping automatic RPM repository setup on a system without DNF or Yum as its package manager' >&2
         exit 0
     fi
+    keyring='@KEYRING@.asc'
+    [ -r "$keyring" ] || exit 1
     target="$directory/private-ai-proxy.repo"
     [ ! -e "$target" ] && [ ! -L "$target" ] || exit 0
     uri='@REPO_URL@/rpm'
@@ -64,17 +64,17 @@ configure_repository() (
         if existing_repo < "$source"; then exit 0; fi
     done
 
+    # DNF 4 needs a separate per-repository keyring to verify metadata and can
+    # prompt before refresh. Verify downloaded RPMs using the shipped key.
     write_repo() {
         cat <<EOF
 [$1]
 name=Private AI Proxy $2
 baseurl=$uri/$2/\$basearch
 enabled=1
-autorefresh=1
 type=rpm-md
 gpgcheck=1
-repo_gpgcheck=1
-pkg_gpgcheck=1
+repo_gpgcheck=0
 gpgkey=file://$keyring
 EOF
     }

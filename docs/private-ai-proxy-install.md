@@ -274,16 +274,18 @@ is rotated.
 
 ## DNF and Zypper
 
-Installing or upgrading to a current desktop or CLI RPM configures the signed
-repository in `/etc/yum.repos.d/` on DNF systems or `/etc/zypp/repos.d/` on
-Zypper systems. The repository uses the key shipped in the package. A prerelease
-RPM adds the beta repository alongside stable when it creates the configuration.
-Future updates arrive through `sudo dnf upgrade` or `sudo zypper update`.
+On DNF systems, installing or upgrading to a current desktop or CLI RPM
+configures the repository in `/etc/yum.repos.d/`. DNF verifies packages with the
+shipped signing key and uses HTTPS for repository metadata. A prerelease RPM
+adds the beta repository alongside stable when it creates the configuration.
+Future updates arrive through `sudo dnf upgrade`.
 
 To opt out before installing, set `repo_add_once="false"` in
 `/etc/default/private-ai-proxy`. The opt-out applies to both packages.
-An existing manual configuration is preserved. Follow the steps below
-to set up the repository manually, including on systems that have opted out.
+An existing manual configuration is preserved. On openSUSE, follow the manual
+Zypper setup below to receive updates through `sudo zypper update`. DNF users can
+also follow the manual setup to enable metadata signature verification or
+configure the repository after opting out.
 If a package has already created the repo file, remove it before replacing
 it with the manual configuration.
 
@@ -437,7 +439,7 @@ recognizes both automatic and manual repository setups when the source is enable
 | --- | --- |
 | macOS or Linux install script | Run `pap update`. If a managed command link is missing from PATH, rerun the [installer](#macos-and-linux) with the original directories. |
 | Linux DEB package | The signed repository is enabled by default. Run `sudo apt update && sudo apt upgrade`. If you opted out, use Settings > About or `pap update` for direct updates. |
-| Linux RPM package | The signed repository is enabled by default. Run `sudo dnf upgrade` or `sudo zypper update`. If you opted out, use Settings > About or `pap update` for direct updates. Older desktop RPMs may need a [manual upgrade](#verify-linux-packages) first. |
+| Linux RPM package | DNF enables the package repository by default. Run `sudo dnf upgrade`. On openSUSE, [add the repository manually](#dnf-and-zypper) and run `sudo zypper update`. Without a repository, use Settings > About or `pap update` for direct updates. Older desktop RPMs may need a [manual upgrade](#verify-linux-packages) first. |
 | Arch package with the pacman repository | Run `sudo pacman -Syu`. |
 | Arch package without the pacman repository | Run `pap update` for both desktop and CLI-only installs. For manual installation, follow [Verify Linux packages](#verify-linux-packages). |
 | npm, pnpm, Bun, or Yarn Classic | Run `pap update` and follow the command for your package manager. The npm command uses the prefix where this copy is installed. On Windows, stop the background service with the first command before running the package manager to unlock the executable. |
@@ -447,8 +449,8 @@ recognizes both automatic and manual repository setups when the source is enable
 
 ## Uninstall
 
-Uninstalling the desktop or CLI package removes the repository file created
-by the package. Use `sudo apt purge private-ai-proxy` (or
+Uninstalling the desktop or CLI package removes any APT or DNF repository file
+created by the package. Use `sudo apt purge private-ai-proxy` (or
 `private-ai-proxy-cli`) to also clear its debconf configuration. The RPM opt-out
 in `/etc/default/private-ai-proxy` persists until you remove it.
 

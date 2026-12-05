@@ -536,6 +536,7 @@ jobs:
               "$1" bash /smoke.sh "$2" "/packages/$base.$3"
           }
           smoke ubuntu:24.04@sha256:9a04f13b3f80ef056361e30868593b1cfd2279fe19e4081cb93a90bf56819d6a apt deb
+          smoke almalinux:9@sha256:02df05719ef287ebd0df0a1eedb9172a00bd70703aed7b25660e426b8e0d6047 dnf rpm
           smoke fedora:43@sha256:f01112b9a1f1d0504ad962d9adfa401425033f8ab067e0a821904ebdde5b8ca5 dnf rpm
           smoke opensuse/tumbleweed@sha256:bfff942fd3fe4406e415452312ba9937a884dc3c7be111ded112b41508ad1a3d zypper rpm
 
