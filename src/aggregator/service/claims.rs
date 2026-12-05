@@ -377,9 +377,9 @@ pub(super) fn os_known_good_claim(event: &UpstreamVerifiedEvent) -> Claim {
 /// GPU attestation for Intel TDX providers. A dstack OS boot-time GPU
 /// attestation (CC or Protected PCIe mode) is measured into RTMR3, so the quote
 /// ties those GPUs to the serving CVM, and an attested GPU count of 0 refutes
-/// the claim. Otherwise a
-/// runtime NRAS check is recorded as verifier-derived metadata: it neither binds
-/// the GPUs to the serving CPU nor shows continued use.
+/// the claim. Otherwise Chutes' signature-verified NRAS verdict is recorded as
+/// verifier-derived: it neither binds the GPUs to the serving CPU nor shows
+/// continued use.
 pub(super) fn gpu_attested_claim(event: &UpstreamVerifiedEvent) -> Claim {
     let claims = event.provider_claims.as_ref();
     if let Some(boot) = claims.and_then(|c| c.get("gpu_boot_attestation")) {
@@ -644,17 +644,9 @@ mod claim_mapping_tests {
         let report: crate::aci::verifier::session_material::TdxReportMaterial =
             serde_json::from_value(base["tdx_report"].clone()).unwrap();
         let report = serde_json::to_value(report).unwrap();
-        for (key, array) in [
-            (
-                "tdx_report",
-                json!(report.as_object().unwrap().values().collect::<Vec<_>>()),
-            ),
-            ("gateway_gpu_check", json!([false, false])),
-        ] {
-            let mut changed = base.clone();
-            changed[key] = array;
-            assert!(!reviewed_profile(Some("near-ai"), id, &changed));
-        }
+        let mut changed = base.clone();
+        changed["tdx_report"] = json!(report.as_object().unwrap().values().collect::<Vec<_>>());
+        assert!(!reviewed_profile(Some("near-ai"), id, &changed));
         for value in [json!("22".repeat(16)), Value::Null] {
             let mut changed = base.clone();
             changed["tdx_report"]["tee_tcb_svn2"] = value;
@@ -986,14 +978,11 @@ mod claim_mapping_tests {
     #[test]
     fn gpu_attested_follows_the_attested_gpu_shape() {
         // The boot-time result is measured into RTMR3, so the quote binds those
-        // GPUs to the serving CVM; it wins over the runtime NRAS outcome.
+        // GPUs to the serving CVM.
         let claims = session_claims_for_event(&event(
             Some("phala-direct"),
             VerificationResult::Verified,
-            Some(json!({
-                "gpu_verified": false,
-                "gpu_boot_attestation": {"devices": 8, "cc_mode": "on"},
-            })),
+            Some(json!({"gpu_boot_attestation": {"devices": 8, "cc_mode": "on"}})),
         ));
         assert_eq!(claims.gpu_attested.status, ClaimStatus::Asserted);
         assert_eq!(
@@ -1035,7 +1024,7 @@ mod claim_mapping_tests {
         // never HardwareProven (it attests a genuine CC GPU, not its binding to
         // the serving CPU TEE).
         let verified = session_claims_for_event(&event(
-            Some("phala-direct"),
+            Some("chutes"),
             VerificationResult::Verified,
             Some(json!({ "gpu_verified": true, "gpu_arch": "hopper" })),
         ));
@@ -1051,7 +1040,7 @@ mod claim_mapping_tests {
 
         // No GPU evidence ⇒ Unknown; never asserted by policy.
         let absent = session_claims_for_event(&event(
-            Some("phala-direct"),
+            Some("chutes"),
             VerificationResult::Verified,
             Some(json!({ "tcb_status": "UpToDate" })),
         ));

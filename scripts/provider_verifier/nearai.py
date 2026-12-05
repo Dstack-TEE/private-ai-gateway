@@ -255,15 +255,10 @@ async def verify_nearai(request: dict[str, Any]) -> None:
     compose_hash = (
         (gateway_dstack.get("details") or {}).get("app_info") or {}
     ).get("compose_hash")
-    gpu = (gateway_result.get("details") or {}).get("gpu")
     provider_claims.update(
         {
             "signing_address": gateway.get("signing_address"),
             "compose_hash": compose_hash,
-            "gateway_gpu_check": {
-                "present": bool(gateway.get("nvidia_payload")),
-                "accepted": isinstance(gpu, dict) and gpu.get("model_verified") is True,
-            },
         }
     )
     material = tdx_session_material(gateway.get("intel_quote"))

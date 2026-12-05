@@ -129,11 +129,13 @@ prove integrity; they do not perform provider-specific deep audit (§9.2(4)). La
 revalidation is the attested aggregator's assertion. A policy requiring independent
 evidence for every authorizing round cannot rely on a snapshot alone.
 
-Phala and Chutes GPU checks are supplemental outcomes. Their current NVIDIA paths
-decode JWTs without signature verification and do not bind device identity to the
-serving CPU. Snapshot reuse establishes neither authenticated GPU identity nor
-continued use of a particular GPU. ArmetAI and SecretAI require separately reviewed,
-complete CPU/GPU projections before they can reuse across evidence changes.
+The Chutes GPU check is a supplemental outcome. It verifies NRAS's signed,
+nonce-matched verdict but does not bind device identity to the serving CPU.
+Snapshot reuse establishes neither authenticated GPU identity nor continued use
+of a particular GPU. PhalaDirect's GPU claim comes from dstack's boot-time GPU
+attestation, which the quote binds to the serving CVM. ArmetAI and SecretAI
+require separately reviewed, complete CPU/GPU projections before they can reuse
+across evidence changes.
 
 ## Migration: pre-#456 to this version
 
@@ -277,9 +279,9 @@ Mappers that read these provider-reported facts read them the same way:
 - `production_os_image` of `true` asserts `os_known_good` as
   `verifier_derived`, and `false` refutes it.
 - `gpu_verified` of `true` asserts `gpu_attested` as `verifier_derived`.
-  For Phala and Chutes it records the supplemental check's accepted,
-  nonce-matched outcome, with the unsigned-JWT and CPU-binding limits above;
-  it must not be read as an authenticated device identity or continuity claim.
+  For Chutes it records NRAS's signed, nonce-matched verdict, with the
+  CPU-binding limit above; it must not be read as an authenticated device
+  identity or continuity claim.
   ArmetAI and SecretAI use mandatory signed GPU checks with their own CPU
   bindings. `false` is ambiguous and leaves the claim `unknown`.
 

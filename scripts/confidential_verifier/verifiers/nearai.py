@@ -4,7 +4,7 @@ import hashlib
 import logging
 import time
 from .base import Verifier
-from .dstack import DstackVerifier, verify_report_data
+from .dstack import DstackVerifier, attested_gpu_count, verify_report_data
 from ..types import VerificationResult
 from .nvidia import NvidiaGpuVerifier
 from .intel import IntelTdxVerifier
@@ -48,6 +48,7 @@ class NearAICloudVerifier(Verifier):
         name: str,
         attestation_data: Dict[str, Any],
         request_nonce: Optional[str] = None,
+        cpu_only: bool = False,
     ) -> Dict[str, Any]:
 
         results = {"name": name, "is_valid": False, "details": {}, "errors": []}
@@ -145,7 +146,14 @@ class NearAICloudVerifier(Verifier):
 
             # 4. GPU Verification
             nvidia_payload = attestation_data.get("nvidia_payload")
-            if nvidia_payload:
+            if cpu_only:
+                # A TD whose attested vm_config has no GPUs could only have
+                # taken GPU evidence from another machine.
+                if nvidia_payload and not attested_gpu_count(vm_config):
+                    results["errors"].append(
+                        f"{name} TD has no GPUs (num_gpus 0) but presented GPU evidence"
+                    )
+            elif nvidia_payload:
                 if isinstance(nvidia_payload, str):
                     try:
                         nvidia_payload = json.loads(nvidia_payload)
@@ -298,12 +306,14 @@ class NearAICloudVerifier(Verifier):
         report_data: Dict[str, Any],
         request_nonce: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Verify only the NEAR AI gateway component.
+        """Verify only the NEAR AI gateway component, a CPU-only TD.
 
         Vendored-local addition (see scripts/confidential_verifier/VENDOR.md): the
         gateway bridge needs to verify the gateway workload in isolation, without
         re-verifying nested model attestations. Upstream only ever had this as an
-        uncommitted edit, which is the drift this vendoring removes.
+        uncommitted edit, which is the drift this vendoring removes. The gateway
+        runs no NVIDIA check and rejects GPU evidence when its attested vm_config
+        has no GPUs.
         """
         gateway_data = report_data.get("gateway_attestation")
         if not gateway_data:
@@ -315,4 +325,6 @@ class NearAICloudVerifier(Verifier):
             }
         if not request_nonce:
             request_nonce = gateway_data.get("request_nonce")
-        return await self._verify_component("gateway", gateway_data, request_nonce)
+        return await self._verify_component(
+            "gateway", gateway_data, request_nonce, cpu_only=True
+        )
