@@ -23,7 +23,7 @@ pub(super) async fn phala_at(
     loop {
         tokio::time::sleep(Duration::from_secs(interval)).await;
         let (status, data) = request_json(client.post(desktop_core::endpoint(base, &["api", "v1", "auth", "device", "token"])?)
-            .json(&json!({"device_code":device,"client_id":"private-ai-proxy","grant_type":"urn:ietf:params:oauth:grant-type:device_code"}))).await?;
+            .json(&json!({"device_code":device,"client_id":"private-ai-proxy","grant_type":"urn:ietf:params:oauth:grant-type:device_code"})), &[]).await?;
         if !status.is_success() {
             match protocol_error(&data) {
                 Some("authorization_pending") => continue,

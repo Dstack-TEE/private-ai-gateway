@@ -26,7 +26,7 @@ pub(super) async fn issue_redpill_key(
 ) -> Result<Value, Error> {
     let send =
         |request: &KeyRequest<'_>| client.post(key_url).bearer_auth(access_token).json(request);
-    let (status, data) = request_json(send(&request)).await?;
+    let (status, data) = request_json(send(&request), &[]).await?;
     if status.is_success() {
         return Ok(data);
     }

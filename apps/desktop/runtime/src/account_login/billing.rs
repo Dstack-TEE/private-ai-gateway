@@ -26,7 +26,7 @@ pub(crate) async fn account_balance(
             return Err("Balance is only available for Phala and RedPill accounts".into())
         }
     };
-    let (status, data) = request_json(client()?.get(url).bearer_auth(secret)).await?;
+    let (status, data) = request_json(client()?.get(url).bearer_auth(secret), &[]).await?;
     parse_account_balance(provider, status, &data)
 }
 
@@ -51,12 +51,14 @@ pub(super) fn parse_account_balance(
         ServiceProvider::Phala => {
             let credits = data.get("credits").ok_or("Missing balance response")?;
             Ok(Some(AccountBalance {
-                balance_usd: amount(credits, "balance")?,
+                balance_usd: Some(amount(credits, "balance")?),
                 can_top_up: true,
                 organization_id: None,
                 granted_usd: Some(amount(credits, "granted_balance")?),
                 used_percent: None,
                 resets_at: None,
+                plan_name: None,
+                subscription_inactive: false,
                 scope: AccountScope {
                     workspace_slug: Some(string(
                         data.get("workspace").ok_or("Missing workspace")?,
@@ -71,7 +73,7 @@ pub(super) fn parse_account_balance(
             }))
         }
         _ => Ok(Some(AccountBalance {
-            balance_usd: amount(data, "balance_usd")?,
+            balance_usd: Some(amount(data, "balance_usd")?),
             can_top_up: data
                 .get("can_top_up")
                 .and_then(Value::as_bool)
@@ -88,6 +90,8 @@ pub(super) fn parse_account_balance(
                 .and_then(Value::as_str)
                 .and_then(desktop_core::account::subscription_reset_at)
                 .map(str::to_owned),
+            plan_name: string(data, "plan_name").ok(),
+            subscription_inactive: false,
             scope: AccountScope {
                 organization_id: Some(string(data, "organization_id")?),
                 organization_slug: Some(string(data, "organization_slug")?),
@@ -101,4 +105,63 @@ pub(super) fn parse_account_balance(
             },
         })),
     }
+}
+
+const HIDDEN_KEY_USAGE_STATUSES: &[StatusCode] = &[
+    StatusCode::UNAUTHORIZED,
+    StatusCode::FORBIDDEN,
+    StatusCode::NOT_FOUND,
+];
+
+pub(crate) async fn key_usage(base: &str, key: &str) -> Result<Option<AccountBalance>, Error> {
+    let url = desktop_core::endpoint(base, &["v1", "usage"])?;
+    let (status, data) = request_json(
+        client()?.get(url).bearer_auth(key),
+        HIDDEN_KEY_USAGE_STATUSES,
+    )
+    .await?;
+    if HIDDEN_KEY_USAGE_STATUSES.contains(&status) {
+        return Ok(None);
+    }
+    if !status.is_success() {
+        return Err(account_error(status, &data));
+    }
+    parse_key_usage(&data)
+}
+
+pub(super) fn parse_key_usage(data: &Value) -> Result<Option<AccountBalance>, Error> {
+    let subscription_inactive = data["isValid"].as_bool() == Some(false)
+        && data["status"].as_str() == Some("subscription_inactive");
+    let quota = &data["quota"];
+    let (balance_usd, used_percent, resets_at, plan_name) = if subscription_inactive {
+        (None, None, None, string(data, "planName").ok())
+    } else if quota["unit"].as_str() == Some("%") {
+        let used = quota["used"]
+            .as_u64()
+            .filter(|percent| *percent <= 100)
+            .ok_or("Invalid balance response")?;
+        let reset = data["rate_limits"][0]["reset_at"]
+            .as_str()
+            .and_then(desktop_core::account::subscription_reset_at)
+            .map(str::to_owned);
+        (None, Some(used as u8), reset, string(data, "planName").ok())
+    } else if data["unit"].as_str() == Some("USD") && !data["remaining"].is_null() {
+        let remaining = data["remaining"]
+            .as_number()
+            .ok_or("Invalid balance response")?;
+        (Some(remaining.to_string()), None, None, None)
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(AccountBalance {
+        balance_usd,
+        can_top_up: false,
+        organization_id: None,
+        granted_usd: None,
+        scope: AccountScope::default(),
+        used_percent,
+        resets_at,
+        plan_name,
+        subscription_inactive,
+    }))
 }

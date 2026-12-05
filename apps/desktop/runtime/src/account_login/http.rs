@@ -11,12 +11,16 @@ pub(super) fn client() -> Result<Client, Error> {
 
 pub(super) async fn request_json(
     request: reqwest::RequestBuilder,
+    ignored_statuses: &[StatusCode],
 ) -> Result<(StatusCode, Value), Error> {
     let result = request
         .send()
         .await
         .map_err(|_| "Account service could not be reached")?;
     let status = result.status();
+    if ignored_statuses.contains(&status) {
+        return Ok((status, Value::Null));
+    }
     let bytes = body(result).await?;
     let data = serde_json::from_slice(&bytes).map_err(|_| {
         if status.is_success() {
@@ -107,7 +111,7 @@ fn rejected(status: StatusCode) -> Error {
 }
 
 pub(super) async fn response(request: reqwest::RequestBuilder) -> Result<Value, Error> {
-    let (status, data) = request_json(request).await?;
+    let (status, data) = request_json(request, &[]).await?;
     if !status.is_success() {
         return Err(account_error(status, &data));
     }

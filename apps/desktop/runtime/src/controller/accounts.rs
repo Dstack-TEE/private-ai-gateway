@@ -173,18 +173,33 @@ impl DesktopRuntime {
                     .await
             }
             AccountBalanceTarget::Profile { profile_id } => {
+                // Read the endpoint and its credential together during profile changes.
+                let operation = self.lifecycle.lock().await;
                 let state = self.state();
                 let profile = find_profile(&state, &profile_id).ok_or("Profile not found")?;
-                if !matches!(profile.auth, ProfileAuth::OAuth { .. }) || !profile.credential_saved {
+                if !profile.credential_saved {
                     return Err("Connect the account to view its balance".into());
                 }
-                let credential = profile.credential_ref.clone().unwrap_or_default();
+                let credential = profile.credential_ref.as_deref().unwrap_or_default();
+                let key = self
+                    .load_profile_key(&profile_id)?
+                    .ok_or("This profile has no saved credential")?;
+                drop(operation);
+                let gateway = profile
+                    .auth
+                    .is_api_key()
+                    .then_some(profile.remote_url.as_str());
+                let cache_key = match gateway {
+                    Some(url) => format!("profile:{profile_id}:{credential}:{url}"),
+                    None => format!("profile:{profile_id}:{credential}"),
+                };
                 self.balances
-                    .get(format!("profile:{profile_id}:{credential}"), async {
-                        let key = self
-                            .load_profile_key(&profile_id)?
-                            .ok_or("This profile has no saved credential")?;
-                        crate::account_login::account_balance(&profile.provider, &key).await
+                    .get(cache_key, async {
+                        if let Some(url) = gateway {
+                            crate::account_login::key_usage(url, &key).await
+                        } else {
+                            crate::account_login::account_balance(&profile.provider, &key).await
+                        }
                     })
                     .await
             }

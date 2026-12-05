@@ -263,13 +263,16 @@ pub enum AccountFunding {
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountBalance {
-    pub balance_usd: String,
+    pub balance_usd: Option<String>,
     pub can_top_up: bool,
     pub organization_id: Option<String>,
     pub granted_usd: Option<String>,
     pub scope: AccountScope,
     pub used_percent: Option<u8>,
     pub resets_at: Option<String>,
+    pub plan_name: Option<String>,
+    #[serde(default)]
+    pub subscription_inactive: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
