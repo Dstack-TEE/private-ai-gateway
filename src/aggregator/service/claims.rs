@@ -25,9 +25,8 @@ pub(super) fn claim_mapper(provider_type: Option<&str>) -> &'static dyn Provider
         Some("tinfoil") => &TinfoilClaims,
         Some("secret-ai") => &SecretAiClaims,
         Some("armet-ai") => &ArmetAiClaims,
-        Some("near-ai") | Some("chutes") | Some("phala-direct") | Some("0g-private-computer") => {
-            &IntelTdxClaims
-        }
+        Some("phala-direct") => &PhalaDirectClaims,
+        Some("near-ai") | Some("chutes") | Some("0g-private-computer") => &IntelTdxClaims,
         _ => &GenericClaims,
     }
 }
@@ -208,12 +207,12 @@ pub(super) fn hardware_tee_attested(event: &UpstreamVerifiedEvent) -> Claim {
     )
 }
 
-/// Intel TDX providers (NEAR AI, Chutes, Phala-direct): a real TDX quote, a
-/// granular `TcbStatus` from the verified collateral (a HardwareProven
-/// tri-state), OS provenance from the attested image hash, and — when the
-/// provider supplies it — a verified NVIDIA confidential-computing GPU
-/// attestation. (Chutes uses TDX too; it just isn't dstack-based, hence the
-/// name is by TEE type, not by stack.)
+/// Intel TDX providers (NEAR AI, Chutes, 0G): a real TDX quote, a granular
+/// `TcbStatus` from the verified collateral (a HardwareProven tri-state), and
+/// OS provenance from the attested image hash. (Chutes uses TDX too; it just
+/// isn't dstack-based, hence the name is by TEE type, not by stack.) Their
+/// evidence does not establish every accelerator that sees the plaintext, so
+/// `no_unattested_accelerators` stays Unknown.
 pub(super) struct IntelTdxClaims;
 impl ProviderClaimMapper for IntelTdxClaims {
     fn claims(&self, event: &UpstreamVerifiedEvent) -> SessionClaims {
@@ -223,8 +222,19 @@ impl ProviderClaimMapper for IntelTdxClaims {
             tee_attested: hardware_tee_attested(event),
             tcb_up_to_date: tcb_up_to_date_claim(event),
             os_known_good: os_known_good_claim(event),
-            no_unattested_accelerators: no_unattested_accelerators_claim(event),
             ..SessionClaims::default()
+        }
+    }
+}
+
+/// PhalaDirect: the Intel TDX claims, plus `no_unattested_accelerators`,
+/// because its evidence covers the CVM that runs the model.
+pub(super) struct PhalaDirectClaims;
+impl ProviderClaimMapper for PhalaDirectClaims {
+    fn claims(&self, event: &UpstreamVerifiedEvent) -> SessionClaims {
+        SessionClaims {
+            no_unattested_accelerators: phala_direct_accelerators_claim(event),
+            ..IntelTdxClaims.claims(event)
         }
     }
 }
@@ -373,37 +383,41 @@ pub(super) fn os_known_good_claim(event: &UpstreamVerifiedEvent) -> Claim {
     }
 }
 
-/// `no_unattested_accelerators` for Intel TDX providers, from dstack OS's
-/// boot-time GPU attestation (covered by the quote) or an attested `num_gpus` of 0.
-/// A runtime NRAS verdict does not show it covers every attached GPU, so it stays unknown.
-pub(super) fn no_unattested_accelerators_claim(event: &UpstreamVerifiedEvent) -> Claim {
+/// `no_unattested_accelerators` for a PhalaDirect CVM, which runs the model
+/// itself. Its attested vm_config must pass in no NVSwitches (dstack's boot
+/// attestation covers GPUs only) and turn hotplug off, so the device set is fixed.
+pub(super) fn phala_direct_accelerators_claim(event: &UpstreamVerifiedEvent) -> Claim {
     let claims = event.provider_claims.as_ref();
-    if let Some(boot) = claims.and_then(|c| c.get("gpu_boot_attestation")) {
-        if let Some(devices) = boot.get("devices").and_then(Value::as_u64) {
-            let mode = match boot.get("cc_mode").and_then(Value::as_str) {
-                Some("ppcie") => "Protected PCIe mode with locked NVSwitches",
-                _ => "confidential-computing mode",
-            };
-            return Claim::asserted(
-                ClaimSource::HardwareProven,
-                format!(
-                    "dstack OS attested {devices} NVIDIA GPU(s) at boot in {mode}, measured \
-                     into RTMR3 before system-ready"
-                ),
-            );
-        }
+    let fact = |key: &str| claims.and_then(|c| c.get(key));
+    let fixed_without_switches = fact("num_nvswitches").and_then(Value::as_u64) == Some(0)
+        && fact("hotplug_off").and_then(Value::as_bool) == Some(true);
+    if !fixed_without_switches {
+        return Claim::unknown();
     }
-    if claims
-        .and_then(|c| c.get("num_gpus"))
-        .and_then(Value::as_u64)
-        == Some(0)
-    {
+    if fact("num_gpus").and_then(Value::as_u64) == Some(0) {
         return Claim::asserted(
             ClaimSource::HardwareProven,
-            "no accelerator attached: the attested boot configuration has num_gpus 0",
+            "no accelerator attached: the attested boot configuration has num_gpus 0, \
+             num_nvswitches 0 and hotplug off",
         );
     }
-    Claim::unknown()
+    // Only per-GPU CC mode encrypts GPU-to-GPU traffic; Protected PCIe mode
+    // trusts NVLink and needs attested NVSwitches.
+    let boot = fact("gpu_boot_attestation");
+    match (
+        boot.and_then(|b| b.get("devices")).and_then(Value::as_u64),
+        boot.and_then(|b| b.get("cc_mode")).and_then(Value::as_str),
+    ) {
+        (Some(devices), Some("on")) => Claim::asserted(
+            ClaimSource::HardwareProven,
+            format!(
+                "dstack OS attested all {devices} NVIDIA GPU(s) at boot in confidential-computing \
+                 mode, measured into RTMR3 before system-ready; the attested boot configuration \
+                 has num_nvswitches 0 and hotplug off"
+            ),
+        ),
+        _ => Claim::unknown(),
+    }
 }
 
 /// Tinfoil traces its serving software to reviewed source: the SEV-SNP launch
@@ -921,64 +935,103 @@ mod claim_mapping_tests {
         assert_eq!(unknown.os_known_good.status, ClaimStatus::Unknown);
     }
 
+    fn phala_direct_accelerators(provider_claims: Value) -> crate::aggregator::session::Claim {
+        session_claims_for_event(&event(
+            Some("phala-direct"),
+            VerificationResult::Verified,
+            Some(provider_claims),
+        ))
+        .no_unattested_accelerators
+    }
+
     #[test]
-    fn no_unattested_accelerators_follows_the_attested_gpu_shape() {
-        // The boot-time result is measured into RTMR3, so the quote binds those
-        // GPUs to the serving CVM.
-        let claims = session_claims_for_event(&event(
-            Some("phala-direct"),
-            VerificationResult::Verified,
-            Some(json!({"gpu_boot_attestation": {"devices": 8, "cc_mode": "on"}})),
-        ));
-        assert_eq!(
-            claims.no_unattested_accelerators.status,
-            ClaimStatus::Asserted
-        );
-        assert_eq!(
-            claims.no_unattested_accelerators.source,
-            Some(ClaimSource::HardwareProven)
-        );
-        assert!(claims
-            .no_unattested_accelerators
+    fn phala_direct_asserts_only_a_fixed_switchless_device_set() {
+        // Every attested GPU in per-GPU CC mode, no NVSwitches, hotplug off.
+        let gpus = phala_direct_accelerators(json!({
+            "num_gpus": 8, "num_nvswitches": 0, "hotplug_off": true,
+            "gpu_boot_attestation": {"devices": 8, "cc_mode": "on"},
+        }));
+        assert_eq!(gpus.status, ClaimStatus::Asserted);
+        assert_eq!(gpus.source, Some(ClaimSource::HardwareProven));
+        assert!(gpus
             .reason
             .as_deref()
             .unwrap_or_default()
-            .contains("attested 8 NVIDIA GPU(s) at boot"));
+            .contains("attested all 8 NVIDIA GPU(s) at boot"));
 
-        let ppcie = session_claims_for_event(&event(
-            Some("phala-direct"),
-            VerificationResult::Verified,
-            Some(json!({"gpu_boot_attestation": {"devices": 8, "cc_mode": "ppcie"}})),
-        ));
-        assert_eq!(
-            ppcie.no_unattested_accelerators.status,
-            ClaimStatus::Asserted
-        );
-        assert!(ppcie
-            .no_unattested_accelerators
-            .reason
-            .as_deref()
-            .unwrap_or_default()
-            .contains("Protected PCIe mode"));
-
-        // An attested CPU-only CVM has no GPU outside the attestation, so it
-        // satisfies the claim.
-        let cpu = session_claims_for_event(&event(
-            Some("phala-direct"),
-            VerificationResult::Verified,
-            Some(json!({ "num_gpus": 0, "gpu_boot_attestation": null })),
-        ));
-        assert_eq!(cpu.no_unattested_accelerators.status, ClaimStatus::Asserted);
-        assert_eq!(
-            cpu.no_unattested_accelerators.source,
-            Some(ClaimSource::HardwareProven)
-        );
+        // A CPU-only CVM with a fixed device set has no accelerator to attest.
+        let cpu = phala_direct_accelerators(json!({
+            "num_gpus": 0, "num_nvswitches": 0, "hotplug_off": true,
+            "gpu_boot_attestation": null,
+        }));
+        assert_eq!(cpu.status, ClaimStatus::Asserted);
+        assert_eq!(cpu.source, Some(ClaimSource::HardwareProven));
         assert!(cpu
-            .no_unattested_accelerators
             .reason
             .as_deref()
             .unwrap_or_default()
             .contains("num_gpus 0"));
+
+        for (case, claims) in [
+            // Hotplug on: the device set can change after boot.
+            (
+                "cpu-only, hotplug on",
+                json!({"num_gpus": 0, "num_nvswitches": 0, "hotplug_off": false}),
+            ),
+            (
+                "gpus, hotplug on",
+                json!({
+                    "num_gpus": 8, "num_nvswitches": 0, "hotplug_off": false,
+                    "gpu_boot_attestation": {"devices": 8, "cc_mode": "on"},
+                }),
+            ),
+            // NVSwitches passed in: the boot attestation covers GPUs only.
+            (
+                "ppcie with nvswitches",
+                json!({
+                    "num_gpus": 8, "num_nvswitches": 4, "hotplug_off": true,
+                    "gpu_boot_attestation": {"devices": 8, "cc_mode": "ppcie"},
+                }),
+            ),
+            // Protected PCIe mode leaves NVLink unencrypted.
+            (
+                "ppcie without nvswitches",
+                json!({
+                    "num_gpus": 8, "num_nvswitches": 0, "hotplug_off": true,
+                    "gpu_boot_attestation": {"devices": 8, "cc_mode": "ppcie"},
+                }),
+            ),
+            // vm_config facts missing.
+            (
+                "no vm_config facts",
+                json!({"num_gpus": 0, "gpu_boot_attestation": null}),
+            ),
+        ] {
+            let claim = phala_direct_accelerators(claims);
+            assert_eq!(claim.status, ClaimStatus::Unknown, "{case}");
+            assert_eq!(claim.reason, None, "{case}");
+        }
+    }
+
+    #[test]
+    fn router_scoped_tdx_sessions_never_assert_from_their_own_gpu_count() {
+        // A NEAR AI or 0G session covers a router or broker that forwards
+        // plaintext to other TEEs, so its own empty device set proves nothing.
+        for provider in ["near-ai", "0g-private-computer", "chutes"] {
+            let claims = session_claims_for_event(&event(
+                Some(provider),
+                VerificationResult::Verified,
+                Some(json!({
+                    "num_gpus": 0, "num_nvswitches": 0, "hotplug_off": true,
+                    "gpu_boot_attestation": null,
+                })),
+            ));
+            assert_eq!(
+                claims.no_unattested_accelerators.status,
+                ClaimStatus::Unknown,
+                "{provider}"
+            );
+        }
     }
 
     #[test]

@@ -233,7 +233,7 @@ access for collateral and NRAS.
 | `tcb_up_to_date` | Hardware-proven tri-state from `tcb_status`: asserted for `UpToDate`, refuted otherwise, unknown when absent. |
 | `serving_software_known_good` | Asserted, verifier-derived, naming the matched operator pin. |
 | `os_known_good` | Unknown. The pin covers firmware and kernel, but it is an operator's acceptance of a measurement, not a reproducible build. |
-| `no_unattested_accelerators` | Unknown. The signed NRAS result covers the GPUs the TD presented, not its NVSwitches or every attached GPU. The result is kept in `extra` as `gpu_verified`, `gpu_models`, and `gpu_count`. |
+| `no_unattested_accelerators` | Unknown. The TD binds GPU and NVSwitch evidence into `report_data`, but the gateway verifies only the GPU half and does not check the Protected PCIe topology or mode. The NRAS result stays in `extra` as `gpu_verified`, `gpu_models`, and `gpu_count`. |
 | `model_weights_provenance` | Unknown. |
 
 ## Limitations

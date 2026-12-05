@@ -76,7 +76,7 @@ The gateway decrypts before receipt finalization, so the receipt's response hash
 | --- | --- |
 | `tee_attested` | Asserted as hardware-proven from the verified TDX quote and bound E2EE channel. |
 | `tcb_up_to_date` | Hardware-proven from the instance's TCB status: asserted for `UpToDate`, refuted for any other reported status, unknown when absent. |
-| `no_unattested_accelerators` | Unknown. A valid, positive NRAS platform JWT with a matching nonce shows genuine CC GPUs, not that they are every accelerator attached to the instance. The instance's result is kept in `extra` as `gpu_verified`. |
+| `no_unattested_accelerators` | Unknown. GPU evidence comes from an unsigned field and is not bound to the attested VM, and nothing compares the evidence count with an attested device count. 8×H200 instances run Protected PCIe mode with NVSwitches passed into the VM and no switch evidence. The instance's NRAS result stays in `extra` as `gpu_verified`. |
 | `os_known_good` | Unknown. The verifier does not classify the OS image. |
 | `serving_software_known_good` | Unknown. |
 | `model_weights_provenance` | Unknown. |

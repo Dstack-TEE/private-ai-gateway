@@ -917,7 +917,7 @@ Missing evidence is `unknown`: not a pass, not a refutation.
 | Claim | Meaning |
 | --- | --- |
 | `tee_attested` | The channel terminates in a genuine CPU TEE with the recorded identity bound to it. |
-| `no_unattested_accelerators` | No accelerator (GPU or NVSwitch) attached to the TEE is outside a verified confidential-computing attestation for this channel. `asserted` when every attached accelerator's attestation was verified, or when the attested configuration attaches none. `refuted` when an attached accelerator is known to be unattested. `unknown` when the evidence cannot establish either, such as a GPU attestation that does not show it covers every attached accelerator. |
+| `no_unattested_accelerators` | No accelerator (GPU or NVSwitch) attached to a TEE that sees this channel's plaintext is outside a verified confidential-computing attestation. `asserted` when every such accelerator's attestation was verified, or when the attested configurations attach none and cannot attach one after boot. `refuted` when one is known to be unattested. `unknown` when the evidence cannot establish either, such as a GPU attestation that does not show it covers every attached accelerator. |
 | `tcb_up_to_date` | Platform TCB freshness as reported by the quote collateral. A stale TCB is `refuted`. |
 | `os_known_good` | The platform/OS image maps to known-good provenance. |
 | `serving_software_known_good` | The serving software maps to reviewed source or signed build artifacts. |
@@ -932,6 +932,14 @@ key.
 
 Whether the upstream has a GPU at all is not a typed claim but a provider
 fact in `extra`, such as `num_gpus`.
+
+`no_unattested_accelerators` covers every TEE that sees the plaintext on
+this channel. When the upstream is a router or aggregator that forwards
+plaintext to other TEEs, the claim covers every TEE it forwards to, not only
+the router's own machine. NVSwitches on the host, outside the TEE, are
+acceptable only when NVLink traffic between the attested GPUs is encrypted,
+as in Blackwell multi-GPU confidential-computing mode. NVSwitches passed into
+the TEE must themselves be attested, as in Protected PCIe mode.
 
 How a verifier establishes that accelerator evidence is fresh, covers every
 attached accelerator, and belongs to this channel is its own policy (§1.3).
@@ -1115,8 +1123,8 @@ Limits that remain after every §9 check passes:
 - No non-repudiation: `served_at` is self-asserted, and nothing orders or
   timestamps receipts. Durable proof needs an external transparency log.
 - `no_unattested_accelerators` rests on a software binding between the
-  accelerators and the CPU TEE, not a hardware one (§8.3). It covers the
-  accelerators attached at attestation time, not which one served a request.
+  accelerators and the CPU TEE, not a hardware one (§8.3). It does not show
+  which accelerator served a request.
 - The service sees client IPs, credentials, and timing. An OHTTP relay
   (RFC 9458) in front hides the asker.
 

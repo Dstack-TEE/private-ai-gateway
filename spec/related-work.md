@@ -115,7 +115,7 @@ what was checked.
   bridges it in software (nonce conventions) or checks it transitively at
   boot. ACI states the binding in the artifact itself: the
   `no_unattested_accelerators` claim asserts only when every accelerator
-  attached to the TEE is attested, and its `source` and `reason` record how
+  attached to a TEE that sees the plaintext is attested, and its `source` and `reason` record how
   the verifier tied the evidence to the quote. PCIe TDISP / TEE-I/O on
   Blackwell-class platforms is the forward path (spec §8.3).
 - **Sigstore and OpenSSF Model Signing.** Source provenance in ACI reports

@@ -95,6 +95,8 @@ The adapter takes the first such event before `system-ready`, which apps cannot 
 
 `cc_mode` `ppcie` is an HGX Hopper fabric in Protected PCIe mode: per-GPU CC is off, and dstack records the event (version 4) only after every GPU signs mode `ppcie`, every NVSwitch signs a locked status, and the devices form one full 8-GPU, 4-NVSwitch fabric. In this mode NVIDIA trusts NVLink, so GPU-to-GPU traffic is not encrypted; `gpu_boot_attestation.cc_mode` tells the two modes apart.
 
+The quote also binds `num_nvswitches` and `hotplug_off` from `vm_config`. The released boot-time attestation covers GPUs only; NVSwitch attestation in Protected PCIe mode is [dstack#1643](https://github.com/Dstack-TEE/dstack/pull/1643), still open. A CVM with NVSwitches passed in, or with hotplug on, verifies but leaves `no_unattested_accelerators` unknown.
+
 A CVM without GPUs (`num_gpus` 0) needs no GPU attestation. Its report must carry no `nvidia_payload`, because any GPU evidence would come from another machine. dstack-vllm-proxy's `CPU_ONLY=1` produces such a report.
 
 ## Channel binding and forwarding
@@ -137,6 +139,8 @@ The attested-session layer reads these `provider_claims` keys, so their names an
 | `kms_root_ca_public_key` | The accepted root CA public key of the KMS the CVM booted its keys from. |
 | `app_id` | The RTMR3-measured dstack app ID. Listed under `kms_root_ca_public_key` when `accepted_dstack_app_ids` is set. |
 | `num_gpus` | The attested GPU count. |
+| `num_nvswitches` | The attested count of NVSwitches passed into the CVM. dstack reads a missing value as 0. |
+| `hotplug_off` | Whether the attested configuration turns PCI hotplug off. dstack reads a missing value as `false`. |
 | `gpu_boot_attestation` | The accepted boot-time result (`devices`, `cc_mode`, `devtools`, `dbgstat`, `secboot`, `evidence_sha256`), or `null` for a CPU-only CVM. |
 
 ## Session claims
@@ -146,7 +150,7 @@ The attested-session layer reads these `provider_claims` keys, so their names an
 | `tee_attested` | Asserted as hardware-proven from the verified TDX quote and bound TLS channel. |
 | `tcb_up_to_date` | Hardware-proven from the dstack verifier's TCB status: asserted for `UpToDate`, refuted for a stale status admitted by `allow_stale_tcb`. |
 | `os_known_good` | Asserted as verifier-derived: the attested image resolved to a production dstack release. |
-| `no_unattested_accelerators` | Hardware-proven: asserted from the boot-time GPU attestation, which the quote binds to the serving CVM, and for a CPU-only CVM from its attested `num_gpus` of 0, since no accelerator is attached. It does not show which GPU served a request. |
+| `no_unattested_accelerators` | Hardware-proven when the attested `vm_config` has `num_nvswitches` 0 and `hotplug_off` true: asserted from the boot-time attestation of every GPU in per-GPU CC mode (`cc_mode` `on`), or for a CPU-only CVM from `num_gpus` 0. Unknown otherwise: the boot-time attestation covers GPUs only, Protected PCIe mode leaves NVLink unencrypted, and with hotplug on the device set can change after boot. It does not show which GPU served a request. |
 | `serving_software_known_good` | Unknown. Compose pins identify the measured compose bytes. A pinned compose can still refer to mutable image tags. |
 | `model_weights_provenance` | Unknown. |
 
@@ -204,6 +208,8 @@ It runs `scripts/soundness_phala_direct.py`, which stubs the HTTP fetch and dsta
 | `gpu-attestation` with CC mode off, DevTools on, debug enabled, secure boot off, or a device count other than `num_gpus` | Rejected. |
 | CPU-only CVM without `nvidia_payload` | Verified with `gpu_boot_attestation: null`. |
 | CPU-only CVM with `nvidia_payload` | Rejected. |
+| `vm_config` without `num_nvswitches` or `hotplug_off` | Verified with dstack's defaults, `0` and `false`. |
+| Malformed `num_nvswitches` or `hotplug_off` | Rejected. |
 | TCB status `OutOfDate` | Rejected; verified with `tcb_status: OutOfDate` when `allow_stale_tcb` is set. |
 | TCB status `Revoked` or missing | Rejected, even when `allow_stale_tcb` is set. |
 | Development OS image | Rejected. |
