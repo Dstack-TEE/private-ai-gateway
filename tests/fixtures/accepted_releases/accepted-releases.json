@@ -1,0 +1,20 @@
+{
+  "schema": "accepted-releases/v2",
+  "sequence": 1,
+  "workloads": {
+    "all-minilm-l6-v2": {
+      "models": [
+        "sentence-transformers/all-minilm-l6-v2"
+      ],
+      "enforce": false,
+      "releases": [
+        {
+          "release": "all-minilm-l6-v2/2026-12-03-2",
+          "compose_hashes": {
+            "prod7": "6cbd1c6a463e005e43740aaf52059202585e15c634d1871bc42ee3122910994f"
+          }
+        }
+      ]
+    }
+  }
+}

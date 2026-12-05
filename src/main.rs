@@ -35,6 +35,9 @@ use private_ai_gateway::aci::upstream::{
     DEFAULT_UPSTREAM_READ_TIMEOUT_SECONDS,
 };
 use private_ai_gateway::aci::verifier::DEFAULT_VERIFIER_REQUEST_TIMEOUT_SECONDS;
+use private_ai_gateway::aggregator::accepted_releases::{
+    AcceptedReleases, AcceptedReleasesConfig, AcceptedReleasesPuller, RefreshOutcome,
+};
 use private_ai_gateway::aggregator::service::{
     AciService, AciServiceConfig, Clock, InMemoryReceiptStore, SystemClock, UpstreamVerifier,
     DEFAULT_ATTESTED_SESSION_TTL_SECONDS, DEFAULT_KEYSET_NOT_AFTER_SECONDS,
@@ -111,6 +114,13 @@ struct GatewayConfigFile {
     state_dir: Option<String>,
     upstream_config_seed_path: Option<String>,
     upstream_pull: Option<UpstreamPullConfig>,
+    /// A signed list of accepted `phala-direct` releases: where it is
+    /// published and which workflow must have signed it. Static so the
+    /// attested config, not the mutable upstream table, names the signer.
+    accepted_releases: Option<AcceptedReleasesConfig>,
+    /// The list to start from. Required with `accepted_releases`: its
+    /// `sequence` is the lowest this gateway will ever put in force.
+    accepted_releases_seed_path: Option<String>,
     admin_token: Option<String>,
     admin_token_sha256: Option<String>,
     /// Keyset lifetime in seconds: `not_after` = seal time + this (§3.4),
@@ -172,6 +182,8 @@ impl Default for GatewayConfigFile {
             state_dir: None,
             upstream_config_seed_path: None,
             upstream_pull: None,
+            accepted_releases: None,
+            accepted_releases_seed_path: None,
             admin_token: None,
             admin_token_sha256: None,
             keyset_not_after_seconds: None,
@@ -223,6 +235,25 @@ fn load_gateway_config(path: &str) -> Result<GatewayConfigFile, String> {
         return Err(
             "gateway upstream_verification_concurrency must be greater than zero".to_string(),
         );
+    }
+    match (
+        &config.accepted_releases,
+        &config.accepted_releases_seed_path,
+    ) {
+        (Some(accepted_releases), Some(_)) => accepted_releases
+            .validate()
+            .map_err(|err| format!("gateway {err}"))?,
+        (Some(_), None) => {
+            return Err(
+                "gateway accepted_releases requires accepted_releases_seed_path".to_string(),
+            )
+        }
+        (None, Some(_)) => {
+            return Err(
+                "gateway accepted_releases_seed_path requires accepted_releases".to_string(),
+            )
+        }
+        (None, None) => {}
     }
     for key in &config.accepted_dstack_kms_root_ca_public_keys {
         if !is_lowercase_hex(key) {
@@ -692,6 +723,42 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         None => None,
     };
+    let accepted_releases_puller = match (
+        gateway_config.accepted_releases.clone(),
+        gateway_config.accepted_releases_seed_path.as_deref(),
+    ) {
+        (Some(config), Some(seed_path)) => {
+            let releases = Arc::new(
+                AcceptedReleases::open(Path::new(seed_path), &state_dir).map_err(invalid_input)?,
+            );
+            let puller =
+                AcceptedReleasesPuller::new(config, releases.clone()).map_err(invalid_input)?;
+            // Try once before serving so a new replica starts from the list
+            // now published. On failure the seed, or the list a previous run
+            // verified, stays in force and the background task keeps trying.
+            let first = tokio::time::timeout(
+                Duration::from_secs(INITIAL_ACCEPTED_RELEASES_REFRESH_SECONDS),
+                puller.refresh(),
+            )
+            .await
+            .unwrap_or_else(|_| Err("timed out".to_string()));
+            let initial_refresh_succeeded = match first {
+                Ok(outcome) => {
+                    log_accepted_releases_outcome(&outcome);
+                    true
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, sequence = releases.current().sequence(), "initial accepted releases refresh failed; retaining the list in force");
+                    false
+                }
+            };
+            Some((releases, puller, initial_refresh_succeeded))
+        }
+        _ => None,
+    };
+    let accepted_releases = accepted_releases_puller
+        .as_ref()
+        .map(|(releases, _, _)| releases.clone());
     let upstream = upstream_config.backend();
     let receipt_store = Arc::new(InMemoryReceiptStore::default());
     let upstream_verifier: Arc<dyn UpstreamVerifier> = upstream_config.verifier();
@@ -738,6 +805,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         allow_test_keys: false,
         tls_public_keys,
         allow_non_tee_domains: gateway_config.allow_non_tee_domains.clone(),
+        accepted_releases,
     };
 
     let service_inner = AciService::new_with_upstream_verifier(
@@ -813,6 +881,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     if let Some((puller, initial_pull_succeeded)) = upstream_puller {
         spawn_upstream_pull(puller, initial_pull_succeeded);
+    }
+    if let Some((_, puller, initial_refresh_succeeded)) = accepted_releases_puller {
+        spawn_accepted_releases_refresh(puller, initial_refresh_succeeded);
     }
 
     let app = if let Some(middleware_config) = middleware_config {
@@ -890,6 +961,62 @@ fn spawn_upstream_pull(puller: UpstreamConfigPuller, initial_pull_succeeded: boo
                         error = %err,
                         retry_seconds = failure_delay_seconds,
                         "gateway config pull failed; retaining current config"
+                    );
+                    next_delay_seconds = failure_delay_seconds;
+                    failure_delay_seconds = failure_delay_seconds
+                        .saturating_mul(2)
+                        .min(60)
+                        .min(refresh_seconds);
+                }
+            }
+        }
+    });
+}
+
+/// How long startup waits for the first accepted releases refresh. The list
+/// already in force serves meanwhile, so a slow or unreachable list host
+/// delays startup by no more than this.
+const INITIAL_ACCEPTED_RELEASES_REFRESH_SECONDS: u64 = 20;
+
+fn log_accepted_releases_outcome(outcome: &RefreshOutcome) {
+    match outcome {
+        RefreshOutcome::Installed { sequence, sha256 } => tracing::info!(
+            sequence,
+            sha256 = %sha256,
+            "accepted releases refresh installed a verified list"
+        ),
+        RefreshOutcome::Unchanged { sequence } => {
+            tracing::debug!(sequence, "accepted releases unchanged")
+        }
+    }
+}
+
+fn spawn_accepted_releases_refresh(
+    puller: AcceptedReleasesPuller,
+    initial_refresh_succeeded: bool,
+) {
+    tokio::spawn(async move {
+        let refresh_seconds = puller.refresh_seconds();
+        let initial_failure_delay = 5_u64.min(refresh_seconds);
+        let mut failure_delay_seconds = initial_failure_delay;
+        let mut next_delay_seconds = if initial_refresh_succeeded {
+            jittered_refresh_seconds(refresh_seconds)
+        } else {
+            initial_failure_delay
+        };
+        loop {
+            tokio::time::sleep(Duration::from_secs(next_delay_seconds)).await;
+            match puller.refresh().await {
+                Ok(outcome) => {
+                    log_accepted_releases_outcome(&outcome);
+                    failure_delay_seconds = initial_failure_delay;
+                    next_delay_seconds = jittered_refresh_seconds(refresh_seconds);
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        retry_seconds = failure_delay_seconds,
+                        "accepted releases refresh failed; retaining the list in force"
                     );
                     next_delay_seconds = failure_delay_seconds;
                     failure_delay_seconds = failure_delay_seconds
@@ -1082,6 +1209,46 @@ kBH1U3IsAJyU8UbZqzFEUGG7Ro3vdOQ=
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join(format!("{name}.json"));
         (directory, path)
+    }
+
+    #[test]
+    fn gateway_config_parses_accepted_releases_and_requires_a_seed() {
+        let (_config_path_dir, config_path) = temp_path("gateway-config-accepted-releases");
+        let load = |body: &str| {
+            std::fs::write(&config_path, body).unwrap();
+            load_gateway_config(config_path.to_str().unwrap())
+        };
+        let source = r#""accepted_releases": {
+            "url": "https://lists.example/accepted-releases.json",
+            "signer_identity": "https://github.com/o/r/.github/workflows/sign.yml@refs/heads/main"
+        }"#;
+        let seed = r#""accepted_releases_seed_path": "/gateway/accepted-releases.json""#;
+
+        let config = load(&format!("{{{source}, {seed}}}")).unwrap();
+        let accepted_releases = config.accepted_releases.unwrap();
+        assert_eq!(accepted_releases.refresh_seconds, 300);
+        assert_eq!(accepted_releases.request_timeout_seconds, 30);
+
+        // The seed is the floor a signed list is held to; neither works alone.
+        assert!(load(&format!("{{{source}}}"))
+            .unwrap_err()
+            .contains("requires accepted_releases_seed_path"));
+        assert!(load(&format!("{{{seed}}}"))
+            .unwrap_err()
+            .contains("requires accepted_releases"));
+        assert!(load(&format!(
+            "{{{}, {seed}}}",
+            source.replace("https://lists.example", "http://lists.example")
+        ))
+        .unwrap_err()
+        .contains("https URL"));
+        // No gateway-level switch: enforcement is the signed list's to state.
+        assert!(load(&format!(
+            "{{{}, {seed}}}",
+            source.replace(r#""url""#, r#""enforce": true, "url""#)
+        ))
+        .unwrap_err()
+        .contains("unknown field"));
     }
 
     #[test]

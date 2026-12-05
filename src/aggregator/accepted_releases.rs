@@ -1,0 +1,805 @@
+//! A signed list of accepted releases for `phala-direct` upstreams.
+//!
+//! Upstream routes and their `accepted_subjects` arrive at run time from the
+//! service that configures this gateway. This module adds a check that does
+//! not depend on that service: the static, measured config names a list
+//! published elsewhere and the identity of the workflow that signs it, and the
+//! gateway fetches the list, verifies the signature, and holds what the list
+//! says against what an upstream attests.
+//!
+//! The list groups models into workloads. Each workload says which models it
+//! serves, which releases are accepted, the compose hashes each release
+//! measures to, and whether the check is enforced:
+//!
+//! ```json
+//! {
+//!   "schema": "accepted-releases/v2",
+//!   "sequence": 7,
+//!   "workloads": {
+//!     "example": {
+//!       "models": ["org/model"],
+//!       "enforce": true,
+//!       "releases": [
+//!         {"release": "example/2026-01-01", "compose_hashes": {"node-a": "<64 hex>"}}
+//!       ]
+//!     }
+//!   }
+//! }
+//! ```
+//!
+//! For a request that requires verification and names a model whose workload
+//! is enforced, the upstream that serves it must be a verified `phala-direct`
+//! upstream whose measured compose hash is one of that model's accepted
+//! hashes. Anything else is refused before the request leaves the gateway.
+//! The key is the model the client asked for, not the route chosen for it, so
+//! no choice of route or upstream type can step around the check. It holds for
+//! the names the list gives a model; a request under another name is not held
+//! to the list.
+//!
+//! `sequence` only moves forward. The seed list shipped with the measured
+//! config is the floor, so a gateway that lost its state cannot be handed an
+//! older signed list in which a since-revoked release is still accepted.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+use crate::aci::receipt::{UpstreamVerifiedEvent, VerificationResult};
+use crate::aci::verifier::PhalaDirectProviderVerifier;
+
+const SCHEMA: &str = "accepted-releases/v2";
+const PROVIDER: &str = "phala-direct";
+const STATE_FILE: &str = "accepted-releases.json";
+
+/// Where the list is published and who must have signed it.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AcceptedReleasesConfig {
+    /// HTTPS URL of the list.
+    pub url: String,
+    /// Identity of the GitHub Actions workflow that signs the list, as it
+    /// appears in the signing certificate:
+    /// `https://github.com/<owner>/<repo>/.github/workflows/<file>@<ref>`.
+    pub signer_identity: String,
+    #[serde(default = "default_refresh_seconds")]
+    pub refresh_seconds: u64,
+    #[serde(default = "default_request_timeout_seconds")]
+    pub request_timeout_seconds: u64,
+}
+
+const fn default_refresh_seconds() -> u64 {
+    300
+}
+
+const fn default_request_timeout_seconds() -> u64 {
+    30
+}
+
+impl AcceptedReleasesConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.url.starts_with("https://") {
+            return Err("accepted_releases.url must be an https URL".to_string());
+        }
+        // The same shape the verifier bridge accepts, so a value that passes
+        // here is one a refresh can succeed with.
+        let name = |part: &str| {
+            !part.is_empty()
+                && part != "."
+                && part != ".."
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+        };
+        let workflow = self
+            .signer_identity
+            .strip_prefix("https://github.com/")
+            .and_then(|rest| rest.split_once("@refs/heads/"))
+            .filter(|(path, branch)| {
+                let parts: Vec<&str> = path.split('/').collect();
+                matches!(parts.as_slice(), [owner, repo, ".github", "workflows", file]
+                    if name(owner) && name(repo) && name(file)
+                        && (file.ends_with(".yml") || file.ends_with(".yaml")))
+                    && !branch.is_empty()
+                    && !branch.contains("..")
+                    && branch.bytes().all(|b| {
+                        b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-' | b'/')
+                    })
+            });
+        if workflow.is_none() {
+            return Err("accepted_releases.signer_identity must be \
+                 https://github.com/<owner>/<repo>/.github/workflows/<file>.yml@refs/heads/<branch>"
+                .to_string());
+        }
+        if self.refresh_seconds == 0 {
+            return Err("accepted_releases.refresh_seconds must be greater than zero".to_string());
+        }
+        if self.request_timeout_seconds == 0 {
+            return Err(
+                "accepted_releases.request_timeout_seconds must be greater than zero".to_string(),
+            );
+        }
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListDocument {
+    schema: String,
+    sequence: u64,
+    workloads: BTreeMap<String, WorkloadDocument>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkloadDocument {
+    models: Vec<String>,
+    enforce: bool,
+    releases: Vec<ReleaseDocument>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReleaseDocument {
+    release: String,
+    compose_hashes: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ModelReleases {
+    enforce: bool,
+    /// Measured compose hash to the release it belongs to.
+    releases: BTreeMap<String, String>,
+}
+
+/// One parsed list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcceptedReleaseList {
+    document: Value,
+    sha256: String,
+    sequence: u64,
+    models: HashMap<String, ModelReleases>,
+}
+
+impl AcceptedReleaseList {
+    /// Parse a list. Unknown members are refused, so a list this gateway
+    /// would only partly understand is never put in force.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let document: ListDocument = serde_json::from_str(text)
+            .map_err(|err| format!("accepted releases list is not valid: {err}"))?;
+        if document.schema != SCHEMA {
+            return Err(format!(
+                "accepted releases list has schema {:?}, expected {SCHEMA:?}",
+                document.schema
+            ));
+        }
+        let mut models: HashMap<String, ModelReleases> = HashMap::new();
+        for (name, workload) in &document.workloads {
+            let mut releases = BTreeMap::new();
+            for release in &workload.releases {
+                if release.release.is_empty() {
+                    return Err(format!("workload {name:?} has a release without a name"));
+                }
+                for hash in release.compose_hashes.values() {
+                    if hash.len() != 64
+                        || !hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                    {
+                        return Err(format!(
+                            "release {:?} has a compose hash that is not 64 lowercase hex characters",
+                            release.release
+                        ));
+                    }
+                    releases
+                        .entry(hash.clone())
+                        .or_insert_with(|| release.release.clone());
+                }
+            }
+            for model in &workload.models {
+                let key = model.to_ascii_lowercase();
+                if key.is_empty() {
+                    return Err(format!("workload {name:?} has an empty model name"));
+                }
+                match models.get_mut(&key) {
+                    // A model served by two workloads accepts the releases of
+                    // both, and the two must agree on whether that is enforced.
+                    Some(existing) => {
+                        if existing.enforce != workload.enforce {
+                            return Err(format!(
+                                "model {model:?} is in two workloads that disagree on enforce"
+                            ));
+                        }
+                        for (hash, release) in &releases {
+                            existing
+                                .releases
+                                .entry(hash.clone())
+                                .or_insert_with(|| release.clone());
+                        }
+                    }
+                    None => {
+                        models.insert(
+                            key,
+                            ModelReleases {
+                                enforce: workload.enforce,
+                                releases: releases.clone(),
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        Ok(Self {
+            document: serde_json::from_str(text)
+                .map_err(|err| format!("accepted releases list is not valid: {err}"))?,
+            sha256: hex::encode(Sha256::digest(text.as_bytes())),
+            sequence: document.sequence,
+            models,
+        })
+    }
+
+    pub fn sequence(&self) -> u64 {
+        self.sequence
+    }
+
+    pub fn sha256(&self) -> &str {
+        &self.sha256
+    }
+
+    fn model(&self, model: &str) -> Option<&ModelReleases> {
+        self.models.get(&model.to_ascii_lowercase())
+    }
+}
+
+/// The compose hash a verified `phala-direct` event measured, and nothing for
+/// any other event.
+fn measured_compose_hash(event: &UpstreamVerifiedEvent) -> Option<&str> {
+    if event.result != VerificationResult::Verified
+        || event.provider_type.as_deref() != Some(PROVIDER)
+        || event.verifier_id != PhalaDirectProviderVerifier::VERIFIER_ID
+    {
+        return None;
+    }
+    let claims = event.provider_claims.as_ref()?;
+    if claims["compose_hash_verified"].as_bool() != Some(true) {
+        return None;
+    }
+    claims["compose_hash"].as_str()
+}
+
+/// What a refresh did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RefreshOutcome {
+    Unchanged { sequence: u64 },
+    Installed { sequence: u64, sha256: String },
+}
+
+/// The list in force, shared by the request path and the refresh task.
+#[derive(Debug)]
+pub struct AcceptedReleases {
+    current: RwLock<Arc<AcceptedReleaseList>>,
+    /// When the list in force was last found signed as required (Unix
+    /// seconds); `None` while it is still the seed from the measured config,
+    /// or a list kept by a previous run that this one has not re-checked.
+    verified_at: RwLock<Option<u64>>,
+    /// Whether a previous run verified the list in force.
+    kept: bool,
+    state_path: Option<PathBuf>,
+}
+
+impl AcceptedReleases {
+    /// Start from the seed list, or from the list a previous run verified and
+    /// kept in `state_dir` when that one is not older than the seed.
+    pub fn open(seed_path: &Path, state_dir: &Path) -> Result<Self, String> {
+        let seed_text = std::fs::read_to_string(seed_path).map_err(|err| {
+            format!(
+                "failed to read accepted releases seed {}: {err}",
+                seed_path.display()
+            )
+        })?;
+        let seed = AcceptedReleaseList::parse(&seed_text)
+            .map_err(|err| format!("accepted releases seed {}: {err}", seed_path.display()))?;
+        let state_path = state_dir.join(STATE_FILE);
+        let kept = match std::fs::read_to_string(&state_path) {
+            Ok(text) => match AcceptedReleaseList::parse(&text) {
+                Ok(list) => Some(list),
+                Err(err) => {
+                    tracing::warn!(path = %state_path.display(), error = %err, "ignoring the kept accepted releases list");
+                    None
+                }
+            },
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err) => {
+                return Err(format!(
+                    "failed to read kept accepted releases list {}: {err}",
+                    state_path.display()
+                ))
+            }
+        };
+        let (list, verified) = match kept {
+            Some(list) if list.sequence >= seed.sequence => (list, true),
+            _ => (seed, false),
+        };
+        Ok(Self {
+            current: RwLock::new(Arc::new(list)),
+            verified_at: RwLock::new(None),
+            kept: verified,
+            state_path: Some(state_path),
+        })
+    }
+
+    /// A fixed list held only in memory.
+    pub fn fixed(list: AcceptedReleaseList) -> Self {
+        Self {
+            current: RwLock::new(Arc::new(list)),
+            verified_at: RwLock::new(None),
+            kept: false,
+            state_path: None,
+        }
+    }
+
+    pub fn current(&self) -> Arc<AcceptedReleaseList> {
+        self.current
+            .read()
+            .expect("accepted releases lock poisoned")
+            .clone()
+    }
+
+    /// Put a signature-verified list in force. A list with a lower sequence
+    /// than the one in force is refused: that is how a revocation stays
+    /// revoked.
+    pub fn install(&self, text: &str) -> Result<RefreshOutcome, String> {
+        let list = AcceptedReleaseList::parse(text)?;
+        let current = self.current();
+        if list.sha256 == current.sha256 {
+            self.mark_verified();
+            return Ok(RefreshOutcome::Unchanged {
+                sequence: current.sequence,
+            });
+        }
+        // Different bytes need a higher sequence. Two signed lists that share
+        // a sequence would otherwise let whoever serves the list choose
+        // between them, and one of them may accept a release the other revoked.
+        if list.sequence <= current.sequence {
+            return Err(format!(
+                "accepted releases list has sequence {}, not newer than {} in force",
+                list.sequence, current.sequence
+            ));
+        }
+        let outcome = RefreshOutcome::Installed {
+            sequence: list.sequence,
+            sha256: list.sha256.clone(),
+        };
+        *self
+            .current
+            .write()
+            .expect("accepted releases lock poisoned") = Arc::new(list);
+        self.mark_verified();
+        // Keeping the list for the next start is best effort: a full or
+        // read-only state directory must not hold back a revocation or a new
+        // release. The seed stays the floor either way.
+        if let Some(path) = &self.state_path {
+            let tmp = path.with_extension("json.tmp");
+            if let Err(err) = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, path))
+            {
+                tracing::warn!(path = %path.display(), error = %err, "failed to keep the accepted releases list for the next start");
+            }
+        }
+        Ok(outcome)
+    }
+
+    fn mark_verified(&self) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs());
+        *self
+            .verified_at
+            .write()
+            .expect("accepted releases lock poisoned") = Some(now);
+    }
+
+    fn is_verified(&self) -> bool {
+        self.verified_at
+            .read()
+            .expect("accepted releases lock poisoned")
+            .is_some()
+    }
+
+    /// Why this upstream may not serve a request for `user_model`, or `None`
+    /// when it may. Only a request that requires verification, for a model
+    /// whose workload is enforced, can be refused here.
+    pub fn refusal(
+        &self,
+        user_model: Option<&str>,
+        verification_required: bool,
+        event: &UpstreamVerifiedEvent,
+    ) -> Option<String> {
+        let user_model = user_model?;
+        let list = self.current();
+        let model = list.model(user_model)?;
+        if !(model.enforce && verification_required) {
+            return None;
+        }
+        if measured_compose_hash(event).is_some_and(|hash| model.releases.contains_key(hash)) {
+            return None;
+        }
+        Some(format!(
+            "upstream {:?} is not an accepted release for model {user_model:?} (accepted releases sequence {})",
+            event.upstream_name, list.sequence
+        ))
+    }
+
+    /// The list in force, as served to clients: its digest and sequence,
+    /// whether it was signature-verified by this process or a previous run,
+    /// and the document itself.
+    pub fn published(&self) -> Value {
+        let list = self.current();
+        json!({
+            "sha256": list.sha256,
+            "sequence": list.sequence,
+            "verified_at": *self.verified_at.read().expect("accepted releases lock poisoned"),
+            "list": list.document,
+        })
+    }
+
+    /// The request the verifier bridge answers for one refresh.
+    pub fn bridge_request(&self, config: &AcceptedReleasesConfig) -> Value {
+        let known = self.kept || self.is_verified();
+        json!({
+            "accepted_releases": {
+                "url": config.url,
+                "signer_identity": config.signer_identity,
+                "timeout_seconds": config.request_timeout_seconds,
+                // A seed is not signature-verified, so its digest is never
+                // offered as a reason to skip verification.
+                "known_sha256": known.then(|| self.current().sha256.clone()),
+            }
+        })
+    }
+
+    /// Apply the bridge's answer to one refresh.
+    pub fn apply(&self, answer: &Value) -> Result<RefreshOutcome, String> {
+        match answer["result"].as_str() {
+            Some("unchanged") => {
+                self.mark_verified();
+                Ok(RefreshOutcome::Unchanged {
+                    sequence: self.current().sequence,
+                })
+            }
+            Some("verified") => {
+                let text = answer["list"]
+                    .as_str()
+                    .ok_or("accepted releases refresh returned no list")?;
+                // The digest the signature covered must be the digest of the
+                // text put in force.
+                let sha256 = hex::encode(Sha256::digest(text.as_bytes()));
+                if answer["sha256"].as_str() != Some(sha256.as_str()) {
+                    return Err(
+                        "accepted releases refresh returned a list that does not match its digest"
+                            .to_string(),
+                    );
+                }
+                self.install(text)
+            }
+            Some("failed") => Err(answer["reason"]
+                .as_str()
+                .unwrap_or("accepted releases refresh failed")
+                .to_string()),
+            _ => Err("accepted releases refresh returned an unknown result".to_string()),
+        }
+    }
+}
+
+/// Fetches and verifies the list through the verifier bridge.
+#[derive(Debug, Clone)]
+pub struct AcceptedReleasesPuller {
+    config: AcceptedReleasesConfig,
+    releases: Arc<AcceptedReleases>,
+}
+
+impl AcceptedReleasesPuller {
+    pub fn new(
+        config: AcceptedReleasesConfig,
+        releases: Arc<AcceptedReleases>,
+    ) -> Result<Self, String> {
+        config.validate()?;
+        Ok(Self { config, releases })
+    }
+
+    pub fn refresh_seconds(&self) -> u64 {
+        self.config.refresh_seconds
+    }
+
+    /// One refresh. On any failure the list in force stays in force.
+    pub async fn refresh(&self) -> Result<RefreshOutcome, String> {
+        let request = self.releases.bridge_request(&self.config);
+        // Two fetches and a trust-root refresh, each bounded by the request
+        // timeout, plus the bridge's own start-up.
+        let timeout = self
+            .config
+            .request_timeout_seconds
+            .saturating_mul(4)
+            .saturating_add(30);
+        let output = crate::aci::verifier::run_verifier_bridge(&request, timeout).await?;
+        let answer: Value = serde_json::from_slice(&output)
+            .map_err(|err| format!("accepted releases refresh returned invalid JSON: {err}"))?;
+        self.releases.apply(&answer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HASH_A: &str = "6cbd1c6a463e005e43740aaf52059202585e15c634d1871bc42ee3122910994f";
+    const HASH_B: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+
+    fn list(sequence: u64, enforce: bool, hashes: &[&str]) -> String {
+        let hashes: serde_json::Map<String, Value> = hashes
+            .iter()
+            .enumerate()
+            .map(|(index, hash)| (format!("node-{index}"), json!(hash)))
+            .collect();
+        json!({
+            "schema": SCHEMA,
+            "sequence": sequence,
+            "workloads": {"embed": {
+                "models": ["Org/Embed"],
+                "enforce": enforce,
+                "releases": [{"release": "embed/2026-01-01", "compose_hashes": hashes}],
+            }},
+        })
+        .to_string()
+    }
+
+    fn releases(text: &str) -> AcceptedReleases {
+        AcceptedReleases::fixed(AcceptedReleaseList::parse(text).unwrap())
+    }
+
+    fn event(provider: &str, compose_hash: &str) -> UpstreamVerifiedEvent {
+        UpstreamVerifiedEvent {
+            upstream_name: "node".to_string(),
+            provider_type: Some(provider.to_string()),
+            verifier_id: PhalaDirectProviderVerifier::VERIFIER_ID.to_string(),
+            result: VerificationResult::Verified,
+            provider_claims: Some(
+                json!({"compose_hash": compose_hash, "compose_hash_verified": true}),
+            ),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_published_fixture_parses() {
+        let text = include_str!("../../tests/fixtures/accepted_releases/accepted-releases.json");
+        let list = AcceptedReleaseList::parse(text).unwrap();
+        assert_eq!(list.sequence(), 1);
+        assert_eq!(
+            list.sha256(),
+            "996cfe1c60de58a4fdd464d1e7095f6dc14d43f0814fafb4f0c652297ec9d4b8"
+        );
+        let model = list
+            .model("sentence-transformers/all-MiniLM-L6-v2")
+            .unwrap();
+        assert!(!model.enforce);
+        assert_eq!(model.releases[HASH_A], "all-minilm-l6-v2/2026-12-03-2");
+    }
+
+    #[test]
+    fn an_enforced_model_is_served_only_by_an_accepted_release() {
+        let releases = releases(&list(1, true, &[HASH_A]));
+        let model = Some("org/embed");
+        assert_eq!(
+            releases.refusal(model, true, &event(PROVIDER, HASH_A)),
+            None
+        );
+        assert!(releases
+            .refusal(model, true, &event(PROVIDER, HASH_B))
+            .is_some());
+        // The same accepted hash reported by another kind of upstream does not count.
+        assert!(releases
+            .refusal(model, true, &event("near-ai", HASH_A))
+            .is_some());
+        let mut unverified = event(PROVIDER, HASH_A);
+        unverified.result = VerificationResult::Failed;
+        assert!(releases.refusal(model, true, &unverified).is_some());
+        let mut unmeasured = event(PROVIDER, HASH_A);
+        unmeasured.provider_claims = Some(json!({"compose_hash": HASH_A}));
+        assert!(releases.refusal(model, true, &unmeasured).is_some());
+    }
+
+    #[test]
+    fn the_model_is_matched_without_regard_to_case() {
+        let releases = releases(&list(1, true, &[HASH_A]));
+        assert!(releases
+            .refusal(Some("ORG/EMBED"), true, &event(PROVIDER, HASH_B))
+            .is_some());
+    }
+
+    #[test]
+    fn nothing_else_is_refused() {
+        let enforced = releases(&list(1, true, &[HASH_A]));
+        let other = event(PROVIDER, HASH_B);
+        // A model the list does not name, a request with no model, and a
+        // request that does not require verification.
+        assert_eq!(enforced.refusal(Some("org/other"), true, &other), None);
+        assert_eq!(enforced.refusal(None, true, &other), None);
+        assert_eq!(enforced.refusal(Some("org/embed"), false, &other), None);
+        // A workload that is listed but not enforced.
+        let recorded = releases(&list(1, false, &[HASH_A]));
+        assert_eq!(recorded.refusal(Some("org/embed"), true, &other), None);
+    }
+
+    #[test]
+    fn a_list_this_gateway_cannot_fully_read_is_refused() {
+        for (change, expected) in [
+            (r#""schema": "accepted-releases/v3""#, "schema"),
+            (
+                r#""schema": "accepted-releases/v2", "extra": 1"#,
+                "unknown field",
+            ),
+        ] {
+            let text =
+                list(1, true, &[HASH_A]).replace(r#""schema":"accepted-releases/v2""#, change);
+            let err = AcceptedReleaseList::parse(&text).unwrap_err();
+            assert!(err.contains(expected), "{err}");
+        }
+        assert!(AcceptedReleaseList::parse(&list(1, true, &["ABC"])).is_err());
+    }
+
+    #[test]
+    fn two_workloads_with_one_model_join_their_releases_and_must_agree_on_enforce() {
+        let both = |enforce: bool| {
+            json!({"schema": SCHEMA, "sequence": 1, "workloads": {
+                "a": {"models": ["m"], "enforce": true, "releases": [{"release": "a/1", "compose_hashes": {"n": HASH_A}}]},
+                "b": {"models": ["M"], "enforce": enforce, "releases": [{"release": "b/1", "compose_hashes": {"n": HASH_B}}]},
+            }})
+            .to_string()
+        };
+        let joined = releases(&both(true));
+        assert_eq!(
+            joined.refusal(Some("m"), true, &event(PROVIDER, HASH_A)),
+            None
+        );
+        assert_eq!(
+            joined.refusal(Some("m"), true, &event(PROVIDER, HASH_B)),
+            None
+        );
+        assert!(AcceptedReleaseList::parse(&both(false))
+            .unwrap_err()
+            .contains("disagree on enforce"));
+    }
+
+    #[test]
+    fn the_sequence_never_goes_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let seed = dir.path().join("seed.json");
+        std::fs::write(&seed, list(5, true, &[HASH_A])).unwrap();
+        let state = dir.path().join("state");
+        std::fs::create_dir(&state).unwrap();
+
+        let releases = AcceptedReleases::open(&seed, &state).unwrap();
+        assert_eq!(releases.published()["verified_at"], Value::Null);
+        // An older signed list, in which a revoked release would still be accepted.
+        let err = releases
+            .install(&list(4, true, &[HASH_A, HASH_B]))
+            .unwrap_err();
+        assert!(err.contains("not newer than 5"), "{err}");
+        // Nor other bytes at the same sequence: whoever serves the list must
+        // not get to choose between two signed lists.
+        let err = releases
+            .install(&list(5, true, &[HASH_A, HASH_B]))
+            .unwrap_err();
+        assert!(err.contains("not newer than 5"), "{err}");
+        assert!(releases
+            .refusal(Some("org/embed"), true, &event(PROVIDER, HASH_B))
+            .is_some());
+
+        let newer = list(6, true, &[HASH_B]);
+        assert!(matches!(
+            releases.install(&newer).unwrap(),
+            RefreshOutcome::Installed { sequence: 6, .. }
+        ));
+        assert_eq!(
+            releases.refusal(Some("org/embed"), true, &event(PROVIDER, HASH_B)),
+            None
+        );
+        assert!(releases
+            .refusal(Some("org/embed"), true, &event(PROVIDER, HASH_A))
+            .is_some());
+
+        // The verified list survives a restart; the seed stays the floor.
+        let reopened = AcceptedReleases::open(&seed, &state).unwrap();
+        assert_eq!(reopened.current().sequence(), 6);
+        // It is offered to the bridge as known, and counts as checked again
+        // only once a refresh has confirmed it.
+        assert_eq!(reopened.published()["verified_at"], Value::Null);
+        assert!(reopened.apply(&json!({"result": "unchanged"})).is_ok());
+        assert!(reopened.published()["verified_at"].is_u64());
+        std::fs::write(&seed, list(7, true, &[HASH_A])).unwrap();
+        assert_eq!(
+            AcceptedReleases::open(&seed, &state)
+                .unwrap()
+                .current()
+                .sequence(),
+            7
+        );
+    }
+
+    #[test]
+    fn a_refresh_answer_is_applied_only_when_it_holds_together() {
+        let releases = releases(&list(1, true, &[HASH_A]));
+        let config = AcceptedReleasesConfig {
+            url: "https://lists.example/accepted-releases.json".to_string(),
+            signer_identity: "https://github.com/o/r/.github/workflows/sign.yml@refs/heads/main"
+                .to_string(),
+            refresh_seconds: 300,
+            request_timeout_seconds: 30,
+        };
+        config.validate().unwrap();
+        // The seed's digest is not offered as already verified.
+        assert_eq!(
+            releases.bridge_request(&config)["accepted_releases"]["known_sha256"],
+            Value::Null
+        );
+
+        let text = list(2, true, &[HASH_B]);
+        let sha256 = hex::encode(Sha256::digest(text.as_bytes()));
+        let wrong = json!({"result": "verified", "sha256": "00", "list": text});
+        assert!(releases
+            .apply(&wrong)
+            .unwrap_err()
+            .contains("does not match"));
+        let failed = json!({"result": "failed", "reason": "no attestation"});
+        assert_eq!(releases.apply(&failed).unwrap_err(), "no attestation");
+        assert_eq!(releases.current().sequence(), 1);
+
+        let good = json!({"result": "verified", "sha256": sha256, "list": text});
+        assert!(matches!(
+            releases.apply(&good).unwrap(),
+            RefreshOutcome::Installed { sequence: 2, .. }
+        ));
+        assert_eq!(
+            releases.bridge_request(&config)["accepted_releases"]["known_sha256"],
+            sha256.as_str()
+        );
+        assert_eq!(
+            releases.apply(&json!({"result": "unchanged"})).unwrap(),
+            RefreshOutcome::Unchanged { sequence: 2 }
+        );
+    }
+
+    #[test]
+    fn the_config_must_name_an_https_list_and_a_workflow_identity() {
+        let config = |url: &str, identity: &str| AcceptedReleasesConfig {
+            url: url.to_string(),
+            signer_identity: identity.to_string(),
+            refresh_seconds: 300,
+            request_timeout_seconds: 30,
+        };
+        let identity = "https://github.com/o/r/.github/workflows/sign.yml@refs/heads/main";
+        assert!(config("https://x.example/l.json", identity)
+            .validate()
+            .is_ok());
+        assert!(config("http://x.example/l.json", identity)
+            .validate()
+            .is_err());
+        for bad in [
+            "https://github.com/o/r",
+            "https://example.com/o/r/.github/workflows/sign.yml@refs/heads/main",
+            "https://github.com/o/r/.github/workflows/sign.yml@main",
+            // A tag: the bridge only fetches for a workflow on a branch.
+            "https://github.com/o/r/.github/workflows/sign.yml@refs/tags/v1",
+            "https://github.com/o/r/.github/workflows/sign.txt@refs/heads/main",
+            "https://github.com/o/r/x/.github/workflows/sign.yml@refs/heads/main",
+            "https://github.com/o/../r/.github/workflows/sign.yml@refs/heads/main",
+        ] {
+            assert!(
+                config("https://x.example/l.json", bad).validate().is_err(),
+                "{bad}"
+            );
+        }
+    }
+}

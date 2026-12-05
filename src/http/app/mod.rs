@@ -100,7 +100,7 @@ mod util;
 mod write_idle_timeout;
 
 use handlers::{
-    aci_attestation_report, aci_list_sessions, aci_receipt, admin_get_upstreams,
+    accepted_releases, aci_attestation_report, aci_list_sessions, aci_receipt, admin_get_upstreams,
     admin_put_upstreams, attestation_report, attested_session, audio_speech, audio_transcriptions,
     chat_completions, completions, embeddings, embeddings_models, health, images_edits,
     images_generations, messages, metrics, models, models_subpath, receipt_by_chat_id, rerank,
@@ -253,6 +253,7 @@ fn build_router_inner(
         .route("/v1/aci/receipts/:id", get(aci_receipt))
         .route("/v1/aci/sessions", get(aci_list_sessions))
         .route("/v1/aci/sessions/:session_id", get(attested_session))
+        .route("/v1/accepted-releases", get(accepted_releases))
         // Legacy dstack-vllm-proxy aliases (vllm-proxy response shapes only;
         // we owe no back-compat to earlier private-ai-gateway paths).
         .route("/v1/attestation/report", get(attestation_report))
