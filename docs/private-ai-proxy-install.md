@@ -310,11 +310,15 @@ sudo pacman-key --add key.asc &&
   { printf '\n'; cat private-ai-proxy.conf; } | sudo tee -a /etc/pacman.conf
 ```
 
-Install the desktop app, which includes `pap`, or the standalone CLI.
+To install the desktop app, which includes `pap`, run the following command.
 
 ```sh
 sudo pacman -Syu private-ai-proxy
-# For the CLI only
+```
+
+For the standalone CLI, run this command.
+
+```sh
 sudo pacman -Syu private-ai-proxy-cli
 ```
 
