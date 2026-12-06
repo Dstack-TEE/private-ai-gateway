@@ -1,8 +1,8 @@
 //! Open at Login: `SMAppService` on macOS, the `auto-launch` crate elsewhere.
-//! tauri-plugin-autostart (2.5) wraps an older `auto-launch` that writes the
-//! Windows `Run` value and the Linux desktop entry `Exec` without quoting the
-//! executable path, so it would rewrite existing login items into ones that
-//! break for paths with spaces; this module writes the same entries quoted.
+//! `auto-launch` writes the Windows `Run` value and the Linux desktop entry
+//! `Exec` with the platform's required quoting. This module validates paths
+//! before passing them to the library and keeps the Windows command line
+//! representation stable for existing login items.
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 const AUTOSTART_ARG: &str = "--autostart";
@@ -136,18 +136,10 @@ mod platform {
         format!("\"{}\"", path.display())
     }
 
-    /// The executable as the first argument of a desktop entry's `Exec` key,
-    /// which auto-launch writes verbatim. No maintained crate writes `Exec`
-    /// values (freedesktop-desktop-entry and freedesktop_entry_parser only
-    /// parse them), so this follows the Desktop Entry Specification 1.5:
-    /// - "The Exec key": the argument is quoted, and `"`, `` ` ``, `$` and `\`
-    ///   inside the quotes get a backslash; `%` is written `%%`; the program
-    ///   name cannot contain `=`.
-    /// - "Possible value types": the string escapes (`\n`, `\t`, `\r`, `\\`)
-    ///   apply before that quoting, so each backslash is doubled again: a
-    ///   literal `\` is `\\\\` and a literal `$` is `\\$`. Other control
-    ///   characters cannot be written. Values of type string are specified as
-    ///   ASCII; other characters pass through as UTF-8, which GLib and KDE read.
+    /// Validate the executable before `auto-launch` writes it as the first
+    /// argument of a desktop entry's `Exec` key. `auto-launch` 0.6.1 owns the
+    /// Desktop Entry Specification quoting, including the difference between
+    /// paths that need quotes and paths that do not.
     #[cfg(target_os = "linux")]
     fn launch_path(path: &Path) -> Result<String, auto_launch::Error> {
         let path = path.to_str().ok_or_else(|| {
@@ -167,23 +159,7 @@ mod platform {
             )
             .into());
         }
-        let mut escaped = String::with_capacity(path.len() + 2);
-        escaped.push('"');
-        for character in path.chars() {
-            match character {
-                '\n' => escaped.push_str("\\n"),
-                '\r' => escaped.push_str("\\r"),
-                '\t' => escaped.push_str("\\t"),
-                '\\' => escaped.push_str("\\\\\\\\"),
-                '"' => escaped.push_str("\\\\\""),
-                '`' => escaped.push_str("\\\\`"),
-                '$' => escaped.push_str("\\\\$"),
-                '%' => escaped.push_str("%%"),
-                _ => escaped.push(character),
-            }
-        }
-        escaped.push('"');
-        Ok(escaped)
+        Ok(path.to_string())
     }
 
     #[cfg(target_os = "linux")]
@@ -256,34 +232,72 @@ mod platform {
 
         #[cfg(target_os = "linux")]
         #[test]
-        fn escapes_linux_desktop_exec_path() {
-            // Each expected value is the `Exec` text in the desktop file.
-            let cases = [
-                (
-                    "/usr/bin/private-ai-proxy-desktop",
-                    r#""/usr/bin/private-ai-proxy-desktop""#,
-                ),
-                (
-                    "/opt/Private AI Proxy/app",
-                    r#""/opt/Private AI Proxy/app""#,
-                ),
-                // The specification's own examples: `\\\\` and `\\$`.
-                (r"/opt/back\slash", r#""/opt/back\\\\slash""#),
-                ("/opt/$cash", r#""/opt/\\$cash""#),
-                (r#"/opt/quo"te"#, r#""/opt/quo\\"te""#),
-                ("/opt/`tick`", r#""/opt/\\`tick\\`""#),
-                ("/opt/100%/%u", r#""/opt/100%%/%%u""#),
-                // Other reserved characters only need the quotes.
-                ("/opt/it's <a>;&|~*?#()", r#""/opt/it's <a>;&|~*?#()""#),
-                ("/home/José/私/app", r#""/home/José/私/app""#),
-                (
-                    "/opt/line\nreturn\rtab\tapp",
-                    r#""/opt/line\nreturn\rtab\tapp""#,
-                ),
-            ];
-            for (path, expected) in cases {
-                assert_eq!(launch_path(Path::new(path)).unwrap(), expected, "{path}");
+        fn updates_legacy_linux_desktop_entry_and_removes_it() {
+            use std::ffi::OsString;
+            use std::sync::{Mutex, OnceLock};
+
+            struct HomeGuard(Option<OsString>);
+
+            impl HomeGuard {
+                fn set(path: &Path) -> Self {
+                    let previous = std::env::var_os("HOME");
+                    std::env::set_var("HOME", path);
+                    Self(previous)
+                }
             }
+
+            impl Drop for HomeGuard {
+                fn drop(&mut self) {
+                    if let Some(home) = self.0.take() {
+                        std::env::set_var("HOME", home);
+                    } else {
+                        std::env::remove_var("HOME");
+                    }
+                }
+            }
+
+            static HOME_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+            let _lock = HOME_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap();
+            let home = tempfile::tempdir().unwrap();
+            let _home = HomeGuard::set(home.path());
+            let executable = Path::new("/usr/bin/private-ai-proxy-desktop");
+            let manager = build("Private AI Proxy", executable).unwrap();
+            let entry = home
+                .path()
+                .join(".config/autostart/Private AI Proxy.desktop");
+            std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+
+            // Desktop 0.13.0 wrote the executable path quoted unconditionally.
+            std::fs::write(
+                &entry,
+                "[Desktop Entry]\nType=Application\nExec=\"/usr/bin/private-ai-proxy-desktop\" --autostart\n",
+            )
+            .unwrap();
+            assert!(manager.is_enabled().unwrap());
+
+            manager.enable().unwrap();
+            let updated = std::fs::read_to_string(&entry).unwrap();
+            assert!(updated.contains("Exec=/usr/bin/private-ai-proxy-desktop --autostart\n"));
+            assert!(!updated.contains("Exec=\"/usr/bin/private-ai-proxy-desktop\" --autostart"));
+            assert_eq!(
+                launch_path(executable).unwrap(),
+                executable.to_str().unwrap()
+            );
+
+            let spaced = build("Private AI Proxy", Path::new("/opt/Private AI Proxy/app")).unwrap();
+            spaced.enable().unwrap();
+            let updated = std::fs::read_to_string(&entry).unwrap();
+            assert!(updated.contains("Exec=\"/opt/Private AI Proxy/app\" --autostart\n"));
+            spaced.disable().unwrap();
+
+            manager.disable().unwrap();
+            assert!(!manager.is_enabled().unwrap());
+            assert!(!entry.exists());
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn rejects_invalid_linux_desktop_entry_paths() {
             for path in ["/opt/app=name", "/opt/app\0name", "/opt/app\u{1b}name"] {
                 assert!(launch_path(Path::new(path)).is_err(), "{path:?}");
             }
