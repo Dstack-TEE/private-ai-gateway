@@ -308,17 +308,25 @@ lists only the commits since the last beta, so curate the notes before merging.
 
    For a PR-based promotion, squash-merge a PR that touches `apps/desktop` with `gh pr merge <number> --squash --body 'Release-As: <version>'`, then dispatch `Desktop release PR` if needed.
 
-4. Curate the release PR (`gh pr list --label "autorelease: pending"`) so that
-   it covers every change since the previous stable release, using the beta sections of
-   `CHANGELOG.md`:
-   - its body becomes the release notes, which the release job places
-     between the download links and the integrity details. Keep the header, the `## [<version>]`
-     heading and the footer, and replace the sections below the heading:
+4. Curate the release PR (`gh pr list --label "autorelease: pending"`) using the
+   previous stable release (`gh release view desktop-v<previous>`) or its
+   `CHANGELOG.md` entry as the template. Use the beta entries to cover the
+   changes since that stable release.
+   - Keep the PR header and footer. Make the `## [<version>]` heading link compare
+     from the previous stable tag, then write
+     `This release covers every change since <previous>, including <betas>.`
+     Follow with `⚠ BREAKING CHANGES` (if any), `Upgrade notes`, `Features`, and
+     `Bug Fixes` as level-three headings. Use `* **scope:** text ([sha](url))`
+     for each entry, combine commit links for the same change, and omit
+     test-only and docs-only commits.
+     The release job adds download links and integrity details. Update the body with
      `gh pr edit <number> --body-file notes.md`;
-   - commit the same sections to the top of `apps/desktop/CHANGELOG.md` on
+   - commit the same heading and sections to the top of `apps/desktop/CHANGELOG.md` on
      its branch, `release-please--branches--main--components--desktop`;
-   - commit the [Mac App Store What's New](mac-app-store.md#submit-and-rollback)
-     for the stable version on that branch.
+   - on that branch, write the [Mac App Store What's New](mac-app-store.md#submit-and-rollback)
+     in `apps/desktop/packaging/app-store/release_notes.txt`. Put the version on
+     the first line, then one plain, user-facing sentence per line for changes
+     relevant to Mac App Store users.
 
    When `Desktop release PR` refreshes the PR, release-please rewrites the body
    and force-updates the release branch from `main`, dropping manual commits.
@@ -352,7 +360,13 @@ lists only the commits since the last beta, so curate the notes before merging.
    - run the tap's `update.yml`
      (`gh workflow run update.yml --repo Dstack-TEE/homebrew-private-ai`) or
      wait for its daily schedule, then merge its `private-ai-proxy <version>` pull
-     request.
+     request;
+   - if the release workflow lacks `WINGET_TOKEN`, submit WinGet manually with
+     [`apps/desktop/scripts/submit-release.sh winget desktop-v<version> --submit`](#run-winget-or-aur-submission-manually),
+     then close open WinGet PRs superseded by the new submissions;
+   - add the release to the [docs.redpill.ai changelog](https://docs.redpill.ai/changelog)
+     in `redpill-ai/redpill-docs` (`changelog.mdx`), using the previous Private AI
+     Proxy release entry as the template.
 
    The npm workflow advances `beta` to the stable wrapper when it is newer
    ([Dist-tags](../npm/README.md#dist-tags-and-version-ranges)).
