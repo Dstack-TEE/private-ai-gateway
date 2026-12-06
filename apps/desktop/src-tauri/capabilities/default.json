@@ -53,6 +53,8 @@
     "allow-query-usage",
     "allow-get-usage-record",
     "allow-get-usage-receipt",
+    "allow-get-usage-retention",
+    "allow-save-usage-retention",
     "allow-open-about-link",
     "allow-get-client-key",
     "allow-rotate-client-key",
