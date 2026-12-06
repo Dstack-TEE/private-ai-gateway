@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.13.1-beta.1](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.13.0...desktop-v0.13.1-beta.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **desktop:** cancel upstream after client disconnect ([#780](https://github.com/Dstack-TEE/private-ai-gateway/issues/780)) ([7ae45fa](https://github.com/Dstack-TEE/private-ai-gateway/commit/7ae45fa1a7ca095d8ac614d6a71318c59c37efb5))
+* **desktop:** keep a newer backend when an app left open across an update reconnects ([#782](https://github.com/Dstack-TEE/private-ai-gateway/issues/782)) ([5016677](https://github.com/Dstack-TEE/private-ai-gateway/commit/5016677ddd27ecd1c423277a3b497f3a780c10d5))
+* **desktop:** keep the macOS tray icon at its previous size ([#774](https://github.com/Dstack-TEE/private-ai-gateway/issues/774)) ([7d29dca](https://github.com/Dstack-TEE/private-ai-gateway/commit/7d29dcae8a05596ed64fb62c95b91adb54868a30))
+* **desktop:** publish the stable installer version ([#777](https://github.com/Dstack-TEE/private-ai-gateway/issues/777)) ([c34a120](https://github.com/Dstack-TEE/private-ai-gateway/commit/c34a1204b0e1014e0c3c2622d6f1e3ed00b79911))
+* **desktop:** resolve script installs from channel feeds ([#776](https://github.com/Dstack-TEE/private-ai-gateway/issues/776)) ([4025de6](https://github.com/Dstack-TEE/private-ai-gateway/commit/4025de6ee97db30b271774372d7566c5d9b7bf79))
+
 ## [0.13.0](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.12.2...desktop-v0.13.0) (2026-12-06)
 
 This release covers every change since 0.12.2, including 0.13.0-beta.1 and 0.13.0-beta.2.
