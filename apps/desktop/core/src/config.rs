@@ -115,7 +115,7 @@ pub struct Profile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verified_at: Option<u64>,
     /// A custom gateway's dstack app-ids (`app-id:0x<hex>`). Set with
-    /// `accepted-kms-roots`; without both, the first verified identity is pinned.
+    /// `accepted-kms-roots`; without both, the first reported identity is pinned.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accepted_subjects: Vec<String>,
     /// The dstack KMS root public keys (secp256k1 hex) a custom gateway's

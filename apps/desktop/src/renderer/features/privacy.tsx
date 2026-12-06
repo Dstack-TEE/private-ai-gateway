@@ -88,10 +88,10 @@ function PrivacyVerification({ state }: { state: AppState }): React.JSX.Element 
         : "No verified connection is active.",
     },
     {
-      ok: verified && identity?.trustLevel === "hardware_verified" && passed("id-5"),
-      title: "Gateway identity",
+      ok: verified && identity?.trustLevel === "hardware_verified",
+      title: "Hardware quote",
       detail: verified && identity
-        ? `Hardware quote checked: ${hardwareName(identity.teeType)}, ${trustName(identity.trustLevel).toLowerCase()}. ${passed("id-5") ? "The app-id and KMS key chain in its evidence match what this profile trusts. The OS image is not checked, so this does not prove which software is running." : "This gateway’s identity is not pinned because it reports no usable key custody chain: another attested app at this URL would not be detected."} The source it declares${identity.source.repoCommit ? ` (${shorten(identity.source.repoCommit, 11)})` : ""} is published by the service, not rebuilt here.`
+        ? `Hardware quote checked: ${hardwareName(identity.teeType)}, ${trustName(identity.trustLevel).toLowerCase()}. ${passed("id-5") ? "The gateway reports the expected app identity. On its own this does not prove it, because the OS image is not checked." : "This gateway’s identity is not pinned because it reports no usable key custody chain: another attested app at this URL would not be detected."} The source it declares${identity.source.repoCommit ? ` (${shorten(identity.source.repoCommit, 11)})` : ""} is published by the service, not rebuilt here.`
         : "No current identity verification. Any retained evidence below is historical.",
     },
     {
@@ -125,10 +125,10 @@ function PrivacyVerification({ state }: { state: AppState }): React.JSX.Element 
           </div>
         ))}
       </div>
-      <p className="mt-3 mb-4.5 text-xs text-muted-foreground">{passed("id-5") ? "The receipt key’s signature chain was checked against the trusted KMS root; this does not prove that this connection reaches the app it was issued to." : "The gateway’s key custody is not checked."} Responses are forwarded immediately; receipts are audited afterward and cannot retract delivered content. This summary does not verify upstream inference or answer accuracy. This app does not check the gateway’s OS image. A development image allows operator access, and a modified image can report another app’s identity. For OS assurance, use an independent dstack verifier.</p>
+      <p className="mt-3 mb-4.5 text-xs text-muted-foreground">{passed("id-5") ? "The receipt key’s signature chain ends at the expected KMS root. On its own this does not prove who holds the key." : "The gateway’s key custody is not checked."} Responses are forwarded immediately; receipts are audited afterward and cannot retract delivered content. This summary does not verify upstream inference or answer accuracy. This app does not check the gateway’s OS image. A development image allows operator access, and a modified image can report another app’s identity. For OS assurance, use an independent dstack verifier.</p>
       {identity && (
         <section className="mt-6" aria-labelledby="verified-identity-title">
-          <SectionHeading id="verified-identity-title" title={verified ? "Current service identity" : "Last reported identity"} summary={`${checkCount(checks)} checks passed`} />
+          <SectionHeading id="verified-identity-title" title={verified ? "Current service details" : "Last reported details"} summary={`${checkCount(checks)} checks passed`} />
           <div className="grid grid-cols-2 gap-x-5 gap-y-4 p-3.5">
             <Detail label="Hardware" value={hardwareName(identity.teeType)} />
             <Detail label="Trust" value={trustName(identity.trustLevel)} />

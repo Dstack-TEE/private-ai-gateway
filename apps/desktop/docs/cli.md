@@ -755,8 +755,9 @@ receipt key's signature chain ends at (check id-5). The pair stays the same
 across upgrades of an app. A mismatch keeps protection off, and every
 re-verification during the session compares it again.
 
-This is not proof of which app answers. The OS image (MRTD and RTMR0 to RTMR2)
-is not checked, and the event log and key chain are public: someone who runs a
+A pass means the gateway reports the expected app identity. On its own this does
+not prove it: the OS image (MRTD and RTMR0 to RTMR2)
+is not checked, and the event log and key chain are public. Someone who runs a
 modified guest on genuine TDX hardware can report another app's identity.
 
 - **RedPill and Phala presets** build in the app-ids and KMS root of their
@@ -777,8 +778,8 @@ modified guest on genuine TDX hardware can report another app's identity.
 
 - **Custom profiles without them** trust on first use, as SSH does with
   `known_hosts`: the first time protection starts and verifies pins the
-  identity the gateway reports, in the owner-only `gateway-identities.json` in the app data
-  directory. Pins are kept per gateway URL, so profiles with the same URL share
+  identity the gateway reports, in the owner-only `gateway-identities.json` in
+  the app data directory. Pins are kept per gateway URL, so profiles with the same URL share
   one.
 - **A custom gateway that reports no identity**, with no dstack KMS custody
   chain, keeps working without a pin: id-5 is skipped, and `pap status` and

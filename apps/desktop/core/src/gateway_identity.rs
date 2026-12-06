@@ -4,10 +4,12 @@
 //! dstack derives an app's keys from its app-id through the KMS, so the pair
 //! names one app across upgrades. The verifier does not appraise the OS image
 //! (MRTD, RTMR0-2), so a modified guest can replay another app's public
-//! evidence: a match is not proof of which app answers. The presets carry the identity of the gateways this
+//! evidence: on its own, reporting the expected identity does not prove it.
+//!
+//! The presets carry the identity of the gateways this
 //! release was built for. A custom profile may configure one
 //! (`accepted-subjects` and `accepted-kms-roots`); otherwise the first
-//! verified identity is pinned, as SSH pins a host key in `known_hosts`, and a
+//! reported identity is pinned, as SSH pins a host key in `known_hosts`, and a
 //! later change blocks protection until the user trusts the new identity. A
 //! custom gateway that reports none is verified without one, as before pins.
 

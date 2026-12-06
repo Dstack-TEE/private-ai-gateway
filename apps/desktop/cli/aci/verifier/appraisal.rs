@@ -543,7 +543,7 @@ fn appraise_custody(
     pass(
         CheckId::Custody,
         format!(
-            "receipt key chains to an accepted dstack KMS root; measured app-id 0x{} accepted",
+            "the service reports an accepted app identity (app-id 0x{} and its dstack KMS root); on its own this does not prove it",
             hex::encode(app_id)
         ),
     )

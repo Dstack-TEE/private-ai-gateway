@@ -35,7 +35,7 @@ const CHECK_TITLES: Record<string, string> = {
   "id-2": "Attestation is bound to this session",
   "id-3": "Service keys are current",
   "id-4": "Reported configuration matches the quote",
-  "id-5": "Reported app-id and KMS chain",
+  "id-5": "Gateway reports the expected app identity",
   "id-6": "Connection uses the attested key",
   "receipt-1": "Receipt signature",
   "receipt-2": "Receipt matches verified service",
