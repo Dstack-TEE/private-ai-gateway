@@ -373,8 +373,8 @@ lists only the commits since the last beta, so curate the notes before merging.
      request;
    - if the release workflow lacks `WINGET_TOKEN`, submit WinGet manually with
      [`apps/desktop/scripts/submit-release.sh winget desktop-v<version> --submit`](#run-winget-or-aur-submission-manually).
-     For packages with a first submission still open, wait for it to merge
-     before submitting a newer version as an update;
+     For each WinGet package with an open PR for any version, wait for it to
+     merge before submitting the newer version;
    - add the release to the [docs.redpill.ai changelog](https://docs.redpill.ai/changelog)
      in `redpill-ai/redpill-docs` (`changelog.mdx`), using the previous Private AI
      Proxy release entry as the template.
@@ -497,8 +497,15 @@ The maintainer creates an organization-owned fork of
 `WINGET_FORK_OWNER` to that organization and `WINGET_TOKEN` to a classic PAT
 with `public_repo` and write access to the fork. Set both in the
 `desktop-release` environment. The workflow logs a skip when either is absent.
-It uses Komac for a dry run and opens one pull request per package using
-GitHub’s [documented `head` and `head_repo` fields](https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request).
+Before Komac validation, the workflow and manual command check for open PRs
+in `microsoft/winget-pkgs` for each package identifier. An open PR for any
+version skips that package and logs the PR URL. The other package can still
+proceed. Dry runs report the same skips. If the lookup fails, the command
+fails before submitting either package.
+
+The workflow uses Komac to validate eligible manifests and opens one pull
+request per package using GitHub’s
+[documented `head` and `head_repo` fields](https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request).
 GitHub syncs the fork when needed, then creates the submission branch on the
 server at the upstream commit before the workflow pushes the new manifest.
 Commits use the authenticated maintainer's GitHub identity. Microsoft
@@ -528,11 +535,10 @@ To read the release with a separate token, set `GH_TOKEN` for read access and
 
 Keep an open first (`New-Package`) submission in the moderator queue. Once it
 merges, submit later versions as update PRs. Replace a first submission only
-if it failed validation or moderators ask. Keep each PR to one package version
-and check for an open submission before filing it. The CLA bot may prompt
-again on each new PR. The submitting maintainer should follow the bot's
-instructions from their own account, including posting the requested `agree`
-comment. [WinGet first-time contributor checklist](https://github.com/microsoft/winget-pkgs/blob/master/doc/FirstContribution.md)
+if it failed validation or moderators ask. Keep each PR to one package version.
+The CLA bot may prompt again on each new PR. The submitting maintainer should
+follow the bot's instructions from their own account, including posting the
+requested `agree` comment. [WinGet first-time contributor checklist](https://github.com/microsoft/winget-pkgs/blob/master/doc/FirstContribution.md)
 
 For AUR, set `AUR_SSH_KEY_FILE` to a readable, unencrypted SSH private key
 authorized to publish both packages. Docker receives the key on standard
