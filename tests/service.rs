@@ -355,8 +355,10 @@ async fn chutes_instance_session_is_stable_across_evidence_rounds() {
         "instance_advisory_ids": {"instance-1": own["advisory_ids"]},
         "instance_measurements": {"instance-1": own["measurement"]},
         "instance_tcb_statuses": {"instance-1": own["tcb_status"]},
-        "instance_gpu": {"instance-1": {"gpu_verified": false, "gpu_evidence_present": false,
-            "gpu_evidence_nonce_matched": null, "gpu_arch": null}},
+        "instance_gpu": {"instance-1": {"gpu_verified": false,
+            "gpu_evidence_machine_bound": false, "gpu_evidence_present": false,
+            "gpu_evidence_nonce_matched": null, "gpu_arch": null,
+            "gpu_evidence_signed": false, "gpu_multi_gpu_mode": null}},
     });
     let chutes_event = |round: &str| UpstreamVerifiedEvent {
         provider_type: Some("chutes".to_string()),

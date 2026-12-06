@@ -26,7 +26,8 @@ pub(super) fn claim_mapper(provider_type: Option<&str>) -> &'static dyn Provider
         Some("secret-ai") => &SecretAiClaims,
         Some("armet-ai") => &ArmetAiClaims,
         Some("phala-direct") => &PhalaDirectClaims,
-        Some("near-ai") | Some("chutes") | Some("0g-private-computer") => &IntelTdxClaims,
+        Some("chutes") => &ChutesClaims,
+        Some("near-ai") | Some("0g-private-computer") => &IntelTdxClaims,
         _ => &GenericClaims,
     }
 }
@@ -183,9 +184,12 @@ fn per_instance_provider_claims(full: Option<&Value>, instance_id: &str) -> Valu
     {
         for key in [
             "gpu_verified",
+            "gpu_evidence_machine_bound",
             "gpu_arch",
             "gpu_evidence_present",
             "gpu_evidence_nonce_matched",
+            "gpu_evidence_signed",
+            "gpu_multi_gpu_mode",
         ] {
             if let Some(value) = gpu.get(key) {
                 pc.insert(key.to_string(), value.clone());
@@ -223,6 +227,18 @@ impl ProviderClaimMapper for IntelTdxClaims {
             tcb_up_to_date: tcb_up_to_date_claim(event),
             os_known_good: os_known_good_claim(event),
             ..SessionClaims::default()
+        }
+    }
+}
+
+/// Chutes: the Intel TDX claims, plus a `no_unattested_accelerators`
+/// refutation for Protected PCIe GPUs.
+pub(super) struct ChutesClaims;
+impl ProviderClaimMapper for ChutesClaims {
+    fn claims(&self, event: &UpstreamVerifiedEvent) -> SessionClaims {
+        SessionClaims {
+            no_unattested_accelerators: chutes_accelerators_claim(event),
+            ..IntelTdxClaims.claims(event)
         }
     }
 }
@@ -420,6 +436,30 @@ pub(super) fn phala_direct_accelerators_claim(event: &UpstreamVerifiedEvent) -> 
         ),
         _ => Claim::unknown(),
     }
+}
+
+/// `no_unattested_accelerators` for one Chutes instance: refuted when its
+/// signed, NRAS-verified GPUs report Protected PCIe mode, otherwise Unknown.
+/// It is never asserted: the chute pod, whose image only Chutes can vouch for,
+/// assembles the GPU evidence, and the measured VM has no boot-time GPU gate
+/// and leaves PCI hotplug on.
+pub(super) fn chutes_accelerators_claim(event: &UpstreamVerifiedEvent) -> Claim {
+    let claims = event.provider_claims.as_ref();
+    let fact = |key: &str| claims.and_then(|c| c.get(key));
+    let ppcie = fact("gpu_evidence_signed").and_then(Value::as_bool) == Some(true)
+        && fact("gpu_verified").and_then(Value::as_bool) == Some(true)
+        && fact("gpu_multi_gpu_mode").and_then(Value::as_str) == Some("ppcie");
+    if !ppcie {
+        return Claim::unknown();
+    }
+    // Protected PCIe trusts NVLink: the NVSwitches carrying plaintext must be
+    // attested, and Chutes serves no NVSwitch evidence.
+    Claim::refuted(
+        ClaimSource::VerifierDerived,
+        "the GPUs' signed reports show Protected PCIe mode, where NVLink traffic between \
+         GPUs is not encrypted and passes through NVSwitches; Chutes serves no NVSwitch \
+         evidence",
+    )
 }
 
 /// The repository whose release workflow signs Tinfoil's router.
@@ -706,8 +746,9 @@ mod claim_mapping_tests {
             "instance_tdx_report_sha256": {"instance-a": own["tdx_report_sha256"]},
             "instance_advisory_ids": {"instance-a": own["advisory_ids"]},
             "instance_gpu": {"instance-a": {
-                "gpu_verified": false, "gpu_arch": null, "gpu_evidence_present": false,
-                "gpu_evidence_nonce_matched": null,
+                "gpu_verified": false, "gpu_evidence_machine_bound": false, "gpu_arch": null,
+                "gpu_evidence_present": false, "gpu_evidence_nonce_matched": null,
+                "gpu_evidence_signed": false, "gpu_multi_gpu_mode": null,
             }},
         });
         let slice = super::per_instance_provider_claims(Some(&full), "instance-a");
@@ -730,9 +771,16 @@ mod claim_mapping_tests {
             ("instance_gpu", Some("gpu_verified"), json!(true)),
             (
                 "instance_gpu",
+                Some("gpu_evidence_machine_bound"),
+                json!(true),
+            ),
+            (
+                "instance_gpu",
                 Some("gpu_evidence_nonce_matched"),
                 json!(false),
             ),
+            ("instance_gpu", Some("gpu_evidence_signed"), json!(true)),
+            ("instance_gpu", Some("gpu_multi_gpu_mode"), json!("ppcie")),
             ("instance_advisory_ids", None, json!(["SA-C"])),
         ] {
             let mut updated = full.clone();
@@ -1113,40 +1161,40 @@ mod claim_mapping_tests {
     }
 
     #[test]
-    fn a_runtime_gpu_verdict_leaves_no_unattested_accelerators_unknown() {
-        // An accepted, nonce-matched NRAS verdict shows genuine CC GPUs, not
-        // that they are every accelerator attached to the serving TEE.
-        let verified = session_claims_for_event(&event(
-            Some("chutes"),
-            VerificationResult::Verified,
-            Some(json!({ "gpu_verified": true, "gpu_arch": "hopper" })),
-        ));
-        assert_eq!(
-            verified.no_unattested_accelerators.status,
-            ClaimStatus::Unknown
-        );
+    fn chutes_refutes_accelerators_only_for_verified_protected_pcie_gpus() {
+        let claim = |facts: Value| {
+            session_claims_for_event(&event(
+                Some("chutes"),
+                VerificationResult::Verified,
+                Some(facts),
+            ))
+            .no_unattested_accelerators
+        };
+        // 8×H200: signed, NRAS-verified GPUs in Protected PCIe mode.
+        let ppcie = json!({
+            "gpu_evidence_signed": true, "gpu_verified": true, "gpu_multi_gpu_mode": "ppcie",
+        });
+        let refuted = claim(ppcie.clone());
+        assert_eq!(refuted.status, ClaimStatus::Refuted);
+        assert_eq!(refuted.source, Some(ClaimSource::VerifierDerived));
+        assert!(refuted.reason.unwrap().contains("Protected PCIe"));
 
-        // No GPU evidence ⇒ Unknown; never asserted by policy.
-        let absent = session_claims_for_event(&event(
-            Some("chutes"),
-            VerificationResult::Verified,
-            Some(json!({ "tcb_status": "UpToDate" })),
-        ));
-        assert_eq!(
-            absent.no_unattested_accelerators.status,
-            ClaimStatus::Unknown
-        );
-
-        // Present-but-unverified is ambiguous, so we do not refute ⇒ Unknown.
-        let unverified = session_claims_for_event(&event(
-            Some("chutes"),
-            VerificationResult::Verified,
-            Some(json!({ "gpu_verified": false })),
-        ));
-        assert_eq!(
-            unverified.no_unattested_accelerators.status,
-            ClaimStatus::Unknown
-        );
+        // Never asserted: 8×B200/B300 (multi-GPU) and 8×RTX PRO 6000
+        // (single-GPU) stay unknown, as do unsigned evidence and NRAS failures.
+        for (case, key, value) in [
+            ("multi-gpu", "gpu_multi_gpu_mode", json!("mpt")),
+            ("single-gpu", "gpu_multi_gpu_mode", json!("spt")),
+            ("mixed modes", "gpu_multi_gpu_mode", json!("mixed")),
+            ("mode unread", "gpu_multi_gpu_mode", Value::Null),
+            ("unsigned", "gpu_evidence_signed", json!(false)),
+            ("nras failed", "gpu_verified", json!(false)),
+        ] {
+            let mut facts = ppcie.clone();
+            facts[key] = value;
+            assert_eq!(claim(facts).status, ClaimStatus::Unknown, "{case}");
+        }
+        let verdict_only = json!({ "gpu_verified": true, "gpu_arch": "hopper" });
+        assert_eq!(claim(verdict_only).status, ClaimStatus::Unknown);
     }
 
     #[test]
