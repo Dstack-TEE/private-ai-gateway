@@ -78,6 +78,7 @@ async fn mock_upstream() -> String {
                 "anthropic-beta": header("anthropic-beta"),
                 "x-aci-tag": header("x-aci-tag"),
                 "proxy-connection": header("proxy-connection"),
+                "accept-encoding": header("accept-encoding"),
                 "content-type": header("content-type"),
                 "x-aci-provider": header("x-aci-provider"),
                 "path": uri.to_string(),
@@ -791,6 +792,7 @@ async fn verified_catalog_models_are_forwarded_with_the_real_key() {
         .header("anthropic-beta", "keep-me")
         .header("x-aci-tag", "client-controlled")
         .header("proxy-connection", "keep-alive")
+        .header("accept-encoding", "gzip")
         .json(&json!({ "model": "openai/gpt-oss-20b", "messages": [] }))
         .send()
         .await
@@ -803,6 +805,7 @@ async fn verified_catalog_models_are_forwarded_with_the_real_key() {
     assert_eq!(echo["anthropic-beta"], json!("keep-me"));
     assert_eq!(echo["x-aci-tag"], json!(""));
     assert_eq!(echo["proxy-connection"], json!(""));
+    assert_eq!(echo["accept-encoding"], json!("identity"));
 
     let counted = client
         .post(format!("{proxy}/v1/messages/count_tokens"))
