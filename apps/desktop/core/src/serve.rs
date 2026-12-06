@@ -210,7 +210,7 @@ mod tests {
             Router::new(),
             Router::new(),
             1,
-            drain.cancelled_owned(),
+            drain.clone().cancelled_owned(),
             close.cancelled_owned(),
         ));
         drain.cancel();
