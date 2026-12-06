@@ -5,7 +5,6 @@
 //! catalog revision, so connected agents pick up a new name like any other
 //! catalog update.
 
-use crate::proxy::Rejection;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -273,11 +272,6 @@ pub struct Catalog {
     pub revision: String,
     pub fetched_at: u64,
     pub models: Vec<CatalogModel>,
-    // The separate embedding list is only used for Local API admission.
-    #[serde(skip)]
-    pub(crate) embeddings: Vec<CatalogModel>,
-    #[serde(skip)]
-    pub(crate) embedding_error: Option<Rejection>,
 }
 
 impl Catalog {
@@ -297,8 +291,6 @@ impl Catalog {
             revision,
             fetched_at,
             models,
-            embeddings: Vec::new(),
-            embedding_error: None,
         })
     }
 

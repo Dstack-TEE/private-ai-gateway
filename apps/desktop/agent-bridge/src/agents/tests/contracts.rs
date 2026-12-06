@@ -966,12 +966,7 @@ fn atomic_writes_refuse_symlinks_and_changed_files() {
 #[tokio::test]
 async fn a_scan_after_config_drift_revokes_the_old_token_at_the_proxy() {
     use crate::proxy::{ForwardContext, ProxyState, Session, VerifiedResponse, VerifiedService};
-    use axum::{
-        body::Body,
-        http::StatusCode,
-        response::{IntoResponse, Response},
-        Json,
-    };
+    use axum::{body::Body, response::Response, Json};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct DirectService(Arc<AtomicUsize>);
@@ -982,14 +977,10 @@ async fn a_scan_after_config_drift_revokes_the_old_token_at_the_proxy() {
             _context: Option<ForwardContext>,
         ) -> VerifiedResponse {
             Box::pin(async move {
-                if request.method() == "GET" {
-                    return match request.uri().path() {
-                        "/v1/models" => {
-                            Json(serde_json::json!({ "data": [{ "id": "openai/gpt-oss-20b" }] }))
-                                .into_response()
-                        }
-                        _ => StatusCode::NOT_FOUND.into_response(),
-                    };
+                if request.uri().path() == "/v1/models" {
+                    return axum::response::IntoResponse::into_response(Json(
+                        serde_json::json!({ "data": [{ "id": "openai/gpt-oss-20b" }] }),
+                    ));
                 }
                 self.0.fetch_add(1, Ordering::SeqCst);
                 Response::builder()

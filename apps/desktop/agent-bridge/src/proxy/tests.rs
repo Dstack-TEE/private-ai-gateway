@@ -417,21 +417,20 @@ async fn an_unknown_model_reads_the_catalog_again_once() {
     let reads = Arc::new(AtomicUsize::new(0));
     state.set_catalog_refresher(Box::new({
         let (state, upstream, reads) = (state.clone(), upstream.clone(), reads.clone());
-        move |generation, epoch| {
+        move || {
             let (state, upstream, reads) = (state.clone(), upstream.clone(), reads.clone());
             Box::pin(async move {
                 reads.fetch_add(1, Ordering::SeqCst);
                 let catalog =
                     Catalog::from_remote(&json!({"data": [{"id": "new-model"}]}), 2).unwrap();
                 state.publish(Session {
-                    generation,
-                    epoch,
+                    generation: 1,
+                    epoch: 1,
                     session_id: Some("test-session".to_string()),
                     service: Some(http_service(&upstream)),
                     verified: true,
                     catalog: Some(catalog),
                 });
-                Ok(())
             })
         }
     }));
@@ -449,7 +448,7 @@ async fn an_unknown_model_reads_the_catalog_again_once() {
 }
 
 #[tokio::test]
-async fn embeddings_share_the_verified_catalog_and_model_miss_refresh() {
+async fn embedding_catalog_is_loaded_once_and_refreshes_on_a_throttled_miss() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     let (state, _events) = state();
@@ -466,9 +465,19 @@ async fn embeddings_share_the_verified_catalog_and_model_miss_refresh() {
                 EMBEDDING_MODELS_PATH,
                 get({
                     let reads = reads.clone();
+                    let state = Arc::downgrade(&state);
                     move || {
                         let read = reads.fetch_add(1, Ordering::SeqCst);
+                        let state = state.upgrade().unwrap();
                         async move {
+                            // A catalog read does not take an inference slot.
+                            drop(
+                                state
+                                    .in_flight
+                                    .clone()
+                                    .try_acquire_many_owned(MAX_IN_FLIGHT as u32)
+                                    .unwrap(),
+                            );
                             if read == 0 {
                                 Json(json!({"data": [{"id": "embed"}, {"id": "chat"}]}))
                             } else {
@@ -485,26 +494,7 @@ async fn embeddings_share_the_verified_catalog_and_model_miss_refresh() {
     )
     .await;
     verified(&state, &upstream, 1, 1).await;
-    state.set_catalog_refresher(Box::new({
-        let state = Arc::downgrade(&state);
-        move |generation, epoch| {
-            let state = state.upgrade().unwrap();
-            Box::pin(async move {
-                let all_permits = state
-                    .in_flight
-                    .clone()
-                    .try_acquire_many_owned(MAX_IN_FLIGHT as u32)
-                    .unwrap();
-                let catalog = state.fetch_catalog(generation, epoch).await?;
-                drop(all_permits);
-                state.publish(Session {
-                    catalog: Some(catalog),
-                    ..state.session()
-                });
-                Ok(())
-            })
-        }
-    }));
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
     let proxy = spawn(router(state.clone())).await;
     let client = reqwest::Client::new();
     let send = |model: &str| {
@@ -523,14 +513,24 @@ async fn embeddings_share_the_verified_catalog_and_model_miss_refresh() {
         assert_eq!(send(model).await.unwrap().status(), expected);
     }
     assert_eq!(reads.load(Ordering::SeqCst), 1);
-    assert_eq!(send("new").await.unwrap().status(), StatusCode::OK);
     let unknown = send("unknown").await.unwrap();
     assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
     assert_eq!(
         unknown.json::<Value>().await.unwrap()["error"]["code"],
         MODEL_NOT_FOUND
     );
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    tokio::time::pause();
+    tokio::time::advance(CATALOG_MISS_REFRESH).await;
+    tokio::time::resume();
+    assert_eq!(send("new").await.unwrap().status(), StatusCode::OK);
     assert_eq!(reads.load(Ordering::SeqCst), 2);
+
+    // A new verification epoch starts with a lazy, empty cache.
+    verified(&state, &upstream, 1, 2).await;
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    assert_eq!(send("new").await.unwrap().status(), StatusCode::OK);
+    assert_eq!(reads.load(Ordering::SeqCst), 3);
 }
 
 struct CatalogFailure(StatusCode, Option<VerifierRefusal>);
@@ -559,6 +559,7 @@ impl VerifiedService for CatalogFailure {
 #[tokio::test]
 async fn embedding_catalog_failures_keep_auth_and_verification_status() {
     for (status, refusal, code, retry) in [
+        (StatusCode::NOT_FOUND, None, MODEL_NOT_FOUND, None),
         (StatusCode::UNAUTHORIZED, None, "service_key_rejected", None),
         (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -600,26 +601,6 @@ async fn embedding_catalog_failures_keep_auth_and_verification_status() {
         assert_eq!(
             response.json::<Value>().await.unwrap()["error"]["code"],
             code
-        );
-
-        state.set_catalog_refresher(Box::new({
-            let state = Arc::downgrade(&state);
-            move |_, epoch| {
-                let state = state.upgrade().unwrap();
-                Box::pin(async move {
-                    state.publish(Session {
-                        epoch: epoch + 1,
-                        ..state.session()
-                    });
-                    Ok(())
-                })
-            }
-        }));
-        let changed = send().await.unwrap();
-        assert_eq!(changed.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(
-            changed.headers()[header::RETRY_AFTER],
-            HeaderValue::from(VERIFICATION_RETRY_SECS)
         );
     }
 }

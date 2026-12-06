@@ -57,7 +57,7 @@ use desktop_core::{
 
 use crate::{
     agents::AgentIntegration,
-    catalog::{Catalog, Surface},
+    catalog::{Catalog, CatalogModel, Surface},
     tokens::{agent_allows, TokenSet},
 };
 
@@ -138,11 +138,8 @@ pub enum VerifierRefusal {
     /// request may have reached it.
     Unreachable,
 }
-pub type CatalogRefresher = Box<
-    dyn Fn(u64, u64) -> Pin<Box<dyn Future<Output = Result<(), Rejection>> + Send + 'static>>
-        + Send
-        + Sync,
->;
+pub type CatalogRefresher =
+    Box<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> + Send + Sync>;
 
 /// An already-attested forwarding service. Implementations must retain the
 /// verifier's TLS pinning, policy and receipt-audit behavior.
@@ -220,16 +217,35 @@ pub struct ProxyState {
     /// Reads and publishes the catalog again; set by the session's owner.
     catalog_refresher: std::sync::OnceLock<CatalogRefresher>,
     /// When an unknown model last made the catalog be read again.
-    catalog_miss: tokio::sync::Mutex<Option<CatalogMiss>>,
+    catalog_miss: tokio::sync::Mutex<Option<tokio::time::Instant>>,
+    /// Populated on demand and scoped to the verified session and credentials.
+    embedding_catalog: tokio::sync::Mutex<Option<EmbeddingCatalog>>,
     #[cfg(test)]
     pause: std::sync::Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
 }
 
-struct CatalogMiss {
+struct EmbeddingCatalog {
     generation: u64,
     epoch: u64,
-    completed_at: tokio::time::Instant,
-    result: Result<(), Rejection>,
+    credential_epoch: u64,
+    fetched_at: tokio::time::Instant,
+    models: Vec<CatalogModel>,
+    error: Option<Rejection>,
+}
+
+impl EmbeddingCatalog {
+    fn admits(&self, model: &str) -> Result<(), Rejection> {
+        if self.models.iter().any(|entry| entry.id() == model) {
+            return Ok(());
+        }
+        Err(self.error.clone().unwrap_or_else(|| {
+            Rejection::new(
+                StatusCode::NOT_FOUND,
+                MODEL_NOT_FOUND,
+                format!("`{model}` is not in the verified embedding model catalog"),
+            )
+        }))
+    }
 }
 
 impl ProxyState {
@@ -251,6 +267,7 @@ impl ProxyState {
             in_flight: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
             catalog_refresher: std::sync::OnceLock::new(),
             catalog_miss: tokio::sync::Mutex::new(None),
+            embedding_catalog: tokio::sync::Mutex::new(None),
             #[cfg(test)]
             pause: std::sync::Mutex::new(None),
         }))
@@ -263,26 +280,16 @@ impl ProxyState {
 
     /// Reads the catalog again for an unknown model, unless one just did.
     /// Requests that arrive meanwhile wait for that read and share it.
-    async fn refresh_catalog_for_miss(&self, lease: &Lease) -> Result<(), Rejection> {
+    async fn refresh_catalog_for_miss(&self) {
         let Some(refresh) = self.catalog_refresher.get() else {
-            return Ok(());
+            return;
         };
         let mut last = self.catalog_miss.lock().await;
-        if let Some(last) = last.as_ref().filter(|last| {
-            last.generation == lease.generation
-                && last.epoch == lease.epoch
-                && last.completed_at.elapsed() < CATALOG_MISS_REFRESH
-        }) {
-            return last.result.clone();
+        if last.is_some_and(|last| last.elapsed() < CATALOG_MISS_REFRESH) {
+            return;
         }
-        let result = refresh(lease.generation, lease.epoch).await;
-        *last = Some(CatalogMiss {
-            generation: lease.generation,
-            epoch: lease.epoch,
-            completed_at: tokio::time::Instant::now(),
-            result: result.clone(),
-        });
-        result
+        refresh().await;
+        *last = Some(tokio::time::Instant::now());
     }
 
     /// Cancel every delivery admitted so far; called after any state change
@@ -370,50 +377,89 @@ impl ProxyState {
     /// Read the model list through the verifier of `generation`; the caller
     /// publishes it under `epoch`. A result for another generation or a newer
     /// epoch is refused here so it can never be published stale.
-    pub async fn fetch_catalog(&self, generation: u64, epoch: u64) -> Result<Catalog, Rejection> {
+    pub async fn fetch_catalog(&self, generation: u64, epoch: u64) -> Result<Catalog, String> {
         let service = {
             let session = read(&self.session);
             if session.generation != generation || session.epoch != epoch {
-                return Err(verification_changed());
+                return Err("The gateway's identity changed while reading the model list".into());
             }
-            session.service.clone().ok_or_else(verification_changed)?
+            session.service.clone().ok_or("Protection is not running")?
         };
         let key = read(&self.credentials).api_key.clone();
-        let result = tokio::try_join!(
-            async {
-                let body = fetch_model_list(service.clone(), key.as_deref(), "/v1/models").await?;
-                Catalog::from_remote(&body, now_secs()).map_err(Rejection::catalog_unavailable)
-            },
-            async {
-                let embeddings =
-                    match fetch_model_list(service.clone(), key.as_deref(), EMBEDDING_MODELS_PATH)
-                        .await
-                    {
-                        Ok(body) => Catalog::models_from_remote(&body)
-                            .map_err(Rejection::catalog_unavailable),
-                        // Direct-upstream gateways do not expose the separate catalog.
-                        Err(error) if error.status == StatusCode::NOT_FOUND => Ok(Vec::new()),
-                        Err(error) => Err(error),
-                    };
-                Ok(embeddings)
-            },
-        );
+        let body = fetch_model_list(service, key.as_deref(), "/v1/models")
+            .await
+            .map_err(|error| error.message)?;
+        let catalog = Catalog::from_remote(&body, now_secs())?;
         let session = read(&self.session);
         if session.generation != generation || session.epoch != epoch {
-            return Err(verification_changed());
-        }
-        let (mut catalog, embeddings) = result?;
-        match embeddings {
-            Ok(models) => catalog.embeddings = models,
-            Err(error) => {
-                // Like the main catalog, keep the previous list on a failed refresh.
-                if let Some(previous) = &session.catalog {
-                    catalog.embeddings.clone_from(&previous.embeddings);
-                }
-                catalog.embedding_error = Some(error);
-            }
+            return Err("The gateway's identity changed while reading the model list".into());
         }
         Ok(catalog)
+    }
+
+    /// Serialize only embedding catalog reads. Regular discovery and session
+    /// publication never wait for this optional request.
+    async fn check_embedding_catalog(
+        &self,
+        lease: &Lease,
+        auth: &Auth,
+        model: &str,
+    ) -> Result<(), Rejection> {
+        let delivery = read(&self.gate).clone();
+        let read_catalog = async {
+            let mut cache = self.embedding_catalog.lock().await;
+            if !self.lease_valid(lease) {
+                return Err(verification_changed());
+            }
+            let key = self.current_key(auth)?;
+            let previous = cache.as_ref().filter(|catalog| {
+                catalog.generation == lease.generation
+                    && catalog.epoch == lease.epoch
+                    && catalog.credential_epoch == auth.epoch
+            });
+            if let Some(catalog) = previous {
+                let admission = catalog.admits(model);
+                if admission.is_ok() || catalog.fetched_at.elapsed() < CATALOG_MISS_REFRESH {
+                    return admission;
+                }
+            }
+            let result =
+                fetch_model_list(lease.service.clone(), Some(&key), EMBEDDING_MODELS_PATH).await;
+            let result = match result {
+                Ok(body) => Catalog::models_from_remote(&body).map_err(|_| {
+                    Rejection::catalog_unavailable("The embedding model list is malformed")
+                }),
+                // The separate catalog is unavailable in direct-upstream mode.
+                Err(error) if error.status == StatusCode::NOT_FOUND => Ok(Vec::new()),
+                Err(error) => Err(error),
+            };
+            if !self.lease_valid(lease) || delivery.is_cancelled() {
+                return Err(verification_changed());
+            }
+            let (models, error) = match result {
+                Ok(models) => (models, None),
+                Err(error) => (
+                    previous.map_or_else(Vec::new, |catalog| catalog.models.clone()),
+                    Some(error),
+                ),
+            };
+            let catalog = EmbeddingCatalog {
+                generation: lease.generation,
+                epoch: lease.epoch,
+                credential_epoch: auth.epoch,
+                fetched_at: tokio::time::Instant::now(),
+                models,
+                error,
+            };
+            let admission = catalog.admits(model);
+            *cache = Some(catalog);
+            admission
+        };
+        tokio::select! {
+            biased;
+            _ = delivery.cancelled() => Err(verification_changed()),
+            result = read_catalog => result,
+        }
     }
 
     /// The verified session, or the rejection to send instead.
@@ -552,18 +598,12 @@ fn write<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
 }
 
 #[derive(Clone, Debug)]
-pub struct Rejection {
+struct Rejection {
     status: StatusCode,
     code: &'static str,
     message: String,
     /// Seconds after which the same request may succeed.
     retry_after: Option<u64>,
-}
-
-impl std::fmt::Display for Rejection {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.message)
-    }
 }
 
 impl Rejection {
@@ -576,7 +616,7 @@ impl Rejection {
         }
     }
 
-    pub fn catalog_unavailable(message: impl Into<String>) -> Self {
+    fn catalog_unavailable(message: impl Into<String>) -> Self {
         Self::new(
             StatusCode::BAD_GATEWAY,
             "model_catalog_unavailable",
@@ -701,15 +741,26 @@ async fn relay(
         }
     };
     let mut admitted = check_catalog(&state, model.as_deref(), surface);
-    let mut refresh_error = None;
-    if admitted
-        .as_ref()
-        .is_err_and(|rejection| rejection.code == MODEL_NOT_FOUND)
-    {
+    if let Some(model_id) = model.as_deref().filter(|_| {
+        admitted
+            .as_ref()
+            .is_err_and(|rejection| rejection.code == MODEL_NOT_FOUND)
+    }) {
         // The read may take a while and must not hold a place in flight.
         drop(permit);
-        refresh_error = state.refresh_catalog_for_miss(&lease).await.err();
-        admitted = check_catalog(&state, model.as_deref(), surface);
+        if surface == Surface::Embeddings {
+            let embedding = state.check_embedding_catalog(&lease, &auth, model_id).await;
+            admitted = check_catalog(&state, Some(model_id), surface).or_else(|rejection| {
+                if rejection.code == MODEL_NOT_FOUND {
+                    embedding
+                } else {
+                    Err(rejection)
+                }
+            });
+        } else {
+            state.refresh_catalog_for_miss().await;
+            admitted = check_catalog(&state, Some(model_id), surface);
+        }
         permit = match state.in_flight.clone().try_acquire_owned() {
             Ok(permit) => permit,
             Err(_) => {
@@ -740,18 +791,6 @@ async fn relay(
         );
     }
     if let Err(rejection) = admitted {
-        let rejection = if surface == Surface::Embeddings && rejection.code == MODEL_NOT_FOUND {
-            let session = read(&state.session);
-            let embedding_error = session
-                .catalog
-                .as_ref()
-                .and_then(|catalog| catalog.embedding_error.as_ref());
-            refresh_error
-                .or_else(|| embedding_error.cloned())
-                .unwrap_or(rejection)
-        } else {
-            rejection
-        };
         return reject(&state, Some(agent), "POST", path, model, surface, rejection);
     }
     let key = match state.current_key(&auth) {
@@ -808,21 +847,13 @@ fn check_catalog(
             "The verified model list is not available",
         )
     })?;
-    let Some(entry) = catalog.get(model) else {
-        let message = if surface == Surface::Embeddings {
-            if catalog.embeddings.iter().any(|entry| entry.id() == model) {
-                return Ok(());
-            }
-            format!("`{model}` is not in the verified embedding model catalog")
-        } else {
-            format!("`{model}` is not in the verified model list; `pap models list` shows the available ones")
-        };
-        return Err(Rejection::new(
+    let entry = catalog.get(model).ok_or_else(|| {
+        Rejection::new(
             StatusCode::NOT_FOUND,
             MODEL_NOT_FOUND,
-            message,
-        ));
-    };
+            format!("`{model}` is not in the verified model list; `pap models list` shows the available ones"),
+        )
+    })?;
     if !entry.supports(surface) {
         return Err(Rejection::new(
             StatusCode::BAD_REQUEST,

@@ -237,6 +237,157 @@ impl VerifierLauncher for WaitingSidecar {
 }
 
 #[tokio::test]
+async fn a_stalled_embedding_catalog_leaves_start_refresh_and_chat_available() {
+    use agent_bridge::tokens::{TokenSet, LOCAL_TOOLS_AGENT};
+    use axum::{
+        body::Body,
+        http::{header, Request, StatusCode},
+        routing::{get, post},
+        Json, Router,
+    };
+    use tower::ServiceExt;
+
+    let reading_embeddings = Arc::new(tokio::sync::Notify::new());
+    let app = Router::new()
+        .route(
+            "/v1/models",
+            get(|| async { Json(json!({"data": [{"id": "chat"}]})) }),
+        )
+        .route(
+            "/v1/embeddings/models",
+            get({
+                let reading_embeddings = reading_embeddings.clone();
+                move || async move {
+                    reading_embeddings.notify_one();
+                    std::future::pending::<StatusCode>().await
+                }
+            }),
+        )
+        .route(
+            "/v1/chat/completions",
+            post(|| async { Json(json!({"choices": []})) }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let (events, _received) = tokio::sync::mpsc::channel(16);
+    let proxy = ProxyState::new(events, Duration::ZERO).unwrap();
+    let mut tokens = TokenSet::default();
+    tokens.insert("local-token".into(), LOCAL_TOOLS_AGENT.into());
+    proxy.set_tokens(tokens);
+    proxy.set_api_key(Some("profile-key".into()));
+    let manager = Arc::new(SessionManager::new(
+        proxy.clone(),
+        Arc::new(UsageStore::memory().unwrap()),
+        Arc::new(WaitingSidecar),
+        Handle::current(),
+        AppState::default(),
+    ));
+    let remote_url = "https://rapid.inference.phala.com".to_string();
+    let started = manager
+        .start(StartConfig {
+            remote_url: remote_url.clone(),
+        })
+        .unwrap();
+    let identity = identity_event(json!({
+        "tee_type": "tdx", "trust_level": "hardware_verified",
+        "keyset_digest": "sha256:keyset", "keyset_not_after": 2_000_000_000_u64,
+        "source_provenance": {},
+        "service_capabilities": {"serving": "aggregator", "supported_e2ee_versions": []},
+        "verification": {"checks": []}
+    }));
+    let generation = proxy.session().generation;
+    manager
+        .handle_event(
+            generation,
+            VerifierEvent::Ready {
+                identity: identity.clone(),
+                remote_url,
+                service: http_service(&base),
+            },
+        )
+        .unwrap();
+    let deadline = Duration::from_secs(2);
+    let wait_verified =
+        || manager.wait_for_verification(started.session_id.as_deref().unwrap(), deadline);
+    assert_eq!(
+        wait_verified().await.unwrap().status,
+        VerificationStatus::Verified
+    );
+
+    let local = agent_bridge::proxy::router(proxy);
+    let request = |path, model| {
+        Request::post(path)
+            .header(header::AUTHORIZATION, "Bearer local-token")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({"model": model}).to_string()))
+            .unwrap()
+    };
+    let embeddings = tokio::spawn(local.clone().oneshot(request("/v1/embeddings", "embed")));
+    tokio::time::timeout(deadline, reading_embeddings.notified())
+        .await
+        .unwrap();
+    let chat = || {
+        local
+            .clone()
+            .oneshot(request("/v1/chat/completions", "chat"))
+    };
+    assert_eq!(
+        tokio::time::timeout(deadline, chat())
+            .await
+            .unwrap()
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        tokio::time::timeout(deadline, manager.refresh_catalog())
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        VerificationStatus::Verified
+    );
+    assert!(!embeddings.is_finished());
+
+    manager
+        .handle_event(
+            generation,
+            VerifierEvent::IdentityUpdated {
+                identity: IdentityEvent {
+                    keyset_digest: "sha256:replacement".into(),
+                    ..identity
+                },
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        wait_verified().await.unwrap().status,
+        VerificationStatus::Verified
+    );
+    let response = tokio::time::timeout(deadline, embeddings)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(response.headers().contains_key(header::RETRY_AFTER));
+    assert_eq!(
+        tokio::time::timeout(deadline, chat())
+            .await
+            .unwrap()
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+
+    manager.stop().unwrap();
+    server.abort();
+    let _ = server.await;
+}
+
+#[tokio::test]
 async fn ready_event_loads_catalog_before_opening_the_session() {
     use axum::{routing::get, Json, Router};
 

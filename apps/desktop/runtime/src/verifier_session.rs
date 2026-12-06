@@ -21,7 +21,7 @@ use crate::usage::UsageStore;
 use crate::Error;
 use aci_protocol::types::ServiceCapabilities;
 use agent_bridge::catalog::{Catalog, Surface};
-use agent_bridge::proxy::{ProxyEvent, ProxyState, Rejection, Session, VerifiedService};
+use agent_bridge::proxy::{ProxyEvent, ProxyState, Session, VerifiedService};
 use desktop_core::config as settings_config;
 use desktop_core::contracts::{
     AppState, CatalogSummary, ConfidentialProfile, ListenConfig, ModelSummary, RequestActivity,
@@ -830,15 +830,13 @@ impl SessionManager {
             }
             (runtime.generation, runtime.epoch)
         };
-        self.load_catalog(generation, epoch)
-            .await
-            .map_err(|error| format!("Cannot read the verified model list: {error}"))?;
+        self.load_catalog(generation, epoch).await?;
         Ok(self.snapshot())
     }
 
-    pub(crate) async fn load_catalog(&self, generation: u64, epoch: u64) -> Result<(), Rejection> {
+    async fn load_catalog(&self, generation: u64, epoch: u64) -> Result<(), String> {
         let read = {
-            let mut runtime = self.lock().map_err(Rejection::catalog_unavailable)?;
+            let mut runtime = self.lock()?;
             if runtime.generation != generation || runtime.epoch != epoch || !runtime.identity_ready
             {
                 return Ok(());
@@ -847,7 +845,7 @@ impl SessionManager {
             runtime.catalog_read
         };
         let result = self.proxy.fetch_catalog(generation, epoch).await;
-        let mut runtime = self.lock().map_err(Rejection::catalog_unavailable)?;
+        let mut runtime = self.lock()?;
         if runtime.generation != generation
             || runtime.epoch != epoch
             || !runtime.identity_ready
@@ -885,20 +883,18 @@ impl SessionManager {
                 Ok(())
             }
             Err(error) => {
+                let message = format!("Cannot read the verified model list: {error}");
                 if runtime.state.status == VerificationStatus::Verified {
                     // A failed refresh keeps the session and catalog it had;
                     // only its caller hears of it.
-                    Err(error)
+                    Err(message)
                 } else {
                     // The first catalog read failed: never leave a running
                     // verifier behind a stopped-looking UI. Terminate it and
                     // land in a plain, retryable error state.
                     drop(runtime);
-                    let _ = self.fail(
-                        generation,
-                        format!("Cannot read the verified model list: {error}"),
-                    );
-                    return Err(error);
+                    let _ = self.fail(generation, message.clone());
+                    return Err(message);
                 }
             }
         };
