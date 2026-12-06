@@ -779,7 +779,7 @@ fn assert_local_api_drain(finish_in_time: bool) {
             .build()
             .unwrap()
             .get(format!("http://{address}/v1/usage"))
-            .bearer_auth(token)
+            .bearer_auth(&token)
             .send()
             .await
             .unwrap()
@@ -793,19 +793,26 @@ fn assert_local_api_drain(finish_in_time: bool) {
         let budget = crate::server::LOCAL_API_DRAIN_BUDGET;
         let deadline = Instant::now() + budget;
         let worker = runtime.clone();
-        let shutdown =
+        let mut shutdown =
             tokio::spawn(async move { worker.shutdown(ShutdownMode::Quit, true, deadline).await });
-        let expires = std::time::Instant::now() + Duration::from_secs(5);
-        let rebound = loop {
-            if let Ok(listener) = proxy::bind_std(address) {
-                break listener;
-            }
-            assert!(
-                std::time::Instant::now() < expires,
-                "listener remained bound"
-            );
+        while !runtime.proxy.draining() {
             tokio::task::yield_now().await;
+        }
+        let retry = loop {
+            match reqwest::Client::new()
+                .get(format!("http://{address}/v1/usage"))
+                .bearer_auth(&token)
+                .send()
+                .await
+            {
+                Ok(response) => break response,
+                Err(error) if error.is_connect() => tokio::task::yield_now().await,
+                Err(error) => panic!("request during drain failed: {error}"),
+            }
         };
+        assert_eq!(retry.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(retry.headers()[reqwest::header::RETRY_AFTER], "1");
+        assert!(proxy::bind_std(address).is_err());
         assert!(!shutdown.is_finished());
         assert!(runtime.proxy.session().verified);
         if finish_in_time {
@@ -817,7 +824,7 @@ fn assert_local_api_drain(finish_in_time: bool) {
             assert!(!shutdown.is_finished());
             assert!(runtime.proxy.session().verified);
             tokio::time::advance(Duration::from_secs(1)).await;
-            tokio::time::timeout_at(deadline + Duration::from_millis(100), shutdown)
+            tokio::time::timeout_at(deadline + Duration::from_millis(100), &mut shutdown)
                 .await
                 .expect("Local API exceeded its drain budget")
                 .unwrap()
@@ -825,11 +832,11 @@ fn assert_local_api_drain(finish_in_time: bool) {
             assert!(!response.chunk().await.unwrap_err().is_timeout());
             assert!(finish.send(()).is_err());
             assert!(!runtime.proxy.session().verified);
-            return;
         }
-        shutdown.await.unwrap().unwrap();
-        assert!(!runtime.proxy.session().verified);
-        drop(rebound);
+        if finish_in_time {
+            shutdown.await.unwrap().unwrap();
+            assert!(!runtime.proxy.session().verified);
+        }
         assert!(proxy::bind_std(address).is_ok());
     });
 }

@@ -72,6 +72,80 @@ where
     }
 }
 
+/// Serves a listener that enters a draining mode when `drain_signal` completes.
+/// Existing connections continue on `router`, while new connections use
+/// `draining_router` until all connections have closed. `close_signal` stops
+/// accepting immediately and returns the connection drain, which callers may
+/// detach when they need to rebind the port before responses finish.
+pub async fn serve_with_drain<L>(
+    mut listener: L,
+    router: Router,
+    draining_router: Router,
+    max_connections: usize,
+    drain_signal: impl Future<Output = ()>,
+    close_signal: impl Future<Output = ()>,
+) -> impl Future<Output = ()> + Send + 'static
+where
+    L: Listener,
+    L::Addr: Clone + Sync,
+{
+    let mut builder = http1::Builder::new();
+    builder
+        .timer(TokioTimer::new())
+        .header_read_timeout(HEADER_READ_TIMEOUT);
+    let mut connections = JoinSet::new();
+    let graceful = GracefulShutdown::new();
+    let mut drain_signal = pin!(drain_signal);
+    let mut close_signal = pin!(close_signal);
+    let mut draining = false;
+    loop {
+        if draining && connections.is_empty() {
+            break;
+        }
+        let (io, address) = if draining {
+            tokio::select! {
+                biased;
+                () = &mut close_signal => break,
+                Some(_) = connections.join_next() => continue,
+                accepted = listener.accept(), if connections.len() < max_connections => accepted,
+            }
+        } else {
+            tokio::select! {
+                biased;
+                () = &mut drain_signal => {
+                    draining = true;
+                    continue;
+                }
+                () = &mut close_signal => break,
+                Some(_) = connections.join_next() => continue,
+                accepted = listener.accept(), if connections.len() < max_connections => accepted,
+            }
+        };
+        let router = if draining {
+            draining_router.clone()
+        } else {
+            router.clone()
+        };
+        let service = hyper::service::service_fn(move |mut request: Request<Incoming>| {
+            request
+                .extensions_mut()
+                .insert(ConnectInfo(address.clone()));
+            router.clone().call(request)
+        });
+        let connection = graceful.watch(builder.serve_connection(TokioIo::new(io), service));
+        connections.spawn(async move {
+            if let Err(error) = connection.await {
+                tracing::trace!("Connection closed: {error}");
+            }
+        });
+    }
+    drop(listener);
+    async move {
+        graceful.shutdown().await;
+        drop(connections);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
