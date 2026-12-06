@@ -165,15 +165,15 @@ impl ClientCredentials {
 
 struct EndpointRuntime {
     task_runtime: Handle,
-    task: Mutex<
-        Option<(
-            Arc<ProxyState>,
-            CancellationToken,
-            CancellationToken,
-            JoinHandle<()>,
-        )>,
-    >,
+    task: Mutex<Option<EndpointTask>>,
 }
+
+type EndpointTask = (
+    Arc<ProxyState>,
+    CancellationToken,
+    CancellationToken,
+    JoinHandle<()>,
+);
 
 impl EndpointRuntime {
     fn new(task_runtime: Handle) -> Self {
@@ -215,17 +215,7 @@ impl EndpointRuntime {
         Ok(())
     }
 
-    fn take_task(
-        &self,
-    ) -> Result<
-        Option<(
-            Arc<ProxyState>,
-            CancellationToken,
-            CancellationToken,
-            JoinHandle<()>,
-        )>,
-        Error,
-    > {
+    fn take_task(&self) -> Result<Option<EndpointTask>, Error> {
         Ok(self
             .task
             .lock()
