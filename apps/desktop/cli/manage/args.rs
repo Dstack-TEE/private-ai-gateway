@@ -116,6 +116,8 @@ pub enum Service {
     InstallerRestart {
         #[arg(long)]
         install_dir: Option<PathBuf>,
+        #[arg(long, hide = true, conflicts_with = "install_dir")]
+        resume_marker: Option<PathBuf>,
     },
     /// Start the background service under the service manager now, at login, and after a crash, using the service manager's environment (Linux and macOS).
     Enable,
