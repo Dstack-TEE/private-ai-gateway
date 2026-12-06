@@ -59,8 +59,6 @@ const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 /// Bounds a live but slow backend start, such as the first launch after an
 /// update while the OS scans the new binaries on a busy machine.
 const BACKEND_START_TIMEOUT: Duration = Duration::from_secs(60);
-/// Bounds waiting for a replaced backend to exit before starting its successor.
-const BACKEND_EXIT_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long an installer or updater may hold the startup gate before a client
 /// reports it instead of waiting.
 const STARTUP_GATE_WAIT: Duration = Duration::from_secs(5);
@@ -915,7 +913,7 @@ impl Client {
             }
         })??;
         let stopped = process
-            .wait(BACKEND_EXIT_TIMEOUT)
+            .wait(crate::launch::BACKEND_SHUTDOWN_TIMEOUT)
             .and_then(|()| match block_on(open())? {
                 Err(error) if absent(&error) => Ok(()),
                 Err(error) => Err(connection_error(error)),

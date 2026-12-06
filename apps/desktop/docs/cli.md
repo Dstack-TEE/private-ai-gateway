@@ -396,9 +396,12 @@ for that request and handles shutdown itself only if the request was refused.
 On Windows, signing out or shutting down ends the
 windowless background service without this sequence; the next start resumes the
 protection session it left, and until then agents stay pointed at the Local API.
-Shutdown is bounded: running commands get 10 seconds, then open connections and
-leftover background tasks 5 seconds each, and the process exits at the latest 30
-seconds after the shutdown began.
+On an orderly service stop or restart, the Local API closes its listener and
+lets in-flight requests finish while the verifier is still running. Running
+management commands get up to 10 seconds. The Local API uses the time left in
+the first 18 seconds of shutdown, then closes any requests that are still open
+and stops the verifier. Open management connections and leftover background
+tasks get up to 5 seconds each. The process has a 30-second shutdown watchdog.
 
 Clients reach the background service through a socket in a per-user directory that does not
 depend on how the session was started: `XDG_RUNTIME_DIR`, else `/run/user/$UID`,

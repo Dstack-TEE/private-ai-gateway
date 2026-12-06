@@ -1181,7 +1181,11 @@ fn assert_signal_shutdown(supervised: bool, offline_stop: bool) {
     let terminate = |child: &mut std::process::Child| {
         let pid = rustix::process::Pid::from_child(child);
         rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
-        desktop_core::launch::wait_for_exit(child.id(), Duration::from_secs(35)).unwrap();
+        desktop_core::launch::wait_for_exit(
+            child.id(),
+            desktop_core::launch::BACKEND_SHUTDOWN_TIMEOUT,
+        )
+        .unwrap();
         assert!(child.wait().unwrap().success());
     };
     terminate(&mut start());

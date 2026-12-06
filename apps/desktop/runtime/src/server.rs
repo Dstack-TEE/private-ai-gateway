@@ -15,6 +15,7 @@ use serde_json::Value;
 use tokio::{
     runtime::Handle,
     sync::{Notify, RwLock, Semaphore},
+    time::Instant,
 };
 use tokio_util::sync::CancellationToken;
 use tower::limit::GlobalConcurrencyLimitLayer;
@@ -25,6 +26,7 @@ use crate::{
 };
 
 use desktop_core::{
+    launch::BACKEND_SHUTDOWN_TIMEOUT,
     lock::BackendLifecycle,
     protocol::{self, rpc, Command, ErrorCode, ShutdownMode},
     transport,
@@ -36,10 +38,9 @@ pub(crate) const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the exit then waits for open connections, and the service for
 /// leftover blocking tasks, before continuing without them.
 pub const EXIT_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
-/// A process still running this long after its shutdown began exits, as
-/// systemd's `TimeoutStopSec` or `docker stop`'s grace period would end it.
-/// It covers both drains, the stop steps and the final exit drains.
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
+/// Deadline from the start of draining, shared by running commands and the
+/// Local API. Leaves 10 seconds for the exit drains and 2 for teardown.
+pub(crate) const LOCAL_API_DRAIN_BUDGET: Duration = Duration::from_secs(18);
 const SHUTDOWN_IN_PROGRESS: &str = "Shutdown is already in progress";
 /// Requests the local endpoint runs at once; later ones wait for a slot.
 const MAX_REQUESTS: usize = 64;
@@ -321,6 +322,7 @@ fn shutdown(
     }
     tracing::info!("Shutting down ({mode:?})");
     let watchdog = Watchdog::arm();
+    let local_api_deadline = Instant::now() + LOCAL_API_DRAIN_BUDGET;
     // Publish the intent before draining, while we still own the instance
     // lock. A follower may never have obtained an event stream.
     let record = runtime.record_backend_lifecycle(BackendLifecycle::Stopping);
@@ -330,7 +332,13 @@ fn shutdown(
             if let Err(ref error) = result {
                 tracing::warn!("{error}");
             }
-            handle.block_on(drain_and_stop(runtime, admission, mode, refusable))
+            handle.block_on(drain_and_stop(
+                runtime,
+                admission,
+                mode,
+                refusable,
+                local_api_deadline,
+            ))
         }
     };
     match &result {
@@ -362,6 +370,7 @@ pub(crate) async fn drain_and_stop(
     admission: &Admission,
     mode: ShutdownMode,
     refusable: bool,
+    local_api_deadline: Instant,
 ) -> Result<(), String> {
     tracing::info!("Shutdown: waiting for running commands");
     let _exclusive = tokio::time::timeout(DRAIN_TIMEOUT, admission.mutations.write())
@@ -373,12 +382,12 @@ pub(crate) async fn drain_and_stop(
             )
         });
     runtime
-        .shutdown(mode, refusable)
+        .shutdown(mode, refusable, local_api_deadline)
         .await
         .map_err(|error| error.to_string())
 }
 
-/// Exits the process if it is still running [`SHUTDOWN_TIMEOUT`] after
+/// Exits the process if it is still running [`BACKEND_SHUTDOWN_TIMEOUT`] after
 /// shutdown began (a hung transaction, network call or drain). Dropping it
 /// disarms it, for a refused shutdown.
 struct Watchdog {
@@ -389,10 +398,12 @@ impl Watchdog {
     fn arm() -> Self {
         let (disarm, disarmed) = mpsc::channel::<()>();
         std::thread::spawn(move || {
-            if disarmed.recv_timeout(SHUTDOWN_TIMEOUT) == Err(mpsc::RecvTimeoutError::Timeout) {
+            if disarmed.recv_timeout(BACKEND_SHUTDOWN_TIMEOUT)
+                == Err(mpsc::RecvTimeoutError::Timeout)
+            {
                 tracing::error!(
                     "Shutdown did not finish within {} s; exiting",
-                    SHUTDOWN_TIMEOUT.as_secs()
+                    BACKEND_SHUTDOWN_TIMEOUT.as_secs()
                 );
                 std::process::exit(1);
             }
