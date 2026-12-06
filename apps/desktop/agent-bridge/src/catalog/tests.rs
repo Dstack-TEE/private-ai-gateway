@@ -26,6 +26,7 @@ fn output_modalities_gate_surfaces_and_agent_projections() {
         &json!({ "data": [
             { "id": "decisions", "output_modalities": ["decisions"] },
             { "id": "text", "output_modalities": ["text"] },
+            { "id": "embed", "output_modalities": ["embeddings"] },
             { "id": "legacy" }
         ]}),
         1,
@@ -42,6 +43,11 @@ fn output_modalities_gate_surfaces_and_agent_projections() {
     let legacy = catalog.get("legacy").unwrap();
     assert!(legacy.supports(Surface::SystemOne));
     assert!(legacy.supports(Surface::Responses));
+    assert!(!legacy.supports(Surface::Embeddings));
+
+    let embedding = catalog.get("embed").unwrap();
+    assert!(embedding.supports(Surface::Embeddings));
+    assert!(!embedding.supports(Surface::Responses));
 }
 
 #[test]
