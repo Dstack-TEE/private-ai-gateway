@@ -242,6 +242,7 @@ impl ProviderClaimMapper for PhalaDirectClaims {
 /// Tinfoil: a verified hardware quote, but its official verifier gates on TCB
 /// internally (no separable `TcbStatus`, so freshness is VerifierDerived, never
 /// HardwareProven), and it traces serving software to a reviewed Sigstore release.
+/// Accelerator coverage rests on the signed router's measured config and code.
 pub(super) struct TinfoilClaims;
 impl ProviderClaimMapper for TinfoilClaims {
     fn claims(&self, event: &UpstreamVerifiedEvent) -> SessionClaims {
@@ -254,6 +255,7 @@ impl ProviderClaimMapper for TinfoilClaims {
             ),
             serving_software_known_good: tinfoil_software_claim(event),
             os_known_good: os_known_good_claim(event),
+            no_unattested_accelerators: tinfoil_accelerators_claim(event),
             ..SessionClaims::default()
         }
     }
@@ -417,6 +419,31 @@ pub(super) fn phala_direct_accelerators_claim(event: &UpstreamVerifiedEvent) -> 
             ),
         ),
         _ => Claim::unknown(),
+    }
+}
+
+/// The repository whose release workflow signs Tinfoil's router.
+const TINFOIL_ROUTER_REPO: &str = "tinfoilsh/confidential-model-router";
+
+/// `no_unattested_accelerators` for Tinfoil's router. The release must be signed
+/// by the router repository, and its measured config must attach no GPU and
+/// leave debug off. Past the router, the claim rests on the signed router code,
+/// which forwards only to model enclaves it verifies against pinned releases.
+pub(super) fn tinfoil_accelerators_claim(event: &UpstreamVerifiedEvent) -> Claim {
+    let claims = event.provider_claims.as_ref();
+    let fact = |key: &str| claims.and_then(|c| c.get(key));
+    if fact("config_repo").and_then(Value::as_str) == Some(TINFOIL_ROUTER_REPO)
+        && fact("router_gpus").and_then(Value::as_u64) == Some(0)
+        && fact("router_debug").and_then(Value::as_bool) == Some(false)
+    {
+        Claim::asserted(
+            ClaimSource::VerifierDerived,
+            "Tinfoil's signed router has no GPU and forwards only to model enclaves it \
+             verifies against pinned Tinfoil releases; those enclaves attest every GPU at \
+             boot. Relies on Tinfoil's signed router code",
+        )
+    } else {
+        Claim::unknown()
     }
 }
 
@@ -773,6 +800,57 @@ mod claim_mapping_tests {
             claims.extra.get("config_repo").and_then(Value::as_str),
             Some("tinfoilsh/confidential-model")
         );
+    }
+
+    fn tinfoil_accelerators(provider_claims: Value) -> crate::aggregator::session::Claim {
+        session_claims_for_event(&event(
+            Some("tinfoil"),
+            VerificationResult::Verified,
+            Some(provider_claims),
+        ))
+        .no_unattested_accelerators
+    }
+
+    #[test]
+    fn tinfoil_asserts_accelerators_only_for_a_gpu_free_non_debug_router_release() {
+        let compliant = json!({
+            "config_repo": "tinfoilsh/confidential-model-router",
+            "router_gpus": 0,
+            "router_debug": false,
+        });
+        let claim = tinfoil_accelerators(compliant.clone());
+        assert_eq!(claim.status, ClaimStatus::Asserted);
+        assert_eq!(claim.source, Some(ClaimSource::VerifierDerived));
+        assert!(claim
+            .reason
+            .as_deref()
+            .unwrap_or_default()
+            .contains("Relies on Tinfoil's signed router code"));
+
+        for (case, key, value) in [
+            ("router has a GPU", "router_gpus", Some(json!(1))),
+            ("debug on", "router_debug", Some(json!(true))),
+            (
+                "not signed by the router repo",
+                "config_repo",
+                Some(json!("tinfoilsh/confidential-model")),
+            ),
+            ("gpu count missing", "router_gpus", None),
+            ("debug state missing", "router_debug", None),
+            ("signer repo missing", "config_repo", None),
+        ] {
+            let mut claims = compliant.clone();
+            match value {
+                Some(value) => claims[key] = value,
+                None => {
+                    claims.as_object_mut().unwrap().remove(key);
+                }
+            }
+            let claim = tinfoil_accelerators(claims);
+            assert_eq!(claim.status, ClaimStatus::Unknown, "{case}");
+            assert_eq!(claim.source, None, "{case}");
+            assert_eq!(claim.reason, None, "{case}");
+        }
     }
 
     #[test]
