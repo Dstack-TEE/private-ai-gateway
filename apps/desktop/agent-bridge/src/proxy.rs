@@ -568,7 +568,11 @@ pub fn bind_std(addr: SocketAddr) -> Result<std::net::TcpListener, String> {
     std::net::TcpListener::bind(addr).map_err(|error| format!("Cannot listen on {addr}: {error}"))
 }
 
-pub async fn serve(state: Arc<ProxyState>, listener: std::net::TcpListener) -> Result<(), String> {
+pub async fn serve(
+    state: Arc<ProxyState>,
+    listener: std::net::TcpListener,
+    shutdown: CancellationToken,
+) -> Result<(), String> {
     listener
         .set_nonblocking(true)
         .map_err(|error| format!("Cannot configure the local listener: {error}"))?;
@@ -578,7 +582,7 @@ pub async fn serve(state: Arc<ProxyState>, listener: std::net::TcpListener) -> R
         listener,
         router(state),
         MAX_CONNECTIONS,
-        std::future::pending(),
+        shutdown.cancelled_owned(),
     )
     .await
     .await;
