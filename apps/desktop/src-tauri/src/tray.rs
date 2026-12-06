@@ -623,28 +623,24 @@ fn icon_image((protected, dark): (bool, bool)) -> tauri::Result<Image<'static>> 
     };
     let image = Image::from_bytes(bytes)?;
     #[cfg(target_os = "macos")]
-    let image = centered(&image, MACOS_ICON_SIZE);
+    let image = padded_vertically(&image, MACOS_ICON_PADDING);
     Ok(image)
 }
 
-/// tray-icon 0.27 sizes a macOS icon by its pixels (Tauri gives it no scale),
-/// capped at 22pt, where 0.25 drew every icon 18pt tall. On a 44 px canvas the
-/// 36 px artwork keeps its 18pt size at the 22pt cap, at 2 px per point.
+/// tray-icon 0.27 sizes a macOS icon by its pixels (Tauri gives it no scale)
+/// and caps its height at 22pt, where 0.25 drew every icon 18pt tall. With 4
+/// transparent rows above and below, the 36 px artwork is 44 px tall and draws
+/// 18pt × 22pt: the artwork keeps its 18pt size, and the menu bar item keeps
+/// its width.
 #[cfg(any(target_os = "macos", test))]
-const MACOS_ICON_SIZE: u32 = 44;
+const MACOS_ICON_PADDING: u32 = 4;
 
-/// `image` centered on a transparent `size` × `size` canvas.
+/// `image` with `rows` transparent rows above and below it.
 #[cfg(any(target_os = "macos", test))]
-fn centered(image: &Image<'_>, size: u32) -> Image<'static> {
-    let (canvas, width) = (size as usize * 4, image.width() as usize * 4);
-    let left = (size - image.width()) as usize / 2 * 4;
-    let top = (size - image.height()) as usize / 2;
-    let mut rgba = vec![0; canvas * size as usize];
-    for (y, row) in image.rgba().chunks_exact(width).enumerate() {
-        let start = (top + y) * canvas + left;
-        rgba[start..start + width].copy_from_slice(row);
-    }
-    Image::new_owned(rgba, size, size)
+fn padded_vertically(image: &Image<'_>, rows: u32) -> Image<'static> {
+    let padding = vec![0; image.width() as usize * 4 * rows as usize];
+    let rgba = [padding.as_slice(), image.rgba(), &padding].concat();
+    Image::new_owned(rgba, image.width(), image.height() + 2 * rows)
 }
 
 #[cfg(test)]
@@ -702,24 +698,14 @@ mod tests {
     }
 
     #[test]
-    fn macos_icon_centers_the_artwork_on_a_transparent_canvas() {
+    fn macos_icon_pads_the_artwork_with_transparent_rows() {
         let artwork = Image::from_bytes(include_bytes!("../../assets/tray/protected.png")).unwrap();
-        let icon = centered(&artwork, MACOS_ICON_SIZE);
-        assert_eq!((icon.width(), icon.height()), (44, 44));
-        let margin = (44 - artwork.width()) / 2;
-        for y in 0..44 {
-            for x in 0..44 {
-                let pixel = &icon.rgba()[((y * 44 + x) * 4) as usize..][..4];
-                let inside = (margin..margin + artwork.width()).contains(&x)
-                    && (margin..margin + artwork.height()).contains(&y);
-                let expected: &[u8] = if inside {
-                    let (x, y) = (x - margin, y - margin);
-                    &artwork.rgba()[((y * artwork.width() + x) * 4) as usize..][..4]
-                } else {
-                    &[0; 4]
-                };
-                assert_eq!(pixel, expected, "({x}, {y})");
-            }
-        }
+        let icon = padded_vertically(&artwork, MACOS_ICON_PADDING);
+        assert_eq!((icon.width(), icon.height()), (36, 44));
+        let padding = 36 * 4 * 4;
+        let (top, rest) = icon.rgba().split_at(padding);
+        let (art, bottom) = rest.split_at(artwork.rgba().len());
+        assert!(top.iter().chain(bottom).all(|&byte| byte == 0));
+        assert_eq!(art, artwork.rgba());
     }
 }
