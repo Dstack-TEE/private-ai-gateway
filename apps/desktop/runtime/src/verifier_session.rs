@@ -702,6 +702,7 @@ impl SessionManager {
             streamed: event.streamed,
             receipt_id: event.receipt_id,
             verified: event.verified,
+            response_interruption: event.response_interruption,
             detail: event.detail,
             at: event.at,
             agent: event.agent,

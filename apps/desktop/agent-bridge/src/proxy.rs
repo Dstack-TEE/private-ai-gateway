@@ -50,6 +50,7 @@ use tokio_util::sync::CancellationToken;
 use desktop_core::{
     agents::Agent,
     brand::{PRODUCT_NAME, SERVICE_NAME},
+    contracts::ResponseInterruption,
     now_secs,
     sse::DataLines,
 };
@@ -175,6 +176,8 @@ pub struct ProxyEvent {
     /// returned it.
     pub receipt: Option<String>,
     pub verified: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub response_interruption: Option<ResponseInterruption>,
     pub detail: String,
     pub at: u64,
     pub local_policy_applied: Option<bool>,
@@ -935,6 +938,7 @@ async fn forward(
         receipt_id: receipt_id.clone(),
         receipt: None,
         verified: None,
+        response_interruption: None,
         detail: String::new(),
         at: now_secs(),
         local_policy_applied: None,
@@ -976,6 +980,7 @@ async fn forward(
                 receipt_id: event_receipt_id,
                 receipt: None,
                 verified: None,
+                response_interruption: None,
                 detail: String::new(),
                 at: now_secs(),
                 local_policy_applied: None,
@@ -1013,6 +1018,7 @@ fn deliver_body(
                 _ = delivery.cancelled() => {
                     if let Some(report) = &mut report {
                         report.event.status = 502;
+                        report.event.response_interruption = Some(ResponseInterruption::ProtectionRevoked);
                         report.event.detail = "Response stream interrupted because protection or credentials were revoked".into();
                     }
                     yield Err(std::io::Error::other("Response delivery revoked"));
@@ -1177,6 +1183,7 @@ fn reject_with_context(
         receipt_id: None,
         receipt: None,
         verified: None,
+        response_interruption: None,
         detail: rejection.message.clone(),
         at: now_secs(),
         local_policy_applied: None,

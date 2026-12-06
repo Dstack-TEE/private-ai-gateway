@@ -17,6 +17,7 @@ use std::collections::VecDeque;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use crate::aci::types::AttestationReport;
 use crate::capture::{tee, CompletionHook, StreamEnd};
@@ -25,6 +26,7 @@ use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::Response;
 use axum::Router;
+use desktop_core::contracts::ResponseInterruption;
 use desktop_core::listen::http_endpoint;
 use desktop_runtime::verifier_session::{IdentityEvent, VerifierEvent, VerifierEventSink};
 use futures_util::future::BoxFuture;
@@ -59,6 +61,8 @@ use report::{
     write_json_event,
 };
 
+const DISCONNECT_DRAIN_GRACE: Duration = Duration::from_secs(3);
+
 /// Headers that select E2EE v2, v2.1, or the legacy encrypted transport.
 /// `private-ai-proxy serve` exposes a plaintext local API, so even a partial encrypted
 /// request is rejected instead of being forwarded or silently downgraded.
@@ -92,6 +96,7 @@ pub struct RequestOutcome {
     /// `Some` when receipt checks reached a verdict; `None` when no receipt
     /// applies or its verification could not be completed.
     pub verified: Option<bool>,
+    pub response_interruption: Option<ResponseInterruption>,
     /// The one-line detail printed after the request line, e.g.
     /// `receipt rcpt-1: signature ok, wire hash ok, upstream tee_attested asserted (hardware_proven)`.
     pub detail: String,
@@ -189,6 +194,17 @@ enum ResponseDelivery {
     Complete,
     Failed(String),
     Cancelled,
+    ProtectionRevoked,
+}
+
+impl ResponseDelivery {
+    fn interruption(&self) -> Option<ResponseInterruption> {
+        match self {
+            Self::Complete | Self::Failed(_) => None,
+            Self::Cancelled => Some(ResponseInterruption::ClientCancelled),
+            Self::ProtectionRevoked => Some(ResponseInterruption::ProtectionRevoked),
+        }
+    }
 }
 
 /// Recorded exchanges kept for standalone on-demand verification.
@@ -952,6 +968,7 @@ async fn proxy_passthrough(
         receipt_id: None,
         receipt: None,
         verified: None,
+        response_interruption: None,
         detail: String::new(),
         context,
         rewritten: None,
@@ -1136,8 +1153,10 @@ async fn proxy_inference(
             StreamEnd::Complete(digest) => (digest, ResponseDelivery::Complete),
             // ACI §9.3(4) uses the wire hash to catch truncation, so it must
             // reach the report rather than vanish.
-            StreamEnd::Errored { partial, error: _ } if hook_delivery.is_cancelled() => {
-                (partial, ResponseDelivery::Cancelled)
+            StreamEnd::Errored { partial, .. } | StreamEnd::Cancelled(partial)
+                if hook_delivery.is_cancelled() =>
+            {
+                (partial, ResponseDelivery::ProtectionRevoked)
             }
             StreamEnd::Errored { partial, error } => (partial, ResponseDelivery::Failed(error)),
             StreamEnd::Cancelled(partial) => (partial, ResponseDelivery::Cancelled),
@@ -1151,6 +1170,7 @@ async fn proxy_inference(
                 receipt_id,
                 receipt: None,
                 verified,
+                response_interruption: delivery.interruption(),
                 detail: detail.to_string(),
                 context: context.clone(),
                 rewritten: None,
@@ -1213,18 +1233,31 @@ async fn proxy_inference(
             }
         }
     };
-    // Own the upstream body in a bounded producer task. If an Agent stops
-    // reading after its protocol-level terminal event, the receiver closes;
-    // the producer then drains without buffering so the full wire digest and
-    // receipt audit still complete. While the Agent is connected, the bounded
-    // channel preserves normal backpressure.
+    // Preserve backpressure while the client is connected. After a disconnect,
+    // allow a short drain for clients that close upon a protocol terminal event.
+    // If upstream has not reached EOF by then, dropping the tee aborts the
+    // upstream response and records the partial digest as cancelled.
     let (sender, mut receiver) = tokio::sync::mpsc::channel(4);
     tokio::spawn(async move {
         let mut stream = Box::pin(tee(upstream, hook));
-        let mut downstream_open = true;
-        while let Some(item) = stream.next().await {
-            if downstream_open && sender.send(item).await.is_err() {
-                downstream_open = false;
+        loop {
+            let item = tokio::select! {
+                biased;
+                _ = sender.closed() => break,
+                item = stream.next() => item,
+            };
+            let Some(item) = item else { return };
+            if sender.send(item).await.is_err() {
+                break;
+            }
+        }
+        let deadline = tokio::time::sleep(DISCONNECT_DRAIN_GRACE);
+        tokio::pin!(deadline);
+        loop {
+            tokio::select! {
+                biased;
+                _ = &mut deadline => break,
+                item = stream.next() => if item.is_none() { break; },
             }
         }
     });
@@ -1448,6 +1481,7 @@ fn send_error(
         receipt_id: None,
         receipt: None,
         verified: Some(false),
+        response_interruption: None,
         detail: format!("upstream connection failed (possible TLS pin mismatch): {err}"),
         context,
         rewritten: None,

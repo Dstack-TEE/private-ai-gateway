@@ -158,6 +158,9 @@ pub(super) fn merge_activity(state: &mut AppState, mut incoming: RequestActivity
         incoming.model = incoming.model.or_else(|| existing.model.clone());
         incoming.receipt_id = incoming.receipt_id.or_else(|| existing.receipt_id.clone());
         incoming.verified = incoming.verified.or(existing.verified);
+        incoming.response_interruption = incoming
+            .response_interruption
+            .max(existing.response_interruption);
         let failed = existing.status != 0 && !(200..300).contains(&existing.status);
         if failed {
             incoming.status = existing.status;
