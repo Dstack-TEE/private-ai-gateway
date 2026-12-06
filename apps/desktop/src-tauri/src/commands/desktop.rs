@@ -132,7 +132,8 @@ pub(crate) fn quit_app(app: AppHandle) {
 /// runs the installed version.
 #[tauri::command]
 pub(crate) fn relaunch_app(app: AppHandle) {
-    app.restart();
+    // `restart` on the main thread, where this runs, skips `RunEvent::Exit`.
+    app.request_restart();
 }
 
 #[tauri::command]

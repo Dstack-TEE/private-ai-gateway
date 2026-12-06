@@ -13,7 +13,10 @@ use std::{
     future::Future,
     io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, OnceLock,
+    },
     time::{Duration, Instant},
 };
 
@@ -73,6 +76,11 @@ const APP_UPDATED: &str = concat!(
     crate::product_name!(),
     " was updated. Restart it to use the new version."
 );
+/// Set once this process, the desktop app, had a backend of its own build.
+/// From then on a newer backend means the installation was updated under it.
+/// A process that just launched is the installed build, even after a
+/// downgrade, so until then it replaces any other build.
+static APP_STARTED: AtomicBool = AtomicBool::new(false);
 
 /// Why a management call failed.
 #[derive(Clone, Debug)]
@@ -210,7 +218,7 @@ impl Client {
                 return Ok((connection.version.instance_id, false));
             }
             Ok(connection) => {
-                // Never replace a newer backend with this older build.
+                // An app left open across an update never replaces the newer backend.
                 if let Some(error) = newer_backend(&connection.version) {
                     return Err(error.into());
                 }
@@ -352,6 +360,7 @@ impl Client {
             };
             before_start(&client);
             match Self::ensure_service_in_mode(StartMode::AppStartup)
+                .inspect(|_| APP_STARTED.store(true, Ordering::Release))
                 .and_then(|_| client.state().map_err(String::from))
             {
                 Ok(state) => {
@@ -762,7 +771,7 @@ impl Client {
     pub fn disable_login_service(&self) -> Result<(), String> {
         let data = crate::paths::app_data_dir()?;
         let _startup = acquire_startup(&data, STARTUP_GATE_WAIT, crate::lock::startup)?;
-        refuse_newer_backend()?;
+        self.refuse_if_outdated()?;
         self.shutdown_installed()?;
         crate::supervisor::disable()?;
         Self::ensure_service_locked(StartMode::AfterDisablingLogin).map(|_| ())
@@ -776,6 +785,7 @@ impl Client {
     }
 
     pub fn restart_service(&self) -> Result<(), String> {
+        self.refuse_if_outdated()?;
         let expected = installed_backend()?;
         if self.is_running()? {
             self.shutdown_owned(Some(&expected), ShutdownMode::UpdateRestart)?;
@@ -917,6 +927,22 @@ impl Client {
         stopped
     }
 
+    /// Keeps an app left open across an update from restarting or updating the
+    /// newer backend, also after the user stopped that backend.
+    fn refuse_if_outdated(&self) -> Result<(), String> {
+        if self.states.borrow().app_outdated == Some(true) {
+            return Err(APP_UPDATED.into());
+        }
+        // A backend that cannot be reached is reported by the operation itself.
+        match block_on(open())?
+            .ok()
+            .and_then(|connection| newer_backend(&connection.version))
+        {
+            Some(error) => Err(error.into()),
+            None => Ok(()),
+        }
+    }
+
     fn expect_shutdown(&self, instance: Option<String>) -> Result<(), String> {
         *self
             .expected_shutdown
@@ -933,6 +959,7 @@ impl Client {
         let startup = crate::lock::startup(&data)
             .map_err(|_| "Cannot secure update startup gate")?
             .ok_or("Another startup or update is in progress.")?;
+        self.refuse_if_outdated()?;
         let expected = installed_backend()?;
         let was_running = self.is_running()?;
         if was_running {
@@ -1142,12 +1169,15 @@ pub fn agent_environment_hint(name: &str, supervised: bool) -> String {
     }
 }
 
-/// Why this client leaves a newer backend running, or `None` when the
-/// backend is not newer. A package manager that replaced this installation
-/// also replaced the running client's executable, which then no longer
-/// resolves (Linux reports it as "… (deleted)"), so only a backend positively
-/// identified as another installation's is reported as one.
+/// Why an app left open across an update leaves a newer backend running, or
+/// `None` when this process may replace the backend. A package manager that
+/// replaced this installation also replaced the app's executable, which then
+/// no longer resolves (Linux reports it as "… (deleted)"), so only a backend
+/// positively identified as another installation's is reported as one.
 fn newer_backend(running: &Version) -> Option<&'static str> {
+    if !APP_STARTED.load(Ordering::Acquire) {
+        return None;
+    }
     newer_backend_of(running, protocol::BUILD_VERSION, installed_backend())
 }
 
@@ -1167,17 +1197,6 @@ fn newer_backend_of(
     } else {
         APP_UPDATED
     })
-}
-
-/// Refuses to stop a newer backend, as [`newer_backend`] reports it.
-fn refuse_newer_backend() -> Result<(), String> {
-    match block_on(open())? {
-        Ok(connection) => match newer_backend(&connection.version) {
-            Some(error) => Err(error.into()),
-            None => Ok(()),
-        },
-        Err(_) => Ok(()),
-    }
 }
 
 /// Whether a backend reporting `running` is a newer release than `current`.
