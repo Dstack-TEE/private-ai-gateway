@@ -67,6 +67,12 @@ const SUPERVISION_RECHECK: Duration = Duration::from_secs(10);
 const STARTUP_IN_PROGRESS: &str = "Background service startup or an update is already in progress.";
 const OTHER_BUILD: &str = "A background service of another Private AI Proxy version is running. Run pap service start to replace it.";
 const OTHER_INSTALLATION: &str = "The running background service belongs to another installation. Update it through its owning package manager.";
+/// A package manager updated this installation while an older client was
+/// open: the newer backend stays, and only restarting the client catches up.
+const APP_UPDATED: &str = concat!(
+    crate::product_name!(),
+    " was updated. Restart it to use the new version."
+);
 
 /// Why a management call failed.
 #[derive(Clone, Debug)]
@@ -208,6 +214,10 @@ impl Client {
                 if !executable_matches(&connection.version.executable, &expected)? {
                     return Err(OTHER_INSTALLATION.into());
                 }
+                // Never replace a newer backend with this older build.
+                if newer_than_this_build(&connection.version.version) {
+                    return Err(APP_UPDATED.into());
+                }
                 drop(connection);
                 Client::new().shutdown_owned(Some(&expected), ShutdownMode::UpdateRestart)?;
             }
@@ -247,6 +257,12 @@ impl Client {
                 Ok(connection) if connection.version.version == protocol::BUILD_VERSION => {
                     reap(child);
                     return Ok(connection.version.instance_id);
+                }
+                // The installation was updated after this client started: the
+                // newer backend is the one to keep.
+                Ok(connection) if newer_than_this_build(&connection.version.version) => {
+                    reap(child);
+                    return Err(APP_UPDATED.into());
                 }
                 Ok(_) => {
                     if let Some(mut child) = child {
@@ -381,6 +397,8 @@ impl Client {
                 break;
             };
             if let Err(error) = result {
+                // A newer backend of this installation is not this client's to restart.
+                let updated = error == APP_UPDATED;
                 recovering = recovering
                     .take()
                     .or_else(|| {
@@ -391,7 +409,7 @@ impl Client {
                             .filter(|_| state.backend_connected != Some(false))
                             .cloned()
                     })
-                    .filter(|instance| !client.expected_shutdown_of(Some(instance)));
+                    .filter(|instance| !updated && !client.expected_shutdown_of(Some(instance)));
                 client.report_disconnect(error);
                 if let Err(error) =
                     Self::restart_detached(&mut recovering, &mut attempts, &mut supervised_until)
@@ -469,10 +487,18 @@ impl Client {
         if self.expected_shutdown_of(state.backend_instance.as_deref()) {
             return;
         }
-        if state.backend_connected == Some(false) && state.error.is_some() {
+        let updated = error == APP_UPDATED;
+        // An update outranks the disconnection it followed.
+        if state.backend_connected == Some(false)
+            && state.error.is_some()
+            && (!updated || state.app_outdated == Some(true))
+        {
             return;
         }
         state.disconnect(error);
+        if updated {
+            state.app_outdated = Some(true);
+        }
         self.states.send_replace(state);
     }
 
@@ -1047,6 +1073,9 @@ async fn open_at(endpoint: &Path, timeout: Duration) -> io::Result<Connection> {
 async fn open_current() -> Result<Connection, String> {
     match open().await {
         Ok(connection) if connection.version.version == protocol::BUILD_VERSION => Ok(connection),
+        Ok(connection) if newer_than_this_build(&connection.version.version) => {
+            Err(APP_UPDATED.into())
+        }
         Ok(_) => Err(OTHER_BUILD.into()),
         Err(error) => Err(connection_error(error)),
     }
@@ -1107,6 +1136,22 @@ pub fn agent_environment_hint(name: &str, supervised: bool) -> String {
         format!("Match {name} in the launchd environment, then run pap service restart. launchctl setenv lasts only for the current login.")
     } else {
         format!("Run pap service restart from a shell with the desired {name} setting, then retry.")
+    }
+}
+
+/// Whether a backend reporting `running` is a newer release than this
+/// client. An unparsable version is not known to be newer.
+fn newer_than_this_build(running: &str) -> bool {
+    is_newer(running, protocol::BUILD_VERSION)
+}
+
+fn is_newer(running: &str, current: &str) -> bool {
+    match (
+        semver::Version::parse(running),
+        semver::Version::parse(current),
+    ) {
+        (Ok(running), Ok(current)) => running > current,
+        _ => false,
     }
 }
 
@@ -1358,6 +1403,37 @@ mod tests {
         assert!(client.state_or_cached().unwrap().error.is_some());
         drop(client);
         runtime.shutdown_timeout(std::time::Duration::from_secs(3));
+    }
+
+    #[test]
+    fn only_a_newer_backend_release_is_kept_for_a_restart() {
+        assert!(super::is_newer("0.14.0", "0.13.0"));
+        assert!(super::is_newer("0.13.0", "0.13.0-beta.1"));
+        assert!(!super::is_newer("0.13.0", "0.13.0"));
+        assert!(!super::is_newer("0.12.9", "0.13.0"));
+        // Unknown versions keep the replacement of another build.
+        assert!(!super::is_newer("dev", "0.13.0"));
+        assert!(!super::is_newer("0.14.0", "dev"));
+    }
+
+    #[test]
+    fn a_newer_backend_replaces_any_disconnection_with_a_restart_request() {
+        let client = super::Client::new();
+        client.report_disconnect("Background service is not running.".into());
+        client.report_disconnect(super::APP_UPDATED.into());
+        let state = client.cached_state();
+        assert_eq!(state.app_outdated, Some(true));
+        assert_eq!(state.error.as_deref(), Some(super::APP_UPDATED));
+        assert_eq!(
+            state.protection().phase,
+            crate::protection::ProtectionPhase::AppUpdated
+        );
+        // Later failures do not hide it.
+        client.report_disconnect("Management connection failed.".into());
+        assert_eq!(
+            client.cached_state().error.as_deref(),
+            Some(super::APP_UPDATED)
+        );
     }
 
     #[test]

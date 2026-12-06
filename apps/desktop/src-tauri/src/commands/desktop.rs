@@ -128,6 +128,13 @@ pub(crate) fn quit_app(app: AppHandle) {
     app.exit(0);
 }
 
+/// Restarts the app, so a copy left open across a package manager update
+/// runs the installed version.
+#[tauri::command]
+pub(crate) fn relaunch_app(app: AppHandle) {
+    app.restart();
+}
+
 #[tauri::command]
 pub(crate) async fn stop_all_and_quit(
     app: AppHandle,

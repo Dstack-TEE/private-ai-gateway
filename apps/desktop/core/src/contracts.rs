@@ -394,6 +394,10 @@ pub struct AppState {
     /// without an `error` while the client is still starting the backend.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend_connected: Option<bool>,
+    /// Client state; the backend leaves this unset. `true` once a newer
+    /// backend of this installation answers: the client must restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_outdated: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wake_monitor_available: Option<bool>,
     pub status: VerificationStatus,
@@ -571,6 +575,7 @@ impl Default for AppState {
         Self {
             status: VerificationStatus::Stopped,
             backend_connected: None,
+            app_outdated: None,
             backend_instance: None,
             sequence: 0,
             client_key_revision: 0,

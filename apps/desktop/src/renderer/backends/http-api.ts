@@ -81,6 +81,8 @@ const platform: UiPlatform = {
   onCheckForUpdates: () => () => undefined,
   closeWindow: undefined,
   quit: undefined,
+  // The web UI is served by the backend, so it is never older than it.
+  relaunch: undefined,
   copyText: async (text) => {
     // Absent outside secure contexts, such as plain HTTP on a network address.
     if (!window.isSecureContext) throw new AuthoredError("Copying needs 127.0.0.1 or HTTPS in this browser. Select and copy the text instead.");

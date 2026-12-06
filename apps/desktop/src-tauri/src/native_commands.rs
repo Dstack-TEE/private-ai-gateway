@@ -49,6 +49,7 @@ macro_rules! native_commands {
             commands::desktop::reveal_settings_file,
             commands::desktop::open_web_ui,
             commands::desktop::quit_app,
+            commands::desktop::relaunch_app,
             commands::desktop::stop_all_and_quit,
             window::take_navigation,
             window::take_action_failures,

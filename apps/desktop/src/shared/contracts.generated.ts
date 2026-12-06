@@ -20,7 +20,12 @@ sequence: number, clientKeyRevision: number, clientKeyAvailable?: boolean,
  * Client connection state; the backend leaves this unset. `false`
  * without an `error` while the client is still starting the backend.
  */
-backendConnected?: boolean, wakeMonitorAvailable?: boolean, status: VerificationStatus,
+backendConnected?: boolean,
+/**
+ * Client state; the backend leaves this unset. `true` once a newer
+ * backend of this installation answers: the client must restart.
+ */
+appOutdated?: boolean, wakeMonitorAvailable?: boolean, status: VerificationStatus,
 /**
  * True while Settings is verifying a candidate configuration without
  * opening the forwarding session or turning protection on.
@@ -84,7 +89,7 @@ export type Protection = { phase: ProtectionPhase, title: string, tone: Tone, ac
 /**
  * What protection is doing, as the user sees it.
  */
-export type ProtectionPhase = "starting" | "reconnecting" | "localApiUnavailable" | "verifyingConfiguration" | "verifying" | "verificationFailed" | "interrupted" | "profileRequired" | "notProtected" | "configurationVerified" | "apiKeyRequired" | "protected";
+export type ProtectionPhase = "starting" | "reconnecting" | "appUpdated" | "localApiUnavailable" | "verifyingConfiguration" | "verifying" | "verificationFailed" | "interrupted" | "profileRequired" | "notProtected" | "configurationVerified" | "apiKeyRequired" | "protected";
 export type ProtectionAction = { operation: ProtectionOperation, label: string, enabled: boolean, };
 /**
  * What the protection switch and the tray's protection item do.

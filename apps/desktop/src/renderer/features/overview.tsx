@@ -1,5 +1,5 @@
 import React, { memo } from "react";
-import { ChevronDown, CircleHelp, Info, Plus, RefreshCw, Settings } from "lucide-react";
+import { ChevronDown, CircleHelp, Info, Plus, RefreshCw, RotateCw, Settings } from "lucide-react";
 import { Link } from "@tanstack/react-router";
 import { Button, buttonVariants } from "../components/ui/button";
 import { StateLabel } from "../components/state-label";
@@ -19,6 +19,7 @@ import { AccountBalanceValue } from "../components/account-tools";
 import { toneTextClass } from "../lib/tone";
 import { activeProfile, checkTitle } from "../lib/protection";
 import { cn } from "../lib/utils";
+import { brand } from "../brand/brand";
 
 const TLS_TRACKS = [
   "17 03 03 00 f4   9f3a c1e0 7b42 d5a8 0e6f 2c91 4d17 e8b3 5a0c f9d2 61b7 a3e4 b8c5 0f2e 93d1 7a46 e5b0 1c8d",
@@ -101,6 +102,8 @@ function StatusSurface(): React.JSX.Element {
   // The card names the failed check and the start of its reason; the privacy dialog has the full reason.
   const failedCheck = protection.phase === "verificationFailed" ? state.checks.find((check) => check.status === "fail") : undefined;
   const backendDown = state.backendConnected === false;
+  // A newer backend replaced the one this app started with: only a relaunch catches up.
+  const appUpdated = state.appOutdated === true;
   return (
     <Card size="sm" role="region" className={cn(
       "relative isolate min-h-36 min-w-0 transition-colors duration-200 ease-out motion-reduce:transition-none",
@@ -113,13 +116,19 @@ function StatusSurface(): React.JSX.Element {
           {failedCheck && <p className="mt-1 truncate text-xs text-muted-foreground">Failed check: {checkTitle(failedCheck)} — {failedCheck.detail}</p>}
           {/* The problem is the title; the cause and the way out follow it (Windows' error message guidelines). */}
           {backendDown && state.error && <div className="mt-1 grid gap-0.5 text-xs text-muted-foreground wrap-anywhere">
-            {state.endpointError && <p className="font-medium text-foreground">{state.endpointError}</p>}
-            <p>Details: {state.error}</p>
-            <p>Start the background service to continue. If it keeps stopping, export diagnostics from Settings and report the problem.</p>
+            {appUpdated ? <>
+              <p className="font-medium text-foreground">{brand.productName} was updated.</p>
+              <p>Restart the app to use the new version. The background service keeps running.</p>
+            </> : <>
+              {state.endpointError && <p className="font-medium text-foreground">{state.endpointError}</p>}
+              <p>Details: {state.error}</p>
+              <p>Start the background service to continue. If it keeps stopping, export diagnostics from Settings and report the problem.</p>
+            </>}
           </div>}
         </div>
         <div className="col-span-full row-start-2 flex min-w-0 items-center gap-2 self-end">
-        {backendDown ? <Button variant="outline" size="sm" disabled={shell.startingBackend} onClick={shell.startBackend}><RefreshCw className={shell.startingBackend ? "animate-control-spin" : undefined} aria-hidden="true" />{shell.startingBackend ? "Starting…" : "Start Background Service"}</Button> : <>
+        {appUpdated && shell.relaunch ? <Button variant="outline" size="sm" onClick={shell.relaunch}><RotateCw aria-hidden="true" />Relaunch</Button>
+        : backendDown ? <Button variant="outline" size="sm" disabled={shell.startingBackend} onClick={shell.startBackend}><RefreshCw className={shell.startingBackend ? "animate-control-spin" : undefined} aria-hidden="true" />{shell.startingBackend ? "Starting…" : "Start Background Service"}</Button> : <>
         {/* On the card's surface in both themes, without the outline button's light hover fill. */}
         <Button id="overview-profile" variant="outline" size="sm" className="w-[min(140px,100%)] min-w-0 bg-card hover:bg-card dark:bg-card" aria-label={profile ? `Profiles: ${profile.name}` : "Add Profile…"} aria-haspopup="dialog" onClick={shell.openProfiles}>
           {profile ? <ServiceLogo provider={profile.provider} className="size-5" /> : <Plus aria-hidden="true" />}
