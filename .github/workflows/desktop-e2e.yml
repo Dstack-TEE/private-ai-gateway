@@ -104,6 +104,25 @@ jobs:
           else
             echo "No published stable desktop release exists"
           fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name != 'pull_request'
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/desktop-node
+        if: github.event_name != 'pull_request'
+        with:
+          ignore-scripts: true
+      - name: Check published desktop feed versions
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          STABLE_TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          beta_tag="$(gh release list --exclude-drafts --limit 100 \
+            --json tagName,publishedAt,isPrerelease \
+            --jq 'map(select(.isPrerelease and (.tagName | startswith("desktop-v")))) | max_by(.publishedAt).tagName // empty')"
+          node apps/desktop/scripts/release-check-feeds.mjs "$STABLE_TAG" "$beta_tag"
 
   agents:
     name: ${{ matrix.name }}
