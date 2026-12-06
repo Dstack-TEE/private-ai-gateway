@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.13.0](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.12.2...desktop-v0.13.0) (2026-12-06)
+
+This release covers every change since 0.12.2, including 0.13.0-beta.1 and 0.13.0-beta.2.
+
+### Upgrade notes
+
+* **desktop:** desktop update feeds now use `pkg.redpill.ai`. Beta-channel installs on 0.13.0-beta.1 or earlier need one manual update to 0.13.0 or newer to resume automatic updates. ([5dd743b](https://github.com/Dstack-TEE/private-ai-gateway/commit/5dd743b8bf1280acd76a1115db8a0cb5ab0d4924))
+* **desktop:** downloaded DEBs and DNF-based RPMs add the package repository for future updates. See the [APT](https://github.com/Dstack-TEE/private-ai-gateway/blob/main/docs/private-ai-proxy-install.md#apt-on-debian-and-ubuntu) and [DNF](https://github.com/Dstack-TEE/private-ai-gateway/blob/main/docs/private-ai-proxy-install.md#dnf-and-zypper) instructions to opt out. On openSUSE, add the Zypper repository manually. ([4f212ae](https://github.com/Dstack-TEE/private-ai-gateway/commit/4f212ae30cf74f39c0f6d7e985fcb9821300e628))
+* **desktop:** profiles using the old RedPill or Phala preset URLs migrate to Rapid and keep their saved credentials. Custom gateway URLs stay as configured. ([eebcf10](https://github.com/Dstack-TEE/private-ai-gateway/commit/eebcf10258afc98c5c9f644fc79e2779ff65b03f), [916387f](https://github.com/Dstack-TEE/private-ai-gateway/commit/916387fcd7d2ebe1f872760de6d2b5b372425ca3), [60e1e40](https://github.com/Dstack-TEE/private-ai-gateway/commit/60e1e4093613aa184ecc75888edbb971925ae8bf))
+
+### Features
+
+* **desktop:** use Rapid gateway presets for RedPill and Phala ([eebcf10](https://github.com/Dstack-TEE/private-ai-gateway/commit/eebcf10258afc98c5c9f644fc79e2779ff65b03f), [916387f](https://github.com/Dstack-TEE/private-ai-gateway/commit/916387fcd7d2ebe1f872760de6d2b5b372425ca3))
+* **desktop:** let RedPill subscribers opt in to using their account balance for models outside the plan or after reaching the weekly limit ([bfcd1a7](https://github.com/Dstack-TEE/private-ai-gateway/commit/bfcd1a706c1ec6d750217aa1b2ef4d37184c6410), [e3f8d55](https://github.com/Dstack-TEE/private-ai-gateway/commit/e3f8d55cf6dd18989791ee8c3b1102cbc3fea4db))
+* **desktop:** show saved API key usage and the available plan name in Overview while protection is active ([a09f664](https://github.com/Dstack-TEE/private-ai-gateway/commit/a09f6649fe8f567daa5bf8ae0875f03b42479853))
+* **desktop:** relay active profile key usage through the Local API at `GET /v1/usage` ([9de1107](https://github.com/Dstack-TEE/private-ai-gateway/commit/9de110790a9040b736d14427c51575bd6f284bc5), [6edd98a](https://github.com/Dstack-TEE/private-ai-gateway/commit/6edd98a1a3e7fb070faa3a88a951af3a1366c2a6))
+* **desktop:** publish a signed Arch repository for updates with `pacman -Syu` ([488c955](https://github.com/Dstack-TEE/private-ai-gateway/commit/488c955300f20ea00e00dcc46d8be057392fdee7))
+* **desktop:** configure the package repository when installing a downloaded DEB or DNF-based RPM ([4f212ae](https://github.com/Dstack-TEE/private-ai-gateway/commit/4f212ae30cf74f39c0f6d7e985fcb9821300e628))
+
+### Bug Fixes
+
+* **desktop:** serve desktop update feeds from `pkg.redpill.ai` ([5dd743b](https://github.com/Dstack-TEE/private-ai-gateway/commit/5dd743b8bf1280acd76a1115db8a0cb5ab0d4924))
+* **desktop:** keep the last reported key usage during temporary refresh failures and clear it when the gateway reports that usage is unavailable ([22fa75d](https://github.com/Dstack-TEE/private-ai-gateway/commit/22fa75d4e2258ba7dd120a94c243813e4f31aa99), [ebe1e61](https://github.com/Dstack-TEE/private-ai-gateway/commit/ebe1e6182ada9e0df6af2e881b6e2763937fb946), [9884bcd](https://github.com/Dstack-TEE/private-ai-gateway/commit/9884bcde19016443fdcdeb8869864a07a8db77f9))
+* **desktop:** save the balance-use choice after successful RedPill sign-in ([a2e2ba5](https://github.com/Dstack-TEE/private-ai-gateway/commit/a2e2ba57c6b53953a6d90a180f9de885cdcbd686))
+* **desktop:** stop Local API usage responses when credentials are revoked ([daca82d](https://github.com/Dstack-TEE/private-ai-gateway/commit/daca82dd845bf04bc78fea25334c44d5199b6716))
+* **scripts:** include the k256 root public key in gateway measurements for receipt-key custody verification with `pap verify` ([5ad6f2f](https://github.com/Dstack-TEE/private-ai-gateway/commit/5ad6f2f452465254330d6347ff7e3bc2492a4be6))
+* **deps:** check desktop dependencies for RustSec advisories and update the yanked `pin-project-lite` dependency ([30aee17](https://github.com/Dstack-TEE/private-ai-gateway/commit/30aee17c0b08112404026e794bb3de478cf64bea), [f032bac](https://github.com/Dstack-TEE/private-ai-gateway/commit/f032baca2c6a994fcc55566695c03c9b38388287))
+
 ## [0.13.0-beta.2](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.13.0-beta.1...desktop-v0.13.0-beta.2) (2026-12-05)
 
 
