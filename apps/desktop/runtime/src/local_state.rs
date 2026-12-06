@@ -15,22 +15,43 @@ use agent_bridge::secrets::SecretStore;
 use desktop_core::{contracts::ServiceProvider, private_fs};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 pub const LOCAL_STATE_FILE: &str = "local-state.json";
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct LocalSecrets {
+    /// Version of the on-disk format. Missing in files written before
+    /// versioning was introduced and therefore defaults to the current one.
+    pub version: u32,
     /// Previous values of agent credential fields, by restore entry.
     pub agent_restore: BTreeMap<String, String>,
     /// Replaced account keys still to revoke or activate, by record ID.
     pub account_cleanup: IndexMap<String, RetiredCredential>,
+    /// Fields introduced by a newer build. Keep them when this build rewrites
+    /// the file so a downgrade does not discard newer local state.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+const CURRENT_VERSION: u32 = 1;
+
+impl Default for LocalSecrets {
+    fn default() -> Self {
+        Self {
+            version: CURRENT_VERSION,
+            agent_restore: BTreeMap::new(),
+            account_cleanup: IndexMap::new(),
+            extra: BTreeMap::new(),
+        }
+    }
 }
 
 /// An account key replaced or removed locally that the provider still has to
 /// revoke (or, for a new key, activate) once reachable.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct RetiredCredential {
     pub profile_id: String,
     pub action: String,
@@ -155,5 +176,28 @@ mod tests {
         assert!(damaged.get("restore:codex:1").is_err());
         assert!(damaged.set("restore:codex:1", "value").is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ damaged");
+    }
+
+    #[test]
+    fn old_files_load_and_unknown_fields_survive_a_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(LOCAL_STATE_FILE);
+        std::fs::write(
+            &path,
+            r#"{
+              "agentRestore": {"restore:codex:1": "sk-previous"},
+              "accountCleanup": {},
+              "futureField": {"enabled": true}
+            }"#,
+        )
+        .unwrap();
+        let state = LocalState::open(dir.path());
+        assert_eq!(state.read().unwrap().version, CURRENT_VERSION);
+        state.set("restore:codex:2", "sk-next").unwrap();
+        let rewritten = std::fs::read_to_string(path).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&rewritten).unwrap();
+        assert_eq!(json["version"], CURRENT_VERSION);
+        assert_eq!(json["futureField"]["enabled"], true);
+        assert_eq!(json["agentRestore"]["restore:codex:1"], "sk-previous");
     }
 }
