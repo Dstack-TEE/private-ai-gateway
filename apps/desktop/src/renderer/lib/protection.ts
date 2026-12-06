@@ -29,7 +29,7 @@ const CHECK_TITLES: Record<string, string> = {
   "id-1": "Hardware attestation is genuine",
   "id-2": "Attestation is bound to this session",
   "id-3": "Service keys are current",
-  "id-4": "Service is built from public source",
+  "id-4": "Published service configuration matches the attestation",
   "id-5": "Private key stays inside the enclave",
   "id-6": "Connection uses the attested key",
   "receipt-1": "Receipt signature",
