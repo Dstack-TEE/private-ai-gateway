@@ -28,6 +28,8 @@ if [[ "$row" == ubuntu-npm-nvm ]]; then
   agent_dir="$(dirname "$pap")"
 fi
 unit=private-ai-proxy.service
+cli_backend=/usr/libexec/private-ai-proxy/private-ai-proxy-service
+desktop_backend=/usr/bin/private-ai-proxy-service
 snapshot_dir=/home/tester/.pap-e2e-config-before
 opencode_config=/home/tester/.config/opencode/opencode.json
 opencode_snapshot="$snapshot_dir/opencode.json"
@@ -123,11 +125,11 @@ active_session() {
 }
 
 assert_backend_replaced() {
-  local user="$1" old_pid="$2" new_pid
+  local user="$1" old_pid="$2" executable="$3" new_pid
   for _ in $(seq 1 45); do
     new_pid="$(systemctl --user --machine="$user@.host" show "$unit" -p MainPID --value)"
-    if [[ "$new_pid" != "$old_pid" && "/proc/$new_pid/exe" -ef /usr/libexec/private-ai-proxy/private-ai-proxy-service ]]; then
-      echo "[$row] Restarted $user's backend from PID $old_pid to $new_pid"
+    if [[ "$new_pid" != "$old_pid" && "/proc/$new_pid/exe" -ef "$executable" ]]; then
+      echo "[$row] Restarted $user's backend from PID $old_pid to $new_pid ($executable)"
       return 0
     fi
     sleep 1
@@ -136,13 +138,29 @@ assert_backend_replaced() {
   return 1
 }
 
+assert_deb_swap() {
+  local package="$1" executable="$2" name old_pid
+  name="$(dpkg-deb -f "$package" Package)"
+  old_pid="$(userctl show "$unit" -p MainPID --value)"
+  test "$old_pid" -gt 0
+  echo "[$row] replace the installed DEB with $name"
+  # Unpack directly so dpkg handles Conflicts/Replaces as a replacement.
+  DEBIAN_FRONTEND=noninteractive dpkg --unpack "$package"
+  test "$(userctl show "$unit" -p MainPID --value)" = "$old_pid"
+  DEBIAN_FRONTEND=noninteractive dpkg --configure "$name"
+  assert_backend_replaced tester "$old_pid" "$executable"
+  userctl is-enabled "$unit"
+}
+
 assert_arch_chroot_skipped() (
   root="$(mktemp -d)"
   trap 'rm -rf "$root"' EXIT
   # Expose the booted container's /run so the chroot guard is exercised.
   unshare --mount --propagation private bash -euc '
     root="$1"
-    mkdir "$root"/{usr,proc,run}
+    mkdir "$root"/{dev,usr,proc,run}
+    touch "$root/dev/null"
+    mount --bind /dev/null "$root/dev/null"
     ln -s usr/bin "$root/bin"
     ln -s usr/lib "$root/lib"
     ln -s usr/lib "$root/lib64"
@@ -151,7 +169,7 @@ assert_arch_chroot_skipped() (
     done
     chroot "$root" /usr/bin/systemd-notify --booted
     chroot "$root" /usr/bin/systemd-detect-virt --chroot
-    output="$(chroot "$root" /usr/libexec/private-ai-proxy/restart-user-service pacman)"
+    output="$(chroot "$root" /usr/libexec/private-ai-proxy/restart-user-service pacman 2>&1)"
     test -z "$output"
   ' _ "$root"
 )
@@ -259,10 +277,9 @@ if [[ "$phase" == prepare ]]; then
       bash /e2e/container/install-systemd-package.sh upgrade "$PAP_E2E_RELEASE_TAG" /pkg
     fi
     if [[ "$native_restarts" == true ]]; then
-      assert_backend_replaced tester "$main_pid"
+      assert_backend_replaced tester "$main_pid" "$cli_backend"
       if [[ "$row" == arch-pacman-opencode ]]; then
-        assert_backend_replaced pap-active "$other_pid"
-        assert_arch_chroot_skipped
+        assert_backend_replaced pap-active "$other_pid" "$cli_backend"
       fi
       "${idle_ctl[@]}" is-enabled "$unit"
       test "$("${idle_ctl[@]}" show "$unit" -p ActiveState --value)" = inactive
@@ -388,6 +405,14 @@ if [[ "$skip_request" != true ]]; then
   as_tester opencode run 'Reply with exactly: PAP-OK' | grep -Fq PAP-OK
 fi
 
+if [[ "$row" == ubuntu-deb-opencode && -z "$PAP_E2E_PUBLISHED_TAG" ]]; then
+  desktop_package="/pkg/private-ai-proxy-$updated_version-linux-x64.deb"
+  # Resolve the GUI dependencies before testing dpkg's replacement transaction.
+  DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends satisfy "$(dpkg-deb -f "$desktop_package" Depends)"
+  assert_deb_swap "$desktop_package" "$desktop_backend"
+  assert_deb_swap "/pkg/private-ai-proxy-cli-$updated_version-linux-x64.deb" "$cli_backend"
+fi
+
 echo "[$row] uninstall"
 case "$row" in
   ubuntu-script-npm|ubuntu-npm-nvm)
@@ -466,6 +491,18 @@ assert_opencode_restored() {
 assert_opencode_restored "$opencode_snapshot" "$opencode_config"
 rm -rf "$snapshot_dir"
 rm -rf /home/tester/.pap-e2e-dotfiles-before
+if [[ "$row" == arch-pacman-opencode && -z "$PAP_E2E_PUBLISHED_TAG" && -n "$from_tag" ]]; then
+  echo "[$row] desktop upgrade $from_tag -> $PAP_E2E_RELEASE_TAG"
+  bash /e2e/container/install-pacman-repo.sh install \
+    "/from/desktop/private-ai-proxy-${from_tag#desktop-v}-linux-x64.pkg.tar.zst"
+  userctl daemon-reload
+  userctl enable --now "$unit"
+  main_pid="$(userctl show "$unit" -p MainPID --value)"
+  test "$main_pid" -gt 0
+  bash /e2e/container/install-pacman-repo.sh upgrade "/pkg/private-ai-proxy-$updated_version-linux-x64.pkg.tar.zst"
+  assert_backend_replaced tester "$main_pid" "$desktop_backend"
+  assert_arch_chroot_skipped
+fi
 if [[ -n "${PAP_E2E_RPM_POLICY:-}" && "$row" == fedora43-rpm-bun ]]; then
   echo "[$row] PASS ($PAP_E2E_RPM_POLICY policy)"
 else

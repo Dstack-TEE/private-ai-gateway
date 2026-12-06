@@ -266,6 +266,11 @@ for selected in "${rows[@]}"; do
     if [[ -n "$from_tag" ]]; then
       download_release_package "$repo" "$from_tag" \
         "private-ai-proxy-cli-${from_tag#desktop-v}-linux-x64.$suffix" "$work/from" sha256sum --strict --check
+      if [[ "$selected" == arch-pacman-opencode && -z "$tag" ]]; then
+        mkdir "$work/from/desktop"
+        download_release_package "$repo" "$from_tag" \
+          "private-ai-proxy-${from_tag#desktop-v}-linux-x64.$suffix" "$work/from/desktop" sha256sum --strict --check
+      fi
     fi
   fi
   image="pap-e2e-systemd-$selected:$container"
