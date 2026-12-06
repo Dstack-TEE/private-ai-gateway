@@ -220,19 +220,10 @@ Verify the public `desktop/stable/latest.json` announces 0.12.2 and that both
 0.13.0-beta.1, unless a newer release has already advanced them. Confirm all
 three responses carry `Cache-Control: no-cache` before the next desktop release.
 
-After the stable `latest-version` publisher merges and before the install
-scripts switch to it, seed the stable version file from `main`:
-
-```sh
-gh workflow run desktop-update-feed.yml --repo Dstack-TEE/private-ai-gateway \
-  --ref main -f tag=desktop-v0.13.0
-```
-
-After the workflow succeeds, verify that
-`https://pkg.redpill.ai/desktop/stable/latest-version` matches the stable
-`latest.json` version and carries `Cache-Control: no-cache`. To restore a
-missing version file later, run the same workflow from `main` with the
-currently promoted stable tag.
+To restore a missing `latest-version` file, dispatch the workflow from `main`
+with the published tag currently promoted on that channel. After it succeeds,
+verify that `desktop/<channel>/latest-version` matches the channel's
+`latest.json` version and carries `Cache-Control: no-cache`.
 
 #### Pre-tag live E2E gate
 
@@ -353,6 +344,7 @@ lists only the commits since the last beta, so curate the notes before merging.
    pkg=$(cat apps/desktop/packaging/linux-repository-url.txt)
    mkdir -p feeds/stable feeds/beta
    curl -fsSL "$pkg/desktop/stable/latest.json" -o feeds/stable/latest.json
+   curl -fsSL "$pkg/desktop/stable/latest-version" -o feeds/stable/latest-version
    curl -fsSL "$pkg/desktop/beta/latest.json" -o feeds/beta/latest.json
    curl -fsSL "$pkg/desktop/beta/latest-version" -o feeds/beta/latest-version
    curl -fsSL https://github.com/Dstack-TEE/private-ai-gateway/releases/download/desktop-updates-stable/latest.json \
@@ -411,8 +403,8 @@ release, the feeds and npm are unchanged.
 
 #### Stopping a bad stable release
 
-A stable release advances `latest.json` in both update feeds and
-`latest-version` in the beta feed when it advances.
+A stable release can advance both `latest.json` and `latest-version` in each
+update feed.
 
 1. Stop any in-flight promotion of the bad release before restoring the saved
    feeds. Clients that already installed the release will keep it until a
@@ -426,9 +418,9 @@ A stable release advances `latest.json` in both update feeds and
    for channel in stable beta; do
      aws --endpoint-url "$PKG_REPO_R2_ENDPOINT" s3 cp "feeds/$channel/latest.json" \
        "s3://$PKG_REPO_R2_BUCKET/desktop/$channel/latest.json" --cache-control no-cache --content-type application/json
+     aws --endpoint-url "$PKG_REPO_R2_ENDPOINT" s3 cp "feeds/$channel/latest-version" \
+       "s3://$PKG_REPO_R2_BUCKET/desktop/$channel/latest-version" --cache-control no-cache --content-type text/plain
    done
-   aws --endpoint-url "$PKG_REPO_R2_ENDPOINT" s3 cp feeds/beta/latest-version \
-     "s3://$PKG_REPO_R2_BUCKET/desktop/beta/latest-version" --cache-control no-cache --content-type text/plain
    ```
 
    Restore the legacy stable feed with an asset upload only after confirming
@@ -456,9 +448,9 @@ A stable release advances `latest.json` in both update feeds and
      --jq '[.[] | select(.isPrerelease and (.tagName | startswith("desktop-v")))][0].tagName'
    ```
 
-   If the beta `latest-version` file is missing from the saved copy, create
-   it from the restored beta manifest's version with
-   `jq -r .version feeds/beta/latest.json > feeds/beta/latest-version`.
+   If a `latest-version` file is missing from the saved copy, create it from
+   the same channel's restored manifest with
+   `jq -r .version "feeds/$channel/latest.json" > "feeds/$channel/latest-version"`.
 
 2. Make the previous stable release Latest again:
    `gh release edit desktop-v<previous> --latest`.
@@ -622,8 +614,9 @@ authorization, the app also skips it when installing would ask for a
 password: DEB and RPM packages, whose installer uses pkexec, and a macOS app
 in a folder the user cannot write to.
 
-The CLI install scripts resolve stable through GitHub's latest release
-redirect and read beta from `https://pkg.redpill.ai/desktop/beta/latest-version`.
+The CLI install scripts discover versions from
+`https://pkg.redpill.ai/desktop/<channel>/latest-version` and download from
+the selected version's `desktop-v` release on GitHub.
 
 Only a manifest with every desktop target advances a feed.
 
