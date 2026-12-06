@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.0](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.13.0-beta.2...desktop-v0.13.0) (2026-12-06)
+
+
+### Miscellaneous Chores
+
+* **desktop:** release 0.13.0 via Release-As footer ([#770](https://github.com/Dstack-TEE/private-ai-gateway/issues/770)) ([f630190](https://github.com/Dstack-TEE/private-ai-gateway/commit/f63019007defcf31a7126b2421266a9da4717262))
+
 ## [0.13.0-beta.2](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.13.0-beta.1...desktop-v0.13.0-beta.2) (2026-12-05)
 
 
