@@ -2,7 +2,7 @@
 //! from the standalone control endpoint.
 
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use axum::http::Method;
@@ -31,7 +31,7 @@ pub(super) fn audit_exchange(
         if let Some(entry) = state
             .recorded
             .lock()
-            .expect("recorded ring poisoned")
+            .unwrap_or_else(PoisonError::into_inner)
             .iter_mut()
             .rev()
             .find(|entry| entry.receipt_id == exchange.receipt_id && entry.at == exchange.at)

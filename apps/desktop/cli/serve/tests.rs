@@ -79,6 +79,41 @@ fn enable_multipart(state: &ProxyState) {
         .supported_multipart_constraint_endpoints = vec![AUDIO_PATH.into()];
 }
 
+#[test]
+fn recorded_ring_recovers_after_a_panic_in_a_request_handler() {
+    let (tx, _outcomes) = mpsc::unbounded_channel();
+    let state = state_over("http://127.0.0.1:9".to_string(), tx);
+    let poisoned = state.clone();
+    let _ = std::thread::spawn(move || {
+        let _guard = poisoned.recorded.lock().unwrap();
+        panic!("test panic while recording");
+    })
+    .join();
+    state.record(RecordedExchange {
+        receipt_id: "after-poison".into(),
+        path: "/v1/responses".into(),
+        status: 200,
+        streamed: false,
+        request: BodyDigest::of(REQUEST_BODY),
+        response: BodyDigest::of(RESPONSE_BODY),
+        delivery: ResponseDelivery::Complete,
+        pinned_sessions: Vec::new(),
+        requires_verified: false,
+        at: 1,
+        verified: None,
+        context: None,
+        local_policy_applied: false,
+    });
+    assert_eq!(
+        state
+            .recorded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len(),
+        1
+    );
+}
+
 /// The one-line summary over the self-consistent fixtures, without any
 /// network: signature, wire hash, and the asserted upstream claim.
 #[test]

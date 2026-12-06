@@ -93,6 +93,10 @@ other variable. When neither is set, it uses the operating system's user
 profile or account database. Service logs stay in the app data directory's
 `logs` subdirectory.
 
+Set `PRIVATE_AI_PROXY_DEBUG=1` for application debug events in the CLI, desktop
+shell and service log. Debug events contain diagnostics only and never request
+bodies, prompts, responses, keys or tokens.
+
 On Windows the settings directory is in the user profile, not in the roaming
 `%APPDATA%`: roaming profiles and folder redirection of AppData no longer carry
 the settings to other machines (sync the directory instead; see
