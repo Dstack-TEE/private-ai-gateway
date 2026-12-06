@@ -125,10 +125,21 @@ JSON output and captured body bytes are unchanged.
 When stdout's reader closes, output ends quietly. Other output failures make
 `send` fail; `serve` reports them on stderr and continues serving.
 
-Online verification fetches the quote's DCAP collateral only from the Phala
-PCCS (`https://pccs.phala.network`). The collateral is Intel-signed and checked
-to Intel's root; the id-1 detail names the PCCS, and a failure reports why the
-fetch failed, including the underlying transport or HTTP error.
+Online verification checks Intel-signed DCAP collateral against Intel's root.
+It gives the Phala PCCS (`https://pccs.phala.network`) up to 10 seconds to
+respond. If the fetch fails, verification tries the local cache for the
+quote's TEE, FMSPC and PCK certificate authority, then Intel PCS if the cache
+has no usable collateral.
+The cache lives in the per-user app data directory under `quote-collateral`.
+Verification checks cached collateral again and enforces the earliest
+collateral expiration. Quotes that require a separately fetched PCK
+certificate chain still need a collateral service.
+
+The id-1 check accepts Intel TCB statuses `UpToDate` and
+`SWHardeningNeeded` for both preset and custom endpoints. Other statuses
+fail verification without a grace period. The CLI transcript and the
+Privacy dialog show the TCB status and any advisory IDs when reported by
+the verifier. A successful check also shows the collateral source.
 
 Online commands (`verify`, `send`, `serve`, `sessions`, and `curl`) reject URLs
 containing a username or password, and a service base URL with a query or
