@@ -13,14 +13,16 @@ const { PKG_REPO_R2_ENDPOINT: endpoint, PKG_REPO_R2_BUCKET: bucket } = process.e
 if (!endpoint || !bucket) throw new Error("Set PKG_REPO_R2_ENDPOINT and PKG_REPO_R2_BUCKET");
 if (!/^[\w.-]+\/[\w.-]+$/.test(repo ?? "")) throw new Error("Invalid repository");
 if (!tag?.startsWith("desktop-v")) throw new Error("Invalid desktop release tag");
-const publicRoot = readFileSync(new URL("../packaging/linux-repository-url.txt", import.meta.url), "utf8").trim();
+const publicRoot = process.env.PKG_REPO_R2_PUBLIC_ROOT
+  ?? readFileSync(new URL("../packaging/linux-repository-url.txt", import.meta.url), "utf8").trim();
 const legacyStableTag = "desktop-updates-stable";
 const gh = (...args) => execFileSync("gh", [...args, "--repo", repo], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 const metadata = JSON.parse(gh("release", "view", tag, "--json", "tagName,isDraft,isPrerelease"));
 if (metadata.isDraft) throw new Error("Draft releases cannot advance an update channel");
 const release = publishedRelease(metadata.tagName, metadata.isPrerelease);
 if (release.tag !== tag) throw new Error("Release metadata does not match the requested tag");
-const prefix = `https://github.com/${repo}/releases/download/${tag}/`;
+const releaseRoot = process.env.GITHUB_RELEASES_ROOT ?? `https://github.com/${repo}/releases/download`;
+const prefix = `${releaseRoot}/${tag}/`;
 async function request(url, options = {}, allowMissing = false) {
   const response = await fetch(url, { ...options, signal: AbortSignal.timeout(30_000) });
   if (allowMissing && response.status === 404) return undefined;
@@ -28,8 +30,12 @@ async function request(url, options = {}, allowMissing = false) {
   return response;
 }
 
-function readFeed(key) {
-  return request(`${publicRoot}/${key}`, { headers: { "Cache-Control": "no-cache" } }, true);
+function readFeed(key, { revalidate = false } = {}) {
+  const url = `${publicRoot}/${key}`;
+  return request(url, {
+    ...(revalidate ? { cache: "no-store" } : {}),
+    headers: { "Cache-Control": "no-cache" },
+  }, true);
 }
 
 async function readVersion(response, key) {
@@ -37,6 +43,21 @@ async function readVersion(response, key) {
   const { version } = await response.json();
   if (typeof version !== "string" || !version) throw new Error(`Missing version in ${key}`);
   return version;
+}
+
+async function readLegacyStableVersion({ revalidate = false } = {}) {
+  const url = `${releaseRoot}/${legacyStableTag}/latest.json`;
+  return readVersion(await request(url, {
+    ...(revalidate ? { cache: "no-store" } : {}),
+    headers: { "Cache-Control": "no-cache" },
+  }), `${legacyStableTag}/latest.json`);
+}
+
+async function assertPublishedVersion(key, expected, read) {
+  const served = await read();
+  if (served !== expected) {
+    throw new Error(`Read-back mismatch for ${key}: expected ${expected}, served ${served ?? "missing"}`);
+  }
 }
 
 function upload(key, contentType, input) {
@@ -57,13 +78,22 @@ for (const platform of selectedTargets) {
 
 const feeds = updateFeeds(manifest, selectedTargets);
 const legacyManifest = release.channel === "stable" && feeds.get("latest.json");
-const advanceLegacy = legacyManifest && await legacyStableNeedsUpdate();
 
 // Stable releases also advance the beta feed so beta users receive them.
 for (const channel of release.channel === "stable" ? ["stable", "beta"] : ["beta"]) {
   await advance(channel);
 }
-if (advanceLegacy) await publishLegacyStable(legacyManifest);
+
+if (legacyManifest) {
+  console.log("=== Legacy GitHub stable feed bridge ===");
+  try {
+    if (await legacyStableNeedsUpdate()) await publishLegacyStable(legacyManifest);
+    else console.log(`Legacy stable feed already includes ${release.version}`);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`Legacy bridge publish failed: ${message}`, { cause: error });
+  }
+}
 
 async function legacyStableNeedsUpdate() {
   // Uploads preserve the legacy release's mutable state. A release edit can
@@ -75,10 +105,7 @@ async function legacyStableNeedsUpdate() {
     throw new Error(`Refusing to publish: ${legacyStableTag} must be published and mutable`);
   }
   const current = legacy.assets.some(({ name }) => name === "latest.json")
-    ? await readVersion(await request(
-      `https://github.com/${repo}/releases/download/${legacyStableTag}/latest.json`,
-      { headers: { "Cache-Control": "no-cache" } },
-    ), `${legacyStableTag}/latest.json`)
+    ? await readLegacyStableVersion()
     : undefined;
   return shouldAdvance(release.version, current, "stable");
 }
@@ -89,6 +116,11 @@ async function publishLegacyStable(candidate) {
     const file = path.join(directory, "latest.json");
     await writeFile(file, `${JSON.stringify(candidate, null, 2)}\n`);
     gh("release", "upload", legacyStableTag, file, "--clobber");
+    await assertPublishedVersion(
+      `${legacyStableTag}/latest.json`,
+      release.version,
+      () => readLegacyStableVersion({ revalidate: true }),
+    );
     console.log(`Advanced legacy stable feed to ${release.version}`);
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -104,6 +136,8 @@ async function advance(channel) {
     const advances = shouldAdvance(release.version, current, channel);
     if (advances) {
       upload(key, "application/json", `${JSON.stringify(candidate, null, 2)}\n`);
+      await assertPublishedVersion(key, release.version, async () =>
+        readVersion(await readFeed(key, { revalidate: true }), key));
       advanced = true;
     }
     if (name === "latest.json") {
@@ -115,6 +149,13 @@ async function advance(channel) {
       if (response && !published) throw new Error(`Missing version in ${versionKey}`);
       if (shouldAdvance(version, published, channel)) {
         upload(versionKey, "text/plain", `${version}\n`);
+        await assertPublishedVersion(versionKey, version, async () => {
+          const response = await readFeed(versionKey, { revalidate: true });
+          if (!response) return undefined;
+          const served = (await response.text()).trim();
+          if (!served) throw new Error(`Missing version in ${versionKey}`);
+          return served;
+        });
         console.log(`Advanced ${versionKey} to ${version}`);
       }
     }

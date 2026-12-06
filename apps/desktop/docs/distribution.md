@@ -124,9 +124,12 @@ succeeded, the Direct release proceeds:
    tooling. The verify job generates the SBOMs on every run; they are not
    release assets;
 2. publishes it (stable releases become Latest);
-3. advances the updater feeds on the package host, with an upload-only bridge
-   for the legacy GitHub stable feed. After a transient GitHub or R2 failure,
-   use **Re-run failed jobs**, which also runs the skipped npm publish.
+3. advances the authoritative updater feeds on the package host, verifies each
+   uploaded version through the public endpoint, then runs the upload-only
+   bridge for the legacy GitHub stable feed. A bridge failure leaves the R2
+   feeds published and reports a separate error. After a transient GitHub or
+   R2 failure, use **Re-run failed jobs**, which also runs the skipped npm
+   publish.
    Dispatching `desktop-update-feed.yml` separately leaves `publish-npm`
    skipped in the release run. In that case also dispatch
    `private-ai-proxy-npm.yml` on the tag with `release_tag` set to the tag and
@@ -566,12 +569,14 @@ Versioned GitHub releases still host the packages, signed with the updater
 key and verified before installation.
 
 The legacy GitHub `desktop-updates-stable` release is an upload-only bridge
-for older stable-channel clients. The publisher checks that it is published
-and mutable before writing either destination. Editing that release can
-make it immutable. The legacy `desktop-updates-beta` release is immutable
-and frozen. Beta-channel builds up through 0.13.0-beta.1 must update manually
-or switch to the stable channel and wait for a stable version newer than
-their installed build.
+for older stable-channel clients. The publisher advances and verifies the R2
+feeds first, then checks that the bridge release is published and mutable.
+A locked bridge therefore cannot block an R2 release. A bridge failure is
+reported separately after the R2 publish and can be retried once the release
+is mutable. Editing that release can make it immutable. The legacy
+`desktop-updates-beta` release is immutable and frozen. Beta-channel builds up
+through 0.13.0-beta.1 must update manually or switch to the stable channel and
+wait for a stable version newer than their installed build.
 
 The desktop app checks every six hours, after a failed check with backoff from
 one minute, and when **Check for Updates** in Settings > About (or the macOS
