@@ -320,7 +320,7 @@ stay in `extra`.
 | [SecretAI](providers/secret-ai/verification.md) | No attested device count (the SEV-SNP launch measurement does not cover PCI devices) and no measured boot-time GPU gate. |
 | [ArmetAI](providers/armet-ai/verification.md) | The TD binds GPU and NVSwitch evidence into `report_data`, but the gateway verifies only the GPU half and does not check the Protected PCIe topology or mode. |
 | [NEAR AI](providers/near-ai/verification.md) | Model CVMs run 8×H200 in Protected PCIe mode with 4 NVSwitches that nothing attests, there is no boot-time GPU gate, and the router does not require GPU evidence. |
-| [Privatemode](providers/privatemode/verification.md) | Workers gate on in-VM GPU attestation, but the proxy runs in dynamic manifest mode, so the manifest in effect is not bound to the session, and no GPU evidence reaches the gateway. |
+| [Privatemode](providers/privatemode/verification.md) | GPU workers gate on in-VM GPU attestation, but `unstructured-api` holds the same inference secret and decrypts any request without a GPU attestation or an attested device count. The manifest in effect is also not bound to the session, and no GPU evidence reaches the gateway. |
 | [0G](providers/0g-private-computer/verification.md) | Brokers run dstack 0.5.15 with 8 GPUs and 4 NVSwitches and no boot-time GPU gate, and the adapter does not verify the VM configuration. |
 
 ## Session scope
