@@ -52,7 +52,7 @@ function PrivacyVerification({ state }: { state: AppState }): React.JSX.Element 
       ok: verified && identity?.trustLevel === "hardware_verified",
       title: "Service identity",
       detail: verified && identity
-        ? `Hardware attestation checked: ${hardwareName(identity.teeType)}, ${trustName(identity.trustLevel).toLowerCase()}, built from source ${identity.source.repoCommit ? shorten(identity.source.repoCommit, 11) : "(unknown)"}.`
+        ? `Hardware attestation checked: ${hardwareName(identity.teeType)}, ${trustName(identity.trustLevel).toLowerCase()}; the service reports source commit ${identity.source.repoCommit ? shorten(identity.source.repoCommit, 11) : "(unknown)"}.`
         : "No current identity verification. Any retained evidence below is historical.",
     },
     {
@@ -93,14 +93,14 @@ function PrivacyVerification({ state }: { state: AppState }): React.JSX.Element 
           <div className="grid grid-cols-2 gap-x-5 gap-y-4 p-3.5">
             <Detail label="Hardware" value={hardwareName(identity.teeType)} />
             <Detail label="Trust" value={trustName(identity.trustLevel)} />
-            <Detail label="Source commit" value={identity.source.repoCommit ?? "Unknown"} mono wide />
+            <Detail label="Reported source commit" value={identity.source.repoCommit ?? "Unknown"} mono wide />
             <Detail label="Valid until" value={formatTimestamp(identity.keysetNotAfter * 1_000, true)} />
             <Detail label="Serving mode" value={identity.serving} />
             <Detail label="Channel" value={verified && passed("id-6") ? "SPKI-pinned attested TLS" : "Not established"} />
             <Detail label="Keyset digest" value={identity.keysetDigest} mono wide />
             {identity.tlsSpki && <Detail label="TLS public key" value={identity.tlsSpki} mono wide />}
-            {identity.source.repoUrl && <Detail label="Source repository" value={identity.source.repoUrl} mono wide />}
-            {identity.source.imageDigest && <Detail label="Image digest" value={identity.source.imageDigest} mono wide />}
+            {identity.source.repoUrl && <Detail label="Reported repository" value={identity.source.repoUrl} mono wide />}
+            {identity.source.imageDigest && <Detail label="Reported image digest" value={identity.source.imageDigest} mono wide />}
           </div>
         </section>
       )}
