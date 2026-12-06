@@ -1,0 +1,32 @@
+name: Desktop Rust toolchain
+description: Install the Rust toolchain selected by the desktop rust-toolchain.toml
+inputs:
+  components:
+    description: Comma-separated Rust components to install in addition to the file's toolchain
+    default: ''
+  targets:
+    description: Comma-separated Rust targets to install
+    default: ''
+outputs:
+  cachekey:
+    description: Short hash of the installed rustc version
+    value: ${{ steps.rust.outputs.cachekey }}
+  name:
+    description: Name of the selected Rust toolchain
+    value: ${{ steps.rust.outputs.name }}
+runs:
+  using: composite
+  steps:
+    - id: channel
+      name: Read desktop Rust channel
+      shell: bash
+      run: |
+        channel="$(sed -n 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' apps/desktop/rust-toolchain.toml | head -n 1)"
+        test -n "$channel"
+        echo "channel=$channel" >> "$GITHUB_OUTPUT"
+    - id: rust
+      uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      with:
+        toolchain: ${{ steps.channel.outputs.channel }}
+        components: ${{ inputs.components }}
+        targets: ${{ inputs.targets }}

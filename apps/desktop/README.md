@@ -161,7 +161,7 @@ Requirements:
 
 - Node.js 22.22.2 or later in the 22.x series, 24.15.0 or later in the 24.x series, or 26 and newer
 - npm 12.2.3
-- Current Rust stable toolchain (1.98 or newer)
+- Rust 1.100.1 with rustfmt and clippy
 - Tauri platform dependencies for the host OS
 - Xcode 26 or newer when generating the adaptive macOS icon
 
