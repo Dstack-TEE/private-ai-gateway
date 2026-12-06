@@ -470,7 +470,8 @@ async fn appraise_provenance(
 }
 
 /// The app-id and KMS root a verified custody chain names, whatever the
-/// custody policy.
+/// custody policy. A keyset that declares another subject has none: no policy
+/// would accept it.
 fn custody_anchor(
     evidence: &Value,
     keyset: &WorkloadKeyset,
@@ -478,10 +479,15 @@ fn custody_anchor(
 ) -> Option<CustodyAnchor> {
     let custody =
         aci_verify::dstack::verify_dstack_kms_receipt_custody(evidence, keyset, &app_id).ok()?;
-    Some(CustodyAnchor {
+    let anchor = CustodyAnchor {
         app_id,
         kms_root_public_key: custody.root_public_key,
-    })
+    };
+    keyset
+        .subject
+        .as_ref()
+        .is_none_or(|subject| *subject == anchor.subject())
+        .then_some(anchor)
 }
 
 fn appraise_custody(
@@ -725,10 +731,9 @@ mod tests {
             format!("app-id:0x{}", hex::encode(APP_ID))
         );
         let policy_root = anchor.kms_root_public_key.clone();
-        let pinned = desktop_core::gateway_identity::PinnedIdentity {
+        let pinned = desktop_core::gateway_identity::GatewayIdentity {
             subject: anchor.subject(),
             kms_root: anchor.kms_root_public_key,
-            pinned_at: 0,
         }
         .anchors();
         let policy =
@@ -753,6 +758,18 @@ mod tests {
             Some(policy_root.clone())
         );
         assert!(!appraise(&report, &keyset, &[0xcd; 20]).passed());
+        // No chain at all blocks once pinned, and offers nothing to trust.
+        let mut unproven = report.clone();
+        unproven.attestation.evidence = serde_json::json!({});
+        let missing = appraise(&unproven, &keyset, &APP_ID);
+        assert!(matches!(missing.outcome, Outcome::Failed(_)));
+        assert!(custody_anchor(&serde_json::json!({}), &keyset, APP_ID.to_vec()).is_none());
+        // Nor is an identity pinned that the keyset contradicts.
+        let mut contradicted = keyset.clone();
+        contradicted.subject = Some("app-id:0xcd".into());
+        assert!(
+            custody_anchor(&report.attestation.evidence, &contradicted, APP_ID.to_vec()).is_none()
+        );
     }
 
     /// The preset gateways' built-in identity is a valid policy that accepts

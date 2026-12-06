@@ -1,5 +1,6 @@
 use super::*;
 use crate::verifier_session::Reverified;
+use desktop_core::gateway_identity::{GatewayIdentity, PinStore};
 
 impl DesktopRuntime {
     pub async fn save_configuration(
@@ -279,31 +280,27 @@ impl DesktopRuntime {
         Ok(self.state())
     }
 
-    /// Forgets the identity pinned on first use for a profile's gateway, so
-    /// the next verification pins the one it presents then, as removing a
-    /// `known_hosts` entry does. Protection restarts when it is on for the
-    /// profile; otherwise the next start pins.
-    pub fn trust_gateway_identity(self: &Arc<Self>, profile_id: String) -> Result<AppState, Error> {
+    /// Pins the presented identity the user reviewed for the active
+    /// profile's gateway, and only that one: a gateway presenting another by
+    /// now stays blocked. Also during an automatic retry, which it replaces.
+    pub fn trust_gateway_identity(
+        self: &Arc<Self>,
+        profile_id: String,
+        identity: GatewayIdentity,
+    ) -> Result<AppState, Error> {
         let _operation = self.configuration_change()?;
         let state = self.state();
-        if state.status == VerificationStatus::Verifying {
-            return Err(Error::verifying(&state));
-        }
-        let profile = self
-            .settings
-            .config()?
-            .profiles
-            .get(&profile_id)
-            .cloned()
-            .ok_or_else(|| Error::invalid_state("Confidential AI profile not found"))?;
-        if profile.anchors().is_some() {
-            return Err(Error::invalid_state(
-                "This profile's gateway identity is built in or set in config.toml, not pinned on first use. Update the app or config.toml to accept a new identity.",
-            ));
-        }
-        desktop_core::gateway_identity::PinStore::at(&self.data_dir).forget(&profile.remote_url)?;
-        let restart = state.active_profile_id == profile_id && self.restart_needed(&state)?;
-        if restart {
+        let change = state
+            .gateway_identity_changed
+            .as_ref()
+            .filter(|change| state.active_profile_id == profile_id && change.presented == identity)
+            .ok_or_else(|| {
+                Error::invalid_state(
+                    "The active profile's gateway does not present this identity. Review the current one before trusting it.",
+                )
+            })?;
+        PinStore::at(&self.data_dir).pin(&change.remote_url, identity)?;
+        if self.restart_needed(&state)? {
             self.pause_protection()?;
             if let Err(error) = self.start_inner(state.config) {
                 self.report_error(error);

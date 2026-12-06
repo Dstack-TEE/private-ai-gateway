@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use desktop_core::gateway_identity::{GatewayIdentity, GatewayIdentityChange};
 use desktop_core::{
     client::{CallError, Client, Watched},
     contracts::*,
@@ -529,10 +530,12 @@ fn unverified(state: &AppState) -> CallError {
         message.push_str(" The background service keeps retrying until pap stop.");
     }
     if state.verification_failed {
-        CallError::Api(protocol::Error::new(
-            protocol::ErrorCode::ServiceVerificationFailed,
-            message,
-        ))
+        let code = if state.gateway_identity_changed.is_some() {
+            protocol::ErrorCode::GatewayIdentityChanged
+        } else {
+            protocol::ErrorCode::ServiceVerificationFailed
+        };
+        CallError::Api(protocol::Error::new(code, message))
     } else {
         message.into()
     }
@@ -714,13 +717,43 @@ fn profiles(client: &Client, global: &Global, command: &Profiles) -> Result<Valu
                 profile_id: id.clone(),
             })?)
         }
-        Profiles::TrustIdentity { id } => {
+        Profiles::TrustIdentity {
+            id,
+            app_id,
+            kms_root,
+        } => {
+            let state = client.state()?;
+            let change = state
+                .gateway_identity_changed
+                .clone()
+                .filter(|_| state.active_profile_id == *id)
+                .ok_or(
+                    "This profile has no changed gateway identity to trust. It must be active with protection on; inspect pap status.",
+                )?;
+            let identity = match app_id.clone().zip(kms_root.clone()) {
+                Some((subject, kms_root)) => GatewayIdentity { subject, kms_root },
+                None if global.yes => {
+                    return Err("With --yes, name the identity you reviewed with --app-id and --kms-root; pap status shows it.".into())
+                }
+                None => change.presented.clone(),
+            };
+            let GatewayIdentityChange {
+                remote_url, pinned, ..
+            } = &change;
             confirm(
                 global,
-                "Trust the identity this gateway presents now? Do this only if you expected it to change.",
+                &format!(
+                    "Gateway: {}\nPinned:  {}, KMS root {}\nNew:     {}, KMS root {}\nTrust the new identity for every profile using this URL? Do this only if you expected the change.",
+                    private_ai_proxy::safe(remote_url),
+                    private_ai_proxy::safe(&pinned.subject),
+                    private_ai_proxy::safe(&pinned.kms_root),
+                    private_ai_proxy::safe(&identity.subject),
+                    private_ai_proxy::safe(&identity.kms_root)
+                ),
             )?;
             value(client.call(rpc::TrustGatewayIdentity {
                 profile_id: id.clone(),
+                identity,
             })?)
         }
         Profiles::Remove { id } => {

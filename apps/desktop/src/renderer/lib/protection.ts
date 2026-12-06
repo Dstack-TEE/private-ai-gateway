@@ -21,6 +21,11 @@ export function hasLiveVerification(state: AppState): boolean {
   return state.protection.phase === "protected" && state.identity?.trustLevel === "hardware_verified";
 }
 
+/** Protected, but the gateway proves no identity to hold it to (id-5 skipped). */
+export function gatewayUnpinned(state: AppState): boolean {
+  return hasLiveVerification(state) && state.checks.some((check) => check.id === "id-5" && check.status === "skip");
+}
+
 export function activeProfile(state: AppState): ConfidentialProfile | undefined {
   return state.profiles.find((profile) => profile.id === state.activeProfileId);
 }

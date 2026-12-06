@@ -28,6 +28,7 @@ use desktop_core::contracts::{
     ServiceIdentity, SourceProvenance, StartConfig, UsageSummary, VerificationCheck,
     VerificationStatus,
 };
+use desktop_core::gateway_identity::{GatewayAnchors, GatewayIdentityChange};
 use desktop_core::listen::ResolvedListen;
 use desktop_core::now_secs;
 use serde_json::{Map, Value};
@@ -93,6 +94,7 @@ pub enum VerifierEvent {
     Fatal {
         error: Error,
         verification: Option<Value>,
+        identity_change: Option<GatewayIdentityChange>,
     },
     Terminated {
         error: Option<String>,
@@ -103,7 +105,7 @@ pub enum VerifierEvent {
 pub struct VerifierConfig {
     pub remote_url: String,
     /// The identity the service must prove; `None` pins it on first use.
-    pub anchors: Option<desktop_core::gateway_identity::GatewayAnchors>,
+    pub anchors: Option<GatewayAnchors>,
 }
 
 /// What attesting a protecting session's service again found.
@@ -194,7 +196,7 @@ impl RuntimeState {
         self.state.identity = Some(parse_identity(identity));
         self.state.checks = parse_checks(Some(&identity.verification));
         self.state.verification_failed = false;
-        self.state.gateway_identity_changed = false;
+        self.state.gateway_identity_changed = None;
         self.state.error = None;
         self.identity_ready = true;
     }
@@ -213,7 +215,6 @@ impl RuntimeState {
     fn end_failed_verification(&mut self) {
         if self.state.verification_failed {
             self.state.verification_failed = false;
-            self.state.gateway_identity_changed = false;
             self.state.checks.clear();
         }
     }
@@ -338,13 +339,8 @@ impl SessionManager {
         // A retry keeps showing the failed verification it retries until its
         // own result replaces it.
         let retried_failure =
-            (continuing && !verification_only && runtime.state.verification_failed).then(|| {
-                (
-                    runtime.state.checks.clone(),
-                    runtime.state.error.clone(),
-                    runtime.state.gateway_identity_changed,
-                )
-            });
+            (continuing && !verification_only && runtime.state.verification_failed)
+                .then(|| (runtime.state.checks.clone(), runtime.state.error.clone()));
         runtime.state = AppState {
             status: VerificationStatus::Verifying,
             configuration_verification: verification_only,
@@ -368,9 +364,8 @@ impl SessionManager {
             },
             ..Self::carried(&runtime.state)
         };
-        if let Some((checks, error, gateway_identity_changed)) = retried_failure {
+        if let Some((checks, error)) = retried_failure {
             runtime.state.verification_failed = true;
-            runtime.state.gateway_identity_changed = gateway_identity_changed;
             runtime.state.checks = checks;
             runtime.state.error = error;
         }
@@ -519,6 +514,8 @@ impl SessionManager {
         runtime.state.session_active = reconnecting && runtime.state.session_active;
         if reconnecting {
             runtime.state.protected_since = protected_since;
+        } else {
+            runtime.state.gateway_identity_changed = None;
         }
         let epoch = runtime.epoch;
         let session_id = runtime.session_id.clone();
@@ -541,7 +538,8 @@ impl SessionManager {
 
     /// What survives a stop or restart of the verifier: the settings and
     /// their files, key status, the local endpoint, the session and its
-    /// activity, and the last verified catalog for agent projection. Anything
+    /// activity, a changed gateway identity, and the last verified catalog for
+    /// agent projection. Anything
     /// else, a new field included, starts from its default.
     fn carried(previous: &AppState) -> AppState {
         AppState {
@@ -560,6 +558,7 @@ impl SessionManager {
             activity: previous.activity.clone(),
             session_id: previous.session_id.clone(),
             session_active: previous.session_active,
+            gateway_identity_changed: previous.gateway_identity_changed.clone(),
             session_usage: previous.session_usage.clone(),
             usage_revision: previous.usage_revision,
             catalog: previous.catalog.clone(),
@@ -612,6 +611,7 @@ impl SessionManager {
         set_profiles(&mut runtime.state, profiles, active_profile_id, config);
         runtime.state.remote_url = None;
         runtime.state.identity = None;
+        runtime.state.gateway_identity_changed = None;
         runtime.state.checks.clear();
         runtime.state.error = None;
         if retain_catalog {
@@ -666,8 +666,13 @@ impl SessionManager {
         self.update(|state| state.error = Some(message));
     }
 
+    /// Ends what a reconnect would go on with; a changed gateway identity
+    /// may not be the one of the configuration started next.
     pub fn cancel_reconnection(&self) {
-        self.update(|state| state.reconnecting = false);
+        self.update(|state| {
+            state.reconnecting = false;
+            state.gateway_identity_changed = None;
+        });
     }
 
     pub fn clear_session_usage(&self) {

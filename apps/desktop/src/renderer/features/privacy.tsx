@@ -8,8 +8,8 @@ import { useConfirm } from "../components/confirm";
 import { desktopApi } from "../lib/environment";
 import { errorMessage } from "../lib/error-message";
 import { useSetAppState } from "../lib/use-app-state";
-import type { AppState, Tone, VerificationCheck } from "../../shared/contracts";
-import { checkTitle, hasLiveVerification } from "../lib/protection";
+import type { AppState, GatewayIdentity, GatewayIdentityChange, Tone, VerificationCheck } from "../../shared/contracts";
+import { checkTitle, gatewayUnpinned, hasLiveVerification } from "../lib/protection";
 import { useShell } from "../lib/shell";
 import { formatTimestamp, hardwareName, shorten, trustName } from "../lib/format";
 import { Detail } from "../components/detail";
@@ -31,33 +31,41 @@ export function PrivacyDialog(control: DialogControl): React.JSX.Element {
   // background service is the problem, and its error the cause.
   const failure = state.protection.tone === "danger" ? state.endpointError ?? state.error : undefined;
   const cause = state.backendConnected === false && state.error !== failure ? state.error : undefined;
+  const change = state.gatewayIdentityChanged;
+  // The identities below replace the changed identity's own error text.
+  const reason = change && state.verificationFailed ? "The gateway proves a different identity than the one pinned for it. Protection stays off." : failure;
   return <AppDialog {...control} title="Privacy verification" className="sm:max-w-2xl">
-    {failure && <Alert variant="destructive"><AlertTitle>{state.protection.title}</AlertTitle><AlertDescription className="wrap-anywhere"><p>{failure}</p>{cause && <p>Details: {cause}</p>}{state.gatewayIdentityChanged && <TrustNewIdentity profileId={state.activeProfileId} />}</AlertDescription></Alert>}
-    <AppDialogBody label="Privacy verification details"><PrivacyVerification state={state} /></AppDialogBody>
+    <AppDialogBody label="Privacy verification details">
+      {(reason || change) && <Alert variant="destructive" className="mb-4"><AlertTitle>{state.protection.title}</AlertTitle><AlertDescription className="wrap-anywhere">{reason && <p>{reason}</p>}{cause && <p>Details: {cause}</p>}{change && <TrustNewIdentity profileId={state.activeProfileId} change={change} />}</AlertDescription></Alert>}
+      <PrivacyVerification state={state} />
+    </AppDialogBody>
     <DoneFooter />
   </AppDialog>;
 }
 
 /**
- * The explicit way past a changed gateway identity, as SSH asks the user to
- * remove the old `known_hosts` entry: the next verification pins whatever
- * identity the gateway presents then.
+ * The explicit way past a changed gateway identity: it shows what was pinned
+ * and what the gateway presents, and trusts exactly the identity shown.
  */
-function TrustNewIdentity({ profileId }: { profileId: string }): React.JSX.Element {
+function TrustNewIdentity({ profileId, change }: { profileId: string; change: GatewayIdentityChange }): React.JSX.Element {
   const confirm = useConfirm();
   const setState = useSetAppState();
   const trust = useMutation({
     mutationFn: async () => {
+      const { subject, kmsRoot } = change.presented;
       if (!await confirm({
         title: "Trust the new gateway identity?",
-        message: "Do this only if you expected the gateway to change, for example after its operator redeployed it. The identity the gateway presents at the next verification is pinned, and your API key is sent to it.",
+        message: `${subject}\nKMS root ${kmsRoot}\n\nThis applies to every profile using ${change.remoteUrl}, and your API key and prompts will be sent to this gateway. Trust it only if you expected the change.`,
         confirmLabel: "Trust New Identity",
         destructive: true,
       })) return;
-      setState(await desktopApi.trustGatewayIdentity(profileId));
+      setState(await desktopApi.trustGatewayIdentity(profileId, change.presented));
     },
   });
-  return <div className="mt-2 grid justify-items-start gap-1">
+  const identity = (label: string, { subject, kmsRoot }: GatewayIdentity) => <div><dt className="font-medium">{label}</dt><dd className="font-mono text-xs select-text">{subject}<br />KMS root {kmsRoot}</dd></div>;
+  return <div className="mt-2 grid justify-items-start gap-2">
+    <dl className="grid gap-2">{identity("Now presented", change.presented)}{identity("Pinned", change.pinned)}</dl>
+    <p>If you expected this change, trusting it applies to every profile using {change.remoteUrl}.</p>
     <Button variant="outline" size="sm" disabled={trust.isPending} onClick={() => trust.mutate()}>Trust New Identity…</Button>
     {trust.error && <p>{errorMessage(trust.error)}</p>}
   </div>;
@@ -83,7 +91,7 @@ function PrivacyVerification({ state }: { state: AppState }): React.JSX.Element 
       ok: verified && identity?.trustLevel === "hardware_verified" && passed("id-5"),
       title: "Service identity",
       detail: verified && identity
-        ? `Hardware attestation checked: ${hardwareName(identity.teeType)}, ${trustName(identity.trustLevel).toLowerCase()}. ${passed("id-5") ? "The gateway proved the dstack app-id and KMS root this profile trusts." : "The gateway's app identity was not checked."} The source it declares${identity.source.repoCommit ? ` (${shorten(identity.source.repoCommit, 11)})` : ""} is published by the service, not rebuilt here.`
+        ? `Hardware attestation checked: ${hardwareName(identity.teeType)}, ${trustName(identity.trustLevel).toLowerCase()}. ${passed("id-5") ? "The gateway proved the dstack app-id and KMS root this profile trusts." : "This gateway’s identity is not pinned because it proves no key custody: another attested app at this URL would not be detected."} The source it declares${identity.source.repoCommit ? ` (${shorten(identity.source.repoCommit, 11)})` : ""} is published by the service, not rebuilt here.`
         : "No current identity verification. Any retained evidence below is historical.",
     },
     {
@@ -101,7 +109,7 @@ function PrivacyVerification({ state }: { state: AppState }): React.JSX.Element 
       <VerificationVerdict
         tone={verdictTone}
         icon={VerdictIcon}
-        title={verified ? "Service identity and connection verified" : state.status === "verifying" ? "Checking the service" : "No verified live connection"}
+        title={verified ? gatewayUnpinned(state) ? "Hardware and connection verified; identity not pinned" : "Service identity and connection verified" : state.status === "verifying" ? "Checking the service" : "No verified live connection"}
         detail={verified ? "This app checked the service’s hardware evidence and bound the encrypted connection to its attested key." : "A saved profile is not evidence of a currently protected connection. Protection must establish a new verified session."}
       />
       <div className="mt-4">

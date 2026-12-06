@@ -8,6 +8,7 @@ import type {
   AccountFunding,
   CliRegistration,
   AppState,
+  GatewayIdentity,
   DownloadEvent,
   LaunchPreference,
   LaunchPreferences,
@@ -108,8 +109,8 @@ export interface DesktopApi {
   openTopUp(provider: ServiceProvider, scopeSlug?: string): Promise<void>;
   cancelAccountLogin(id: string): UiResult<"cancel_account_login">;
   activateProfile(profileId: string): UiResult<"activate_profile">;
-  /** Forget a custom profile's pinned gateway identity so the next verification pins the one it presents. */
-  trustGatewayIdentity(profileId: string): UiResult<"trust_gateway_identity">;
+  /** Pins the changed gateway identity the user reviewed. */
+  trustGatewayIdentity(profileId: string, identity: GatewayIdentity): UiResult<"trust_gateway_identity">;
   deleteProfile(profileId: string): UiResult<"delete_profile">;
   stop(): UiResult<"stop">;
   queryUsage(query: UsageQuery): UiResult<"query_usage">;

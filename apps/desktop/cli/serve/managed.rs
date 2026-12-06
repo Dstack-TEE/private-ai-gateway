@@ -14,14 +14,16 @@ use desktop_runtime::verifier_session::{
     VerifierConfig, VerifierEvent, VerifierEventSink, VerifierLauncher, VerifierTask,
 };
 
-use super::{initialize, proxy_request, text_response, ProxyState, Reporter, VerifierOptions};
-use desktop_core::gateway_identity::{PinStore, PinnedIdentity};
+use super::{
+    initialize_verified, proxy_request, text_response, ProxyState, Reporter, VerifierOptions,
+};
+use desktop_core::gateway_identity::{GatewayIdentity, GatewayIdentityChange, PinStore};
 use desktop_runtime::verifier_session::IdentityEvent;
 
 use crate::aci::verifier::{CustodyAnchor, CustodyPolicy};
 use crate::checks::VerifierPolicy;
 use crate::transcript::{Check, CheckDef, Status, Transcript, ID_1, ID_5};
-use crate::verify::{verify_service, VerifyError};
+use crate::verify::{verify_service, ServiceVerification, VerifyError};
 
 impl VerifiedService for ProxyState {
     fn call(
@@ -135,10 +137,15 @@ impl VerifierLauncher for InProcessVerifierLauncher {
         let worker_events = events.clone();
         let task = self.spawn_task(events, move |cancelled| async move {
             let reporter = managed_reporter(requests);
-            let remote_url = config.remote_url.clone();
+            let base_url = config.remote_url.clone();
+            let verify = move |policy: VerifierPolicy| {
+                let base_url = base_url.clone();
+                async move { verify_service(&base_url, None, &policy, false).await }
+            };
+            let pins = PinStore::open()?;
             let verified = tokio::select! {
                 _ = cancelled.cancelled() => return Ok::<(), String>(()),
-                result = verify_gateway(config, reporter, worker_events.clone(), cancelled.clone()) => result,
+                result = verify_gateway(config, &pins, verify, reporter, worker_events.clone(), cancelled.clone()) => result,
             };
             match verified {
                 Ok((state, identity, remote_url)) => {
@@ -150,7 +157,7 @@ impl VerifierLauncher for InProcessVerifierLauncher {
                     cancelled.cancelled().await;
                     Ok::<(), String>(())
                 }
-                Err((error, pinned)) => {
+                Err((error, identity_change)) => {
                     let detail = error.to_string();
                     let (error, verification) = match error {
                         VerifyError::Service(error) => (
@@ -162,10 +169,10 @@ impl VerifierLauncher for InProcessVerifierLauncher {
                             None,
                         ),
                         VerifyError::Rejected(transcript) => {
-                            let error = match pinned.filter(|_| custody_failed(&transcript)) {
-                                Some(pinned) => protocol::Error::new(
+                            let error = match &identity_change {
+                                Some(change) => protocol::Error::new(
                                     ErrorCode::GatewayIdentityChanged,
-                                    identity_changed(&remote_url, &pinned, &transcript),
+                                    identity_changed(change),
                                 ),
                                 None => protocol::Error::new(
                                     ErrorCode::ServiceVerificationFailed,
@@ -179,6 +186,7 @@ impl VerifierLauncher for InProcessVerifierLauncher {
                     worker_events(VerifierEvent::Fatal {
                         error,
                         verification,
+                        identity_change: identity_change.map(|change| *change),
                     });
                     Err(detail)
                 }
@@ -191,36 +199,83 @@ impl VerifierLauncher for InProcessVerifierLauncher {
 type Verified = (Arc<ProxyState>, IdentityEvent, String);
 
 /// Verifies the service as the gateway its profile trusts: the identity built
-/// in or configured for it, or else the one pinned on first use. Every later
-/// re-verification holds it to the same identity. A failure carries the pinned
-/// identity, when there was one, to tell a changed gateway apart.
-async fn verify_gateway(
+/// in or configured for it, or else the one pinned for its URL. An unpinned
+/// gateway that verifies is pinned to the identity it proves, as SSH records
+/// an unknown host's key in `known_hosts`; one that proves none is verified
+/// without (id-5 is skipped). Every re-verification uses the same policy. A
+/// failure carries the changed identity of a pinned gateway.
+async fn verify_gateway<V, F>(
     config: VerifierConfig,
+    pins: &PinStore,
+    verify: V,
     reporter: Reporter,
     events: VerifierEventSink,
     cancelled: tokio_util::sync::CancellationToken,
-) -> Result<Verified, (VerifyError, Option<PinnedIdentity>)> {
-    let (anchors, pinned) = match config.anchors {
-        Some(anchors) => (anchors, None),
-        None => {
-            let pinned = pin_on_first_use(&config.remote_url)
-                .await
-                .map_err(|error| (error, None))?;
-            (pinned.anchors(), Some(pinned))
+) -> Result<Verified, (VerifyError, Option<Box<GatewayIdentityChange>>)>
+where
+    V: Fn(VerifierPolicy) -> F,
+    F: Future<Output = Result<ServiceVerification, VerifyError>>,
+{
+    let plain = |error: VerifyError| (error, None);
+    let remote_url = config.remote_url;
+    let mut pinned = None;
+    let mut unpinnable = None;
+    if config.anchors.is_none() {
+        pinned = pins.get(&remote_url).map_err(|error| plain(error.into()))?;
+        if pinned.is_none() {
+            let verification = verify(VerifierPolicy::default()).await.map_err(plain)?;
+            let verified = verification.transcript.verified();
+            match verification.custody_anchor.as_ref().filter(|_| verified) {
+                Some(anchor) => {
+                    let identity = identity(anchor);
+                    pins.pin(&remote_url, identity.clone())
+                        .map_err(|error| plain(error.into()))?;
+                    tracing::info!(
+                        "Pinned the gateway identity of {remote_url}: {}, KMS root {}",
+                        identity.subject,
+                        identity.kms_root
+                    );
+                    pinned = Some(identity);
+                }
+                None => unpinnable = Some(verification),
+            }
         }
-    };
-    let custody = CustodyPolicy::new(anchors.accepted_subjects, anchors.accepted_kms_roots)
+    }
+    let custody = config
+        .anchors
+        .or_else(|| pinned.as_ref().map(GatewayIdentity::anchors))
+        .map(|anchors| CustodyPolicy::new(anchors.accepted_subjects, anchors.accepted_kms_roots))
+        .transpose()
         .map_err(|error| {
             let detail = format!("the profile's gateway identity is invalid: {error}");
-            (VerifyError::Failed(detail), pinned.clone())
+            plain(VerifyError::Failed(detail))
         })?;
-    initialize(
+    let policy = VerifierPolicy {
+        accepted_composes: Vec::new(),
+        custody,
+    };
+    let verification = match unpinnable {
+        Some(verification) => verification,
+        None => verify(policy.clone()).await.map_err(plain)?,
+    };
+    // Only a service that passes every other check proves who it is now.
+    let change = pinned
+        .zip(verification.custody_anchor.as_ref().map(identity))
+        .filter(|(pinned, presented)| {
+            pinned != presented && only_custody_failed(&verification.transcript)
+        })
+        .map(|(pinned, presented)| {
+            Box::new(GatewayIdentityChange {
+                remote_url: remote_url.clone(),
+                pinned,
+                presented,
+            })
+        });
+    initialize_verified(
+        verification,
         VerifierOptions {
-            base_url: config.remote_url,
-            policy: VerifierPolicy {
-                accepted_composes: Vec::new(),
-                custody: Some(custody),
-            },
+            base_url: remote_url,
+            policy,
             enforce_verified: true,
             fixed_pins: Vec::new(),
             required_claims: Vec::new(),
@@ -231,75 +286,39 @@ async fn verify_gateway(
         cancelled,
     )
     .await
-    .map_err(|error| (error, pinned))
+    .map_err(|error| (error, change))
 }
 
-/// The identity pinned for a gateway without anchors: the stored one, or the
-/// app-id and KMS root a first full verification proves, as SSH records an
-/// unknown host's key in `known_hosts`. Nothing is pinned from a service that
-/// does not verify.
-async fn pin_on_first_use(remote_url: &str) -> Result<PinnedIdentity, VerifyError> {
-    let store = PinStore::open()?;
-    if let Some(pinned) = store.get(remote_url)? {
-        return Ok(pinned);
-    }
-    let verification = verify_service(remote_url, None, &VerifierPolicy::default(), false).await?;
-    let pinned = first_use_identity(verification.transcript, verification.custody_anchor)?;
-    store.pin(remote_url, pinned.clone())?;
-    tracing::info!(
-        "Pinned the gateway identity of {remote_url} on first use: {} under KMS root {}",
-        pinned.subject,
-        pinned.kms_root
-    );
-    Ok(pinned)
-}
-
-/// The identity to pin from a first verification: only a VERIFIED service
-/// whose custody chain names its app-id and KMS root.
-fn first_use_identity(
-    mut transcript: Transcript,
-    anchor: Option<CustodyAnchor>,
-) -> Result<PinnedIdentity, VerifyError> {
-    if !transcript.verified() {
-        return Err(VerifyError::Rejected(transcript));
-    }
-    let Some(anchor) = anchor else {
-        if let Some(custody) = transcript
-            .checks
-            .iter_mut()
-            .find(|check| check.def.id == ID_5.id)
-        {
-            custody.status = Status::Fail;
-            custody.skip_reason = None;
-            custody.detail = "the service proves no dstack KMS key custody chain, so its gateway identity cannot be pinned".into();
-        }
-        return Err(VerifyError::Rejected(transcript));
-    };
-    Ok(PinnedIdentity {
+fn identity(anchor: &CustodyAnchor) -> GatewayIdentity {
+    GatewayIdentity {
         subject: anchor.subject(),
-        kms_root: anchor.kms_root_public_key,
-        pinned_at: desktop_core::now_secs(),
-    })
+        kms_root: anchor.kms_root_public_key.clone(),
+    }
 }
 
-fn custody_failed(transcript: &Transcript) -> bool {
-    transcript
-        .checks
-        .iter()
-        .any(|check| check.def.id == ID_5.id && check.status == Status::Fail)
+fn only_custody_failed(transcript: &Transcript) -> bool {
+    let passed = |id| {
+        transcript
+            .checks
+            .iter()
+            .any(|check| check.def.id == id && check.status == Status::Pass)
+    };
+    passed(ID_1.id)
+        && transcript
+            .checks
+            .iter()
+            .all(|check| (check.status == Status::Fail) == (check.def.id == ID_5.id))
 }
 
-/// A pinned gateway that no longer proves its identity: what was pinned, what
-/// the service presented, and the explicit way to accept it.
-fn identity_changed(remote_url: &str, pinned: &PinnedIdentity, transcript: &Transcript) -> String {
-    let presented = transcript
-        .checks
-        .iter()
-        .find(|check| check.def.id == ID_5.id)
-        .map_or("", |check| check.detail.as_str());
+fn identity_changed(change: &GatewayIdentityChange) -> String {
+    let GatewayIdentityChange {
+        remote_url,
+        pinned,
+        presented,
+    } = change;
     format!(
-        "Gateway identity changed: {remote_url} no longer proves the identity pinned when it was first verified ({}, KMS root {}): {presented}. Protection stays off. If you expected this, for example after the gateway was redeployed, trust the new identity from Privacy verification or with `pap profiles trust-identity <profile>`.",
-        pinned.subject, pinned.kms_root
+        "Gateway identity changed: {remote_url} now presents {}, KMS root {}; pinned is {}, KMS root {}. Protection stays off. If you expected this change, review and trust the new identity: start protection with this profile, then open Privacy verification or run `pap profiles trust-identity`.",
+        presented.subject, presented.kms_root, pinned.subject, pinned.kms_root
     )
 }
 
@@ -338,7 +357,7 @@ fn rejection(transcript: &Transcript) -> String {
         .find_map(|check| match check.def.id {
             "id-6" => Some("The service's TLS certificate is not in its attested keyset. The operator must restart or fix the gateway; protection stays off."),
             "id-3" => Some("The service's attested keys have expired. The operator must renew them; protection stays off."),
-            "id-5" => Some("The service is not the gateway this profile trusts: its dstack app-id or KMS root does not match. If the provider moved to a new gateway, update the app; protection stays off."),
+            "id-5" => Some("The service does not prove the dstack app-id and KMS root this profile trusts. For a RedPill or Phala profile, check for an app update. Protection stays off."),
             _ => None,
         })
         .unwrap_or("Protection stays off until the service passes verification.");
@@ -392,7 +411,8 @@ pub(super) fn managed_reporter(events: tokio::sync::mpsc::Sender<ProxyEvent>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transcript::{ID_2, ID_5, ID_6};
+    use crate::transcript::{ID_2, ID_6};
+    use desktop_core::gateway_identity::GatewayAnchors;
 
     /// A verdict without a failed check still says what was not verified.
     #[test]
@@ -414,64 +434,143 @@ mod tests {
         );
     }
 
-    fn verified_without_custody() -> Transcript {
-        let mut transcript = Transcript::default();
-        transcript.pass(ID_1, "ok");
-        transcript.pass(ID_2, "ok");
-        transcript.skip(ID_5, "no custody policy", "no custody policy");
-        transcript
-    }
-
-    fn anchor() -> CustodyAnchor {
+    fn anchor(byte: u8) -> CustodyAnchor {
         CustodyAnchor {
-            app_id: vec![0xab; 20],
+            app_id: vec![byte; 20],
             kms_root_public_key:
                 "02a335aea3df11d46ae0a373d3f26fbd1d208572ecc87e630e618dac693b7af721".into(),
         }
     }
 
-    #[test]
-    fn first_use_pins_only_a_verified_gateway_that_proves_its_identity() {
-        let pinned = first_use_identity(verified_without_custody(), Some(anchor())).unwrap();
-        assert_eq!(pinned.subject, format!("app-id:0x{}", "ab".repeat(20)));
-        assert_eq!(pinned.kms_root, anchor().kms_root_public_key);
-
-        // No custody chain: nothing to pin, and the custody check says why.
-        let Err(VerifyError::Rejected(transcript)) =
-            first_use_identity(verified_without_custody(), None)
-        else {
-            panic!("a gateway without a custody chain must not be pinned");
-        };
-        assert!(custody_failed(&transcript));
-        assert!(!transcript.verified());
-
-        let mut failed = verified_without_custody();
-        failed.fail(ID_6, "observed SPKI is not attested");
-        assert!(matches!(
-            first_use_identity(failed, Some(anchor())),
-            Err(VerifyError::Rejected(_))
-        ));
+    fn policy(anchors: GatewayAnchors) -> CustodyPolicy {
+        CustodyPolicy::new(anchors.accepted_subjects, anchors.accepted_kms_roots).unwrap()
     }
 
-    #[test]
-    fn a_pinned_gateway_proving_another_identity_is_reported_as_changed() {
-        let pinned = first_use_identity(verified_without_custody(), Some(anchor())).unwrap();
-        let mut transcript = Transcript::default();
-        transcript.pass(ID_1, "ok");
-        transcript.fail(
-            ID_5,
-            "measured app-id 0xcd is not accepted by the custody policy",
+    type Attempt = Result<Arc<ProxyState>, (VerifyError, Option<Box<GatewayIdentityChange>>)>;
+
+    /// Verifies a gateway that presents `presented`, passing every check but
+    /// custody, which follows the policy as the appraisal does.
+    async fn attempt(
+        pins: &PinStore,
+        anchors: Option<GatewayAnchors>,
+        presented: Option<CustodyAnchor>,
+        channel_bound: bool,
+    ) -> Attempt {
+        const URL: &str = "https://gw.example";
+        let verify = |required: VerifierPolicy| {
+            let custody_anchor = presented.clone();
+            async move {
+                let mut transcript = Transcript::default();
+                transcript.pass(ID_1, "ok");
+                match required.custody {
+                    None => transcript.skip(ID_5, "no policy", "no policy"),
+                    Some(required)
+                        if custody_anchor.as_ref().is_some_and(|anchor| {
+                            policy(identity(anchor).anchors()) == required
+                        }) =>
+                    {
+                        transcript.pass(ID_5, "ok")
+                    }
+                    Some(_) => transcript.fail(ID_5, "not accepted"),
+                }
+                if !channel_bound {
+                    transcript.fail(ID_6, "not bound");
+                }
+                let report = crate::spec_fixtures::vector_report();
+                Ok(ServiceVerification {
+                    transcript,
+                    identity: Some(crate::checks::established_identity(&report).unwrap()),
+                    report,
+                    client: crate::client::AciClient::new().unwrap(),
+                    base_url: URL.into(),
+                    host: "gw.example".into(),
+                    observed_spki: None,
+                    tls_pins: vec!["c0".repeat(32)],
+                    custody_anchor,
+                })
+            }
+        };
+        verify_gateway(
+            VerifierConfig {
+                remote_url: URL.into(),
+                anchors,
+            },
+            pins,
+            verify,
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+            Default::default(),
+        )
+        .await
+        .map(|(state, _, _)| state)
+    }
+
+    fn change(attempt: Attempt) -> Option<GatewayIdentityChange> {
+        match attempt {
+            Err((VerifyError::Rejected(_), change)) => change.map(|change| *change),
+            Err((error, _)) => panic!("{error}"),
+            Ok(_) => panic!("the gateway must be blocked"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_custom_gateway_without_a_custody_chain_works_unpinned_unless_one_is_required() {
+        let directory = tempfile::tempdir().unwrap();
+        let pins = PinStore::at(directory.path());
+        for _ in 0..2 {
+            let state = attempt(&pins, None, None, true).await.ok().unwrap();
+            assert_eq!(state.policy.custody, None);
+            assert_eq!(pins.get("https://gw.example").unwrap(), None);
+        }
+        // Built-in or configured anchors, then a pin: a missing chain blocks.
+        let required = identity(&anchor(0xaa)).anchors();
+        assert_eq!(
+            change(attempt(&pins, Some(required), None, true).await),
+            None
         );
-        assert!(custody_failed(&transcript));
-        let message = identity_changed("https://gw.example", &pinned, &transcript);
-        assert!(
-            message.starts_with("Gateway identity changed: https://gw.example"),
-            "{message}"
+        assert_eq!(pins.get("https://gw.example").unwrap(), None);
+        let state = attempt(&pins, None, Some(anchor(0xaa)), true)
+            .await
+            .ok()
+            .unwrap();
+        assert_eq!(
+            state.policy.custody,
+            Some(policy(identity(&anchor(0xaa)).anchors()))
         );
-        assert!(message.contains(&pinned.subject), "{message}");
-        assert!(message.contains("measured app-id 0xcd"), "{message}");
-        assert!(message.contains("pap profiles trust-identity"), "{message}");
-        assert!(!custody_failed(&verified_without_custody()));
+        assert_eq!(change(attempt(&pins, None, None, true).await), None);
+        assert_eq!(
+            pins.get("https://gw.example").unwrap(),
+            Some(identity(&anchor(0xaa)))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pinned_gateway_accepts_only_the_identity_the_user_trusted() {
+        let directory = tempfile::tempdir().unwrap();
+        let pins = PinStore::at(directory.path());
+        // Nothing is pinned from a service that does not verify.
+        assert_eq!(
+            change(attempt(&pins, None, Some(anchor(0xaa)), false).await),
+            None
+        );
+        assert_eq!(pins.get("https://gw.example").unwrap(), None);
+
+        assert!(attempt(&pins, None, Some(anchor(0xaa)), true).await.is_ok());
+        let seen = change(attempt(&pins, None, Some(anchor(0xbb)), true).await).unwrap();
+        assert_eq!(seen.pinned, identity(&anchor(0xaa)));
+        assert_eq!(seen.presented, identity(&anchor(0xbb)));
+        let message = identity_changed(&seen);
+        assert!(message.contains(&seen.presented.subject), "{message}");
+        // One that fails another check proves nothing to trust.
+        assert_eq!(
+            change(attempt(&pins, None, Some(anchor(0xbb)), false).await),
+            None
+        );
+
+        pins.pin(&seen.remote_url, seen.presented).unwrap();
+        let third = change(attempt(&pins, None, Some(anchor(0xcc)), true).await).unwrap();
+        assert_eq!(third.pinned, identity(&anchor(0xbb)));
+        assert!(attempt(&pins, None, Some(anchor(0xbb)), true).await.is_ok());
     }
 
     #[test]

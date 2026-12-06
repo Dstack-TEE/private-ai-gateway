@@ -461,6 +461,7 @@ async fn an_authored_verifier_failure_answers_the_waiting_caller() {
             VerifierEvent::Fatal {
                 error: failure.clone().into(),
                 verification: None,
+                identity_change: None,
             },
         )
         .unwrap();
@@ -515,6 +516,7 @@ async fn a_failed_channel_binding_is_recorded_and_stays_closed() {
             VerifierEvent::Fatal {
                 error: failure.clone().into(),
                 verification: Some(verification),
+                identity_change: None,
             },
         )
         .unwrap();
@@ -600,10 +602,24 @@ async fn a_failed_channel_binding_is_recorded_and_stays_closed() {
     manager.stop().unwrap();
 }
 
+fn identity_change() -> GatewayIdentityChange {
+    let identity = |subject: &str| desktop_core::gateway_identity::GatewayIdentity {
+        subject: subject.into(),
+        kms_root: "02ab".into(),
+    };
+    GatewayIdentityChange {
+        remote_url: "https://tee.example".into(),
+        pinned: identity("app-id:0xaa"),
+        presented: identity("app-id:0xbb"),
+    }
+}
+
 /// A changed gateway identity, and so the action to trust it, stays shown
-/// while automatic retries verify again.
+/// through network recovery (a stop that reconnects, a retry, an unreachable
+/// gateway) until a stop.
 #[tokio::test]
-async fn a_changed_gateway_identity_stays_shown_across_retries() {
+async fn a_changed_gateway_identity_survives_network_recovery() {
+    use desktop_core::protection::Protection;
     use desktop_core::protocol::{self, ErrorCode};
 
     let (events, _) = tokio::sync::mpsc::channel(8);
@@ -616,27 +632,42 @@ async fn a_changed_gateway_identity_stays_shown_across_retries() {
         AppState::default(),
     ));
     let config = StartConfig::new("https://tee.example".into());
+    let fatal = |code, verification, identity_change| {
+        let generation = proxy.session().generation;
+        let error = protocol::Error::new(code, "failed").into();
+        manager
+            .handle_event(
+                generation,
+                VerifierEvent::Fatal {
+                    error,
+                    verification,
+                    identity_change,
+                },
+            )
+            .unwrap();
+        manager.terminated(generation, None).unwrap();
+    };
+    let shown = || {
+        let state = manager.snapshot();
+        assert_eq!(state.gateway_identity_changed, Some(identity_change()));
+        assert_eq!(Protection::of(&state).title, "Gateway identity changed");
+        assert!(!proxy.session().verified);
+    };
     manager.start(config.clone()).unwrap();
-    let generation = proxy.session().generation;
-    manager
-        .handle_event(
-            generation,
-            VerifierEvent::Fatal {
-                error: protocol::Error::new(ErrorCode::GatewayIdentityChanged, "changed").into(),
-                verification: Some(serde_json::json!({"checks": []})),
-            },
-        )
-        .unwrap();
-    assert!(manager.snapshot().gateway_identity_changed);
-    manager
-        .terminated(generation, Some("rejected".into()))
-        .unwrap();
+    fatal(
+        ErrorCode::GatewayIdentityChanged,
+        Some(json!({"checks": []})),
+        Some(identity_change()),
+    );
+    shown();
+    manager.stop_with_reconnect(true).unwrap();
+    shown();
     manager.start(config).unwrap();
-    let retrying = manager.snapshot();
-    assert_eq!(retrying.status, VerificationStatus::Verifying);
-    assert!(retrying.gateway_identity_changed && !proxy.session().verified);
+    shown();
+    fatal(ErrorCode::ServiceConnectionFailed, None, None);
+    shown();
     manager.stop().unwrap();
-    assert!(!manager.snapshot().gateway_identity_changed);
+    assert_eq!(manager.snapshot().gateway_identity_changed, None);
 }
 
 #[test]
@@ -820,6 +851,7 @@ fn a_lost_verification_keeps_the_session_until_stopped() {
                 VerifierEvent::Fatal {
                     error: "task failed".into(),
                     verification: None,
+                    identity_change: None,
                 },
             )
             .unwrap();
@@ -1298,7 +1330,7 @@ fn a_stop_keeps_the_session_and_settings_but_not_the_verification() {
         protected_since: Some(100),
         reconnecting: true,
         verification_failed: true,
-        gateway_identity_changed: true,
+        gateway_identity_changed: Some(identity_change()),
         session_active: true,
         session_usage: UsageSummary {
             requests: 3,
@@ -1351,7 +1383,6 @@ fn a_stop_keeps_the_session_and_settings_but_not_the_verification() {
         "protectedSince",
         "reconnecting",
         "verificationFailed",
-        "gatewayIdentityChanged",
         "error",
     ];
     let json = |state: &AppState| serde_json::to_value(state).unwrap();

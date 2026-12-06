@@ -7,7 +7,8 @@
 //! release was built for. A custom profile may configure one
 //! (`accepted-subjects` and `accepted-kms-roots`); otherwise the first
 //! verified identity is pinned, as SSH pins a host key in `known_hosts`, and a
-//! later change blocks protection until the user trusts the new identity.
+//! later change blocks protection until the user trusts the new identity. A
+//! custom gateway that proves none is verified without one, as before pins.
 
 use std::{
     collections::BTreeMap,
@@ -16,6 +17,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 use crate::private_fs;
 
@@ -55,7 +57,7 @@ pub fn builtin_anchors(remote_url: &str) -> Option<GatewayAnchors> {
 }
 
 pub fn is_builtin(remote_url: &str) -> bool {
-    BUILTIN_URLS.contains(&remote_url)
+    BUILTIN_URLS.contains(&pin_key(remote_url).as_str())
 }
 
 /// Checks the form of configured anchors: both lists or neither, app-id
@@ -92,25 +94,50 @@ fn is_hex(value: &str) -> bool {
     value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-/// A gateway identity pinned on first use.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// The dstack app identity a gateway proves.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PinnedIdentity {
+pub struct GatewayIdentity {
     /// `app-id:0x<hex>`, as measured into RTMR3.
     pub subject: String,
     /// The KMS root the app's keys chain to, compressed secp256k1 hex.
     pub kms_root: String,
-    /// Unix seconds when it was pinned.
-    pub pinned_at: u64,
 }
 
-impl PinnedIdentity {
+impl GatewayIdentity {
     pub fn anchors(&self) -> GatewayAnchors {
         GatewayAnchors {
             accepted_subjects: vec![self.subject.clone()],
             accepted_kms_roots: vec![self.kms_root.clone()],
         }
     }
+}
+
+/// A verified gateway that proved another identity than the pinned one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct GatewayIdentityChange {
+    pub remote_url: String,
+    pub pinned: GatewayIdentity,
+    pub presented: GatewayIdentity,
+}
+
+/// The URL a pin is kept under: normalized, without a DNS root dot, so
+/// spellings of one gateway share its pin.
+fn pin_key(remote_url: &str) -> String {
+    let normalized =
+        crate::config::normalize_url(remote_url).unwrap_or_else(|_| remote_url.to_owned());
+    let Ok(mut url) = url::Url::parse(&normalized) else {
+        return normalized;
+    };
+    if let Some(host) = url
+        .host_str()
+        .and_then(|host| host.strip_suffix('.'))
+        .map(str::to_owned)
+    {
+        let _ = url.set_host(Some(&host));
+    }
+    url.as_str().trim_end_matches('/').to_owned()
 }
 
 /// Pinned identities by gateway URL, in an owner-only JSON file in the app
@@ -134,30 +161,18 @@ impl PinStore {
         }
     }
 
-    pub fn get(&self, remote_url: &str) -> Result<Option<PinnedIdentity>, String> {
-        Ok(self.read()?.remove(remote_url))
+    pub fn get(&self, remote_url: &str) -> Result<Option<GatewayIdentity>, String> {
+        Ok(self.read()?.remove(&pin_key(remote_url)))
     }
 
-    pub fn pin(&self, remote_url: &str, identity: PinnedIdentity) -> Result<(), String> {
+    pub fn pin(&self, remote_url: &str, identity: GatewayIdentity) -> Result<(), String> {
         let _write = WRITES.lock().map_err(|_| unavailable())?;
         let mut pins = self.read()?;
-        pins.insert(remote_url.to_owned(), identity);
+        pins.insert(pin_key(remote_url), identity);
         self.write(&pins)
     }
 
-    /// Forgets the pin, so the next verification pins what the gateway
-    /// presents then. Returns whether one was pinned.
-    pub fn forget(&self, remote_url: &str) -> Result<bool, String> {
-        let _write = WRITES.lock().map_err(|_| unavailable())?;
-        let mut pins = self.read()?;
-        if pins.remove(remote_url).is_none() {
-            return Ok(false);
-        }
-        self.write(&pins)?;
-        Ok(true)
-    }
-
-    fn read(&self) -> Result<BTreeMap<String, PinnedIdentity>, String> {
+    fn read(&self) -> Result<BTreeMap<String, GatewayIdentity>, String> {
         match private_fs::read_private_text(&self.path)
             .map_err(|error| format!("Cannot read {GATEWAY_IDENTITIES_FILE}: {error}"))?
         {
@@ -168,7 +183,7 @@ impl PinStore {
         }
     }
 
-    fn write(&self, pins: &BTreeMap<String, PinnedIdentity>) -> Result<(), String> {
+    fn write(&self, pins: &BTreeMap<String, GatewayIdentity>) -> Result<(), String> {
         let text = serde_json::to_string_pretty(pins)
             .map_err(|_| format!("Cannot encode {GATEWAY_IDENTITIES_FILE}"))?;
         private_fs::write_private_atomic(&self.path, &text, None)
@@ -223,13 +238,12 @@ mod tests {
     }
 
     #[test]
-    fn pins_persist_per_gateway_until_forgotten() {
+    fn pins_persist_per_gateway_url() {
         let dir = tempfile::tempdir().unwrap();
         let store = PinStore::at(dir.path());
-        let identity = PinnedIdentity {
+        let identity = GatewayIdentity {
             subject: "app-id:0xab".into(),
             kms_root: BUILTIN_KMS_ROOT.into(),
-            pinned_at: 1,
         };
         assert_eq!(store.get("https://a.example").unwrap(), None);
         store.pin("https://a.example", identity.clone()).unwrap();
@@ -238,9 +252,16 @@ mod tests {
             Some(identity)
         );
         assert_eq!(store.get("https://b.example").unwrap(), None);
-        assert!(store.forget("https://a.example").unwrap());
-        assert!(!store.forget("https://a.example").unwrap());
-        assert_eq!(store.get("https://a.example").unwrap(), None);
+        for spelling in [
+            "https://A.example/",
+            "https://a.example:443",
+            "https://a.example.",
+        ] {
+            assert!(store.get(spelling).unwrap().is_some(), "{spelling}");
+        }
+        for other in ["https://a.example:8443", "https://a.example/other"] {
+            assert_eq!(store.get(other).unwrap(), None, "{other}");
+        }
 
         std::fs::write(dir.path().join(GATEWAY_IDENTITIES_FILE), "not json").unwrap();
         assert!(store.get("https://a.example").is_err());

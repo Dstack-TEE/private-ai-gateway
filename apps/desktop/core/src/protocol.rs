@@ -194,10 +194,13 @@ commands! {
     PollAccountLogin { id: String } -> Option<AccountLoginDetails>;
     CancelAccountLogin { id: String } -> ();
     ActivateProfile { profile_id: String } -> AppStateWire;
-    /// Forgets the gateway identity pinned for a custom profile's service, so
-    /// the next verification pins the identity it presents then; protection
-    /// restarts when it was on for that profile.
-    TrustGatewayIdentity { profile_id: String } -> AppStateWire;
+    /// Pins the identity the user reviewed for the active profile's gateway
+    /// URL. It must be the one `gateway_identity_changed` reports; protection
+    /// restarts and accepts only that identity.
+    TrustGatewayIdentity {
+        profile_id: String,
+        identity: crate::gateway_identity::GatewayIdentity,
+    } -> AppStateWire;
     DeleteProfile { profile_id: String } -> AppStateWire;
     ClearApiKey -> AppStateWire;
     ImportProfiles { backup: ProfileBackup } -> ImportResult;

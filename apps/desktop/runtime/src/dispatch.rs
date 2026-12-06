@@ -67,11 +67,12 @@ pub(crate) async fn dispatch(
         Command::ActivateProfile { profile_id } => {
             respond_state::<rpc::ActivateProfile, _>(runtime.activate_profile(profile_id))
         }
-        Command::TrustGatewayIdentity { profile_id } => {
-            respond_state::<rpc::TrustGatewayIdentity, _>(
-                runtime.trust_gateway_identity(profile_id),
-            )
-        }
+        Command::TrustGatewayIdentity {
+            profile_id,
+            identity,
+        } => respond_state::<rpc::TrustGatewayIdentity, _>(
+            runtime.trust_gateway_identity(profile_id, identity),
+        ),
         Command::DeleteProfile { profile_id } => {
             respond_state::<rpc::DeleteProfile, _>(runtime.delete_profile(profile_id).await)
         }

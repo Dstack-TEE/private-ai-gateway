@@ -756,7 +756,8 @@ KMS, so the pair stays the same across upgrades of that app, and any other
 dstack app, even under the same KMS, fails. Protection starts, and the API key
 leaves the device, only when the identity matches. Every re-verification
 during the session checks it again, so a changed identity stops forwarding
-instead of being adopted.
+instead of being adopted. A custom gateway that proves no identity is the
+exception below.
 
 - **RedPill and Phala presets** carry the identity of their gateways, built
   into each release: the Rapid and Stable app-ids under the gateways' KMS root.
@@ -775,20 +776,28 @@ instead of being adopted.
 
 - **Custom profiles without them** trust on first use, as SSH does with
   `known_hosts`: the first verification that passes pins the identity the
-  gateway proves, keyed by its URL, in `gateway-identities.json` (owner-only)
-  in the app data directory. A gateway that proves no dstack KMS custody chain
-  cannot be pinned and fails verification. When the gateway later proves
-  another identity, protection stops with **Gateway identity changed** and does
-  not retry onto it. If you expected the change, for example after the gateway
-  was redeployed under a new app, trust the new identity with **Trust New
-  Identity…** in Privacy verification or:
+  gateway proves, in the owner-only `gateway-identities.json` in the app data
+  directory. Pins are kept per gateway URL, so profiles with the same URL share
+  one.
+- **A custom gateway that proves no identity**, with no dstack KMS custody
+  chain, keeps working without a pin: id-5 is skipped, and `pap status` and
+  Privacy verification say the identity is not pinned. Once its URL has a pin
+  or the profile sets the keys above, a missing or invalid chain fails
+  verification.
 
-  ```sh
-  pap profiles trust-identity lab
-  ```
+When a pinned gateway proves another identity, protection stays off with
+**Gateway identity changed**. `pap status` and Privacy verification show the
+pinned and the presented identity. If you expected the change, trust the
+presented one with **Trust New Identity…** or:
 
-  This forgets the pin; the next verification pins the identity the gateway
-  presents then, and protection restarts if it was on for that profile.
+```sh
+pap profiles trust-identity lab
+```
+
+This pins exactly the identity shown, for every profile with that URL, and
+restarts protection; a gateway that presents yet another identity stays
+blocked. With `--yes`, pass the reviewed identity as `--app-id` and
+`--kms-root`.
 
 Verification pins the measured identity, not the declared source: the
 `source_provenance` a report states is published by the service and not

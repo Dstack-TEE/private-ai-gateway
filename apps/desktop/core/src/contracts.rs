@@ -417,10 +417,11 @@ pub struct AppState {
     #[serde(default)]
     pub verification_failed: bool,
     /// The service proved a different identity than the one pinned for its
-    /// gateway on first use. Protection stays off until the user trusts the
-    /// new identity (`trust_gateway_identity`).
-    #[serde(default)]
-    pub gateway_identity_changed: bool,
+    /// gateway. Protection stays off, and retries and network failures keep
+    /// it, until the pinned identity returns or the user trusts the presented
+    /// one (`trust_gateway_identity`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gateway_identity_changed: Option<crate::gateway_identity::GatewayIdentityChange>,
     /// User protection session, independent of the current verified transport.
     #[serde(default)]
     pub session_active: bool,
@@ -581,7 +582,7 @@ impl Default for AppState {
             protected_since: None,
             reconnecting: false,
             verification_failed: false,
-            gateway_identity_changed: false,
+            gateway_identity_changed: None,
             session_active: false,
             session_usage: UsageSummary::default(),
             usage_revision: 0,
@@ -869,6 +870,8 @@ mod typescript {
         for declaration in declarations!(
             &config,
             AppStateWire,
+            crate::gateway_identity::GatewayIdentity,
+            crate::gateway_identity::GatewayIdentityChange,
             VerificationStatus,
             Protection,
             ProtectionPhase,

@@ -1726,6 +1726,7 @@ impl VerifierLauncher for UnreachableVerifier {
             )
             .into(),
             verification: None,
+            identity_change: None,
         });
         Ok(Box::new(IdleTask))
     }
@@ -2063,53 +2064,38 @@ fn a_failed_profile_save_changes_nothing() {
 }
 
 #[test]
-fn trusting_a_new_gateway_identity_forgets_only_a_first_use_pin() {
-    use desktop_core::contracts::{ProfileAuth, ServiceProvider};
-    use desktop_core::gateway_identity::{PinStore, PinnedIdentity};
+fn trust_pins_exactly_the_identity_the_user_reviewed() {
+    use desktop_core::gateway_identity::{GatewayIdentity, GatewayIdentityChange, PinStore};
 
     let executor = tokio::runtime::Runtime::new().unwrap();
     let directory = tempfile::tempdir().unwrap();
     let runtime = test_runtime(&executor, directory.path());
-    let profile = |provider, remote_url: &str| settings_config::Profile {
-        name: "Gateway".into(),
-        provider,
-        remote_url: remote_url.into(),
-        auth: ProfileAuth::ApiKey,
-        verified_at: None,
-        accepted_subjects: Vec::new(),
-        accepted_kms_roots: Vec::new(),
+    let identity = |subject: &str| GatewayIdentity {
+        subject: subject.into(),
+        kms_root: "02ab".into(),
     };
-    runtime
-        .update_config(|settings| {
-            settings.upsert(
-                "lab".into(),
-                profile(ServiceProvider::Custom, "https://gw.example"),
-            )?;
-            settings.upsert(
-                "preset".into(),
-                profile(ServiceProvider::Redpill, "https://rapid.api.redpill.ai"),
-            )?;
-            Ok(())
-        })
-        .unwrap();
-    // The pin the verifier took on first use, in the app data directory.
+    let url = "https://gw.example";
     let pins = PinStore::at(directory.path());
-    pins.pin(
-        "https://gw.example",
-        PinnedIdentity {
-            subject: "app-id:0xab".into(),
-            kms_root: "02a335aea3df11d46ae0a373d3f26fbd1d208572ecc87e630e618dac693b7af721".into(),
-            pinned_at: 1,
-        },
-    )
-    .unwrap();
+    pins.pin(url, identity("app-id:0xaa")).unwrap();
+    let trust = |profile: &str, subject: &str| {
+        runtime.trust_gateway_identity(profile.into(), identity(subject))
+    };
 
-    runtime.trust_gateway_identity("lab".into()).unwrap();
-    assert_eq!(pins.get("https://gw.example").unwrap(), None);
-    assert!(runtime
-        .trust_gateway_identity("preset".into())
-        .unwrap_err()
-        .to_string()
-        .contains("built in"));
-    assert!(runtime.trust_gateway_identity("missing".into()).is_err());
+    // Nothing changed, so there is nothing to trust.
+    assert!(trust("lab", "app-id:0xbb").is_err());
+    runtime.manager.restore_snapshot(AppState {
+        active_profile_id: "lab".into(),
+        gateway_identity_changed: Some(GatewayIdentityChange {
+            remote_url: url.into(),
+            pinned: identity("app-id:0xaa"),
+            presented: identity("app-id:0xbb"),
+        }),
+        ..AppState::default()
+    });
+    // Another identity than the presented one, or another profile.
+    assert!(trust("lab", "app-id:0xcc").is_err());
+    assert!(trust("other", "app-id:0xbb").is_err());
+    assert_eq!(pins.get(url).unwrap(), Some(identity("app-id:0xaa")));
+    trust("lab", "app-id:0xbb").unwrap();
+    assert_eq!(pins.get(url).unwrap(), Some(identity("app-id:0xbb")));
 }

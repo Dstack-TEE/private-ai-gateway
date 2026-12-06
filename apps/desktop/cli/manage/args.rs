@@ -357,11 +357,17 @@ pub enum Profiles {
     },
     /// Trust the new identity of a custom profile's gateway.
     #[command(
-        long_about = "Trust the new identity of a custom profile's gateway. A gateway without a built-in or configured identity is pinned to the dstack app-id and KMS root it proves the first time it verifies; if it later proves another, protection stays off until you trust it. This forgets the pinned identity, and the next verification pins the one the gateway presents then. While protection is on for the profile, it restarts. Run it only when you expected the change, for example after the gateway was redeployed."
+        long_about = "Trust the changed identity the active profile's gateway presents. A custom gateway without configured anchors is pinned to the dstack app-id and KMS root it proves the first time it verifies; if it later proves another, protection stays off until you trust that one. This shows both identities, pins exactly the one shown for every profile using the gateway's URL, and restarts protection. Without a prompt (--yes), name the identity with --app-id and --kms-root as pap status shows it. Trust it only when you expected the change."
     )]
     TrustIdentity {
-        /// Saved profile ID.
+        /// Active profile ID.
         id: String,
+        /// The reviewed app-id, as app-id:0x<hex>. Required with --yes.
+        #[arg(long, requires = "kms_root")]
+        app_id: Option<String>,
+        /// The reviewed KMS root public key in hex. Required with --yes.
+        #[arg(long, requires = "app_id")]
+        kms_root: Option<String>,
     },
     /// Delete a profile and its stored credential.
     Remove {

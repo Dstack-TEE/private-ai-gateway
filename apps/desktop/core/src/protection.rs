@@ -95,7 +95,7 @@ impl Protection {
             ProtectionPhase::LocalApiUnavailable => ("Local API unavailable", Tone::Danger),
             ProtectionPhase::VerifyingConfiguration => ("Verifying configuration…", Tone::Neutral),
             ProtectionPhase::Verifying => ("Verifying…", Tone::Neutral),
-            ProtectionPhase::VerificationFailed if state.gateway_identity_changed => {
+            ProtectionPhase::VerificationFailed if state.gateway_identity_changed.is_some() => {
                 ("Gateway identity changed", Tone::Danger)
             }
             ProtectionPhase::VerificationFailed => ("Verification failed", Tone::Danger),
@@ -145,8 +145,9 @@ fn phase(state: &AppState) -> ProtectionPhase {
     if state.backend_connected == Some(false) && state.error.is_none() {
         return ProtectionPhase::Starting;
     }
+    let failed = state.verification_failed || state.gateway_identity_changed.is_some();
     if state.reconnecting {
-        return if state.verification_failed {
+        return if failed {
             ProtectionPhase::VerificationFailed
         } else {
             ProtectionPhase::Reconnecting
@@ -160,9 +161,7 @@ fn phase(state: &AppState) -> ProtectionPhase {
             ProtectionPhase::VerifyingConfiguration
         }
         VerificationStatus::Verifying => ProtectionPhase::Verifying,
-        VerificationStatus::Error if state.verification_failed => {
-            ProtectionPhase::VerificationFailed
-        }
+        VerificationStatus::Error if failed => ProtectionPhase::VerificationFailed,
         VerificationStatus::Error => ProtectionPhase::Interrupted,
         VerificationStatus::Verified if state.configuration_verification => {
             ProtectionPhase::ConfigurationVerified
