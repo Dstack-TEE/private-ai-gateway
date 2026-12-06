@@ -477,8 +477,6 @@ pub enum SettingsKey {
     Appearance,
     #[value(name = "update-channel")]
     UpdateChannel,
-    #[value(name = "usage-retention-days")]
-    UsageRetentionDays,
     #[value(name = "local-api.listen-address")]
     ListenAddress,
     #[value(name = "local-api.allow-network-access")]
@@ -521,7 +519,7 @@ pub enum Settings {
         /// The setting's dotted path in config.toml, for example web-ui.enabled.
         #[arg(value_enum)]
         key: SettingsKey,
-        /// Boolean keys use true/false; appearance uses system/light/dark; update-channel uses beta/stable; usage-retention-days uses a day count or off.
+        /// Boolean keys use true/false; appearance uses system/light/dark; update-channel uses beta/stable.
         /// "" clears local-api.client-host or web-ui.client-host. web-ui.password uses --value-stdin
         /// or the hidden prompt and cannot be cleared.
         value: Option<String>,

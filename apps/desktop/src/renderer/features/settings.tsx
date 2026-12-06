@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect } from "react";
 import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { cliRegistrationQuery } from "../lib/queries";
 import { useConfirm, useReportFailure } from "../components/confirm";
@@ -20,29 +20,6 @@ import { activeProfile, profileIsAvailable } from "../lib/protection";
 import { useShell } from "../lib/shell";
 import { useCopy } from "../hooks/use-copy";
 import { IconButton } from "../components/controls";
-import { Input } from "../components/ui/input";
-
-function UsageRetentionControl(): React.JSX.Element {
-  const reportFailure = useReportFailure();
-  const { data, isLoading } = useQuery({ queryKey: ["usage-retention"], queryFn: () => desktopApi.getUsageRetention() });
-  const [draft, setDraft] = useState("");
-  useEffect(() => { if (data !== undefined) setDraft(data === null ? "" : String(data)); }, [data]);
-  const mutation = useMutation({
-    mutationFn: () => {
-      if (draft.trim() === "") return desktopApi.saveUsageRetention(undefined);
-      const days = Number(draft);
-      if (!Number.isInteger(days) || days < 1 || days > 36500) throw new Error("Enter a whole number from 1 to 36500, or leave this field empty.");
-      return desktopApi.saveUsageRetention(days);
-    },
-    onSuccess: (next) => setDraft(next == null ? "" : String(next)),
-    onError: (error) => reportFailure("Could not save usage retention", error),
-  });
-  const disabled = isLoading || mutation.isPending;
-  return <SettingsItem>
-    <ItemContent><ItemTitle>Usage history retention</ItemTitle><ItemDescription>Keep completed requests for a number of days. Leave empty to keep them indefinitely. The default is 90 days.</ItemDescription></ItemContent>
-    <ItemActions><Input aria-label="Usage history retention in days" className="w-24" type="number" min="1" max="36500" placeholder="Off" value={draft} disabled={disabled} onChange={(event) => setDraft(event.target.value)} onBlur={() => mutation.mutate()} /></ItemActions>
-  </SettingsItem>;
-}
 
 /** VS Code's names for showing a file in the platform's file manager. */
 const REVEAL_LABEL = { macos: "Reveal in Finder", windows: "Reveal in File Explorer", linux: "Open Containing Folder" } as const;
@@ -194,7 +171,6 @@ export function SettingsPage(): React.JSX.Element {
           <SettingsList>
           {distribution.nativeUpdates && <UpdateChannelControl updates={updates} />}
           {distribution.cliRegistration && <CliRegistrationControl />}
-          <UsageRetentionControl />
           {state.configFiles.configPath && <SettingsFile path={state.configFiles.configPath} />}
           <ExportDiagnostics />
           <SettingsLink title="Reset settings" disabled={locked} onClick={shell.resetSettings} />

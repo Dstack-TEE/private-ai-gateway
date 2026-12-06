@@ -209,8 +209,6 @@ commands! {
     GetUsageReceipt { record_id: String } -> Option<String>;
     ExportUsage { query: UsageQuery, path: String } -> usize;
     ClearUsage -> u64;
-    GetUsageRetention -> Option<u64>;
-    SaveUsageRetention { days: Option<u64> } -> Option<u64>;
     GetClientKey -> String;
     RotateClientKey -> String;
     SaveLocalApiConfig { config: ListenConfig } -> AppStateWire;
@@ -308,7 +306,6 @@ pub enum Preference {
     ConnectOnLaunch(bool),
     Appearance(Appearance),
     UpdateChannel(UpdateChannel),
-    UsageRetention(Option<u64>),
 }
 
 /// A field of [`NotificationPreferences`].
@@ -338,7 +335,6 @@ impl Preference {
             Self::ConnectOnLaunch(enabled) => saved.connect_on_launch = enabled,
             Self::Appearance(appearance) => saved.appearance = appearance,
             Self::UpdateChannel(channel) => saved.update_channel = Some(channel),
-            Self::UsageRetention(days) => saved.usage_retention_days = days.unwrap_or(0),
         }
     }
 }

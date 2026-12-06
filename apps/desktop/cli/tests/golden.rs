@@ -213,8 +213,8 @@ Change one setting. This may restart the Local API or protection
 Usage: private-ai-proxy settings set [OPTIONS] <KEY> [VALUE]
 
 Arguments:
-  <KEY>    The setting's dotted path in config.toml, for example web-ui.enabled [possible values: auto-cli-registration, notifications.enabled, notifications.gateway, notifications.local-api, notifications.verification, connect-on-launch, appearance, update-channel, usage-retention-days, local-api.listen-address, local-api.allow-network-access, local-api.port, local-api.client-host, web-ui.enabled, web-ui.port, web-ui.listen-address, web-ui.allow-network-access, web-ui.client-host, web-ui.password]
-  [VALUE]  Boolean keys use true/false; appearance uses system/light/dark; update-channel uses beta/stable; usage-retention-days uses a day count or off. "" clears local-api.client-host or web-ui.client-host. web-ui.password uses --value-stdin or the hidden prompt and cannot be cleared
+  <KEY>    The setting's dotted path in config.toml, for example web-ui.enabled [possible values: auto-cli-registration, notifications.enabled, notifications.gateway, notifications.local-api, notifications.verification, connect-on-launch, appearance, update-channel, local-api.listen-address, local-api.allow-network-access, local-api.port, local-api.client-host, web-ui.enabled, web-ui.port, web-ui.listen-address, web-ui.allow-network-access, web-ui.client-host, web-ui.password]
+  [VALUE]  Boolean keys use true/false; appearance uses system/light/dark; update-channel uses beta/stable. "" clears local-api.client-host or web-ui.client-host. web-ui.password uses --value-stdin or the hidden prompt and cannot be cleared
 
 Options:
       --value-stdin  Read the web-ui.password value from stdin instead of a hidden terminal prompt
@@ -230,7 +230,7 @@ Global Options:
     let script = pap().args(["completions", "bash"]).output().unwrap().stdout;
     snapbox::assert_data_eq!(
         hex::encode(Sha256::digest(&script)),
-        str!["d112b45e7cc45469e408a31b0185930b1bc92ffdf87bab2dd69a1bb23edd4665"]
+        str!["926fee91cf7368af07c4e09b2915ecba55ffcf60a8744f19bba8b93be19ab652"]
     );
     let service_help = pap().args(["service", "--help"]).output().unwrap();
     assert!(service_help.status.success());
@@ -646,7 +646,7 @@ For more information, try '--help'.
 "#]]);
     fails(2, &["settings", "set", "no-such-key", "true"]).stderr_eq(str![[r#"
 error: invalid value 'no-such-key' for '<KEY>'
-  [possible values: auto-cli-registration, notifications.enabled, notifications.gateway, notifications.local-api, notifications.verification, connect-on-launch, appearance, update-channel, usage-retention-days, local-api.listen-address, local-api.allow-network-access, local-api.port, local-api.client-host, web-ui.enabled, web-ui.port, web-ui.listen-address, web-ui.allow-network-access, web-ui.client-host, web-ui.password]
+  [possible values: auto-cli-registration, notifications.enabled, notifications.gateway, notifications.local-api, notifications.verification, connect-on-launch, appearance, update-channel, local-api.listen-address, local-api.allow-network-access, local-api.port, local-api.client-host, web-ui.enabled, web-ui.port, web-ui.listen-address, web-ui.allow-network-access, web-ui.client-host, web-ui.password]
 
 For more information, try '--help'.
 
@@ -702,7 +702,7 @@ fn management_with_a_backend() {
     let fails = |code: i32, args: &[&str]| pap(args).assert().code(code).stdout_eq("");
 
     json(&["settings", "show"]).stdout_eq(str![[r#"
-{"files":{"config":"[ROOT]/home/.private-ai-proxy/Config/config.toml","credentials":"[ROOT]/home/.private-ai-proxy/Config/credentials.toml","error":null,"warnings":[]},"settings":{"active-profile":"[PROFILE]","connect-on-launch":false,"appearance":"system","usage-retention-days":90,"notifications":{"enabled":true,"gateway":true,"local-api":true,"verification":true},"local-api":{"listen-address":"127.0.0.1","allow-network-access":false,"port":0},"web-ui":{"enabled":false,"listen-address":"127.0.0.1","allow-network-access":false,"port":4182},"profiles":{"[PROFILE]":{"name":"Work","provider":"phala","remote-url":"https://rapid.inference.phala.com"}}},"webUi":{"enabled":false,"listenAddress":"127.0.0.1","allowNetworkAccess":false,"port":4182}}
+{"files":{"config":"[ROOT]/home/.private-ai-proxy/Config/config.toml","credentials":"[ROOT]/home/.private-ai-proxy/Config/credentials.toml","error":null,"warnings":[]},"settings":{"active-profile":"[PROFILE]","connect-on-launch":false,"appearance":"system","notifications":{"enabled":true,"gateway":true,"local-api":true,"verification":true},"local-api":{"listen-address":"127.0.0.1","allow-network-access":false,"port":0},"web-ui":{"enabled":false,"listen-address":"127.0.0.1","allow-network-access":false,"port":4182},"profiles":{"[PROFILE]":{"name":"Work","provider":"phala","remote-url":"https://rapid.inference.phala.com"}}},"webUi":{"enabled":false,"listenAddress":"127.0.0.1","allowNetworkAccess":false,"port":4182}}
 
 "#]]);
     json(&["profiles", "list"]).stdout_eq(str![[r#"
@@ -775,7 +775,7 @@ For more information, try '--help'.
 
 "#]]);
     json(&["settings", "set", "auto-cli-registration", "false", "--yes"]).stdout_eq(str![[r#"
-{"connect-on-launch":false,"appearance":"system","usage-retention-days":90,"auto-cli-registration":false,"notifications":{"enabled":true,"gateway":true,"local-api":true,"verification":true},"local-api":{"listen-address":"127.0.0.1","allow-network-access":false,"port":0},"web-ui":{"enabled":false,"listen-address":"127.0.0.1","allow-network-access":false,"port":4182}}
+{"connect-on-launch":false,"appearance":"system","auto-cli-registration":false,"notifications":{"enabled":true,"gateway":true,"local-api":true,"verification":true},"local-api":{"listen-address":"127.0.0.1","allow-network-access":false,"port":0},"web-ui":{"enabled":false,"listen-address":"127.0.0.1","allow-network-access":false,"port":4182}}
 
 "#]]).stderr_eq("");
     let password = pap(&[

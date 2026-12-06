@@ -18,12 +18,9 @@ use desktop_core::{
 
 const DEFAULT_PAGE_SIZE: usize = 20;
 const MAX_PAGE_SIZE: usize = 100;
-pub const DEFAULT_RETENTION_DAYS: u64 = 90;
-const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 
 pub struct UsageStore {
     connection: Mutex<Connection>,
-    database_path: Option<PathBuf>,
 }
 
 impl UsageStore {
@@ -72,7 +69,6 @@ impl UsageStore {
         let store = Self::new(
             Connection::open(&path)
                 .map_err(|error| format!("Cannot open the usage database: {error}"))?,
-            Some(path.clone()),
         )?;
         secure_file(&path)?;
         Ok(store)
@@ -82,12 +78,11 @@ impl UsageStore {
         Self::new(
             Connection::open_in_memory()
                 .map_err(|error| format!("Cannot open the fallback usage database: {error}"))?,
-            None,
         )
     }
 
     /// Brings the schema up to date; see [`MIGRATIONS`].
-    fn new(mut connection: Connection, database_path: Option<PathBuf>) -> Result<Self, String> {
+    fn new(mut connection: Connection) -> Result<Self, String> {
         connection
             .execute_batch(
                 "PRAGMA journal_mode = WAL;
@@ -100,7 +95,6 @@ impl UsageStore {
             .map_err(|error| format!("Cannot upgrade the usage database: {error}"))?;
         Ok(Self {
             connection: Mutex::new(connection),
-            database_path,
         })
     }
 
@@ -327,34 +321,6 @@ impl UsageStore {
             .execute("DELETE FROM usage_records", [])
             .map_err(db_error)?;
         Ok(changed as u64)
-    }
-
-    /// Deletes completed rows older than the retention boundary. Rows with a
-    /// zero status are still in flight and remain available for their final
-    /// upsert even when they have crossed the boundary.
-    pub fn prune(&self, retention_days: Option<u64>, now: u64) -> Result<u64, String> {
-        let Some(days) = retention_days else {
-            return Ok(0);
-        };
-        let cutoff = now.saturating_sub(days.saturating_mul(SECONDS_PER_DAY));
-        if let Some(path) = &self.database_path {
-            let connection = Connection::open(path).map_err(db_error)?;
-            connection
-                .execute(
-                    "DELETE FROM usage_records WHERE at < ?1 AND status != 0",
-                    [to_i64(cutoff)?],
-                )
-                .map(|changed| changed as u64)
-                .map_err(db_error)
-        } else {
-            self.lock()?
-                .execute(
-                    "DELETE FROM usage_records WHERE at < ?1 AND status != 0",
-                    [to_i64(cutoff)?],
-                )
-                .map(|changed| changed as u64)
-                .map_err(db_error)
-        }
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, Connection>, String> {
@@ -843,36 +809,6 @@ mod tests {
             2
         );
         assert_eq!(reopened.clear().unwrap(), 2);
-    }
-
-    #[test]
-    fn prune_obeys_boundary_disable_and_in_flight_rows() {
-        let store = UsageStore::memory().unwrap();
-        let now = 100 * SECONDS_PER_DAY;
-        store
-            .upsert(&item(
-                "old",
-                now - 90 * SECONDS_PER_DAY - 1,
-                "codex",
-                "model-a",
-            ))
-            .unwrap();
-        store
-            .upsert(&item(
-                "boundary",
-                now - 90 * SECONDS_PER_DAY,
-                "codex",
-                "model-a",
-            ))
-            .unwrap();
-        let mut in_flight = item("flight", now - 91 * SECONDS_PER_DAY, "codex", "model-a");
-        in_flight.status = 0;
-        store.upsert(&in_flight).unwrap();
-        assert_eq!(store.prune(Some(90), now).unwrap(), 1);
-        assert!(store.get("old").unwrap().is_none());
-        assert!(store.get("boundary").unwrap().is_some());
-        assert!(store.get("flight").unwrap().is_some());
-        assert_eq!(store.prune(None, now).unwrap(), 0);
     }
 
     #[test]

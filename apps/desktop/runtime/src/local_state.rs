@@ -19,12 +19,9 @@ use serde_json::Value;
 
 pub const LOCAL_STATE_FILE: &str = "local-state.json";
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LocalSecrets {
-    /// Version of the on-disk format. Missing in files written before
-    /// versioning was introduced and therefore defaults to the current one.
-    pub version: u32,
     /// Previous values of agent credential fields, by restore entry.
     pub agent_restore: BTreeMap<String, String>,
     /// Replaced account keys still to revoke or activate, by record ID.
@@ -33,19 +30,6 @@ pub struct LocalSecrets {
     /// the file so a downgrade does not discard newer local state.
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
-}
-
-const CURRENT_VERSION: u32 = 1;
-
-impl Default for LocalSecrets {
-    fn default() -> Self {
-        Self {
-            version: CURRENT_VERSION,
-            agent_restore: BTreeMap::new(),
-            account_cleanup: IndexMap::new(),
-            extra: BTreeMap::new(),
-        }
-    }
 }
 
 /// An account key replaced or removed locally that the provider still has to
@@ -198,16 +182,43 @@ mod tests {
         )
         .unwrap();
         let state = LocalState::open(dir.path());
-        assert_eq!(state.read().unwrap().version, CURRENT_VERSION);
         state.set("restore:codex:2", "sk-next").unwrap();
         let rewritten = std::fs::read_to_string(path).unwrap();
         let json: serde_json::Value = serde_json::from_str(&rewritten).unwrap();
-        assert_eq!(json["version"], CURRENT_VERSION);
         assert_eq!(json["futureField"]["enabled"], true);
         assert_eq!(json["agentRestore"]["restore:codex:1"], "sk-previous");
         assert_eq!(
             json["accountCleanup"]["retired"]["futureCredentialField"],
             "kept"
         );
+    }
+
+    #[test]
+    fn files_without_unknown_fields_match_the_legacy_schema() {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct LegacyLocalSecrets {
+            #[allow(dead_code)]
+            agent_restore: BTreeMap<String, String>,
+            #[allow(dead_code)]
+            account_cleanup: IndexMap<String, LegacyRetiredCredential>,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct LegacyRetiredCredential {
+            #[allow(dead_code)]
+            profile_id: String,
+            #[allow(dead_code)]
+            action: String,
+            #[allow(dead_code)]
+            provider: ServiceProvider,
+            #[allow(dead_code)]
+            key: String,
+            #[allow(dead_code)]
+            revoke: bool,
+        }
+
+        let text = serde_json::to_string(&LocalSecrets::default()).unwrap();
+        serde_json::from_str::<LegacyLocalSecrets>(&text).unwrap();
     }
 }

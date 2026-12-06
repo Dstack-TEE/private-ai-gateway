@@ -60,9 +60,6 @@ pub struct Config {
     /// Protect on launch: start protection when the backend starts.
     pub connect_on_launch: bool,
     pub appearance: Appearance,
-    /// Number of days to retain completed usage rows and receipts. Zero keeps
-    /// history indefinitely.
-    pub usage_retention_days: u64,
     /// Release channel for update checks. Defaults to the channel of the running build.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub update_channel: Option<UpdateChannel>,
@@ -88,7 +85,6 @@ impl Default for Config {
             active_profile: String::new(),
             connect_on_launch: false,
             appearance: Appearance::default(),
-            usage_retention_days: 90,
             update_channel: None,
             auto_cli_registration: None,
             notifications: NotificationPreferences::default(),
@@ -553,12 +549,6 @@ pub fn line_column(text: &str, offset: usize) -> (usize, usize) {
 
 /// Checks and normalizes the settings the way the management commands do.
 pub fn validate(config: &mut Config) -> Result<(), Invalid> {
-    if config.usage_retention_days > 36500 {
-        return Err(Invalid::at(
-            &["usage-retention-days"],
-            "Usage retention must be between 1 and 36500 days, or disabled",
-        ));
-    }
     if config.profiles.len() > MAX_PROFILES {
         return Err(Invalid::at(
             &["profiles"],
@@ -944,7 +934,6 @@ auth = { kind = "oauth", account-id = "user_1", scope = { organization-id = "org
             active_profile: "work".into(),
             connect_on_launch: true,
             appearance: Appearance::Dark,
-            usage_retention_days: 123,
             update_channel: Some(UpdateChannel::Beta),
             auto_cli_registration: Some(false),
             notifications: NotificationPreferences {
@@ -999,15 +988,6 @@ auth = { kind = "oauth", account-id = "user_1", scope = { organization-id = "org
             !text.contains("listenAddress") && !text.contains("accountId"),
             "{text}"
         );
-    }
-
-    #[test]
-    fn zero_usage_retention_round_trips_as_disabled() {
-        let parsed = parse("usage-retention-days = 0\n").unwrap();
-        assert_eq!(parsed.value.usage_retention_days, 0);
-        assert!(toml_edit::ser::to_string(&parsed.value)
-            .unwrap()
-            .contains("usage-retention-days = 0"));
     }
 
     #[test]
