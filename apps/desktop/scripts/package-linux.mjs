@@ -137,10 +137,12 @@ function nfpmConfig(kind, packager, { version, arch, contents, mtime, signing, d
     replaces: packager === "deb" ? [definition.other] : [],
     contents: [
       ...contents,
-      ...(pacman ? [
-        { src: path.join(installer, "40-private-ai-proxy-restart.hook"), dst: "/usr/share/libalpm/hooks/40-private-ai-proxy-restart.hook" },
-        { src: path.join(installer, "linux-arch-restart.sh"), dst: "/usr/libexec/private-ai-proxy/pacman-restart", file_info: { mode: 0o755 } },
-      ] : []),
+      {
+        src: path.join(installer, "linux-restart-user-service.sh"),
+        dst: "/usr/libexec/private-ai-proxy/restart-user-service",
+        file_info: { mode: 0o755 },
+      },
+      ...(pacman ? [{ src: path.join(installer, "40-private-ai-proxy-restart.hook"), dst: "/usr/share/libalpm/hooks/40-private-ai-proxy-restart.hook" }] : []),
       ...(repoKey ? [{
         src: repoKey,
         dst: `${archiveKeyring}.${packager === "rpm" ? "asc" : "gpg"}`,

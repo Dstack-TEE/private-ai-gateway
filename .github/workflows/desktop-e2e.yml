@@ -179,7 +179,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        row: ${{ fromJSON(inputs.matrix == '' && (inputs.tag == '' && '["ubuntu-deb-opencode","ubuntu-script-npm","fedora-rpm-bun","fedora43-rpm-bun","arch-pacman-opencode"]' || '["ubuntu-deb-opencode","fedora-rpm-bun","fedora43-rpm-bun","arch-pacman-opencode"]') || format('[{0}]', toJSON(inputs.matrix))) }}
+        row: ${{ fromJSON(inputs.matrix == '' && format('["ubuntu-deb-opencode","ubuntu22-deb-opencode","debian12-deb-opencode","debian13-deb-opencode","el9-rpm-bun","fedora-rpm-bun","fedora43-rpm-bun","arch-pacman-opencode"{0}]', inputs.tag == '' && ',"ubuntu-script-npm"' || '') || format('[{0}]', toJSON(inputs.matrix))) }}
     steps:
       - &checkout-systemd
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6

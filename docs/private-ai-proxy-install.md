@@ -449,12 +449,12 @@ recognizes both automatic and manual repository setups when the source is enable
 | Windows PowerShell installer | Run `pap update`. After the CLI exits, the verified installer replaces it in its existing installation directory. |
 | Desktop app | Check for updates in Settings > About. For Mac App Store installs, use the App Store. |
 
-Fedora, Enterprise Linux 10, openSUSE and Arch package upgrades restart a
-running systemd user service and preserve the protection session and
-connected-agent configuration. On Arch, pacman can finish while the
-service is still draining. Reopen any open desktop app to load the new
-GUI. For APT, Enterprise Linux 9, or a backend running outside systemd,
-run `pap service restart` to switch a running backend to the new version.
+APT, RPM and Arch package upgrades queue a graceful restart for a running
+systemd user service, preserving the protection session and connected-agent
+configuration. The upgrade can finish while the service is still draining.
+Reopen any open desktop app to load the new GUI. If the backend runs outside
+systemd or your version of systemd lacks cross-user access, run
+`pap service restart` to switch a running backend to the new version.
 
 ## Uninstall
 

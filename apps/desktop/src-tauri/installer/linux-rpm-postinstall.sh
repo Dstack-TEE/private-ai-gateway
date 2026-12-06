@@ -1,4 +1,12 @@
 #!/bin/sh
+# Older RPM passes the same argument to %posttrans on install and upgrade.
+state=/var/lib/rpm-state/private-ai-proxy
+if [ "$1" -ge 2 ]; then
+    (mkdir -p -- "$state" && touch -- "$state/restart") 2>/dev/null || :
+else
+    rm -f -- "$state/restart" 2>/dev/null || :
+fi
+
 configure_repository() (
     grep -qsE '^[[:space:]]*repo_add_once[[:space:]]*=[[:space:]]*"false"[[:space:]]*($|#)' /etc/default/private-ai-proxy && exit 0
 

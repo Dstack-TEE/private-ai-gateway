@@ -5,8 +5,8 @@ row="${PAP_E2E_MATRIX:?PAP_E2E_MATRIX is required}"
 download=(curl -fsSL --retry 3 --retry-connrefused --connect-timeout 20 --speed-limit 102400 --speed-time 30)
 
 case "$row" in
-  fedora-rpm-bun|fedora43-rpm-bun)
-    dnf -y -q install ca-certificates curl dbus git jq procps-ng shadow-utils tar gzip xz unzip util-linux >/dev/null
+  *-rpm-bun)
+    dnf -y -q install ca-certificates /usr/bin/curl dbus diffutils git jq procps-ng shadow-utils sqlite tar gzip xz unzip util-linux >/dev/null
     if [[ "$row" == fedora43-rpm-bun ]]; then
       rpm_version="$(rpm --version)"
       echo "$rpm_version"
@@ -14,12 +14,12 @@ case "$row" in
     fi
     ;;
   arch-pacman-opencode)
-    pacman -Syu --noconfirm --needed ca-certificates curl dbus diffutils git jq procps-ng shadow tar gzip xz unzip util-linux opencode >/dev/null
+    pacman -Syu --noconfirm --needed ca-certificates curl dbus diffutils git jq procps-ng shadow sqlite tar gzip xz unzip util-linux opencode >/dev/null
     ;;
-  ubuntu-deb-opencode)
+  *-deb-opencode)
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq
-    apt-get install -y -qq --no-install-recommends ca-certificates curl dbus git jq procps unzip xz-utils tar gzip util-linux >/dev/null
+    apt-get install -y -qq --no-install-recommends ca-certificates curl dbus git jq procps sqlite3 unzip xz-utils tar gzip util-linux >/dev/null
     ;;
   ubuntu-script-npm|ubuntu-npm-nvm)
     export DEBIAN_FRONTEND=noninteractive
@@ -53,23 +53,24 @@ for dotfile in .bashrc .profile .bash_profile; do
 done
 chown -R tester:tester "$dotfile_snapshot"
 
-if [[ -z "$PAP_E2E_PUBLISHED_TAG" ]]; then
-  # Exercise the packaged scripts with systemd up and no user managers.
-  package="/pkg/private-ai-proxy-cli-${PAP_E2E_RELEASE_TAG#desktop-v}-linux-x64"
-  case "$row" in
-    fedora*-rpm-bun)
-      test -z "$(systemctl list-units 'user@*.service' --state=running --no-legend)"
-      scriptlet="$(rpm -qp --nosignature --queryformat '%{POSTTRANS}' "$package.rpm")"
-      [[ "$scriptlet" == *mark-restart-user-units* ]]
-      timeout 45s sh -s -- 2 <<<"$scriptlet"
-      ;;
-    arch-pacman-opencode)
-      test -z "$(systemctl list-units 'user@*.service' --state=running --no-legend)"
-      scriptlet="$(bsdtar -xOf "$package.pkg.tar.zst" usr/libexec/private-ai-proxy/pacman-restart)"
-      output="$(timeout 15s sh -s <<<"$scriptlet")"
-      test -z "$output"
-      ;;
-  esac
+if [[ -z "$PAP_E2E_PUBLISHED_TAG" && "$row" != ubuntu-script-npm && "$row" != ubuntu-npm-nvm ]]; then
+  # Install the new package before any user manager starts.
+  managers="$(systemctl list-units 'user@*.service' --state=running --no-legend)"
+  test -z "$managers"
+  bash /e2e/container/install-systemd-package.sh install "$PAP_E2E_RELEASE_TAG" /pkg
+  restart=/usr/libexec/private-ai-proxy/restart-user-service
+  mode=reload
+  if [[ "$row" == arch-pacman-opencode ]]; then mode=pacman; fi
+  output="$(timeout 15s "$restart" "$mode" 2>&1)"
+  test -z "$output"
+  if [[ -n "$PAP_E2E_FROM_TAG" ]]; then
+    case "$row" in
+      *-deb-opencode) dpkg --remove private-ai-proxy-cli; dpkg --purge private-ai-proxy-cli ;;
+      *-rpm-bun) rpm -e private-ai-proxy-cli ;;
+      arch-pacman-opencode) pacman -R --noconfirm private-ai-proxy-cli ;;
+    esac
+    test ! -e "$restart"
+  fi
 fi
 
 loginctl enable-linger tester
@@ -87,7 +88,7 @@ fi
 if [[ -n "$PAP_E2E_FROM_TAG" ]]; then
   echo "[$row] installing $PAP_E2E_FROM_TAG before $PAP_E2E_RELEASE_TAG"
   bash /e2e/container/install-systemd-package.sh install "$PAP_E2E_FROM_TAG" /from
-else
+elif [[ ! -x /usr/libexec/private-ai-proxy/restart-user-service ]]; then
   echo "[$row] installing $PAP_E2E_RELEASE_TAG"
   bash /e2e/container/install-systemd-package.sh install "$PAP_E2E_RELEASE_TAG" /pkg
 fi
@@ -96,11 +97,11 @@ install_opencode() {
   export HOME=/home/tester
   export PATH=/home/tester/.local/bin:/home/tester/.npm-global/bin:/home/tester/.opencode/bin:/home/tester/.bun/bin:/usr/local/bin:/usr/bin:/bin
   case "$PAP_E2E_MATRIX" in
-    ubuntu-deb-opencode|ubuntu-script-npm)
+    *-deb-opencode|ubuntu-script-npm)
       npm config set prefix "$HOME/.npm-global"
       PAP_E2E_AGENTS=opencode /e2e/container/install-agents.sh
       ;;
-    fedora-rpm-bun|fedora43-rpm-bun)
+    *-rpm-bun)
       curl -fsSL https://bun.sh/install | BUN_INSTALL="$HOME/.bun" bash
       export PATH="$HOME/.bun/bin:$PATH"
       bun add --global "opencode-ai@${OPENCODE_VERSION}"

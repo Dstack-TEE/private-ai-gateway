@@ -113,15 +113,19 @@ target. Use `--from-tag` locally or `from_tag` in a dispatch to select a
 different older stable release. A run with no eligible release logs the
 reason and exercises clean install and uninstall.
 
-The DEB row installs a verified local package with APT. The Arch row signs
+The DEB rows cover Debian 12 and 13 and Ubuntu 22.04 and 24.04. They install
+verified local packages with APT and cover resuming an unpacked upgrade with
+`dpkg --configure -a`. The Arch row signs
 both packages and a local repository with a throwaway key, requires package
 and database signatures, and upgrades with `pacman -Syu`. For candidate
 packages, it also checks that `pap update` shows that command while offline.
-The Arch and Fedora rows check that the package manager replaces active
-backends before any `pap` command and leaves an enabled, stopped user unit
-inactive. They exercise the upgrade hooks without a user manager. The Arch
+The native package rows check that the package manager replaces active
+backends before any `pap` command and leaves stopped and disabled user units
+inactive. They compare the persisted session and OpenCode configuration
+across the restart and exercise the helper without a user manager. The Arch
 row checks two active users, that the hook skips a chroot, and that the app
-reopen message appears on upgrade.
+reopen message appears on upgrade. The AlmaLinux 9 row exercises DNF on
+Enterprise Linux 9.
 The Fedora 41 row covers the
 local-file DNF upgrade. Fedora 43 also uses DNF for the unsigned same-run
 packages in the pre-tag gate. On a signed tag run, Fedora 43 runs
