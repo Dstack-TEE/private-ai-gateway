@@ -362,8 +362,9 @@ lists only the commits since the last beta, so curate the notes before merging.
      wait for its daily schedule, then merge its `private-ai-proxy <version>` pull
      request;
    - if the release workflow lacks `WINGET_TOKEN`, submit WinGet manually with
-     [`apps/desktop/scripts/submit-release.sh winget desktop-v<version> --submit`](#run-winget-or-aur-submission-manually),
-     then close open WinGet PRs superseded by the new submissions;
+     [`apps/desktop/scripts/submit-release.sh winget desktop-v<version> --submit`](#run-winget-or-aur-submission-manually).
+     For packages with a first submission still open, wait for it to merge
+     before submitting a newer version as an update;
    - add the release to the [docs.redpill.ai changelog](https://docs.redpill.ai/changelog)
      in `redpill-ai/redpill-docs` (`changelog.mdx`), using the previous Private AI
      Proxy release entry as the template.
@@ -515,6 +516,14 @@ token with `public_repo` and write access to the organization fork.
 To read the release with a separate token, set `GH_TOKEN` for read access and
 `WINGET_TOKEN` for submission, as CI does.
 
+Keep an open first (`New-Package`) submission in the moderator queue. Once it
+merges, submit later versions as update PRs. Replace a first submission only
+if it failed validation or moderators ask. Keep each PR to one package version
+and check for an open submission before filing it. The CLA bot may prompt
+again on each new PR. The submitting maintainer should follow the bot's
+instructions from their own account, including posting the requested `agree`
+comment. [WinGet first-time contributor checklist](https://github.com/microsoft/winget-pkgs/blob/master/doc/FirstContribution.md)
+
 For AUR, set `AUR_SSH_KEY_FILE` to a readable, unencrypted SSH private key
 authorized to publish both packages. Docker receives the key on standard
 input and stores it on an in-memory filesystem. Set `tag` to a published
@@ -530,15 +539,6 @@ GH_TOKEN="$(gh auth token)" AUR_SSH_KEY_FILE="$HOME/.ssh/aur" \
 AUR starts at package release `1`. For a packaging revision of the same
 desktop version, pass `--pkgrel N` with the next release number. In CI,
 the `desktop-release` environment supplies the key via `AUR_SSH_PRIVATE_KEY`.
-
-If the original WinGet submissions [desktop #491757](https://github.com/microsoft/winget-pkgs/pull/491757)
-and [CLI #491758](https://github.com/microsoft/winget-pkgs/pull/491758) are
-still awaiting their first merge when `desktop-v0.12.0` ships, use the same
-command to open each replacement as a new-package PR. Once each replacement
-PR is open, close its superseded, unmerged PR with a comment linking to it.
-If the earlier PR merged, the command will title the newer PR as an update.
-Keep each PR to one package version and check for any open submission of that
-version. [WinGet first-time contributor checklist](https://github.com/microsoft/winget-pkgs/blob/master/doc/FirstContribution.md)
 
 ## Updates by installation
 
