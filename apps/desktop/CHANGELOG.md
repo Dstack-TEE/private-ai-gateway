@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.13.0](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.13.0-beta.2...desktop-v0.13.0) (2026-12-06)
+## [0.13.0](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.12.2...desktop-v0.13.0) (2026-12-06)
 
 This release covers every change since 0.12.2, including 0.13.0-beta.1 and 0.13.0-beta.2.
 
