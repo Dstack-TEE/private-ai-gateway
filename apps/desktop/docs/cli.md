@@ -125,18 +125,14 @@ JSON output and captured body bytes are unchanged.
 When stdout's reader closes, output ends quietly. Other output failures make
 `send` fail; `serve` reports them on stderr and continues serving.
 
-Online verification checks Intel-signed DCAP collateral against Intel's root.
-It first tries the Phala PCCS (`https://pccs.phala.network`), with up to
-10 seconds for that attempt. If PCCS is unreachable or its collateral
-cannot verify the quote, including when the collateral has expired, it
-tries Intel PCS within the same 30-second service verification deadline.
-The verifier checks the same quote at each source. An authenticated
-revocation stops verification immediately.
+Online verification fetches the quote's DCAP collateral only from the Phala
+PCCS (`https://pccs.phala.network`). The collateral is Intel-signed and checked
+to Intel's root; the id-1 detail names the PCCS, and a failure reports why the
+fetch failed, including the underlying transport or HTTP error.
 
-For both preset and custom endpoints, the id-1 detail in the CLI and the
-Privacy dialog shows the TCB status, any advisory IDs, and the collateral
-source. `UpToDate` and `SWHardeningNeeded` are shown without a warning.
-Other statuses that Intel's verifier accepts, such as `OutOfDate`, show a
+For both preset and custom endpoints, id-1 shows the TCB status and any
+advisory IDs in the CLI and the Privacy dialog. Accepted statuses other
+than `UpToDate` and `SWHardeningNeeded`, such as `OutOfDate`, show a
 warning while protection stays available.
 
 Online commands (`verify`, `send`, `serve`, `sessions`, and `curl`) reject URLs
