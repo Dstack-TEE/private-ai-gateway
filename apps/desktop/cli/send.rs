@@ -488,6 +488,7 @@ mod tests {
                 host: crate::client::host_of(&base_url).unwrap(),
                 observed_spki: None,
                 tls_pins: vec!["c0".repeat(32)],
+                custody_anchor: None,
             }
         };
         let args = crate::args::SendArgs {

@@ -95,6 +95,9 @@ impl Protection {
             ProtectionPhase::LocalApiUnavailable => ("Local API unavailable", Tone::Danger),
             ProtectionPhase::VerifyingConfiguration => ("Verifying configuration…", Tone::Neutral),
             ProtectionPhase::Verifying => ("Verifying…", Tone::Neutral),
+            ProtectionPhase::VerificationFailed if state.gateway_identity_changed => {
+                ("Gateway identity changed", Tone::Danger)
+            }
             ProtectionPhase::VerificationFailed => ("Verification failed", Tone::Danger),
             ProtectionPhase::Interrupted => ("Protection interrupted", Tone::Danger),
             ProtectionPhase::ProfileRequired | ProtectionPhase::NotProtected => {

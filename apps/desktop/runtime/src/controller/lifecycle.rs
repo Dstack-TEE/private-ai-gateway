@@ -148,6 +148,12 @@ impl DesktopRuntime {
                 "Select or verify the Confidential AI profile before starting",
             ));
         }
+        // The identity the service must prove comes from the settings, never
+        // from the caller.
+        let config = StartConfig {
+            anchors: state.config.anchors.clone(),
+            ..config
+        };
         let profile = find_profile(&state, &state.active_profile_id).ok_or_else(|| {
             Error::invalid_state("Create a Confidential AI profile before starting")
         })?;

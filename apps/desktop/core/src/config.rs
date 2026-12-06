@@ -26,6 +26,7 @@ use crate::{
         AccountFunding, AccountImages, AccountScope, ConfidentialProfile, ConfidentialProfileInput,
         ListenConfig, ProfileAuth, ServiceProvider, StartConfig,
     },
+    gateway_identity::{self, GatewayAnchors},
     listen::{self, ResolvedListen},
 };
 
@@ -113,6 +114,35 @@ pub struct Profile {
     /// Unix seconds of the last successful verification from Settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verified_at: Option<u64>,
+    /// A custom gateway's dstack app-ids (`app-id:0x<hex>`). Set with
+    /// `accepted-kms-roots`; without both, the first verified identity is pinned.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accepted_subjects: Vec<String>,
+    /// The dstack KMS root public keys (secp256k1 hex) a custom gateway's
+    /// keys must chain to. Set with `accepted-subjects`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accepted_kms_roots: Vec<String>,
+}
+
+impl Profile {
+    /// The identity the profile's service must prove: built in for the
+    /// preset gateways, else the configured anchors; `None` pins on first use.
+    pub fn anchors(&self) -> Option<GatewayAnchors> {
+        gateway_identity::builtin_anchors(&self.remote_url).or_else(|| {
+            (!self.accepted_subjects.is_empty()).then(|| GatewayAnchors {
+                accepted_subjects: self.accepted_subjects.clone(),
+                accepted_kms_roots: self.accepted_kms_roots.clone(),
+            })
+        })
+    }
+
+    /// The configuration protection starts with for this profile.
+    pub fn start_config(&self) -> StartConfig {
+        StartConfig {
+            remote_url: self.remote_url.clone(),
+            anchors: self.anchors(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ts_rs::TS)]
@@ -327,12 +357,8 @@ impl Config {
     }
 
     pub fn runtime_config(&self) -> StartConfig {
-        StartConfig {
-            remote_url: self.active().map_or_else(
-                || crate::brand::SERVICE_DEFAULT_URL.to_string(),
-                |(_, profile)| profile.remote_url.clone(),
-            ),
-        }
+        self.active()
+            .map_or_else(StartConfig::default, |(_, profile)| profile.start_config())
     }
 
     /// The profiles as management clients see them. `credential` returns the
@@ -587,6 +613,8 @@ pub fn validate(config: &mut Config) -> Result<(), Invalid> {
         }
         profile.name = resolved.name;
         profile.remote_url = resolved.remote_url;
+        validate_profile_anchors(profile)
+            .map_err(|message| Invalid::at(&["profiles", id, "accepted-subjects"], message))?;
     }
     if config.active_profile.is_empty() {
         config.active_profile = config.profiles.keys().next().cloned().unwrap_or_default();
@@ -603,6 +631,19 @@ pub fn validate(config: &mut Config) -> Result<(), Invalid> {
         .map_err(|message| Invalid::at(&["web-ui"], message))?;
     config.web_ui.listen_address = web_ui.config.listen_address;
     config.web_ui.client_host = web_ui.config.client_host;
+    Ok(())
+}
+
+/// Configured anchors are for custom gateways: a preset's identity is built
+/// in and cannot be replaced from the settings file.
+fn validate_profile_anchors(profile: &Profile) -> Result<(), String> {
+    gateway_identity::validate_anchors(&profile.accepted_subjects, &profile.accepted_kms_roots)?;
+    if !profile.accepted_subjects.is_empty() && gateway_identity::is_builtin(&profile.remote_url) {
+        return Err(format!(
+            "{} has a built-in gateway identity; accepted-subjects and accepted-kms-roots apply only to custom gateways",
+            profile.remote_url
+        ));
+    }
     Ok(())
 }
 
@@ -980,6 +1021,22 @@ auth = { kind = "oauth", account-id = "user_1", scope = { organization-id = "org
                     overflow_to_credits: Some(true),
                 },
                 verified_at: Some(1_700_000_000),
+                accepted_subjects: Vec::new(),
+                accepted_kms_roots: Vec::new(),
+            },
+        );
+        config.profiles.insert(
+            "lab".into(),
+            Profile {
+                name: "Lab".into(),
+                provider: ServiceProvider::Custom,
+                remote_url: "https://gateway.example".into(),
+                auth: ProfileAuth::ApiKey,
+                verified_at: None,
+                accepted_subjects: vec!["app-id:0xabcd".into()],
+                accepted_kms_roots: vec![
+                    "02a335aea3df11d46ae0a373d3f26fbd1d208572ecc87e630e618dac693b7af721".into(),
+                ],
             },
         );
         let text = toml_edit::ser::to_string(&config).unwrap();
@@ -988,6 +1045,58 @@ auth = { kind = "oauth", account-id = "user_1", scope = { organization-id = "org
             !text.contains("listenAddress") && !text.contains("accountId"),
             "{text}"
         );
+        assert!(text.contains("accepted-kms-roots"), "{text}");
+    }
+
+    #[test]
+    fn profiles_take_builtin_configured_or_first_use_anchors() {
+        let profile = |provider, url: &str, subjects: &[&str], roots: &[&str]| Profile {
+            name: "P".into(),
+            provider,
+            remote_url: url.into(),
+            auth: ProfileAuth::ApiKey,
+            verified_at: None,
+            accepted_subjects: subjects.iter().map(|s| s.to_string()).collect(),
+            accepted_kms_roots: roots.iter().map(|s| s.to_string()).collect(),
+        };
+        let root = "02a335aea3df11d46ae0a373d3f26fbd1d208572ecc87e630e618dac693b7af721";
+        let preset = profile(
+            ServiceProvider::Redpill,
+            "https://rapid.api.redpill.ai",
+            &[],
+            &[],
+        );
+        assert_eq!(
+            preset.start_config().anchors,
+            crate::gateway_identity::builtin_anchors("https://rapid.api.redpill.ai")
+        );
+        let configured = profile(
+            ServiceProvider::Custom,
+            "https://gw.example",
+            &["app-id:0xab"],
+            &[root],
+        );
+        assert_eq!(
+            configured.start_config().anchors.unwrap().accepted_subjects,
+            ["app-id:0xab"]
+        );
+        let first_use = profile(ServiceProvider::Custom, "https://gw.example", &[], &[]);
+        assert_eq!(first_use.start_config().anchors, None);
+
+        // Files without the keys still load, and half an identity or a
+        // preset override is rejected where it is.
+        let base = "[profiles.lab]\nname = \"Lab\"\nprovider = \"custom\"\nremote-url = \"https://gw.example\"\n";
+        assert!(parse(base).unwrap().value.profiles["lab"]
+            .accepted_subjects
+            .is_empty());
+        let half = format!("{base}accepted-subjects = [\"app-id:0xab\"]\n");
+        assert!(parse(&half).unwrap_err().contains("must be set together"));
+        let preset_override = format!(
+            "[profiles.rp]\nname = \"RP\"\nprovider = \"redpill\"\nremote-url = \"https://rapid.api.redpill.ai\"\naccepted-subjects = [\"app-id:0xab\"]\naccepted-kms-roots = [\"{root}\"]\n"
+        );
+        assert!(parse(&preset_override)
+            .unwrap_err()
+            .contains("built-in gateway identity"));
     }
 
     #[test]

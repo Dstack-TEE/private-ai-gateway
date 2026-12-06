@@ -13,6 +13,7 @@ pub mod client;
 pub mod config;
 pub mod contracts;
 pub mod distribution;
+pub mod gateway_identity;
 pub mod launch;
 pub mod listen;
 pub mod lock;

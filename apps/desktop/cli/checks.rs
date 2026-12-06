@@ -22,7 +22,8 @@ use crate::aci::keys::verify_receipt_signature;
 use crate::aci::receipt::receipt_signing_input;
 use crate::aci::types::{AttestationReport, WorkloadKeyset};
 use crate::aci::verifier::{
-    appraise_report, AppraisalInputs, CheckId, CheckResult, CustodyEvidence, CustodyPolicy, Outcome,
+    appraise_report, AppraisalInputs, CheckId, CheckResult, CustodyAnchor, CustodyEvidence,
+    CustodyPolicy, Outcome,
 };
 pub use crate::aci::verifier::{ChannelEvidence, QuoteSource};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
@@ -109,6 +110,9 @@ pub struct ReportOutcome {
     /// The attested TLS SPKIs id-6 bound for this deployment's clients to pin
     /// (§4.2 `downstream_tls_binding`); empty unless id-6 passed.
     pub tls_pins: Vec<String>,
+    /// The measured app-id and KMS root the custody chain names, when it
+    /// verifies; pinned on first use for a gateway without built-in anchors.
+    pub custody_anchor: Option<CustodyAnchor>,
 }
 
 /// Run the id-1–id-6 checks over a parsed report, appending to `transcript`.
@@ -151,6 +155,7 @@ pub async fn run_report_checks(
             keyset_digest: binding.keyset_digest,
         }),
         tls_pins: appraisal.tls_pins,
+        custody_anchor: appraisal.custody_anchor,
     })
 }
 

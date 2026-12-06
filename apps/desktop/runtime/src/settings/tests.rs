@@ -74,6 +74,8 @@ fn profiles_are_added_and_removed_as_tables() {
         remote_url: "https://gateway.example".into(),
         auth: Default::default(),
         verified_at: None,
+        accepted_subjects: Vec::new(),
+        accepted_kms_roots: Vec::new(),
     };
     settings
         .update_config(|config| {
@@ -277,6 +279,8 @@ fn credential_identities_change_with_the_key_and_hide_it() {
             remote_url: "https://gateway.example".into(),
             auth: Default::default(),
             verified_at: None,
+            accepted_subjects: Vec::new(),
+            accepted_kms_roots: Vec::new(),
         },
     );
     assert_eq!(settings.profile_views(&snapshot)[0].credential_ref, None);

@@ -262,9 +262,7 @@ async fn ready_event_loads_catalog_before_opening_the_session() {
         AppState::default(),
     ));
     let started = manager
-        .start(StartConfig {
-            remote_url: "https://rapid.inference.phala.com".into(),
-        })
+        .start(StartConfig::new("https://rapid.inference.phala.com".into()))
         .unwrap();
     let identity = identity_event(serde_json::json!({
         "tee_type": "tdx",
@@ -367,9 +365,7 @@ async fn a_failed_reverification_retires_the_verifier_for_a_retry() {
         AppState::default(),
     ));
     let started = manager
-        .start(StartConfig {
-            remote_url: "https://rapid.inference.phala.com".into(),
-        })
+        .start(StartConfig::new("https://rapid.inference.phala.com".into()))
         .unwrap();
     let session_id = started.session_id.unwrap();
     let generation = proxy.session().generation;
@@ -451,9 +447,7 @@ async fn an_authored_verifier_failure_answers_the_waiting_caller() {
     ));
     let started = manager
         .begin_verification(
-            StartConfig {
-                remote_url: "https://unreachable.invalid".into(),
-            },
+            StartConfig::new("https://unreachable.invalid".into()),
             false,
         )
         .unwrap();
@@ -504,9 +498,7 @@ async fn a_failed_channel_binding_is_recorded_and_stays_closed() {
         AppState::default(),
     ));
     let started = manager
-        .start(StartConfig {
-            remote_url: "https://tee.example".into(),
-        })
+        .start(StartConfig::new("https://tee.example".into()))
         .unwrap();
     let failure = protocol::Error::new(
         ErrorCode::ServiceVerificationFailed,
@@ -562,9 +554,7 @@ async fn a_failed_channel_binding_is_recorded_and_stays_closed() {
         .terminated(generation, Some("rejected".into()))
         .unwrap();
     manager
-        .start(StartConfig {
-            remote_url: "https://tee.example".into(),
-        })
+        .start(StartConfig::new("https://tee.example".into()))
         .unwrap();
     let retrying = manager.snapshot();
     assert_eq!(retrying.status, VerificationStatus::Verifying);
@@ -623,9 +613,7 @@ fn unexpected_termination_revokes_forwarding_and_requests_reconnect() {
         AppState::default(),
     ));
     manager
-        .start(StartConfig {
-            remote_url: "https://rapid.inference.phala.com".into(),
-        })
+        .start(StartConfig::new("https://rapid.inference.phala.com".into()))
         .unwrap();
     let generation = proxy.session().generation;
     manager
@@ -662,9 +650,7 @@ fn explicit_stop_stops_the_task_and_ends_the_session() {
         AppState::default(),
     ));
     manager
-        .start(StartConfig {
-            remote_url: "https://rapid.inference.phala.com".into(),
-        })
+        .start(StartConfig::new("https://rapid.inference.phala.com".into()))
         .unwrap();
     let state = manager.stop().unwrap();
     assert_eq!(state.status, VerificationStatus::Stopped);
@@ -685,9 +671,7 @@ async fn silent_verifier_times_out_without_stopping_a_completed_verification() {
         Handle::current(),
         AppState::default(),
     ));
-    let config = StartConfig {
-        remote_url: "https://rapid.inference.phala.com".into(),
-    };
+    let config = StartConfig::new("https://rapid.inference.phala.com".into());
     manager.start(config.clone()).unwrap();
     tokio::task::yield_now().await;
     tokio::time::advance(Duration::from_secs(46)).await;
@@ -730,9 +714,7 @@ fn keyset_change_requests_fresh_verification_without_ending_the_session() {
         AppState::default(),
     ));
     manager
-        .start(StartConfig {
-            remote_url: "https://rapid.inference.phala.com".into(),
-        })
+        .start(StartConfig::new("https://rapid.inference.phala.com".into()))
         .unwrap();
     manager
         .handle_event(
@@ -765,9 +747,7 @@ fn a_lost_verification_keeps_the_session_until_stopped() {
             executor.handle().clone(),
             AppState::default(),
         ));
-        let config = StartConfig {
-            remote_url: "https://rapid.inference.phala.com".into(),
-        };
+        let config = StartConfig::new("https://rapid.inference.phala.com".into());
         manager.start(config.clone()).unwrap();
         if verification_only {
             manager.stop_with_reconnect(true).unwrap();
@@ -832,9 +812,7 @@ fn reconnection_preserves_session_history_but_requires_fresh_verification() {
         executor.handle().clone(),
         AppState::default(),
     ));
-    let config = StartConfig {
-        remote_url: "https://rapid.inference.phala.com".into(),
-    };
+    let config = StartConfig::new("https://rapid.inference.phala.com".into());
     manager.restore_snapshot(AppState {
         status: VerificationStatus::Verified,
         config: config.clone(),
@@ -879,9 +857,7 @@ fn reconnection_preserves_session_history_but_requires_fresh_verification() {
     assert_eq!(retried.session_usage.requests, 7);
     assert!(retried.session_active);
     manager.stop_with_reconnect(true).unwrap();
-    let candidate = StartConfig {
-        remote_url: "https://rapid.api.redpill.ai".into(),
-    };
+    let candidate = StartConfig::new("https://rapid.api.redpill.ai".into());
     let verification = manager.begin_verification(candidate.clone(), true).unwrap();
     assert_eq!(verification.session_id, resumed.session_id);
     assert!(verification.configuration_verification && verification.session_active);
@@ -1161,9 +1137,7 @@ fn published_and_returned_states_carry_this_backend_and_an_increasing_sequence()
     let instance = Some(crate::api::version().instance_id.clone());
     let initial = manager.snapshot();
     let started = manager
-        .start(StartConfig {
-            remote_url: "https://rapid.inference.phala.com".into(),
-        })
+        .start(StartConfig::new("https://rapid.inference.phala.com".into()))
         .unwrap();
     let stopped = manager.stop().unwrap();
     manager.restore_snapshot(initial.clone());
@@ -1199,9 +1173,7 @@ fn termination_and_failure_revoke_the_session_under_a_new_epoch() {
         executor.handle().clone(),
         AppState::default(),
     ));
-    let config = StartConfig {
-        remote_url: "https://rapid.inference.phala.com".into(),
-    };
+    let config = StartConfig::new("https://rapid.inference.phala.com".into());
     let revoked = |epoch| {
         let session = proxy.session();
         let state = manager.subscribe().borrow().clone();
@@ -1287,6 +1259,7 @@ fn a_stop_keeps_the_session_and_settings_but_not_the_verification() {
         protected_since: Some(100),
         reconnecting: true,
         verification_failed: true,
+        gateway_identity_changed: true,
         session_active: true,
         session_usage: UsageSummary {
             requests: 3,
@@ -1294,9 +1267,7 @@ fn a_stop_keeps_the_session_and_settings_but_not_the_verification() {
         },
         usage_revision: 4,
         error: Some("Verification failed".into()),
-        config: StartConfig {
-            remote_url: "https://tee.example".into(),
-        },
+        config: StartConfig::new("https://tee.example".into()),
         profiles: vec![ConfidentialProfile {
             id: "profile".into(),
             credential_ref: Some("credential-1".into()),
@@ -1341,6 +1312,7 @@ fn a_stop_keeps_the_session_and_settings_but_not_the_verification() {
         "protectedSince",
         "reconnecting",
         "verificationFailed",
+        "gatewayIdentityChanged",
         "error",
     ];
     let json = |state: &AppState| serde_json::to_value(state).unwrap();
@@ -1349,7 +1321,7 @@ fn a_stop_keeps_the_session_and_settings_but_not_the_verification() {
         json(&SessionManager::carried(&previous)),
         json(&AppState::default()),
     );
-    assert_eq!(fixture.as_object().unwrap().len(), 32);
+    assert_eq!(fixture.as_object().unwrap().len(), 33);
     for (field, value) in fixture.as_object().unwrap() {
         // Differs from its default, so keeping it is observable.
         assert_ne!(Some(value), defaults.get(field), "{field}");

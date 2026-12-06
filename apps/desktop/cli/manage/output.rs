@@ -82,6 +82,11 @@ pub(super) fn render(action: &Action, value: &Value) -> String {
                 status(value)
             ),
             Profiles::Remove { id } => format!("Deleted profile: {}", safe(id)),
+            Profiles::TrustIdentity { id } => format!(
+                "Forgot the pinned gateway identity of profile {}; the next verification pins the identity it presents.\n{}",
+                safe(id),
+                status(value)
+            ),
             Profiles::Add { .. } | Profiles::Verify { .. } | Profiles::Edit { .. } => {
                 let mut result = format!("Profile verified and saved.\n{}", status(value));
                 if value["sessionActive"] != true {

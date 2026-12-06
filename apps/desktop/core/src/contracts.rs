@@ -416,6 +416,11 @@ pub struct AppState {
     /// retry keeps them until its own result replaces them.
     #[serde(default)]
     pub verification_failed: bool,
+    /// The service proved a different identity than the one pinned for its
+    /// gateway on first use. Protection stays off until the user trusts the
+    /// new identity (`trust_gateway_identity`).
+    #[serde(default)]
+    pub gateway_identity_changed: bool,
     /// User protection session, independent of the current verified transport.
     #[serde(default)]
     pub session_active: bool,
@@ -576,6 +581,7 @@ impl Default for AppState {
             protected_since: None,
             reconnecting: false,
             verification_failed: false,
+            gateway_identity_changed: false,
             session_active: false,
             session_usage: UsageSummary::default(),
             usage_revision: 0,
@@ -622,12 +628,27 @@ impl Default for ListenConfig {
 #[serde(rename_all = "camelCase")]
 pub struct StartConfig {
     pub remote_url: String,
+    /// The identity the service must prove: built in for the presets or
+    /// configured on the profile; `None` pins it on first use. The backend
+    /// derives it from the settings, so it never crosses the wire.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub anchors: Option<crate::gateway_identity::GatewayAnchors>,
 }
 
 impl Default for StartConfig {
     fn default() -> Self {
+        Self::new(crate::brand::SERVICE_DEFAULT_URL.to_string())
+    }
+}
+
+impl StartConfig {
+    /// A configuration for `remote_url` with its built-in anchors, if any.
+    pub fn new(remote_url: String) -> Self {
+        let anchors = crate::gateway_identity::builtin_anchors(&remote_url);
         Self {
-            remote_url: crate::brand::SERVICE_DEFAULT_URL.to_string(),
+            remote_url,
+            anchors,
         }
     }
 }

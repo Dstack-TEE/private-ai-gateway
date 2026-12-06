@@ -57,6 +57,8 @@ impl DesktopRuntime {
             remote_url: resolved.remote_url,
             auth: resolved.auth,
             verified_at: resolved.verified_at,
+            accepted_subjects: Vec::new(),
+            accepted_kms_roots: Vec::new(),
         };
         if let Some(auth) = auth {
             candidate.auth = auth;
@@ -83,9 +85,16 @@ impl DesktopRuntime {
                 .ok_or_else(|| Error::invalid_state("Enter an API key"))?,
             None => return Err(Error::invalid_state("Enter an API key for this profile")),
         };
-        let config = StartConfig {
-            remote_url: candidate.remote_url.clone(),
-        };
+        // Configured identity anchors live in config.toml and stay with the
+        // gateway they name.
+        if let Some(existing) = existing
+            .as_ref()
+            .filter(|existing| existing.remote_url == candidate.remote_url)
+        {
+            candidate.accepted_subjects = existing.accepted_subjects.clone();
+            candidate.accepted_kms_roots = existing.accepted_kms_roots.clone();
+        }
+        let config = candidate.start_config();
 
         // The profile that is protecting, unchanged, is attested where it
         // runs: stopping it to verify it would only cut its requests. The
@@ -264,6 +273,39 @@ impl DesktopRuntime {
         // profile is the resulting status, not a failed switch.
         if reconnect {
             if let Err(error) = self.start_inner(config) {
+                self.report_error(error);
+            }
+        }
+        Ok(self.state())
+    }
+
+    /// Forgets the identity pinned on first use for a profile's gateway, so
+    /// the next verification pins the one it presents then, as removing a
+    /// `known_hosts` entry does. Protection restarts when it is on for the
+    /// profile; otherwise the next start pins.
+    pub fn trust_gateway_identity(self: &Arc<Self>, profile_id: String) -> Result<AppState, Error> {
+        let _operation = self.configuration_change()?;
+        let state = self.state();
+        if state.status == VerificationStatus::Verifying {
+            return Err(Error::verifying(&state));
+        }
+        let profile = self
+            .settings
+            .config()?
+            .profiles
+            .get(&profile_id)
+            .cloned()
+            .ok_or_else(|| Error::invalid_state("Confidential AI profile not found"))?;
+        if profile.anchors().is_some() {
+            return Err(Error::invalid_state(
+                "This profile's gateway identity is built in or set in config.toml, not pinned on first use. Update the app or config.toml to accept a new identity.",
+            ));
+        }
+        desktop_core::gateway_identity::PinStore::at(&self.data_dir).forget(&profile.remote_url)?;
+        let restart = state.active_profile_id == profile_id && self.restart_needed(&state)?;
+        if restart {
+            self.pause_protection()?;
+            if let Err(error) = self.start_inner(state.config) {
                 self.report_error(error);
             }
         }

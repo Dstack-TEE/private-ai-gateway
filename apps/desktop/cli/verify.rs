@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use crate::aci::types::AttestationReport;
-use crate::aci::verifier::DEFAULT_PCCS_URL;
+use crate::aci::verifier::{CustodyAnchor, DEFAULT_PCCS_URL};
 use crate::args::VerifyArgs;
 use crate::checks::{
     run_report_checks, ChannelEvidence, EstablishedIdentity, QuoteSource, ReportCheckContext,
@@ -61,6 +61,9 @@ pub struct ServiceVerification {
     /// keys the report declares its clients pin (§4.2), which id-6 required
     /// the observed key to be among. Empty unless id-6 passed.
     pub tls_pins: Vec<String>,
+    /// The measured app-id and KMS root the custody chain names, when it
+    /// verifies.
+    pub custody_anchor: Option<CustodyAnchor>,
 }
 
 pub async fn verify_service(
@@ -127,7 +130,11 @@ async fn verify_service_inner(
             reason: "no TLS handshake observed (plain-HTTP base URL)",
         },
     };
-    let ReportOutcome { identity, tls_pins } = run_report_checks(
+    let ReportOutcome {
+        identity,
+        tls_pins,
+        custody_anchor,
+    } = run_report_checks(
         &mut transcript,
         &report,
         ReportCheckContext {
@@ -153,6 +160,7 @@ async fn verify_service_inner(
         host,
         observed_spki,
         tls_pins,
+        custody_anchor,
     })
 }
 

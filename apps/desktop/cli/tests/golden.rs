@@ -230,7 +230,7 @@ Global Options:
     let script = pap().args(["completions", "bash"]).output().unwrap().stdout;
     snapbox::assert_data_eq!(
         hex::encode(Sha256::digest(&script)),
-        str!["926fee91cf7368af07c4e09b2915ecba55ffcf60a8744f19bba8b93be19ab652"]
+        str!["a8e621cd8870aa4196cb2456d9ead1bbaefc710a643000ddb2f3ebfd1ad04c92"]
     );
     let service_help = pap().args(["service", "--help"]).output().unwrap();
     assert!(service_help.status.success());
@@ -734,7 +734,7 @@ error: Profile not found
 
 "#]]);
     json(&["profiles", "remove", &profile, "--yes"]).stdout_eq(str![[r#"
-{"backendInstance":"[..]","sequence":[..],"clientKeyRevision":0,"wakeMonitorAvailable":true,"status":"stopped","configurationVerification":false,"proxyUrl":"http://127.0.0.1:[PORT]","checks":[],"activity":[],"reconnecting":false,"verificationFailed":false,"sessionActive":false,"sessionUsage":{"requests":0,"inputTokens":0,"outputTokens":0,"cacheReadTokens":0,"cacheWriteTokens":0,"costUsd":0.0,"protected":0,"blockedLocally":0,"failedProof":0},"usageRevision":0,"config":{"remoteUrl":"https://rapid.api.redpill.ai"},"profiles":[],"activeProfileId":"","localApi":{"listenAddress":"127.0.0.1","allowNetworkAccess":false,"port":[PORT]},"apiKeySaved":false,"webUi":{"enabled":false,"listenAddress":"127.0.0.1","allowNetworkAccess":false,"port":4182},"configFiles":{"configPath":"[ROOT]/home/.private-ai-proxy/Config/config.toml","credentialsPath":"[ROOT]/home/.private-ai-proxy/Config/credentials.toml","warnings":[],"revision":4},"agentsRevision":0,"protection":{"phase":"profileRequired","title":"Not protected","tone":"neutral","action":{"operation":"setUpProfile","label":"Add Profile…","enabled":true}}}
+{"backendInstance":"[..]","sequence":[..],"clientKeyRevision":0,"wakeMonitorAvailable":true,"status":"stopped","configurationVerification":false,"proxyUrl":"http://127.0.0.1:[PORT]","checks":[],"activity":[],"reconnecting":false,"verificationFailed":false,"gatewayIdentityChanged":false,"sessionActive":false,"sessionUsage":{"requests":0,"inputTokens":0,"outputTokens":0,"cacheReadTokens":0,"cacheWriteTokens":0,"costUsd":0.0,"protected":0,"blockedLocally":0,"failedProof":0},"usageRevision":0,"config":{"remoteUrl":"https://rapid.api.redpill.ai"},"profiles":[],"activeProfileId":"","localApi":{"listenAddress":"127.0.0.1","allowNetworkAccess":false,"port":[PORT]},"apiKeySaved":false,"webUi":{"enabled":false,"listenAddress":"127.0.0.1","allowNetworkAccess":false,"port":4182},"configFiles":{"configPath":"[ROOT]/home/.private-ai-proxy/Config/config.toml","credentialsPath":"[ROOT]/home/.private-ai-proxy/Config/credentials.toml","warnings":[],"revision":4},"agentsRevision":0,"protection":{"phase":"profileRequired","title":"Not protected","tone":"neutral","action":{"operation":"setUpProfile","label":"Add Profile…","enabled":true}}}
 
 "#]]);
 
@@ -791,7 +791,7 @@ For more information, try '--help'.
         .assert()
         .success()
         .stdout_eq(str![[r#"
-{"backendInstance":"[..]","sequence":[..],"clientKeyRevision":0,"wakeMonitorAvailable":true,"status":"stopped","configurationVerification":false,"proxyUrl":"http://127.0.0.1:[PORT]","checks":[],"activity":[],"reconnecting":false,"verificationFailed":false,"sessionActive":false,"sessionUsage":{"requests":0,"inputTokens":0,"outputTokens":0,"cacheReadTokens":0,"cacheWriteTokens":0,"costUsd":0.0,"protected":0,"blockedLocally":0,"failedProof":0},"usageRevision":0,"config":{"remoteUrl":"https://rapid.api.redpill.ai"},"profiles":[],"activeProfileId":"","localApi":{"listenAddress":"127.0.0.1","allowNetworkAccess":false,"port":[PORT]},"apiKeySaved":false,"webUi":{"enabled":false,"listenAddress":"127.0.0.1","allowNetworkAccess":false,"port":4182},"configFiles":{"configPath":"[ROOT]/home/.private-ai-proxy/Config/config.toml","credentialsPath":"[ROOT]/home/.private-ai-proxy/Config/credentials.toml","warnings":[],"revision":6},"agentsRevision":0,"protection":{"phase":"profileRequired","title":"Not protected","tone":"neutral","action":{"operation":"setUpProfile","label":"Add Profile…","enabled":true}}}
+{"backendInstance":"[..]","sequence":[..],"clientKeyRevision":0,"wakeMonitorAvailable":true,"status":"stopped","configurationVerification":false,"proxyUrl":"http://127.0.0.1:[PORT]","checks":[],"activity":[],"reconnecting":false,"verificationFailed":false,"gatewayIdentityChanged":false,"sessionActive":false,"sessionUsage":{"requests":0,"inputTokens":0,"outputTokens":0,"cacheReadTokens":0,"cacheWriteTokens":0,"costUsd":0.0,"protected":0,"blockedLocally":0,"failedProof":0},"usageRevision":0,"config":{"remoteUrl":"https://rapid.api.redpill.ai"},"profiles":[],"activeProfileId":"","localApi":{"listenAddress":"127.0.0.1","allowNetworkAccess":false,"port":[PORT]},"apiKeySaved":false,"webUi":{"enabled":false,"listenAddress":"127.0.0.1","allowNetworkAccess":false,"port":4182},"configFiles":{"configPath":"[ROOT]/home/.private-ai-proxy/Config/config.toml","credentialsPath":"[ROOT]/home/.private-ai-proxy/Config/credentials.toml","warnings":[],"revision":6},"agentsRevision":0,"protection":{"phase":"profileRequired","title":"Not protected","tone":"neutral","action":{"operation":"setUpProfile","label":"Add Profile…","enabled":true}}}
 
 "#]]);
 

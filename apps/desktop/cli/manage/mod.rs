@@ -714,6 +714,15 @@ fn profiles(client: &Client, global: &Global, command: &Profiles) -> Result<Valu
                 profile_id: id.clone(),
             })?)
         }
+        Profiles::TrustIdentity { id } => {
+            confirm(
+                global,
+                "Trust the identity this gateway presents now? Do this only if you expected it to change.",
+            )?;
+            value(client.call(rpc::TrustGatewayIdentity {
+                profile_id: id.clone(),
+            })?)
+        }
         Profiles::Remove { id } => {
             confirm(global, "Delete this profile and its stored credential?")?;
             value(client.call(rpc::DeleteProfile {

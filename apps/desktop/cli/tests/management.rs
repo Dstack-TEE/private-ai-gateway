@@ -358,9 +358,7 @@ fn verified_backend_fixture(
     let state = desktop_core::contracts::AppState {
         backend_connected: Some(true),
         status: desktop_core::contracts::VerificationStatus::Verified,
-        config: desktop_core::contracts::StartConfig {
-            remote_url: "http://127.0.0.1".into(),
-        },
+        config: desktop_core::contracts::StartConfig::new("http://127.0.0.1".into()),
         profiles: vec![desktop_core::contracts::ConfidentialProfile {
             id: "test".into(),
             name: "Test".into(),

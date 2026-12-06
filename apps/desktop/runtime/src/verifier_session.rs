@@ -102,6 +102,8 @@ pub enum VerifierEvent {
 #[derive(Clone, Debug)]
 pub struct VerifierConfig {
     pub remote_url: String,
+    /// The identity the service must prove; `None` pins it on first use.
+    pub anchors: Option<desktop_core::gateway_identity::GatewayAnchors>,
 }
 
 /// What attesting a protecting session's service again found.
@@ -350,7 +352,7 @@ impl SessionManager {
             } else {
                 UsageSummary::default()
             },
-            config: StartConfig { remote_url },
+            config: config.clone(),
             catalog: None,
             activity: if continuing {
                 runtime.state.activity.clone()
@@ -383,6 +385,7 @@ impl SessionManager {
         let task = self.launcher.spawn(
             VerifierConfig {
                 remote_url: config.remote_url.clone(),
+                anchors: config.anchors.clone(),
             },
             events,
             self.proxy.event_sender(),

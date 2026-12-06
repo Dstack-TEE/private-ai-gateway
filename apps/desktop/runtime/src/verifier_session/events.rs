@@ -59,6 +59,11 @@ impl SessionManager {
             } => {
                 runtime.lose_verification();
                 runtime.state.verification_failed = verification.is_some();
+                runtime.state.gateway_identity_changed = matches!(
+                    &error,
+                    Error::Api(error)
+                        if error.code == desktop_core::protocol::ErrorCode::GatewayIdentityChanged
+                );
                 runtime.state.checks = parse_checks(verification.as_ref());
                 runtime.state.error = Some(error.to_string());
                 runtime.failure = Some(error);

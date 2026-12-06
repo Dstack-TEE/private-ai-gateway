@@ -273,6 +273,8 @@ fn offline_removal_queues_cleanup_and_uncommitted_retirement_preserves_active_ke
                         overflow_to_credits: None,
                     },
                     verified_at: Some(1),
+                    accepted_subjects: Vec::new(),
+                    accepted_kms_roots: Vec::new(),
                 },
             )?)
         })
@@ -799,9 +801,7 @@ fn recovery_keeps_agent_routes_and_tokens_but_pauses_their_requests() {
         status: VerificationStatus::Verified,
         api_key_saved: true,
         session_active: true,
-        config: StartConfig {
-            remote_url: "https://rapid.inference.phala.com".into(),
-        },
+        config: StartConfig::new("https://rapid.inference.phala.com".into()),
         ..Default::default()
     };
     runtime.manager.restore_snapshot(verified.clone());
@@ -1145,9 +1145,7 @@ fn network_loss_revokes_session_and_manual_stop_cancels_recovery() {
             requests: 7,
             ..Default::default()
         },
-        config: StartConfig {
-            remote_url: "https://rapid.inference.phala.com".into(),
-        },
+        config: StartConfig::new("https://rapid.inference.phala.com".into()),
         ..Default::default()
     });
     runtime.proxy.publish(proxy::Session {
@@ -1512,9 +1510,7 @@ fn an_address_change_reconnects_only_a_remote_service() {
         status: VerificationStatus::Verified,
         session_id: Some("address-session".into()),
         session_active: true,
-        config: StartConfig {
-            remote_url: remote_url.into(),
-        },
+        config: StartConfig::new(remote_url.into()),
         ..Default::default()
     };
     for remote_url in [
@@ -1558,6 +1554,8 @@ fn clearing_an_account_key_queues_its_revocation() {
         remote_url: remote_url.into(),
         auth,
         verified_at: None,
+        accepted_subjects: Vec::new(),
+        accepted_kms_roots: Vec::new(),
     };
     let account = ProfileAuth::OAuth {
         account_id: "user_test".into(),
@@ -1904,9 +1902,7 @@ fn an_address_change_restarts_only_a_session_whose_service_stopped_answering() {
         let runtime = test_runtime_with(&executor, directory.path(), launcher);
         let started = runtime
             .manager
-            .start(StartConfig {
-                remote_url: "https://rapid.inference.phala.com".into(),
-            })
+            .start(StartConfig::new("https://rapid.inference.phala.com".into()))
             .unwrap();
         executor
             .block_on(runtime.manager.wait_for_verification(
@@ -2064,4 +2060,56 @@ fn a_failed_profile_save_changes_nothing() {
         queued,
         [("revoke".to_string(), "old-key".to_string(), false)]
     );
+}
+
+#[test]
+fn trusting_a_new_gateway_identity_forgets_only_a_first_use_pin() {
+    use desktop_core::contracts::{ProfileAuth, ServiceProvider};
+    use desktop_core::gateway_identity::{PinStore, PinnedIdentity};
+
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = test_runtime(&executor, directory.path());
+    let profile = |provider, remote_url: &str| settings_config::Profile {
+        name: "Gateway".into(),
+        provider,
+        remote_url: remote_url.into(),
+        auth: ProfileAuth::ApiKey,
+        verified_at: None,
+        accepted_subjects: Vec::new(),
+        accepted_kms_roots: Vec::new(),
+    };
+    runtime
+        .update_config(|settings| {
+            settings.upsert(
+                "lab".into(),
+                profile(ServiceProvider::Custom, "https://gw.example"),
+            )?;
+            settings.upsert(
+                "preset".into(),
+                profile(ServiceProvider::Redpill, "https://rapid.api.redpill.ai"),
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    // The pin the verifier took on first use, in the app data directory.
+    let pins = PinStore::at(directory.path());
+    pins.pin(
+        "https://gw.example",
+        PinnedIdentity {
+            subject: "app-id:0xab".into(),
+            kms_root: "02a335aea3df11d46ae0a373d3f26fbd1d208572ecc87e630e618dac693b7af721".into(),
+            pinned_at: 1,
+        },
+    )
+    .unwrap();
+
+    runtime.trust_gateway_identity("lab".into()).unwrap();
+    assert_eq!(pins.get("https://gw.example").unwrap(), None);
+    assert!(runtime
+        .trust_gateway_identity("preset".into())
+        .unwrap_err()
+        .to_string()
+        .contains("built in"));
+    assert!(runtime.trust_gateway_identity("missing".into()).is_err());
 }

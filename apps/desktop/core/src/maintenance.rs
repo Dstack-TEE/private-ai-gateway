@@ -104,6 +104,8 @@ impl ProfileBackup {
                     remote_url: resolved.remote_url,
                     auth: resolved.auth,
                     verified_at: None,
+                    accepted_subjects: Vec::new(),
+                    accepted_kms_roots: Vec::new(),
                 },
             )?;
             result.imported += 1;

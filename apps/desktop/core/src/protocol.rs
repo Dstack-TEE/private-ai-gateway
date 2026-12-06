@@ -194,6 +194,10 @@ commands! {
     PollAccountLogin { id: String } -> Option<AccountLoginDetails>;
     CancelAccountLogin { id: String } -> ();
     ActivateProfile { profile_id: String } -> AppStateWire;
+    /// Forgets the gateway identity pinned for a custom profile's service, so
+    /// the next verification pins the identity it presents then; protection
+    /// restarts when it was on for that profile.
+    TrustGatewayIdentity { profile_id: String } -> AppStateWire;
     DeleteProfile { profile_id: String } -> AppStateWire;
     ClearApiKey -> AppStateWire;
     ImportProfiles { backup: ProfileBackup } -> ImportResult;
@@ -372,6 +376,9 @@ pub enum ErrorCode {
     /// The service answered but failed verification, so protection stays off
     /// (fail closed); the message names the failing checks and what to do.
     ServiceVerificationFailed,
+    /// The service verified but proved a different gateway identity than the
+    /// one pinned on first use; protection stays off until the user trusts it.
+    GatewayIdentityChanged,
     /// The backend kept running; its log has the reason (errdefs System, INTERNAL).
     ShutdownRefused,
     /// An unexpected failure whose details stay in the service (errdefs System, INTERNAL).
@@ -413,7 +420,8 @@ impl ErrorCode {
             Self::TooManyRequests => 429,
             Self::AccountError
             | Self::ServiceConnectionFailed
-            | Self::ServiceVerificationFailed => 502,
+            | Self::ServiceVerificationFailed
+            | Self::GatewayIdentityChanged => 502,
             Self::Busy => 503,
             Self::ShutdownRefused
             | Self::OperationFailed
@@ -501,9 +509,7 @@ mod tests {
             (Command::GetState {}, "get_state", json!({})),
             (
                 Command::Start {
-                    config: StartConfig {
-                        remote_url: "https://tee.example".into(),
-                    },
+                    config: StartConfig::new("https://tee.example".into()),
                 },
                 "start",
                 json!({"config": {"remoteUrl": "https://tee.example"}}),

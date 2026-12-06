@@ -355,6 +355,14 @@ pub enum Profiles {
         /// Saved profile ID.
         id: String,
     },
+    /// Trust the new identity of a custom profile's gateway.
+    #[command(
+        long_about = "Trust the new identity of a custom profile's gateway. A gateway without a built-in or configured identity is pinned to the dstack app-id and KMS root it proves the first time it verifies; if it later proves another, protection stays off until you trust it. This forgets the pinned identity, and the next verification pins the one the gateway presents then. While protection is on for the profile, it restarts. Run it only when you expected the change, for example after the gateway was redeployed."
+    )]
+    TrustIdentity {
+        /// Saved profile ID.
+        id: String,
+    },
     /// Delete a profile and its stored credential.
     Remove {
         /// Saved profile ID
