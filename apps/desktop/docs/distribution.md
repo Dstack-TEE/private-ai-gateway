@@ -647,7 +647,7 @@ agent settings.
 | Linux DEB or RPM with a repository | Stable and beta repositories. Automatic setup for APT and DNF unless opted out. Manual setup for Zypper. | `pap update` and Settings > About show the APT, DNF, or Zypper upgrade command | The upgrade queues a graceful restart for a running systemd user service |
 | Linux desktop DEB without its repository | `linux-<arch>-deb` | In-app: `pkexec dpkg -i` (then zenity/kdialog with `sudo -S`, then `sudo`) | The owned backend is stopped first. The relaunched app starts the new backend using the packaged systemd user service when enabled |
 | Linux desktop RPM without its repository | `linux-<arch>-rpm` | In-app: [reuse the registered key or import the embedded release certificate](#linux-release-signing), then run `rpm -U`. Privileged operations use `pkexec` with the same fallbacks as DEB | As DEB |
-| Arch User Repository desktop and CLI packages | Stable releases | Update with an AUR helper or rebuild with `makepkg`. The app shows the AUR package details | Pacman queues a restart of the running systemd user service. Reopen any open desktop app |
+| Arch User Repository desktop and CLI packages | Stable releases | Update with an AUR helper or rebuild with `makepkg`. The app shows the AUR package details | Pacman queues a restart of the running systemd user service and prints a reopen reminder for the desktop package |
 | Arch desktop or CLI package with the pacman repository | Configured repository | Run `sudo pacman -Syu`. Settings > About and `pap update` show this command | Same as the AUR packages |
 | Arch desktop package without its repository | Version from `latest.json` | Settings > About directs users to `pap update`, which verifies the package against the signed `SHA256SUMS` before `sudo pacman -U ./<file>` | `pap update` restarts the backend after installation |
 | CLI-only DEB without its repository | Same | `pap update` verifies the DEB against the release's signed `SHA256SUMS`, then runs `sudo apt install ./<file>` | `pap update` restarts the backend after installation |
@@ -663,12 +663,15 @@ agent settings.
 
 DEB, RPM and Arch packages use the same helper to queue
 `systemctl --user --no-block try-restart` in each running user manager.
-The DEB runs it when configuring an upgrade, including when
-`dpkg --configure -a` finishes an interrupted upgrade. The RPM runs it from
+The DEB runs it on each `configure`, including a first install, a `dpkg`
+replacement between the desktop and CLI packages, and an interrupted upgrade
+resumed with `dpkg --configure -a`. A first DEB install can therefore restart
+an active user service from the install script. The RPM runs it from
 the incoming package's `%posttrans`, using a flag from `%post` to identify
 upgrades on older RPM versions. Both reload user managers first. The
 Arch and AUR packages use a pacman post-transaction hook after Arch's
-user-manager reload hook.
+user-manager reload hook. The hook prints the reopen reminder only when
+`/usr/bin/private-ai-proxy-desktop` is present.
 
 A stopped unit stays stopped, and the upgrade leaves enablement alone.
 Systemd sends SIGTERM to the supervised backend, which drains for up to 30

@@ -451,8 +451,12 @@ recognizes both automatic and manual repository setups when the source is enable
 
 Starting with 0.14.0, APT, RPM and Arch package upgrades queue a graceful
 restart for a running systemd user service, preserving the protection session
-and connected-agent configuration. The upgrade can finish while the service is
-still draining. If you left the 0.13.0 desktop app open during the upgrade, it
+and connected-agent configuration. Configuring a DEB also queues the restart
+when `dpkg` replaces the desktop package with the CLI package or vice versa,
+or when a first DEB install finds a running systemd user service from the
+install script. A stopped service stays stopped. The upgrade can finish while
+the service is still draining. Pacman prints a reminder to reopen the app for
+desktop packages. If you left the 0.13.0 desktop app open during the upgrade, it
 still shows the old `pap service start` message. Quit and reopen the app. From
 0.14.0 onward, an app left open during an upgrade shows **Restart required**
 with a **Relaunch** button. If the backend runs outside systemd or your version

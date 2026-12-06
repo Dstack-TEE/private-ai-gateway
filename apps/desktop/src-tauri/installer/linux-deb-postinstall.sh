@@ -49,8 +49,8 @@ if [ "$add_repository" = true ]; then
         printf '%s\n' 'private-ai-proxy: could not configure the APT repository' >&2
 fi
 
-# An interrupted upgrade gets the same old version on dpkg --configure -a.
-if [ -n "${2:-}" ] && [ -z "${DPKG_ROOT:-}${DEBCONF_RECONFIGURE:-}" ]; then
+# A replacement with a different package name may have no previously configured version.
+if [ -z "${DPKG_ROOT:-}${DEBCONF_RECONFIGURE:-}" ]; then
     if [ -x /usr/sbin/policy-rc.d ]; then
         policy=0
         /usr/bin/timeout -k 1s 5s /usr/sbin/policy-rc.d private-ai-proxy.service try-restart \

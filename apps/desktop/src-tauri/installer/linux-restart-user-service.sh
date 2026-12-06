@@ -29,6 +29,6 @@ $managers
 EOF
 wait
 
-if [ "$mode" = pacman ]; then
+if [ "$mode" = pacman ] && [ -e /usr/bin/private-ai-proxy-desktop ]; then
     printf '%s\n' 'Reopen any open Private AI Proxy desktop app to finish the upgrade.'
 fi

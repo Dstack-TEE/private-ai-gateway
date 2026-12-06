@@ -21,10 +21,8 @@ if [[ "$action" == install && ! -r "$GNUPGHOME/key.asc" ]]; then
     pacman-key --add "$GNUPGHOME/key.asc"
     pacman-key --lsign-key "$fingerprint"
     mkdir -p "$repo"
-    # Keep package downloads inside this disposable container.
-    cat > /etc/pacman.conf <<EOF
-[options]
-Architecture = auto
+    # Keep the distro repositories available for the desktop dependencies.
+    cat >> /etc/pacman.conf <<EOF
 
 [private-ai-proxy]
 SigLevel = Required DatabaseRequired
@@ -35,6 +33,7 @@ fi
 cp -- "$package" "$repo/"
 cd "$repo"
 file="${package##*/}"
+name="$(pacman -Qpq "$file")"
 "${gpg[@]}" --yes --detach-sign "$file"
 repo-add --include-sigs private-ai-proxy.db.tar.gz "$file"
 for extension in db files; do
@@ -44,15 +43,19 @@ for extension in db files; do
   mv -- "$alias.tar.gz" "$alias"
 done
 
+expected=0
 if [[ "$action" == install ]]; then
   # Fresh and previous-version fixtures can publish different signed
   # databases in the same second. Refresh both the database and signature.
-  pacman -Syyu --noconfirm private-ai-proxy-cli | tee /tmp/pap-pacman.log
-  expected=0
+  pacman -Syyu --noconfirm "$name" 2>&1 | tee /tmp/pap-pacman.log
 else
-  pacman -Syu --noconfirm | tee /tmp/pap-pacman.log
-  # Historical published targets predate the restart hook.
-  if [[ -n "$PAP_E2E_PUBLISHED_TAG" && ! -x /usr/libexec/private-ai-proxy/restart-user-service ]]; then exit 0; fi
-  expected=1
+  pacman -Syu --noconfirm 2>&1 | tee /tmp/pap-pacman.log
+  # Older published packages may print the reminder even for the CLI.
+  if [[ -n "$PAP_E2E_PUBLISHED_TAG" ]]; then exit 0; fi
+  if [[ "$name" == private-ai-proxy ]]; then expected=1; fi
 fi
-test "$(grep -Fc 'Reopen any open Private AI Proxy desktop app to finish the upgrade.' /tmp/pap-pacman.log || true)" -eq "$expected"
+actual="$(grep -Fc 'Reopen any open Private AI Proxy desktop app to finish the upgrade.' /tmp/pap-pacman.log || true)"
+if [[ "$actual" != "$expected" ]]; then
+  echo "Expected $expected desktop reopen reminders, found $actual" >&2
+  exit 1
+fi

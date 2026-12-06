@@ -115,7 +115,9 @@ reason and exercises clean install and uninstall.
 
 The DEB rows cover Debian 12 and 13 and Ubuntu 22.04 and 24.04. They install
 verified local packages with APT and cover resuming an unpacked upgrade with
-`dpkg --configure -a`. The Arch row signs
+`dpkg --configure -a`. The Ubuntu 24.04 candidate row also uses `dpkg`
+to replace the CLI DEB with the desktop DEB and back while the user service
+is running, and checks which executable systemd starts. The Arch row signs
 both packages and a local repository with a throwaway key, requires package
 and database signatures, and upgrades with `pacman -Syu`. For candidate
 packages, it also checks that `pap update` shows that command while offline.
@@ -123,8 +125,9 @@ The native package rows check that the package manager replaces active
 backends before any `pap` command and leaves stopped and disabled user units
 inactive. They compare the persisted session and OpenCode configuration
 across the restart and exercise the helper without a user manager. The Arch
-row checks two active users, that the hook skips a chroot, and that the app
-reopen message appears on upgrade. The AlmaLinux 9 row exercises DNF on
+row checks two active users, that the hook skips a chroot, and that candidate
+CLI and desktop upgrades print zero and one reopen reminders, respectively.
+The AlmaLinux 9 row exercises DNF on
 Enterprise Linux 9.
 The Fedora 41 row covers the
 local-file DNF upgrade. Fedora 43 also uses DNF for the unsigned same-run
