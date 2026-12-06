@@ -697,21 +697,20 @@ sorts a trailing letter segment before the release (`vercmp`). Every earlier pac
 `0.2.0~beta.1`, including the RPMs published as `0.1.7-0.beta.n.1` and the
 0.1.7-beta.1 desktop RPM published as `0.1.7-beta.1-1`, so they update in place.
 
-The packages do not check for running processes, like the Chrome, VS Code and
-Firefox packages: dpkg, rpm and pacman already refuse files that another
-package owns, and replacing the executables of a running program is safe on
-Linux. A backend keeps running its old build until it stops; the next client
-command restarts a backend from another build. Run `pap --yes service stop` as
-the owning user to switch at once. Package metadata (name,
+Package managers can replace running executables on Linux and refuse files
+owned by another package. On supported distributions, the upgrade then
+restarts the active systemd user service. A backend outside that service
+keeps running its old build until it stops. Run `pap service restart` as
+the owning user to switch it to the new build. Package metadata (name,
 maintainer, homepage and the desktop description) comes from the brand
 configuration, as Tauri's does, and every entry carries the commit time (or
 `SOURCE_DATE_EPOCH`), so pacman's file checks match.
 
-Package pre-removal hooks run only for an actual removal. They disable the
+Package pre-removal hooks clean up only for an actual removal. They disable the
 per-user login service, stop the backend, and restore managed agent settings for
-users reachable from the package script. Upgrade hooks remain no-ops, so an
-upgrade can replace files while a backend is running. Cleanup failures are
-reported and do not block removal. See [Uninstall](../../../docs/private-ai-proxy-install.md#uninstall)
+users reachable from the package script. Restart hooks run after package
+replacement and preserve the protection session and managed agent settings.
+Cleanup failures are reported and do not block removal. See [Uninstall](../../../docs/private-ai-proxy-install.md#uninstall)
 for recovery steps when a user service is unavailable.
 
 ### Linux release signing
