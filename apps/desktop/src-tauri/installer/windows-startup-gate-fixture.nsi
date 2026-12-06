@@ -3,12 +3,20 @@ Name "Private AI Proxy startup gate fixture"
 OutFile "${OUTPUT}"
 SilentInstall silent
 RequestExecutionLevel user
-Var PassiveMode
 
 !include "LogicLib.nsh"
+!include "FileFunc.nsh"
 
 !ifdef PAP_CLI_STUB
 Section
+  ReadEnvStr $0 "PAP_TEST_STOP_CALLS"
+  ${If} $0 != ""
+    ${GetParameters} $1
+    FileOpen $2 "$0" a
+    FileSeek $2 0 END
+    FileWrite $2 "$1$\r$\n"
+    FileClose $2
+  ${EndIf}
   ReadEnvStr $0 "PAP_TEST_CLI_PID"
   ${If} $0 != ""
     FileOpen $1 "$0" w
@@ -20,11 +28,27 @@ Section
   SetErrorLevel 7
 SectionEnd
 !else
+!include "StrFunc.nsh"
+${StrCase}
+Var PassiveMode
+Var UpdateMode
+!define PRODUCTNAME "Private AI Proxy startup gate fixture"
 !addincludedir "${HOOKS_DIR}"
 !include "windows.nsh"
 
 Section
   StrCpy $PassiveMode 0
+  ReadEnvStr $INSTDIR "PAP_TEST_UPGRADE_DIR"
+  ${If} $INSTDIR != ""
+    StrCpy $UpdateMode 0
+    SetOutPath $INSTDIR
+    !insertmacro NSIS_HOOK_PREINSTALL
+    FileOpen $R0 "$INSTDIR\private-ai-proxy.exe" w
+    FileWrite $R0 "replaced"
+    FileClose $R0
+    !insertmacro PAP_RELEASE_LOCKS
+    Return
+  ${EndIf}
   !insertmacro PAP_ACQUIRE_STARTUP_LOCK
   ReadEnvStr $INSTDIR "PAP_TEST_CLI_DIR"
   ${If} $INSTDIR != ""

@@ -235,7 +235,7 @@ FunctionEnd
       nsExec::ExecToLog '"$R4" --yes service stop'
       Pop $R0
       ${If} $R0 != 0
-        DetailPrint "Could not stop the existing Private AI Proxy background service ($R0)."
+        !insertmacro PAP_FAIL "The existing Private AI Proxy background service could not be stopped. The installation was not replaced."
       ${EndIf}
     ${EndIf}
     ClearErrors
