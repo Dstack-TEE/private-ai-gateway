@@ -107,6 +107,48 @@ wait_for_upgraded_backend() {
 
 installer_restarts_backend() { check "$pap" service installer-restart --help >/dev/null 2>&1; }
 
+prepare_upgrade_user() {
+  local user="$1" user_id
+  useradd --create-home "$user"
+  user_id="$(id -u "$user")"
+  systemctl start "user@$user_id.service"
+  runuser -u "$user" -- env XDG_RUNTIME_DIR="/run/user/$user_id" systemctl --user enable "$unit"
+}
+
+assert_backend_replaced() {
+  local user="$1" old_pid="$2" new_pid
+  for _ in $(seq 1 45); do
+    new_pid="$(systemctl --user --machine="$user@.host" show "$unit" -p MainPID --value)"
+    if [[ "$new_pid" != "$old_pid" && "/proc/$new_pid/exe" -ef /usr/libexec/private-ai-proxy/private-ai-proxy-service ]]; then
+      echo "[$row] Restarted $user's backend from PID $old_pid to $new_pid"
+      return 0
+    fi
+    sleep 1
+  done
+  echo "The package transaction did not replace $user's supervised backend" >&2
+  return 1
+}
+
+assert_arch_chroot_skipped() (
+  root="$(mktemp -d)"
+  trap 'rm -rf "$root"' EXIT
+  # Expose the booted container's /run so the chroot guard is exercised.
+  unshare --mount --propagation private bash -euc '
+    root="$1"
+    mkdir "$root"/{usr,proc,run}
+    ln -s usr/bin "$root/bin"
+    ln -s usr/lib "$root/lib"
+    ln -s usr/lib "$root/lib64"
+    for directory in usr proc run; do
+      mount --bind "/$directory" "$root/$directory"
+    done
+    chroot "$root" /usr/bin/systemd-notify --booted
+    chroot "$root" /usr/bin/systemd-detect-virt --chroot
+    output="$(chroot "$root" /usr/libexec/private-ai-proxy/pacman-restart)"
+    test -z "$output"
+  ' _ "$root"
+)
+
 if [[ "$phase" == prepare ]]; then
   echo "[$row] install"
   for _ in $(seq 1 60); do
@@ -154,7 +196,49 @@ if [[ "$phase" == prepare ]]; then
 
   if [[ -n "$from_tag" ]]; then
     echo "[$row] upgrade $from_tag -> $PAP_E2E_RELEASE_TAG"
+    native_restarts=false
+    package="/pkg/private-ai-proxy-cli-$updated_version-linux-x64"
+    case "$row" in
+      fedora*-rpm-bun)
+        scriptlet="$(rpm -qp --nosignature --queryformat '%{POSTTRANS}' "$package.rpm")"
+        if [[ "$scriptlet" == *mark-restart-user-units* ]]; then native_restarts=true; fi
+        ;;
+      arch-pacman-opencode)
+        members="$(bsdtar -tf "$package.pkg.tar.zst")"
+        if grep -Fxq 'usr/libexec/private-ai-proxy/pacman-restart' <<<"$members"; then native_restarts=true; fi
+        ;;
+    esac
+    if [[ "$native_restarts" == true ]]; then
+      # An enabled but stopped unit must stay inactive in another user manager.
+      prepare_upgrade_user pap-idle
+      idle_ctl=(systemctl --user --machine=pap-idle@.host)
+      test "$("${idle_ctl[@]}" show "$unit" -p ActiveState --value)" = inactive
+      cp "$opencode_config" "$snapshot_dir/opencode-before-upgrade.json"
+      if [[ "$row" == arch-pacman-opencode ]]; then
+        prepare_upgrade_user pap-active
+        other_ctl=(systemctl --user --machine=pap-active@.host)
+        "${other_ctl[@]}" start "$unit"
+        other_pid="$("${other_ctl[@]}" show "$unit" -p MainPID --value)"
+        test "$other_pid" -gt 0
+      fi
+    fi
     bash /e2e/container/install-systemd-package.sh upgrade "$PAP_E2E_RELEASE_TAG" /pkg
+    if [[ "$native_restarts" == true ]]; then
+      assert_backend_replaced tester "$main_pid"
+      if [[ "$row" == arch-pacman-opencode ]]; then
+        assert_backend_replaced pap-active "$other_pid"
+        assert_arch_chroot_skipped
+      fi
+      "${idle_ctl[@]}" is-enabled "$unit"
+      test "$("${idle_ctl[@]}" show "$unit" -p ActiveState --value)" = inactive
+      wait_for_upgraded_backend upgraded-status.json
+      cmp "$snapshot_dir/opencode-before-upgrade.json" "$opencode_config"
+      if [[ "$row" == arch-pacman-opencode ]]; then
+        "${other_ctl[@]}" disable --now "$unit"
+      fi
+    elif [[ "$row" == arch-pacman-opencode || "$row" == ubuntu-deb-opencode ]]; then
+      test "$(userctl show "$unit" -p MainPID --value)" = "$main_pid"
+    fi
     assert_version "$updated_version"
     if [[ "$row" == ubuntu-script-npm ]]; then
       receipt="$(dirname "$(readlink -f "$pap")")/.private-ai-proxy-receipt"

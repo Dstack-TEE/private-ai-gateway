@@ -52,6 +52,26 @@ for dotfile in .bashrc .profile .bash_profile; do
   fi
 done
 chown -R tester:tester "$dotfile_snapshot"
+
+if [[ -z "$PAP_E2E_PUBLISHED_TAG" ]]; then
+  # Exercise the packaged scripts with systemd up and no user managers.
+  package="/pkg/private-ai-proxy-cli-${PAP_E2E_RELEASE_TAG#desktop-v}-linux-x64"
+  case "$row" in
+    fedora*-rpm-bun)
+      test -z "$(systemctl list-units 'user@*.service' --state=running --no-legend)"
+      scriptlet="$(rpm -qp --nosignature --queryformat '%{POSTTRANS}' "$package.rpm")"
+      [[ "$scriptlet" == *mark-restart-user-units* ]]
+      timeout 45s sh -s -- 2 <<<"$scriptlet"
+      ;;
+    arch-pacman-opencode)
+      test -z "$(systemctl list-units 'user@*.service' --state=running --no-legend)"
+      scriptlet="$(bsdtar -xOf "$package.pkg.tar.zst" usr/libexec/private-ai-proxy/pacman-restart)"
+      output="$(timeout 15s sh -s <<<"$scriptlet")"
+      test -z "$output"
+      ;;
+  esac
+fi
+
 loginctl enable-linger tester
 
 if [[ "$row" == ubuntu-npm-nvm ]]; then

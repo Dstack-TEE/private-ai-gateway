@@ -11,6 +11,7 @@ on:
       - 'apps/desktop/packaging/linux-*.txt'
       - 'apps/desktop/packaging/linux-signing-key.asc'
       - 'apps/desktop/scripts/package-linux.mjs'
+      - 'apps/desktop/src-tauri/installer/*.hook'
       - 'apps/desktop/src-tauri/installer/linux-*.sh'
       - 'apps/desktop/src-tauri/installer/linux-deb-templates'
   schedule:

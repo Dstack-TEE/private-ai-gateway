@@ -633,11 +633,11 @@ Only a manifest with every desktop target advances a feed.
 | Windows desktop via WinGet | WinGet or the signed NSIS updater | Upgrade with WinGet or in the desktop app | Close the app for package manager upgrades |
 | Windows CLI via WinGet | WinGet stable package | `pap update` prints the WinGet upgrade command | Existing processes must close before upgrading |
 | Windows NSIS (current user) | `windows-<arch>` (the updater falls back from `windows-<arch>-nsis`) | In-app: the signed setup runs with `/P /UPDATE /R` | The app stops the owned backend for an update. The installer checks that the backend has exited, preserves connected agents and the user `PATH` entry, and relaunches the app to resume protection. If a check fails before any file is replaced, it relaunches the installed app instead |
-| Linux DEB or RPM with a repository | Stable and beta repositories. Automatic setup for APT and DNF unless opted out. Manual setup for Zypper. | `pap update` and Settings > About show the APT, DNF, or Zypper upgrade command | The next launch starts the new backend |
+| Linux DEB or RPM with a repository | Stable and beta repositories. Automatic setup for APT and DNF unless opted out. Manual setup for Zypper. | `pap update` and Settings > About show the APT, DNF, or Zypper upgrade command | Fedora, Enterprise Linux 10 and openSUSE restart a running systemd user service. For DEB and older Enterprise Linux releases, reopen the app or run `pap service restart` |
 | Linux desktop DEB without its repository | `linux-<arch>-deb` | In-app: `pkexec dpkg -i` (then zenity/kdialog with `sudo -S`, then `sudo`) | The owned backend is stopped first. The relaunched app starts the new backend using the packaged systemd user service when enabled |
 | Linux desktop RPM without its repository | `linux-<arch>-rpm` | In-app: [reuse the registered key or import the embedded release certificate](#linux-release-signing), then run `rpm -U`. Privileged operations use `pkexec` with the same fallbacks as DEB | As DEB |
-| Arch User Repository desktop and CLI packages | Stable releases | Update with an AUR helper or rebuild with `makepkg`. The app shows the AUR package details | The next launch starts the new backend |
-| Arch desktop or CLI package with the pacman repository | Configured repository | Run `sudo pacman -Syu`. Settings > About and `pap update` show this command | The next launch starts the new backend |
+| Arch User Repository desktop and CLI packages | Stable releases | Update with an AUR helper or rebuild with `makepkg`. The app shows the AUR package details | Pacman queues a restart of the running systemd user service. Reopen any open desktop app |
+| Arch desktop or CLI package with the pacman repository | Configured repository | Run `sudo pacman -Syu`. Settings > About and `pap update` show this command | Same as the AUR packages |
 | Arch desktop package without its repository | Version from `latest.json` | Settings > About directs users to `pap update`, which verifies the package against the signed `SHA256SUMS` before `sudo pacman -U ./<file>` | `pap update` restarts the backend after installation |
 | CLI-only DEB without its repository | Same | `pap update` verifies the DEB against the release's signed `SHA256SUMS`, then runs `sudo apt install ./<file>` | `pap update` restarts the backend after installation |
 | CLI-only RPM without its repository | Same | `pap update` verifies the RPM against the signed `SHA256SUMS`, then runs `sudo rpm -U ./<file>` with the release key | As above |
@@ -649,6 +649,26 @@ Only a manifest with every desktop target advances a feed.
 | Portable archive | Same | As above with the archive URL; extract it into a fresh directory | As above |
 | Mac App Store | App Store | App Store | MAS has no feed checks |
 | AppImage (legacy) | None | Unsupported; migrate to a native package manually | — |
+
+On Fedora, Enterprise Linux 10 and openSUSE, the RPM marks the user unit in
+the new package's `%posttrans`. The distro's systemd transaction triggers
+reload user managers and restart active marked units. A stopped unit stays
+stopped, and the upgrade leaves enablement alone. Systemd sends SIGTERM
+to the supervised backend, which drains for up to 30 seconds and keeps the
+protection session and connected-agent configuration for the new backend.
+The trigger can wait for the drain, with user restarts running in parallel.
+
+Arch packages, including the AUR packages, install an upgrade-only pacman
+hook. It queues `systemctl --user try-restart` for each running user manager
+after the distribution's user manager reload hook. Pacman can finish while
+the backends drain. Reopen any open desktop app to load the new GUI.
+
+Enterprise Linux 9 ships the marking helper without the user-unit transaction
+triggers. On Debian 12 and 13 and Ubuntu 22.04, 24.04 and 26.04,
+`deb-systemd-invoke --user restart` would also start enabled, stopped units,
+and the shipped helper lacks the user `try-restart` action. Upgrades on
+these systems leave the service running until you restart it. This also
+applies to a detached backend outside the systemd user unit on any distro.
 
 The install scripts check whether the target CLI supports installer restarts.
 Earlier target releases, including 0.12.0, retain the original script behavior.

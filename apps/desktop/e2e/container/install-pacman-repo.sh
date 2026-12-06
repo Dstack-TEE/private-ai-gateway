@@ -44,7 +44,12 @@ for extension in db files; do
 done
 
 if [[ "$action" == install ]]; then
-  pacman -Syu --noconfirm private-ai-proxy-cli
+  pacman -Syu --noconfirm private-ai-proxy-cli | tee /tmp/pap-pacman.log
+  expected=0
 else
-  pacman -Syu --noconfirm
+  pacman -Syu --noconfirm | tee /tmp/pap-pacman.log
+  # Historical published targets predate the restart hook.
+  if [[ -n "$PAP_E2E_PUBLISHED_TAG" && ! -x /usr/libexec/private-ai-proxy/pacman-restart ]]; then exit 0; fi
+  expected=1
 fi
+test "$(grep -Fc 'Reopen any open Private AI Proxy desktop app to finish the upgrade.' /tmp/pap-pacman.log || true)" -eq "$expected"

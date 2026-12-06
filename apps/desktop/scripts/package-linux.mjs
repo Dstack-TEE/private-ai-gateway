@@ -137,6 +137,10 @@ function nfpmConfig(kind, packager, { version, arch, contents, mtime, signing, d
     replaces: packager === "deb" ? [definition.other] : [],
     contents: [
       ...contents,
+      ...(pacman ? [
+        { src: path.join(installer, "40-private-ai-proxy-restart.hook"), dst: "/usr/share/libalpm/hooks/40-private-ai-proxy-restart.hook" },
+        { src: path.join(installer, "linux-arch-restart.sh"), dst: "/usr/libexec/private-ai-proxy/pacman-restart", file_info: { mode: 0o755 } },
+      ] : []),
       ...(repoKey ? [{
         src: repoKey,
         dst: `${archiveKeyring}.${packager === "rpm" ? "asc" : "gpg"}`,
@@ -153,7 +157,12 @@ function nfpmConfig(kind, packager, { version, arch, contents, mtime, signing, d
         templates: path.join(installer, "linux-deb-templates"),
       },
     },
-    ...(packager === "rpm" && signing ? { rpm: { signature: { key_file: signing.keyFile, key_id: signing.keyId } } } : {}),
+    ...(packager === "rpm" ? {
+      rpm: {
+        scripts: { posttrans: path.join(installer, "linux-rpm-posttrans.sh") },
+        ...(signing ? { signature: { key_file: signing.keyFile, key_id: signing.keyId } } : {}),
+      },
+    } : {}),
     archlinux: { packager: maintainer },
   };
 }

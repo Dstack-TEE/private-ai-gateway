@@ -117,6 +117,11 @@ The DEB row installs a verified local package with APT. The Arch row signs
 both packages and a local repository with a throwaway key, requires package
 and database signatures, and upgrades with `pacman -Syu`. For candidate
 packages, it also checks that `pap update` shows that command while offline.
+The Arch and Fedora rows check that the package manager replaces active
+backends before any `pap` command and leaves an enabled, stopped user unit
+inactive. They exercise the upgrade hooks without a user manager. The Arch
+row checks two active users, that the hook skips a chroot, and that the app
+reopen message appears on upgrade.
 The Fedora 41 row covers the
 local-file DNF upgrade. Fedora 43 also uses DNF for the unsigned same-run
 packages in the pre-tag gate. On a signed tag run, Fedora 43 runs
