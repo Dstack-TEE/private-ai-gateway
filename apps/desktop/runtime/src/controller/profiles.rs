@@ -300,6 +300,39 @@ impl DesktopRuntime {
                 )
             })?;
         PinStore::at(&self.data_dir).pin(&change.remote_url, identity)?;
+        self.restart_on_changed_pin(state)
+    }
+
+    /// Forgets the pin of a profile's gateway URL: the way back for one that
+    /// no longer reports any identity to trust instead.
+    pub fn forget_gateway_identity(
+        self: &Arc<Self>,
+        profile_id: String,
+    ) -> Result<AppState, Error> {
+        let _operation = self.configuration_change()?;
+        let config = self.settings.config()?;
+        let profile = config
+            .profiles
+            .get(&profile_id)
+            .ok_or_else(|| Error::invalid_state("Confidential AI profile not found"))?;
+        if profile.anchors().is_some() {
+            return Err(Error::invalid_state(
+                "This profile's gateway identity is built in or set in config.toml, not pinned.",
+            ));
+        }
+        if !PinStore::at(&self.data_dir).forget(&profile.remote_url)? {
+            return Err(Error::invalid_state(
+                "No identity is pinned for this profile's gateway.",
+            ));
+        }
+        let state = self.state();
+        if state.active_profile_id != profile_id {
+            return Ok(state);
+        }
+        self.restart_on_changed_pin(state)
+    }
+
+    fn restart_on_changed_pin(self: &Arc<Self>, state: AppState) -> Result<AppState, Error> {
         if self.restart_needed(&state)? {
             self.pause_protection()?;
             if let Err(error) = self.start_inner(state.config) {

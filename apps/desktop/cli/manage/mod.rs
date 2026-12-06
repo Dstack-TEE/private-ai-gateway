@@ -756,6 +756,19 @@ fn profiles(client: &Client, global: &Global, command: &Profiles) -> Result<Valu
                 identity,
             })?)
         }
+        Profiles::ForgetIdentity { id } => {
+            let profile = find(client.state()?.profiles, id)?;
+            confirm(
+                global,
+                &format!(
+                    "Forget the identity pinned for {}, for every profile using this URL? The next gateway to answer there is accepted without comparing it to the old identity, and receives your API key and prompts.",
+                    private_ai_proxy::safe(&profile.remote_url)
+                ),
+            )?;
+            value(client.call(rpc::ForgetGatewayIdentity {
+                profile_id: id.clone(),
+            })?)
+        }
         Profiles::Remove { id } => {
             confirm(global, "Delete this profile and its stored credential?")?;
             value(client.call(rpc::DeleteProfile {

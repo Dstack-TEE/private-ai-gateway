@@ -148,7 +148,7 @@ impl DesktopRuntime {
                 "Select or verify the Confidential AI profile before starting",
             ));
         }
-        // The identity the service must prove comes from the settings, never
+        // The identity the service must report comes from the settings, never
         // from the caller.
         let config = StartConfig {
             anchors: state.config.anchors.clone(),

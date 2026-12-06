@@ -200,9 +200,9 @@ type Verified = (Arc<ProxyState>, IdentityEvent, String);
 
 /// Verifies the service as the gateway its profile trusts: the identity built
 /// in or configured for it, or else the one pinned for its URL. An unpinned
-/// gateway that verifies is pinned to the identity it proves, as SSH records
-/// an unknown host's key in `known_hosts`; one that proves none is verified
-/// without (id-5 is skipped). Every re-verification uses the same policy. A
+/// gateway that verifies when protection starts is pinned to the identity it
+/// reports, as SSH records an unknown host's key in `known_hosts`; one that
+/// reports none is verified without (id-5 is skipped). Every re-verification uses the same policy. A
 /// failure carries the changed identity of a pinned gateway.
 async fn verify_gateway<V, F>(
     config: VerifierConfig,
@@ -225,7 +225,11 @@ where
         if pinned.is_none() {
             let verification = verify(VerifierPolicy::default()).await.map_err(plain)?;
             let verified = verification.transcript.verified();
-            match verification.custody_anchor.as_ref().filter(|_| verified) {
+            match verification
+                .custody_anchor
+                .as_ref()
+                .filter(|_| verified && config.pin_on_first_use)
+            {
                 Some(anchor) => {
                     let identity = identity(anchor);
                     pins.pin(&remote_url, identity.clone())
@@ -258,7 +262,7 @@ where
         Some(verification) => verification,
         None => verify(policy.clone()).await.map_err(plain)?,
     };
-    // Only a service that passes every other check proves who it is now.
+    // Only a service that passes every other check reports an identity to trust.
     let change = pinned
         .zip(verification.custody_anchor.as_ref().map(identity))
         .filter(|(pinned, presented)| {
@@ -357,7 +361,7 @@ fn rejection(transcript: &Transcript) -> String {
         .find_map(|check| match check.def.id {
             "id-6" => Some("The service's TLS certificate is not in its attested keyset. The operator must restart or fix the gateway; protection stays off."),
             "id-3" => Some("The service's attested keys have expired. The operator must renew them; protection stays off."),
-            "id-5" => Some("The service does not prove the dstack app-id and KMS root this profile trusts. For a RedPill or Phala profile, check for an app update. Protection stays off."),
+            "id-5" => Some("The service does not report the dstack app-id and KMS root this profile trusts. For a RedPill or Phala profile, check for an app update. Protection stays off."),
             _ => None,
         })
         .unwrap_or("Protection stays off until the service passes verification.");
@@ -456,6 +460,16 @@ mod tests {
         presented: Option<CustodyAnchor>,
         channel_bound: bool,
     ) -> Attempt {
+        attempt_as(pins, anchors, presented, channel_bound, true).await
+    }
+
+    async fn attempt_as(
+        pins: &PinStore,
+        anchors: Option<GatewayAnchors>,
+        presented: Option<CustodyAnchor>,
+        channel_bound: bool,
+        pin_on_first_use: bool,
+    ) -> Attempt {
         const URL: &str = "https://gw.example";
         let verify = |required: VerifierPolicy| {
             let custody_anchor = presented.clone();
@@ -494,6 +508,7 @@ mod tests {
             VerifierConfig {
                 remote_url: URL.into(),
                 anchors,
+                pin_on_first_use,
             },
             pins,
             verify,
@@ -555,13 +570,21 @@ mod tests {
         );
         assert_eq!(pins.get("https://gw.example").unwrap(), None);
 
+        // Nor while verifying a configuration that may not be saved.
+        let candidate = attempt_as(&pins, None, Some(anchor(0xaa)), true, false).await;
+        assert!(candidate.is_ok());
+        assert_eq!(pins.get("https://gw.example").unwrap(), None);
+
         assert!(attempt(&pins, None, Some(anchor(0xaa)), true).await.is_ok());
+        // An existing pin still holds there.
+        let candidate = attempt_as(&pins, None, Some(anchor(0xbb)), true, false).await;
+        assert!(change(candidate).is_some());
         let seen = change(attempt(&pins, None, Some(anchor(0xbb)), true).await).unwrap();
         assert_eq!(seen.pinned, identity(&anchor(0xaa)));
         assert_eq!(seen.presented, identity(&anchor(0xbb)));
         let message = identity_changed(&seen);
         assert!(message.contains(&seen.presented.subject), "{message}");
-        // One that fails another check proves nothing to trust.
+        // One that fails another check reports nothing to trust.
         assert_eq!(
             change(attempt(&pins, None, Some(anchor(0xbb)), false).await),
             None

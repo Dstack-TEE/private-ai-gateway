@@ -416,7 +416,7 @@ pub struct AppState {
     /// retry keeps them until its own result replaces them.
     #[serde(default)]
     pub verification_failed: bool,
-    /// The service proved a different identity than the one pinned for its
+    /// The service reported a different identity than the one pinned for its
     /// gateway. Protection stays off, and retries and network failures keep
     /// it, until the pinned identity returns or the user trusts the presented
     /// one (`trust_gateway_identity`).
@@ -629,7 +629,7 @@ impl Default for ListenConfig {
 #[serde(rename_all = "camelCase")]
 pub struct StartConfig {
     pub remote_url: String,
-    /// The identity the service must prove: built in for the presets or
+    /// The identity the service must report: built in for the presets or
     /// configured on the profile; `None` pins it on first use. The backend
     /// derives it from the settings, so it never crosses the wire.
     #[serde(skip)]

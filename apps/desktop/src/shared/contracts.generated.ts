@@ -53,7 +53,7 @@ protectedSince?: number, reconnecting: boolean,
  */
 verificationFailed: boolean,
 /**
- * The service proved a different identity than the one pinned for its
+ * The service reported a different identity than the one pinned for its
  * gateway. Protection stays off, and retries and network failures keep
  * it, until the pinned identity returns or the user trusts the presented
  * one (`trust_gateway_identity`).
@@ -83,7 +83,7 @@ catalog?: CatalogSummary, webUi: WebUiStatus, configFiles: ConfigFiles,
  */
 agentsRevision: number, };
 /**
- * The dstack app identity a gateway proves.
+ * The dstack app identity a gateway's evidence reports.
  */
 export type GatewayIdentity = {
 /**
@@ -95,7 +95,7 @@ subject: string,
  */
 kmsRoot: string, };
 /**
- * A verified gateway that proved another identity than the pinned one.
+ * A verified gateway that reported another identity than the pinned one.
  */
 export type GatewayIdentityChange = { remoteUrl: string, pinned: GatewayIdentity, presented: GatewayIdentity, };
 /**

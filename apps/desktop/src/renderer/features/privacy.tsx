@@ -33,7 +33,7 @@ export function PrivacyDialog(control: DialogControl): React.JSX.Element {
   const cause = state.backendConnected === false && state.error !== failure ? state.error : undefined;
   const change = state.gatewayIdentityChanged;
   // The identities below replace the changed identity's own error text.
-  const reason = change && state.verificationFailed ? "The gateway proves a different identity than the one pinned for it. Protection stays off." : failure;
+  const reason = change && state.verificationFailed ? "The gateway reports a different identity than the one pinned for it. Protection stays off." : failure;
   return <AppDialog {...control} title="Privacy verification" className="sm:max-w-2xl">
     <AppDialogBody label="Privacy verification details">
       {(reason || change) && <Alert variant="destructive" className="mb-4"><AlertTitle>{state.protection.title}</AlertTitle><AlertDescription className="wrap-anywhere">{reason && <p>{reason}</p>}{cause && <p>Details: {cause}</p>}{change && <TrustNewIdentity profileId={state.activeProfileId} change={change} />}</AlertDescription></Alert>}
@@ -84,14 +84,14 @@ function PrivacyVerification({ state }: { state: AppState }): React.JSX.Element 
       ok: verified && passed("id-6"),
       title: "Attested encrypted channel",
       detail: verified
-        ? "Requests leave this device only over an SPKI-pinned TLS channel whose key is bound to the verified service identity."
+        ? "Requests leave this device only over an SPKI-pinned TLS channel whose key is bound to the hardware quote."
         : "No verified connection is active.",
     },
     {
       ok: verified && identity?.trustLevel === "hardware_verified" && passed("id-5"),
-      title: "Service identity",
+      title: "Gateway identity",
       detail: verified && identity
-        ? `Hardware attestation checked: ${hardwareName(identity.teeType)}, ${trustName(identity.trustLevel).toLowerCase()}. ${passed("id-5") ? "The gateway proved the dstack app-id and KMS root this profile trusts." : "This gateway’s identity is not pinned because it proves no key custody: another attested app at this URL would not be detected."} The source it declares${identity.source.repoCommit ? ` (${shorten(identity.source.repoCommit, 11)})` : ""} is published by the service, not rebuilt here.`
+        ? `Hardware quote checked: ${hardwareName(identity.teeType)}, ${trustName(identity.trustLevel).toLowerCase()}. ${passed("id-5") ? "The app-id and KMS key chain in its evidence match what this profile trusts. The OS image is not checked, so this does not prove which software is running." : "This gateway’s identity is not pinned because it reports no usable key custody chain: another attested app at this URL would not be detected."} The source it declares${identity.source.repoCommit ? ` (${shorten(identity.source.repoCommit, 11)})` : ""} is published by the service, not rebuilt here.`
         : "No current identity verification. Any retained evidence below is historical.",
     },
     {
@@ -109,7 +109,7 @@ function PrivacyVerification({ state }: { state: AppState }): React.JSX.Element 
       <VerificationVerdict
         tone={verdictTone}
         icon={VerdictIcon}
-        title={verified ? gatewayUnpinned(state) ? "Hardware and connection verified; identity not pinned" : "Service identity and connection verified" : state.status === "verifying" ? "Checking the service" : "No verified live connection"}
+        title={verified ? gatewayUnpinned(state) ? "Hardware and connection verified; identity not pinned" : "Hardware and connection verified" : state.status === "verifying" ? "Checking the service" : "No verified live connection"}
         detail={verified ? "This app checked the service’s hardware evidence and bound the encrypted connection to its attested key." : "A saved profile is not evidence of a currently protected connection. Protection must establish a new verified session."}
       />
       <div className="mt-4">
@@ -125,7 +125,7 @@ function PrivacyVerification({ state }: { state: AppState }): React.JSX.Element 
           </div>
         ))}
       </div>
-      <p className="mt-3 mb-4.5 text-xs text-muted-foreground">{passed("id-5") ? "The receipt key is held under the dstack KMS by the trusted gateway app." : "The gateway's app identity and key custody are not established by these checks."} Responses are forwarded immediately; receipts are audited afterward and cannot retract delivered content. This summary does not verify upstream inference or answer accuracy. This app does not check whether the gateway uses a production or development dstack OS image. Development images allow operator access. For OS assurance, use an independent dstack verifier.</p>
+      <p className="mt-3 mb-4.5 text-xs text-muted-foreground">{passed("id-5") ? "The receipt key’s signature chain was checked against the trusted KMS root; this does not prove that this connection reaches the app it was issued to." : "The gateway’s key custody is not checked."} Responses are forwarded immediately; receipts are audited afterward and cannot retract delivered content. This summary does not verify upstream inference or answer accuracy. This app does not check the gateway’s OS image. A development image allows operator access, and a modified image can report another app’s identity. For OS assurance, use an independent dstack verifier.</p>
       {identity && (
         <section className="mt-6" aria-labelledby="verified-identity-title">
           <SectionHeading id="verified-identity-title" title={verified ? "Current service identity" : "Last reported identity"} summary={`${checkCount(checks)} checks passed`} />

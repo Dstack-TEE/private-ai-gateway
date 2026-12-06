@@ -230,7 +230,7 @@ Global Options:
     let script = pap().args(["completions", "bash"]).output().unwrap().stdout;
     snapbox::assert_data_eq!(
         hex::encode(Sha256::digest(&script)),
-        str!["4733012bf56d907251063376a724c08aa945fa6932c67daa2c3de9ef5e055468"]
+        str!["17d60bdb94b78b92d01c8b36bdaa6fe2e1b235a19fd7018ee96fbbf40b01c685"]
     );
     let service_help = pap().args(["service", "--help"]).output().unwrap();
     assert!(service_help.status.success());

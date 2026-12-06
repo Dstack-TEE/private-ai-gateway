@@ -1,14 +1,15 @@
 //! Which gateway a profile trusts: the dstack app identity (measured app-id
-//! and KMS root) the service must prove before protection starts.
+//! and KMS root) its report must carry before protection starts.
 //!
 //! dstack derives an app's keys from its app-id through the KMS, so the pair
-//! names one app across upgrades, the way dstack's own KMS-based verification
-//! identifies an app. The presets carry the identity of the gateways this
+//! names one app across upgrades. The verifier does not appraise the OS image
+//! (MRTD, RTMR0-2), so a modified guest can replay another app's public
+//! evidence: a match is not proof of which app answers. The presets carry the identity of the gateways this
 //! release was built for. A custom profile may configure one
 //! (`accepted-subjects` and `accepted-kms-roots`); otherwise the first
 //! verified identity is pinned, as SSH pins a host key in `known_hosts`, and a
 //! later change blocks protection until the user trusts the new identity. A
-//! custom gateway that proves none is verified without one, as before pins.
+//! custom gateway that reports none is verified without one, as before pins.
 
 use std::{
     collections::BTreeMap,
@@ -31,12 +32,13 @@ const BUILTIN_SUBJECTS: [&str; 2] = [
     "app-id:0x6c752eebdf0bb2333e3fa1fabf3daf5c90a2f3c7",
     "app-id:0x89c51ab856bee41efe78c40309a4deb277a02a0f",
 ];
-/// The preset URLs and the legacy ones `config::migrated_preset_url` rewrites.
-const BUILTIN_URLS: [&str; 4] = [
-    "https://rapid.api.redpill.ai",
-    "https://rapid.inference.phala.com",
-    "https://tee.redpill.ai",
-    "https://inference.phala.com",
+/// The hosts of the preset URLs and of the legacy ones
+/// `config::migrated_preset_url` rewrites.
+const BUILTIN_HOSTS: [&str; 4] = [
+    "rapid.api.redpill.ai",
+    "rapid.inference.phala.com",
+    "tee.redpill.ai",
+    "inference.phala.com",
 ];
 
 /// Accepted dstack identities: `app-id:0x<hex>` subjects and the KMS root
@@ -48,7 +50,7 @@ pub struct GatewayAnchors {
     pub accepted_kms_roots: Vec<String>,
 }
 
-/// The identity built in for a preset gateway URL (normalized), if any.
+/// The identity built in for a URL on a preset gateway's host, if any.
 pub fn builtin_anchors(remote_url: &str) -> Option<GatewayAnchors> {
     is_builtin(remote_url).then(|| GatewayAnchors {
         accepted_subjects: BUILTIN_SUBJECTS.map(str::to_owned).to_vec(),
@@ -57,7 +59,15 @@ pub fn builtin_anchors(remote_url: &str) -> Option<GatewayAnchors> {
 }
 
 pub fn is_builtin(remote_url: &str) -> bool {
-    BUILTIN_URLS.contains(&pin_key(remote_url).as_str())
+    url::Url::parse(remote_url).is_ok_and(|url| url.host_str().is_some_and(is_builtin_host))
+}
+
+/// Whether `host` serves a preset gateway, in any case or with a root dot.
+pub fn is_builtin_host(host: &str) -> bool {
+    let host = host.strip_suffix('.').unwrap_or(host);
+    BUILTIN_HOSTS
+        .iter()
+        .any(|builtin| builtin.eq_ignore_ascii_case(host))
 }
 
 /// Checks the form of configured anchors: both lists or neither, app-id
@@ -94,7 +104,7 @@ fn is_hex(value: &str) -> bool {
     value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-/// The dstack app identity a gateway proves.
+/// The dstack app identity a gateway's evidence reports.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GatewayIdentity {
@@ -113,7 +123,7 @@ impl GatewayIdentity {
     }
 }
 
-/// A verified gateway that proved another identity than the pinned one.
+/// A verified gateway that reported another identity than the pinned one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct GatewayIdentityChange {
@@ -172,6 +182,18 @@ impl PinStore {
         self.write(&pins)
     }
 
+    /// Forgets the pin, so the next protected start pins what the gateway
+    /// reports then. Returns whether there was one.
+    pub fn forget(&self, remote_url: &str) -> Result<bool, String> {
+        let _write = WRITES.lock().map_err(|_| unavailable())?;
+        let mut pins = self.read()?;
+        if pins.remove(&pin_key(remote_url)).is_none() {
+            return Ok(false);
+        }
+        self.write(&pins)?;
+        Ok(true)
+    }
+
     fn read(&self) -> Result<BTreeMap<String, GatewayIdentity>, String> {
         match private_fs::read_private_text(&self.path)
             .map_err(|error| format!("Cannot read {GATEWAY_IDENTITIES_FILE}: {error}"))?
@@ -220,7 +242,20 @@ mod tests {
         }
         let anchors = builtin_anchors("https://rapid.api.redpill.ai").unwrap();
         validate_anchors(&anchors.accepted_subjects, &anchors.accepted_kms_roots).unwrap();
-        assert_eq!(builtin_anchors("https://gateway.example"), None);
+        for spelling in [
+            "https://rapid.api.redpill.ai/x",
+            "https://RAPID.api.redpill.ai.:8443/",
+        ] {
+            assert!(builtin_anchors(spelling).is_some(), "{spelling}");
+        }
+        for other in [
+            "https://gateway.example",
+            "https://gateway.example/rapid.api.redpill.ai",
+            "https://rapid.api.redpill.ai.gateway.example",
+            "https://x.rapid.api.redpill.ai",
+        ] {
+            assert_eq!(builtin_anchors(other), None, "{other}");
+        }
     }
 
     #[test]

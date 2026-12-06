@@ -748,20 +748,21 @@ and neither the active profile nor protection changes.
 
 ### Gateway Identity
 
-Protection holds the service to one dstack app identity, the same pair as
-`--accept-subject` and `--accept-dstack-kms-root-public-key`: the app-id the
-verified event log measures and the KMS root its receipt key's custody chain
-ends at (check id-5). dstack derives an app's keys from its app-id through the
-KMS, so the pair stays the same across upgrades of that app, and any other
-dstack app, even under the same KMS, fails. Protection starts, and the API key
-leaves the device, only when the identity matches. Every re-verification
-during the session checks it again, so a changed identity stops forwarding
-instead of being adopted. A custom gateway that proves no identity is the
-exception below.
+Protection compares the service's evidence with one dstack app identity, the
+same pair as `--accept-subject` and `--accept-dstack-kms-root-public-key`: the
+app-id in the event log that replays to the quote's RTMR3, and the KMS root the
+receipt key's signature chain ends at (check id-5). The pair stays the same
+across upgrades of an app. A mismatch keeps protection off, and every
+re-verification during the session compares it again.
 
-- **RedPill and Phala presets** carry the identity of their gateways, built
-  into each release: the Rapid and Stable app-ids under the gateways' KMS root.
-  A service at the preset URL that proves another identity fails verification.
+This is not proof of which app answers. The OS image (MRTD and RTMR0 to RTMR2)
+is not checked, and the event log and key chain are public: someone who runs a
+modified guest on genuine TDX hardware can report another app's identity.
+
+- **RedPill and Phala presets** build in the app-ids and KMS root of their
+  gateways. Every connection to a preset host, including the first attestation
+  request, must also present a publicly trusted certificate for that host name,
+  so redirecting its traffic is not enough to impersonate it.
 - **Custom profiles** may set the identity in `config.toml`; both keys are
   required, and they are not allowed on the presets:
 
@@ -775,17 +776,17 @@ exception below.
   ```
 
 - **Custom profiles without them** trust on first use, as SSH does with
-  `known_hosts`: the first verification that passes pins the identity the
-  gateway proves, in the owner-only `gateway-identities.json` in the app data
+  `known_hosts`: the first time protection starts and verifies pins the
+  identity the gateway reports, in the owner-only `gateway-identities.json` in the app data
   directory. Pins are kept per gateway URL, so profiles with the same URL share
   one.
-- **A custom gateway that proves no identity**, with no dstack KMS custody
+- **A custom gateway that reports no identity**, with no dstack KMS custody
   chain, keeps working without a pin: id-5 is skipped, and `pap status` and
   Privacy verification say the identity is not pinned. Once its URL has a pin
   or the profile sets the keys above, a missing or invalid chain fails
   verification.
 
-When a pinned gateway proves another identity, protection stays off with
+When a pinned gateway reports another identity, protection stays off with
 **Gateway identity changed**. `pap status` and Privacy verification show the
 pinned and the presented identity. If you expected the change, trust the
 presented one with **Trust New Identity…** or:
@@ -799,9 +800,18 @@ restarts protection; a gateway that presents yet another identity stays
 blocked. With `--yes`, pass the reviewed identity as `--app-id` and
 `--kms-root`.
 
-Verification pins the measured identity, not the declared source: the
-`source_provenance` a report states is published by the service and not
-rebuilt, so Privacy verification shows it as declared.
+A pinned gateway that no longer reports any identity has none to trust. After
+checking with its operator, forget the pin, for every profile with that URL:
+
+```sh
+pap profiles forget-identity lab
+```
+
+The next time protection starts, the gateway is accepted without comparing it
+to the old identity. Verifying a profile never pins.
+
+The source a report declares is published by the service and not rebuilt, so
+Privacy verification shows it as declared.
 
 ## Automation
 

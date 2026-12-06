@@ -104,8 +104,11 @@ pub enum VerifierEvent {
 #[derive(Clone, Debug)]
 pub struct VerifierConfig {
     pub remote_url: String,
-    /// The identity the service must prove; `None` pins it on first use.
+    /// The identity the service must report; `None` uses the pinned one.
     pub anchors: Option<GatewayAnchors>,
+    /// Whether an unpinned gateway is pinned: only when protection starts,
+    /// not while verifying a configuration that may not be saved.
+    pub pin_on_first_use: bool,
 }
 
 /// What attesting a protecting session's service again found.
@@ -389,6 +392,7 @@ impl SessionManager {
             VerifierConfig {
                 remote_url: config.remote_url.clone(),
                 anchors: config.anchors.clone(),
+                pin_on_first_use: !verification_only,
             },
             events,
             self.proxy.event_sender(),

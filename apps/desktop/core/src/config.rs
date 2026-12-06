@@ -125,7 +125,7 @@ pub struct Profile {
 }
 
 impl Profile {
-    /// The identity the profile's service must prove: built in for the
+    /// The identity the profile's service must report: built in for the
     /// preset gateways, else the configured anchors; `None` pins on first use.
     pub fn anchors(&self) -> Option<GatewayAnchors> {
         gateway_identity::builtin_anchors(&self.remote_url).or_else(|| {

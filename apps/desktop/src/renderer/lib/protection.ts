@@ -21,7 +21,7 @@ export function hasLiveVerification(state: AppState): boolean {
   return state.protection.phase === "protected" && state.identity?.trustLevel === "hardware_verified";
 }
 
-/** Protected, but the gateway proves no identity to hold it to (id-5 skipped). */
+/** Protected, but the gateway reports no identity to compare (id-5 skipped). */
 export function gatewayUnpinned(state: AppState): boolean {
   return hasLiveVerification(state) && state.checks.some((check) => check.id === "id-5" && check.status === "skip");
 }
@@ -34,8 +34,8 @@ const CHECK_TITLES: Record<string, string> = {
   "id-1": "Hardware attestation is genuine",
   "id-2": "Attestation is bound to this session",
   "id-3": "Service keys are current",
-  "id-4": "Deployed configuration is measured",
-  "id-5": "Gateway app identity matches",
+  "id-4": "Reported configuration matches the quote",
+  "id-5": "Reported app-id and KMS chain",
   "id-6": "Connection uses the attested key",
   "receipt-1": "Receipt signature",
   "receipt-2": "Receipt matches verified service",

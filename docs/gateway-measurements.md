@@ -198,13 +198,14 @@ own reviewed values and post-deploy verification. Re-extract after rollout.
 
 The desktop app and `pap` build in the Rapid and Stable app-ids and their KMS
 root, and protection refuses a gateway at the RedPill or Phala preset URL that
-proves any other identity (see
+reports any other identity (see
 [Gateway Identity](../apps/desktop/docs/cli.md#gateway-identity)). Compose and
 image upgrades of the same app keep its app-id and need no client change. A
 cutover to a new dstack app, or to another KMS, must first ship its app-id and
 KMS root in `apps/desktop/core/src/gateway_identity.rs` in a released version
 of the app, and users must have updated, before the new app serves the preset
-URLs; otherwise protection fails closed for every client.
+URLs; otherwise protection fails closed for every client. The preset hosts must also keep
+certificates that chain to the Mozilla roots.
 
 ## Live drift monitor
 

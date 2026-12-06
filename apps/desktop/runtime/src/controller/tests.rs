@@ -2099,3 +2099,105 @@ fn trust_pins_exactly_the_identity_the_user_reviewed() {
     trust("lab", "app-id:0xbb").unwrap();
     assert_eq!(pins.get(url).unwrap(), Some(identity("app-id:0xbb")));
 }
+
+/// Records what it was started with, and never verifies.
+#[derive(Default)]
+struct RecordingVerifier(Mutex<Vec<crate::verifier_session::VerifierConfig>>);
+
+impl VerifierLauncher for RecordingVerifier {
+    fn spawn(
+        &self,
+        config: crate::verifier_session::VerifierConfig,
+        _: crate::verifier_session::VerifierEventSink,
+        _: tokio::sync::mpsc::Sender<ProxyEvent>,
+    ) -> Result<Box<dyn crate::verifier_session::VerifierTask>, String> {
+        self.0.lock().unwrap().push(config);
+        Ok(Box::new(IdleTask))
+    }
+}
+
+/// A start names only a URL: the identity the service must report comes from
+/// the settings. Verifying a configuration pins nothing.
+#[test]
+fn protection_starts_with_the_anchors_of_its_profile() {
+    use desktop_core::contracts::ServiceProvider;
+    use desktop_core::gateway_identity::builtin_anchors;
+
+    for (provider, url) in [
+        (ServiceProvider::Redpill, "https://rapid.api.redpill.ai"),
+        (ServiceProvider::Phala, "https://rapid.inference.phala.com"),
+        (ServiceProvider::Custom, "https://gw.example"),
+    ] {
+        let executor = tokio::runtime::Runtime::new().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let launcher = Arc::new(RecordingVerifier::default());
+        let runtime = test_runtime_with(&executor, directory.path(), launcher.clone());
+        let input = ConfidentialProfileInput {
+            id: "work".into(),
+            name: "Work".into(),
+            provider,
+            remote_url: url.into(),
+        };
+        executor
+            .block_on(runtime.save_configuration(input, Some("sk-test-key-0123456789".into())))
+            .unwrap();
+        // As the management API decodes it.
+        let config = serde_json::from_value(serde_json::json!({"remoteUrl": url})).unwrap();
+        runtime.start(config).unwrap();
+        runtime.stop().unwrap();
+        runtime
+            .manager
+            .begin_verification(runtime.state().config, false)
+            .unwrap();
+        let launched = launcher.0.lock().unwrap();
+        assert_eq!(launched.len(), 2);
+        for config in launched.iter() {
+            assert_eq!(config.anchors, builtin_anchors(url), "{url}");
+        }
+        assert!(launched[0].pin_on_first_use && !launched[1].pin_on_first_use);
+        assert_eq!(
+            builtin_anchors(url).is_none(),
+            provider == ServiceProvider::Custom
+        );
+    }
+}
+
+#[test]
+fn forgetting_a_gateway_identity_clears_only_a_pin() {
+    use desktop_core::contracts::ServiceProvider;
+    use desktop_core::gateway_identity::{GatewayIdentity, PinStore};
+
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = test_runtime(&executor, directory.path());
+    for (id, provider, url) in [
+        (
+            "preset",
+            ServiceProvider::Redpill,
+            "https://rapid.api.redpill.ai",
+        ),
+        ("lab", ServiceProvider::Custom, "https://gw.example"),
+    ] {
+        let input = ConfidentialProfileInput {
+            id: id.into(),
+            name: id.into(),
+            provider,
+            remote_url: url.into(),
+        };
+        executor
+            .block_on(runtime.save_configuration(input, Some("sk-test-key-0123456789".into())))
+            .unwrap();
+    }
+    let pins = PinStore::at(directory.path());
+    let identity = GatewayIdentity {
+        subject: "app-id:0xaa".into(),
+        kms_root: "02ab".into(),
+    };
+    pins.pin("https://gw.example", identity).unwrap();
+    let forget = |id: &str| runtime.forget_gateway_identity(id.into());
+    assert!(forget("preset").is_err() && forget("missing").is_err());
+    assert!(pins.get("https://gw.example").unwrap().is_some());
+    forget("lab").unwrap();
+    assert_eq!(pins.get("https://gw.example").unwrap(), None);
+    assert!(forget("lab").is_err());
+}

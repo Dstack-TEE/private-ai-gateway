@@ -82,6 +82,11 @@ pub(super) fn render(action: &Action, value: &Value) -> String {
                 status(value)
             ),
             Profiles::Remove { id } => format!("Deleted profile: {}", safe(id)),
+            Profiles::ForgetIdentity { id } => format!(
+                "Forgot the gateway identity pinned for profile {}.\n{}",
+                safe(id),
+                status(value)
+            ),
             Profiles::TrustIdentity { .. } => format!(
                 "Trusted the new gateway identity for every profile using its URL.\n{}",
                 status(value)
@@ -372,13 +377,14 @@ fn status(value: &Value) -> String {
             text(&change["remoteUrl"])
         ));
     } else if state["status"] == "verified"
+        && state["configurationVerification"] != true
         && state["checks"]
             .as_array()
             .into_iter()
             .flatten()
             .any(|check| check["id"] == "id-5" && check["status"] == "skip")
     {
-        lines.push("Gateway identity: Not pinned (the gateway proves no key custody; another attested app at this URL would not be detected)".into());
+        lines.push("Gateway identity: Not pinned (the gateway reports no key custody chain to compare; another attested app at this URL would not be detected)".into());
     }
     if let Some(checks) = state["checks"]
         .as_array()
