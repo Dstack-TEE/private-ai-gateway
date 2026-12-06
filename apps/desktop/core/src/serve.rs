@@ -145,8 +145,7 @@ where
             router.clone().call(request)
         });
         let connection = builder.serve_connection(TokioIo::new(io), service);
-        let connection: Pin<Box<dyn Future<Output = Result<(), hyper::Error>> + Send>> =
-            if draining {
+        let connection: Pin<Box<dyn Future<Output = Result<(), hyper::Error>> + Send>> = if draining {
                 Box::pin(connection)
             } else {
                 Box::pin(

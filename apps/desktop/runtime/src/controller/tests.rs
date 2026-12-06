@@ -740,10 +740,7 @@ fn local_api_shutdown_closes_idle_keep_alive_connections_promptly() {
                 ListenConfig::default(),
             )
             .unwrap();
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .build()
-            .unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let response = client
             .get(format!("http://{address}/health"))
             .send()
