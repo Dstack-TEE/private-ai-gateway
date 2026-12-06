@@ -103,6 +103,7 @@ where
     let mut close_signal = pin!(close_signal);
     let mut draining = false;
     let mut graceful_shutdown = None;
+    let mut graceful_finished = false;
     loop {
         let (io, address) = if draining {
             let shutdown = graceful_shutdown
@@ -111,7 +112,10 @@ where
             tokio::select! {
                 biased;
                 () = &mut close_signal => break,
-                _ = shutdown => break,
+                _ = shutdown => {
+                    graceful_finished = true;
+                    break;
+                }
                 Some(_) = connections.join_next() => continue,
                 accepted = listener.accept(), if connections.len() < max_connections => accepted,
             }
@@ -165,7 +169,9 @@ where
     drop(listener);
     async move {
         if let Some(shutdown) = graceful_shutdown {
-            let _ = shutdown.await;
+            if !graceful_finished {
+                let _ = shutdown.await;
+            }
         } else {
             graceful
                 .expect("graceful shutdown is not started")
@@ -192,5 +198,23 @@ mod tests {
         let mut answer = Vec::new();
         client.read_to_end(&mut answer).await.unwrap();
         assert!(started.elapsed() >= HEADER_READ_TIMEOUT);
+    }
+
+    #[tokio::test]
+    async fn a_completed_graceful_shutdown_handle_is_not_polled_again() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let drain = tokio_util::sync::CancellationToken::new();
+        let close = tokio_util::sync::CancellationToken::new();
+        let task = tokio::spawn(serve_with_drain(
+            listener,
+            Router::new(),
+            Router::new(),
+            1,
+            drain.cancelled_owned(),
+            close.cancelled_owned(),
+        ));
+        drain.cancel();
+        let returned_drain = task.await.unwrap();
+        returned_drain.await;
     }
 }
