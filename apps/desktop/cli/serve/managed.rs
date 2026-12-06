@@ -9,12 +9,14 @@ use agent_bridge::proxy::{
 };
 use axum::body::{to_bytes, Body};
 use axum::http::StatusCode;
+use desktop_core::preset_gateway::is_preset_url;
 use desktop_core::protocol::{self, ErrorCode};
 use desktop_runtime::verifier_session::{
     VerifierConfig, VerifierEvent, VerifierEventSink, VerifierLauncher, VerifierTask,
 };
 
 use super::{initialize, proxy_request, text_response, ProxyState, Reporter, VerifierOptions};
+use crate::aci::verifier::{CustodyPolicy, CustodyPolicyError};
 use crate::checks::VerifierPolicy;
 use crate::transcript::{Check, CheckDef, Status, Transcript, ID_1};
 use crate::verify::VerifyError;
@@ -128,6 +130,7 @@ impl VerifierLauncher for InProcessVerifierLauncher {
         events: VerifierEventSink,
         requests: tokio::sync::mpsc::Sender<ProxyEvent>,
     ) -> Result<Box<dyn VerifierTask>, String> {
+        let policy = verifier_policy(&config.remote_url).map_err(|error| error.to_string())?;
         let worker_events = events.clone();
         let task = self.spawn_task(events, move |cancelled| async move {
             let reporter = managed_reporter(requests);
@@ -136,7 +139,7 @@ impl VerifierLauncher for InProcessVerifierLauncher {
                 result = initialize(
                     VerifierOptions {
                         base_url: config.remote_url.clone(),
-                        policy: VerifierPolicy::default(),
+                        policy,
                         enforce_verified: true,
                         fixed_pins: Vec::new(),
                         required_claims: Vec::new(),
@@ -190,6 +193,17 @@ impl VerifierLauncher for InProcessVerifierLauncher {
     }
 }
 
+/// A preset gateway must report one of its app identities; any other service
+/// is verified without one.
+fn verifier_policy(remote_url: &str) -> Result<VerifierPolicy, CustodyPolicyError> {
+    Ok(VerifierPolicy {
+        custody: is_preset_url(remote_url)
+            .then(CustodyPolicy::preset)
+            .transpose()?,
+        ..VerifierPolicy::default()
+    })
+}
+
 /// Why the service failed verification, for the user and the service log:
 /// each failed check as `pap verify` prints it, then what to do. Protection
 /// stays off either way.
@@ -225,6 +239,7 @@ fn rejection(transcript: &Transcript) -> String {
         .find_map(|check| match check.def.id {
             "id-6" => Some("The service's TLS certificate is not in its attested keyset. The operator must restart or fix the gateway; protection stays off."),
             "id-3" => Some("The service's attested keys have expired. The operator must renew them; protection stays off."),
+            "id-5" => Some("The service does not report the app identity expected of this provider's gateway. Check for an app update; protection stays off."),
             _ => None,
         })
         .unwrap_or("Protection stays off until the service passes verification.");
@@ -280,6 +295,14 @@ pub(super) fn managed_reporter(events: tokio::sync::mpsc::Sender<ProxyEvent>) ->
 mod tests {
     use super::*;
     use crate::transcript::{ID_2, ID_5, ID_6};
+
+    #[test]
+    fn only_preset_gateways_have_anchors() {
+        let anchored = |url| verifier_policy(url).unwrap().custody.is_some();
+        assert!(anchored("https://rapid.api.redpill.ai"));
+        assert!(anchored("https://rapid.inference.phala.com/x"));
+        assert!(!anchored("https://gateway.example"));
+    }
 
     /// A verdict without a failed check still says what was not verified.
     #[test]

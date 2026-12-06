@@ -194,6 +194,15 @@ source pin. All other measurements are carried forward. Review that assumption
 before using a prediction; OS, app identity, KMS, or TLS changes require their
 own reviewed values and post-deploy verification. Re-extract after rollout.
 
+## New gateway app-ids
+
+The desktop app builds in the Rapid and Stable app-ids and their KMS root, and
+keeps protection off when a preset host reports any other. Compose and image
+upgrades keep the app-id. Before a cutover to a new dstack app or KMS, ship its
+values in `apps/desktop/core/src/preset_gateway.rs` in a release and let users
+update. Preset hosts must also keep certificates that chain to the Mozilla
+roots.
+
 ## Live drift monitor
 
 ```sh

@@ -2065,3 +2065,58 @@ fn a_failed_profile_save_changes_nothing() {
         [("revoke".to_string(), "old-key".to_string(), false)]
     );
 }
+
+/// Records the URLs it was started with, and never verifies.
+#[derive(Default)]
+struct RecordingVerifier(Mutex<Vec<String>>);
+
+impl VerifierLauncher for RecordingVerifier {
+    fn spawn(
+        &self,
+        config: crate::verifier_session::VerifierConfig,
+        _: crate::verifier_session::VerifierEventSink,
+        _: tokio::sync::mpsc::Sender<ProxyEvent>,
+    ) -> Result<Box<dyn crate::verifier_session::VerifierTask>, String> {
+        self.0.lock().unwrap().push(config.remote_url);
+        Ok(Box::new(IdleTask))
+    }
+}
+
+/// The verifier takes a preset gateway's anchors from the URL it is started
+/// with, so a preset profile must reach it on a preset host.
+#[test]
+fn preset_profiles_reach_the_verifier_on_an_anchored_host() {
+    use desktop_core::{contracts::ServiceProvider, preset_gateway::is_preset_url};
+
+    for (provider, url, preset) in [
+        (
+            ServiceProvider::Redpill,
+            "https://rapid.api.redpill.ai",
+            true,
+        ),
+        (
+            ServiceProvider::Phala,
+            "https://rapid.inference.phala.com",
+            true,
+        ),
+        (ServiceProvider::Custom, "https://gw.example", false),
+    ] {
+        let executor = tokio::runtime::Runtime::new().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let launcher = Arc::new(RecordingVerifier::default());
+        let runtime = test_runtime_with(&executor, directory.path(), launcher.clone());
+        let input = ConfidentialProfileInput {
+            id: "work".into(),
+            name: "Work".into(),
+            provider,
+            remote_url: url.into(),
+        };
+        executor
+            .block_on(runtime.save_configuration(input, Some("sk-test-key-0123456789".into())))
+            .unwrap();
+        runtime.start(runtime.state().config).unwrap();
+        let launched = launcher.0.lock().unwrap();
+        assert_eq!(*launched, [url]);
+        assert_eq!(is_preset_url(&launched[0]), preset);
+    }
+}

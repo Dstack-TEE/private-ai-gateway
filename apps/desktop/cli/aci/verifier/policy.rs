@@ -63,6 +63,15 @@ impl CustodyPolicy {
         })
     }
 
+    /// The policy of the preset gateways.
+    pub fn preset() -> Result<Self, CustodyPolicyError> {
+        use desktop_core::preset_gateway::{ACCEPTED_SUBJECTS, KMS_ROOT_PUBLIC_KEY};
+        Self::new(
+            ACCEPTED_SUBJECTS.map(str::to_owned),
+            [KMS_ROOT_PUBLIC_KEY.to_owned()],
+        )
+    }
+
     /// `root` is a compressed secp256k1 public key in lowercase hex.
     pub(super) fn accepts_kms_root(&self, root: &str) -> bool {
         self.accepted_kms_root_public_keys.contains(root)

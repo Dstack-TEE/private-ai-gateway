@@ -45,14 +45,14 @@ function PrivacyVerification({ state }: { state: AppState }): React.JSX.Element 
       ok: verified && passed("id-6"),
       title: "Attested encrypted channel",
       detail: verified
-        ? "Requests leave this device only over an SPKI-pinned TLS channel whose key is bound to the verified service identity."
+        ? "Requests leave this device only over an SPKI-pinned TLS channel whose key is bound to the hardware quote."
         : "No verified connection is active.",
     },
     {
       ok: verified && identity?.trustLevel === "hardware_verified",
-      title: "Service identity",
+      title: "Hardware quote",
       detail: verified && identity
-        ? `Hardware attestation checked: ${hardwareName(identity.teeType)}, ${trustName(identity.trustLevel).toLowerCase()}, built from source ${identity.source.repoCommit ? shorten(identity.source.repoCommit, 11) : "(unknown)"}.`
+        ? `Hardware quote checked: ${hardwareName(identity.teeType)}, ${trustName(identity.trustLevel).toLowerCase()}. ${passed("id-5") ? "The gateway reports the expected app identity. On its own this does not prove it, because the OS image is not checked. " : ""}The source it declares${identity.source.repoCommit ? ` (${shorten(identity.source.repoCommit, 11)})` : ""} is not verified.`
         : "No current identity verification. Any retained evidence below is historical.",
     },
     {
@@ -70,7 +70,7 @@ function PrivacyVerification({ state }: { state: AppState }): React.JSX.Element 
       <VerificationVerdict
         tone={verdictTone}
         icon={VerdictIcon}
-        title={verified ? "Service identity and connection verified" : state.status === "verifying" ? "Checking the service" : "No verified live connection"}
+        title={verified ? "Hardware and connection verified" : state.status === "verifying" ? "Checking the service" : "No verified live connection"}
         detail={verified ? "This app checked the service’s hardware evidence and bound the encrypted connection to its attested key." : "A saved profile is not evidence of a currently protected connection. Protection must establish a new verified session."}
       />
       <div className="mt-4">
@@ -86,21 +86,21 @@ function PrivacyVerification({ state }: { state: AppState }): React.JSX.Element 
           </div>
         ))}
       </div>
-      <p className="mt-3 mb-4.5 text-xs text-muted-foreground">{passed("id-5") ? "Key custody evidence passed." : "Key custody is not independently established by these checks."} Responses are forwarded immediately; receipts are audited afterward and cannot retract delivered content. This summary does not verify upstream inference or answer accuracy. This app does not check whether the gateway uses a production or development dstack OS image. Development images allow operator access. For OS assurance, use an independent dstack verifier.</p>
+      <p className="mt-3 mb-4.5 text-xs text-muted-foreground">{passed("id-5") ? "The receipt key’s signature chain ends at the expected KMS root. On its own this does not prove who holds the key." : "Key custody is not independently established by these checks."} Responses are forwarded immediately; receipts are audited afterward and cannot retract delivered content. This summary does not verify upstream inference or answer accuracy. This app does not check the gateway’s OS image. A development image allows operator access, and a modified image can report another app’s identity. For OS assurance, use an independent dstack verifier.</p>
       {identity && (
         <section className="mt-6" aria-labelledby="verified-identity-title">
-          <SectionHeading id="verified-identity-title" title={verified ? "Current service identity" : "Last reported identity"} summary={`${checkCount(checks)} checks passed`} />
+          <SectionHeading id="verified-identity-title" title={verified ? "Current service details" : "Last reported details"} summary={`${checkCount(checks)} checks passed`} />
           <div className="grid grid-cols-2 gap-x-5 gap-y-4 p-3.5">
             <Detail label="Hardware" value={hardwareName(identity.teeType)} />
             <Detail label="Trust" value={trustName(identity.trustLevel)} />
-            <Detail label="Source commit" value={identity.source.repoCommit ?? "Unknown"} mono wide />
+            <Detail label="Declared source commit" value={identity.source.repoCommit ?? "Unknown"} mono wide />
             <Detail label="Valid until" value={formatTimestamp(identity.keysetNotAfter * 1_000, true)} />
             <Detail label="Serving mode" value={identity.serving} />
             <Detail label="Channel" value={verified && passed("id-6") ? "SPKI-pinned attested TLS" : "Not established"} />
             <Detail label="Keyset digest" value={identity.keysetDigest} mono wide />
             {identity.tlsSpki && <Detail label="TLS public key" value={identity.tlsSpki} mono wide />}
-            {identity.source.repoUrl && <Detail label="Source repository" value={identity.source.repoUrl} mono wide />}
-            {identity.source.imageDigest && <Detail label="Image digest" value={identity.source.imageDigest} mono wide />}
+            {identity.source.repoUrl && <Detail label="Declared source repository" value={identity.source.repoUrl} mono wide />}
+            {identity.source.imageDigest && <Detail label="Declared image digest" value={identity.source.imageDigest} mono wide />}
           </div>
         </section>
       )}

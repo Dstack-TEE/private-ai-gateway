@@ -497,7 +497,7 @@ fn appraise_custody(
     pass(
         CheckId::Custody,
         format!(
-            "receipt key held under the dstack KMS chain; measured app-id 0x{} accepted",
+            "the service reports an accepted app identity (app-id 0x{} and its dstack KMS root); on its own this does not prove it",
             hex::encode(app_id)
         ),
     )
@@ -671,6 +671,29 @@ mod tests {
             result.outcome,
             Outcome::Failed(FailureCause::Policy(_))
         ));
+    }
+
+    /// The preset gateways' anchors form a policy that accepts their app-ids
+    /// under their KMS root, and nothing else.
+    #[test]
+    fn the_preset_anchors_accept_only_the_preset_gateways() {
+        use desktop_core::preset_gateway::{ACCEPTED_SUBJECTS, KMS_ROOT_PUBLIC_KEY};
+
+        let policy = CustodyPolicy::preset().unwrap();
+        let (report, keyset) = custody_report(1);
+        assert!(policy.accepts_kms_root(KMS_ROOT_PUBLIC_KEY));
+        for subject in ACCEPTED_SUBJECTS {
+            let app_id = super::super::parse_app_id_subject(subject).unwrap();
+            assert!(policy.check_measured(&keyset, &app_id).is_ok(), "{subject}");
+            // The right app-id under another KMS root.
+            let result = appraise_custody(
+                &inputs(&report, CustodyEvidence::DstackKms { policy: &policy }),
+                Some(&keyset),
+                Some(&app_id),
+            );
+            assert!(matches!(result.outcome, Outcome::Failed(_)));
+        }
+        assert!(policy.check_measured(&keyset, &APP_ID).is_err());
     }
 
     #[test]

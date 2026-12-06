@@ -19,6 +19,7 @@ pub mod lock;
 pub mod logging;
 pub mod maintenance;
 pub mod paths;
+pub mod preset_gateway;
 pub mod private_fs;
 pub mod protection;
 pub mod protocol;

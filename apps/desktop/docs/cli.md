@@ -167,8 +167,16 @@ without the other is an error. The receipt key's dstack KMS signature chain
 must then end at an accepted root, anchored on the app-id that the verified
 event log measures. The report's self-asserted `image_digest` is never an
 anchor: nothing measured corroborates it (spec 4.1), so any app under the same
-KMS root could claim it. Without the custody flags id-5 is an honest skip; no
-trust anchors are built in.
+KMS root could claim it. Without the custody flags id-5 is an honest skip.
+
+Protection sets these flags itself for the RedPill and Phala preset hosts, with
+the app-ids and KMS root of their gateways, and keeps protection off if the
+service reports another. A pass means the gateway reports the expected app
+identity. On its own this does not prove it: the OS image is not checked, so a
+modified guest on genuine hardware can report another app's identity. Every
+connection to a preset host, from these commands too, must therefore also
+present a publicly trusted certificate for that host. Other services are
+verified without built-in anchors and may use self-signed certificates.
 
 Clients do not check whether the gateway runs a production or development dstack
 OS image. A development image permits operator access to the gateway. Users who
