@@ -31,7 +31,7 @@ jobs:
       - name: Lint submission scripts
         run: |
           sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck
-          shellcheck apps/desktop/scripts/{submit-release,submit-winget,publish-aur,verify-aur}.sh
+          shellcheck apps/desktop/scripts/{submit-release,submit-winget,publish-aur,verify-aur,check-installed-linux,stage-and-inspect-macos}.sh
       - name: Run the WinGet manifest fixture
         run: |
           image="$(docker build --quiet --platform linux/amd64 --target winget \
