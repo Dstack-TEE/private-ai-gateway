@@ -124,12 +124,12 @@ succeeded, the Direct release proceeds:
    tooling. The verify job generates the SBOMs on every run; they are not
    release assets;
 2. publishes it (stable releases become Latest);
-3. advances the authoritative updater feeds on the package host, verifies each
-   uploaded version through the public endpoint, then runs the upload-only
-   bridge for the legacy GitHub stable feed. A bridge failure leaves the R2
-   feeds published and reports a separate error. After a transient GitHub or
-   R2 failure, use **Re-run failed jobs**, which also runs the skipped npm
-   publish.
+3. advances the authoritative updater feeds on the package host and verifies
+   each uploaded version through the public endpoint. Stable releases then run
+   the upload-only bridge for the legacy GitHub stable feed as a separate
+   `legacy-feed-bridge` job. A bridge failure leaves the R2 feeds published and
+   does not block `publish-npm`. After a transient R2 failure, use **Re-run
+   failed jobs**. A bridge-only failure can be rerun from that job.
    Dispatching `desktop-update-feed.yml` separately leaves `publish-npm`
    skipped in the release run. In that case also dispatch
    `private-ai-proxy-npm.yml` on the tag with `release_tag` set to the tag and
@@ -213,10 +213,10 @@ version, and `<next-patch>` the patch version after `<version>`.
 #### Seeding the package-host feeds
 
 For the migration, dispatch **Publish desktop update feed**
-(`desktop-update-feed.yml`) from `main` after the migration merges. Use
-`desktop-v0.12.2` and then `desktop-v0.13.0-beta.1` as the `tag` inputs.
-These are existing published releases. The workflow only advances versions,
-so rerunning either tag leaves any newer feed in place.
+(`desktop-update-feed.yml`) from `main` after the migration merges with its
+`mode` set to `r2`. Use `desktop-v0.12.2` and then `desktop-v0.13.0-beta.1` as
+the `tag` inputs. These are existing published releases. The workflow only
+advances versions, so rerunning either tag leaves any newer feed in place.
 
 Verify the public `desktop/stable/latest.json` announces 0.12.2 and that both
 `desktop/beta/latest.json` and `desktop/beta/latest-version` announce

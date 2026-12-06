@@ -9,8 +9,9 @@ import { updateFeeds } from "./update-feeds.mjs";
 
 const repo = process.env.GH_REPO;
 const tag = process.env.TAG;
+const bridgeOnly = process.argv.includes("--bridge");
 const { PKG_REPO_R2_ENDPOINT: endpoint, PKG_REPO_R2_BUCKET: bucket } = process.env;
-if (!endpoint || !bucket) throw new Error("Set PKG_REPO_R2_ENDPOINT and PKG_REPO_R2_BUCKET");
+if (!bridgeOnly && (!endpoint || !bucket)) throw new Error("Set PKG_REPO_R2_ENDPOINT and PKG_REPO_R2_BUCKET");
 if (!/^[\w.-]+\/[\w.-]+$/.test(repo ?? "")) throw new Error("Invalid repository");
 if (!tag?.startsWith("desktop-v")) throw new Error("Invalid desktop release tag");
 const publicRoot = process.env.PKG_REPO_R2_PUBLIC_ROOT
@@ -30,10 +31,11 @@ async function request(url, options = {}, allowMissing = false) {
   return response;
 }
 
-function readFeed(key, { revalidate = false } = {}) {
+// The package host's no-cache origin policy makes these reads revalidate the
+// served object after an upload.
+function readFeed(key) {
   const url = `${publicRoot}/${key}`;
   return request(url, {
-    ...(revalidate ? { cache: "no-store" } : {}),
     headers: { "Cache-Control": "no-cache" },
   }, true);
 }
@@ -45,10 +47,9 @@ async function readVersion(response, key) {
   return version;
 }
 
-async function readLegacyStableVersion({ revalidate = false } = {}) {
+async function readLegacyStableVersion() {
   const url = `${releaseRoot}/${legacyStableTag}/latest.json`;
   return readVersion(await request(url, {
-    ...(revalidate ? { cache: "no-store" } : {}),
     headers: { "Cache-Control": "no-cache" },
   }), `${legacyStableTag}/latest.json`);
 }
@@ -79,19 +80,27 @@ for (const platform of selectedTargets) {
 const feeds = updateFeeds(manifest, selectedTargets);
 const legacyManifest = release.channel === "stable" && feeds.get("latest.json");
 
-// Stable releases also advance the beta feed so beta users receive them.
-for (const channel of release.channel === "stable" ? ["stable", "beta"] : ["beta"]) {
-  await advance(channel);
+if (bridgeOnly && release.channel !== "stable") {
+  throw new Error("Legacy bridge mode requires a stable release");
+}
+
+if (!bridgeOnly) {
+  // Stable releases also advance the beta feed so beta users receive them.
+  for (const channel of release.channel === "stable" ? ["stable", "beta"] : ["beta"]) {
+    await advance(channel);
+  }
 }
 
 if (legacyManifest) {
-  console.log("=== Legacy GitHub stable feed bridge ===");
-  try {
-    if (await legacyStableNeedsUpdate()) await publishLegacyStable(legacyManifest);
-    else console.log(`Legacy stable feed already includes ${release.version}`);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`Legacy bridge publish failed: ${message}`, { cause: error });
+  if (bridgeOnly) {
+    console.log("=== Legacy GitHub stable feed bridge ===");
+    try {
+      if (await legacyStableNeedsUpdate()) await publishLegacyStable(legacyManifest);
+      else console.log(`Legacy stable feed already includes ${release.version}`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`Legacy bridge publish failed: ${message}`, { cause: error });
+    }
   }
 }
 
@@ -119,7 +128,7 @@ async function publishLegacyStable(candidate) {
     await assertPublishedVersion(
       `${legacyStableTag}/latest.json`,
       release.version,
-      () => readLegacyStableVersion({ revalidate: true }),
+      readLegacyStableVersion,
     );
     console.log(`Advanced legacy stable feed to ${release.version}`);
   } finally {
@@ -137,7 +146,7 @@ async function advance(channel) {
     if (advances) {
       upload(key, "application/json", `${JSON.stringify(candidate, null, 2)}\n`);
       await assertPublishedVersion(key, release.version, async () =>
-        readVersion(await readFeed(key, { revalidate: true }), key));
+        readVersion(await readFeed(key), key));
       advanced = true;
     }
     if (name === "latest.json") {
@@ -150,7 +159,7 @@ async function advance(channel) {
       if (shouldAdvance(version, published, channel)) {
         upload(versionKey, "text/plain", `${version}\n`);
         await assertPublishedVersion(versionKey, version, async () => {
-          const response = await readFeed(versionKey, { revalidate: true });
+          const response = await readFeed(versionKey);
           if (!response) return undefined;
           const served = (await response.text()).trim();
           if (!served) throw new Error(`Missing version in ${versionKey}`);

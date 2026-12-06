@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
+import { existsSync } from "node:fs";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -12,9 +13,9 @@ const targets = [
   "linux-x86_64-deb", "linux-x86_64-rpm", "linux-aarch64-deb", "linux-aarch64-rpm",
 ];
 
-function runScript(env) {
+function runScript(env, args = []) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [script.pathname], { env });
+    const child = spawn(process.execPath, [script.pathname, ...args], { env });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (chunk) => { stdout += chunk; });
@@ -26,6 +27,7 @@ function runScript(env) {
 async function fixture(t, { immutable = false, mismatchKey } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), "desktop-update-feed-test-"));
   const stateFile = path.join(root, "state.json");
+  const bridgeState = path.join(root, "bridge-uploaded");
   await writeFile(stateFile, JSON.stringify({ r2: {} }));
   t.after(() => rm(root, { recursive: true, force: true }));
 
@@ -48,7 +50,8 @@ async function fixture(t, { immutable = false, mismatchKey } = {}) {
       return;
     }
     if (url.pathname === "/releases/download/desktop-updates-stable/latest.json") {
-      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ version: "0.12.0" }));
+      const version = existsSync(bridgeState) ? manifest.version : "0.12.0";
+      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ version }));
       return;
     }
     const state = JSON.parse(await readFile(stateFile, "utf8"));
@@ -73,6 +76,7 @@ if (command === "release" && subcommand === "view") {
 } else if (command === "api") {
   process.stdout.write(JSON.stringify({ tag_name: "desktop-updates-stable", draft: false, immutable: ${immutable}, assets: [] }));
 } else if (command === "release" && subcommand === "upload") {
+  fs.writeFileSync(process.env.BRIDGE_STATE, "uploaded");
   process.exit(0);
 } else {
   process.exit(1);
@@ -102,6 +106,7 @@ fs.writeFileSync(stateFile, JSON.stringify(state));
       PKG_REPO_R2_PUBLIC_ROOT: `http://127.0.0.1:${port}`,
       GITHUB_RELEASES_ROOT: `http://127.0.0.1:${port}/releases/download`,
       FEED_STATE: stateFile,
+      BRIDGE_STATE: bridgeState,
       ...(mismatchKey ? { MISMATCH_KEY: mismatchKey } : {}),
       PATH: `${root}${path.delimiter}${process.env.PATH}`,
     },
@@ -110,13 +115,23 @@ fs.writeFileSync(stateFile, JSON.stringify(state));
 
 test("an immutable legacy bridge does not block R2 feeds", async (t) => {
   const { env, stateFile } = await fixture(t, { immutable: true });
-  const result = await runScript(env);
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /Legacy bridge publish failed/);
+  const r2 = await runScript(env);
+  assert.equal(r2.status, 0, r2.stderr);
   const state = JSON.parse(await readFile(stateFile, "utf8"));
   assert.equal(JSON.parse(state.r2["desktop/stable/latest.json"]).version, "0.13.0");
   assert.equal(JSON.parse(state.r2["desktop/beta/latest.json"]).version, "0.13.0");
   assert.equal(state.r2["desktop/beta/latest-version"].trim(), "0.13.0");
+  const bridge = await runScript(env, ["--bridge"]);
+  assert.notEqual(bridge.status, 0);
+  assert.match(bridge.stderr, /Legacy bridge publish failed/);
+});
+
+test("bridge-only mode uploads and verifies the legacy feed", async (t) => {
+  const { env, stateFile } = await fixture(t);
+  const result = await runScript(env, ["--bridge"]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Advanced legacy stable feed to 0\.13\.0/);
+  assert.deepEqual(JSON.parse(await readFile(stateFile, "utf8")), { r2: {} });
 });
 
 test("a served R2 version mismatch fails after upload", async (t) => {
