@@ -600,6 +600,45 @@ async fn a_failed_channel_binding_is_recorded_and_stays_closed() {
     manager.stop().unwrap();
 }
 
+/// A changed gateway identity, and so the action to trust it, stays shown
+/// while automatic retries verify again.
+#[tokio::test]
+async fn a_changed_gateway_identity_stays_shown_across_retries() {
+    use desktop_core::protocol::{self, ErrorCode};
+
+    let (events, _) = tokio::sync::mpsc::channel(8);
+    let proxy = ProxyState::new(events, std::time::Duration::ZERO).unwrap();
+    let manager = Arc::new(SessionManager::new(
+        proxy.clone(),
+        Arc::new(UsageStore::memory().unwrap()),
+        Arc::new(WaitingSidecar),
+        Handle::current(),
+        AppState::default(),
+    ));
+    let config = StartConfig::new("https://tee.example".into());
+    manager.start(config.clone()).unwrap();
+    let generation = proxy.session().generation;
+    manager
+        .handle_event(
+            generation,
+            VerifierEvent::Fatal {
+                error: protocol::Error::new(ErrorCode::GatewayIdentityChanged, "changed").into(),
+                verification: Some(serde_json::json!({"checks": []})),
+            },
+        )
+        .unwrap();
+    assert!(manager.snapshot().gateway_identity_changed);
+    manager
+        .terminated(generation, Some("rejected".into()))
+        .unwrap();
+    manager.start(config).unwrap();
+    let retrying = manager.snapshot();
+    assert_eq!(retrying.status, VerificationStatus::Verifying);
+    assert!(retrying.gateway_identity_changed && !proxy.session().verified);
+    manager.stop().unwrap();
+    assert!(!manager.snapshot().gateway_identity_changed);
+}
+
 #[test]
 fn unexpected_termination_revokes_forwarding_and_requests_reconnect() {
     let executor = tokio::runtime::Runtime::new().unwrap();

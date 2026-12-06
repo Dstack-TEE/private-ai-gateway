@@ -194,6 +194,7 @@ impl RuntimeState {
         self.state.identity = Some(parse_identity(identity));
         self.state.checks = parse_checks(Some(&identity.verification));
         self.state.verification_failed = false;
+        self.state.gateway_identity_changed = false;
         self.state.error = None;
         self.identity_ready = true;
     }
@@ -212,6 +213,7 @@ impl RuntimeState {
     fn end_failed_verification(&mut self) {
         if self.state.verification_failed {
             self.state.verification_failed = false;
+            self.state.gateway_identity_changed = false;
             self.state.checks.clear();
         }
     }
@@ -336,8 +338,13 @@ impl SessionManager {
         // A retry keeps showing the failed verification it retries until its
         // own result replaces it.
         let retried_failure =
-            (continuing && !verification_only && runtime.state.verification_failed)
-                .then(|| (runtime.state.checks.clone(), runtime.state.error.clone()));
+            (continuing && !verification_only && runtime.state.verification_failed).then(|| {
+                (
+                    runtime.state.checks.clone(),
+                    runtime.state.error.clone(),
+                    runtime.state.gateway_identity_changed,
+                )
+            });
         runtime.state = AppState {
             status: VerificationStatus::Verifying,
             configuration_verification: verification_only,
@@ -361,8 +368,9 @@ impl SessionManager {
             },
             ..Self::carried(&runtime.state)
         };
-        if let Some((checks, error)) = retried_failure {
+        if let Some((checks, error, gateway_identity_changed)) = retried_failure {
             runtime.state.verification_failed = true;
+            runtime.state.gateway_identity_changed = gateway_identity_changed;
             runtime.state.checks = checks;
             runtime.state.error = error;
         }
