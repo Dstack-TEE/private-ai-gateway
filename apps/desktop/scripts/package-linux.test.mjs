@@ -112,6 +112,7 @@ test("the Tauri payload and dependencies ship with signed updater packages", { s
     assert.equal(output("dpkg-deb", ["-f", deb, "Conflicts"]), "private-ai-proxy-cli");
     const unit = "usr/lib/systemd/user/private-ai-proxy.service";
     assert.match(debListing(deb), /-rw-r--r-- root\/root .* \.\/usr\/lib\/systemd\/user\/private-ai-proxy\.service$/m);
+    assert.match(debListing(deb), /-rwxr-xr-x root\/root .* \.\/usr\/libexec\/private-ai-proxy\/restart-user-service$/m);
     const expectedStart = /^ExecStart=\/usr\/bin\/private-ai-proxy-service --supervised$/m;
     const payloadTar = execFileSync("dpkg-deb", ["--fsys-tarfile", deb]);
     assert.equal(execFileSync("bsdtar", ["-xOf", "-", `.${desktopExecutable}`], { input: payloadTar, encoding: "utf8" }), "__TAURI_BUNDLE_TYPE_VAR_DEB");
@@ -145,7 +146,7 @@ test("the Tauri payload and dependencies ship with signed updater packages", { s
       assert.equal(query("%{PACKAGER}"), maintainer);
       assert.equal(
         query("[%{FILENAMES}|%{FILEMODES:perms}|%{FILELINKTOS}\n]").replace(/\|l[-rwx]{9}\|/g, "|link|"),
-        "/usr/bin/aci|link|private-ai-proxy\n/usr/bin/pap|link|private-ai-proxy\n/usr/bin/private-ai-proxy|-rwxr-xr-x|\n/usr/bin/private-ai-proxy-desktop|-rwxr-xr-x|\n/usr/lib/systemd/user/private-ai-proxy.service|-rw-r--r--|\n/usr/share/applications/Private AI Proxy.desktop|-rw-r--r--|\n/usr/share/keyrings/private-ai-proxy-archive-keyring.asc|-rw-r--r--|",
+        "/usr/bin/aci|link|private-ai-proxy\n/usr/bin/pap|link|private-ai-proxy\n/usr/bin/private-ai-proxy|-rwxr-xr-x|\n/usr/bin/private-ai-proxy-desktop|-rwxr-xr-x|\n/usr/lib/systemd/user/private-ai-proxy.service|-rw-r--r--|\n/usr/libexec/private-ai-proxy/restart-user-service|-rwxr-xr-x|\n/usr/share/applications/Private AI Proxy.desktop|-rw-r--r--|\n/usr/share/keyrings/private-ai-proxy-archive-keyring.asc|-rw-r--r--|",
       );
       assert.match(output("rpm", ["-qp", "--requires", rpm]), /^libwebkit2gtk-4\.1\.so\.0\(\)\(64bit\)$/m);
       assert.match(output("rpm", ["-qp", "--requires", rpm]), /^test-package >= 1\.0$/m);
@@ -166,6 +167,7 @@ test("the Tauri payload and dependencies ship with signed updater packages", { s
     const archHooks = member(arch, ".INSTALL");
     assert.match(archHooks, /function pre_remove\(\)/);
     assert.match(archHooks, uninstall);
+    assert.match(member(arch, "usr/share/libalpm/hooks/40-private-ai-proxy-restart.hook"), /^Exec = \/usr\/libexec\/private-ai-proxy\/restart-user-service pacman$/m);
     for (const file of [deb, rpm]) {
       const signature = Buffer.from(await readFile(`${file}.sig`, "utf8"), "base64").toString("utf8");
       assert.match(signature, new RegExp(`trusted comment: timestamp:\\d+\\tfile:${path.basename(file).replaceAll(".", "\\.")}\\tversion:1\\.2\\.3-beta\\.4`));
@@ -189,6 +191,7 @@ test("CLI packages keep executables in libexec, alias symlinks", { skip: !nfpmAv
     assert.equal(output("dpkg-deb", ["-f", deb, "Replaces"]), "private-ai-proxy");
     assert.equal(output("dpkg-deb", ["-f", deb, "Provides"]), "");
     const listing = debListing(deb);
+    assert.match(listing, /-rwxr-xr-x root\/root .* \.\/usr\/libexec\/private-ai-proxy\/restart-user-service$/m);
     assert.match(listing, /-rw-r--r-- root\/root .* \.\/usr\/share\/keyrings\/private-ai-proxy-archive-keyring\.gpg$/m);
     assert.match(listing, /\.\/usr\/bin\/private-ai-proxy -> \.\.\/libexec\/private-ai-proxy\/private-ai-proxy$/m);
     assert.match(listing, /\.\/usr\/bin\/pap -> private-ai-proxy$/m);
