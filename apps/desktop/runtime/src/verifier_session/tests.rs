@@ -1320,6 +1320,7 @@ fn a_stop_keeps_the_session_and_settings_but_not_the_verification() {
         client_key_revision: 2,
         client_key_available: Some(false),
         backend_connected: Some(true),
+        app_outdated: None,
         wake_monitor_available: Some(true),
         status: VerificationStatus::Verified,
         configuration_verification: true,

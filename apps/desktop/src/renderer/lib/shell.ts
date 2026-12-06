@@ -26,6 +26,8 @@ export interface Shell {
   applying: boolean;
   startingBackend: boolean;
   startBackend(): void;
+  /** Restarts the desktop app; absent in the web UI. */
+  relaunch: (() => void) | undefined;
   /** Protection is starting or stopping at the window's request. */
   protectionPending: boolean;
   toggleProtection(): void;

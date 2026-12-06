@@ -111,6 +111,7 @@ function Window(): React.JSX.Element {
     onSuccess: setState,
     meta: { errorTitle: "Could not start the background service" },
   });
+  const relaunchApp = desktopApi.relaunch;
   /** A settings change is applying; controls that change settings wait. */
   const applying = reset.isPending;
 
@@ -157,6 +158,7 @@ function Window(): React.JSX.Element {
     startBackend: () => {
       if (!backendStart.isPending) backendStart.mutate();
     },
+    relaunch: relaunchApp && (() => void relaunchApp().catch((error: unknown) => reportFailure("Could not restart the app", error))),
     protectionPending: protection.isPending,
     toggleProtection: () => {
       const { action } = state.protection;

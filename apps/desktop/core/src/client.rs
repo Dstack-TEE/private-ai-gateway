@@ -13,7 +13,10 @@ use std::{
     future::Future,
     io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, OnceLock,
+    },
     time::{Duration, Instant},
 };
 
@@ -67,6 +70,17 @@ const SUPERVISION_RECHECK: Duration = Duration::from_secs(10);
 const STARTUP_IN_PROGRESS: &str = "Background service startup or an update is already in progress.";
 const OTHER_BUILD: &str = "A background service of another Private AI Proxy version is running. Run pap service start to replace it.";
 const OTHER_INSTALLATION: &str = "The running background service belongs to another installation. Update it through its owning package manager.";
+/// A package manager updated this installation while an older client was
+/// open: the newer backend stays, and only restarting the client catches up.
+const APP_UPDATED: &str = concat!(
+    crate::product_name!(),
+    " was updated. Restart it to use the new version."
+);
+/// Set once this process, the desktop app, had a backend of its own build.
+/// From then on a newer backend means the installation was updated under it.
+/// A process that just launched is the installed build, even after a
+/// downgrade, so until then it replaces any other build.
+static APP_STARTED: AtomicBool = AtomicBool::new(false);
 
 /// Why a management call failed.
 #[derive(Clone, Debug)]
@@ -204,6 +218,10 @@ impl Client {
                 return Ok((connection.version.instance_id, false));
             }
             Ok(connection) => {
+                // An app left open across an update never replaces the newer backend.
+                if let Some(error) = newer_backend(&connection.version) {
+                    return Err(error.into());
+                }
                 let expected = installed_backend()?;
                 if !executable_matches(&connection.version.executable, &expected)? {
                     return Err(OTHER_INSTALLATION.into());
@@ -248,7 +266,13 @@ impl Client {
                     reap(child);
                     return Ok(connection.version.instance_id);
                 }
-                Ok(_) => {
+                // The installation was updated after this client started: the
+                // newer backend is the one to keep.
+                Ok(connection) => {
+                    if let Some(error) = newer_backend(&connection.version) {
+                        reap(child);
+                        return Err(error.into());
+                    }
                     if let Some(mut child) = child {
                         let _ = child.kill();
                         let _ = child.wait();
@@ -336,6 +360,7 @@ impl Client {
             };
             before_start(&client);
             match Self::ensure_service_in_mode(StartMode::AppStartup)
+                .inspect(|_| APP_STARTED.store(true, Ordering::Release))
                 .and_then(|_| client.state().map_err(String::from))
             {
                 Ok(state) => {
@@ -381,6 +406,8 @@ impl Client {
                 break;
             };
             if let Err(error) = result {
+                // A newer backend of this installation is not this client's to restart.
+                let updated = error == APP_UPDATED;
                 recovering = recovering
                     .take()
                     .or_else(|| {
@@ -391,7 +418,7 @@ impl Client {
                             .filter(|_| state.backend_connected != Some(false))
                             .cloned()
                     })
-                    .filter(|instance| !client.expected_shutdown_of(Some(instance)));
+                    .filter(|instance| !updated && !client.expected_shutdown_of(Some(instance)));
                 client.report_disconnect(error);
                 if let Err(error) =
                     Self::restart_detached(&mut recovering, &mut attempts, &mut supervised_until)
@@ -469,10 +496,18 @@ impl Client {
         if self.expected_shutdown_of(state.backend_instance.as_deref()) {
             return;
         }
-        if state.backend_connected == Some(false) && state.error.is_some() {
+        let updated = error == APP_UPDATED;
+        // An update outranks the disconnection it followed.
+        if state.backend_connected == Some(false)
+            && state.error.is_some()
+            && (!updated || state.app_outdated == Some(true))
+        {
             return;
         }
         state.disconnect(error);
+        if updated {
+            state.app_outdated = Some(true);
+        }
         self.states.send_replace(state);
     }
 
@@ -736,6 +771,7 @@ impl Client {
     pub fn disable_login_service(&self) -> Result<(), String> {
         let data = crate::paths::app_data_dir()?;
         let _startup = acquire_startup(&data, STARTUP_GATE_WAIT, crate::lock::startup)?;
+        self.refuse_if_outdated()?;
         self.shutdown_installed()?;
         crate::supervisor::disable()?;
         Self::ensure_service_locked(StartMode::AfterDisablingLogin).map(|_| ())
@@ -749,6 +785,7 @@ impl Client {
     }
 
     pub fn restart_service(&self) -> Result<(), String> {
+        self.refuse_if_outdated()?;
         let expected = installed_backend()?;
         if self.is_running()? {
             self.shutdown_owned(Some(&expected), ShutdownMode::UpdateRestart)?;
@@ -790,6 +827,9 @@ impl Client {
             Err(error) if absent(&error) => return Ok(false),
             Err(error) => return Err(connection_error(error)),
         };
+        if let Some(error) = newer_backend(&instance) {
+            return Err(error.into());
+        }
         let Some(supervisor_pid) = crate::supervisor::running_pid()? else {
             return Ok(false);
         };
@@ -887,6 +927,22 @@ impl Client {
         stopped
     }
 
+    /// Keeps an app left open across an update from restarting or updating the
+    /// newer backend, also after the user stopped that backend.
+    fn refuse_if_outdated(&self) -> Result<(), String> {
+        if self.states.borrow().app_outdated == Some(true) {
+            return Err(APP_UPDATED.into());
+        }
+        // A backend that cannot be reached is reported by the operation itself.
+        match block_on(open())?
+            .ok()
+            .and_then(|connection| newer_backend(&connection.version))
+        {
+            Some(error) => Err(error.into()),
+            None => Ok(()),
+        }
+    }
+
     fn expect_shutdown(&self, instance: Option<String>) -> Result<(), String> {
         *self
             .expected_shutdown
@@ -903,6 +959,7 @@ impl Client {
         let startup = crate::lock::startup(&data)
             .map_err(|_| "Cannot secure update startup gate")?
             .ok_or("Another startup or update is in progress.")?;
+        self.refuse_if_outdated()?;
         let expected = installed_backend()?;
         let was_running = self.is_running()?;
         if was_running {
@@ -1047,7 +1104,9 @@ async fn open_at(endpoint: &Path, timeout: Duration) -> io::Result<Connection> {
 async fn open_current() -> Result<Connection, String> {
     match open().await {
         Ok(connection) if connection.version.version == protocol::BUILD_VERSION => Ok(connection),
-        Ok(_) => Err(OTHER_BUILD.into()),
+        Ok(connection) => Err(newer_backend(&connection.version)
+            .unwrap_or(OTHER_BUILD)
+            .into()),
         Err(error) => Err(connection_error(error)),
     }
 }
@@ -1107,6 +1166,48 @@ pub fn agent_environment_hint(name: &str, supervised: bool) -> String {
         format!("Match {name} in the launchd environment, then run pap service restart. launchctl setenv lasts only for the current login.")
     } else {
         format!("Run pap service restart from a shell with the desired {name} setting, then retry.")
+    }
+}
+
+/// Why an app left open across an update leaves a newer backend running, or
+/// `None` when this process may replace the backend. A package manager that
+/// replaced this installation also replaced the app's executable, which then
+/// no longer resolves (Linux reports it as "… (deleted)"), so only a backend
+/// positively identified as another installation's is reported as one.
+fn newer_backend(running: &Version) -> Option<&'static str> {
+    if !APP_STARTED.load(Ordering::Acquire) {
+        return None;
+    }
+    newer_backend_of(running, protocol::BUILD_VERSION, installed_backend())
+}
+
+fn newer_backend_of(
+    running: &Version,
+    current: &str,
+    installed: Result<PathBuf, String>,
+) -> Option<&'static str> {
+    if !is_newer(&running.version, current) {
+        return None;
+    }
+    let other = installed
+        .and_then(|expected| executable_matches(&running.executable, &expected))
+        .is_ok_and(|matches| !matches);
+    Some(if other {
+        OTHER_INSTALLATION
+    } else {
+        APP_UPDATED
+    })
+}
+
+/// Whether a backend reporting `running` is a newer release than `current`.
+/// An unparsable version is not known to be newer.
+fn is_newer(running: &str, current: &str) -> bool {
+    match (
+        semver::Version::parse(running),
+        semver::Version::parse(current),
+    ) {
+        (Ok(running), Ok(current)) => running > current,
+        _ => false,
     }
 }
 
@@ -1358,6 +1459,107 @@ mod tests {
         assert!(client.state_or_cached().unwrap().error.is_some());
         drop(client);
         runtime.shutdown_timeout(std::time::Duration::from_secs(3));
+    }
+
+    #[test]
+    fn only_a_newer_backend_release_is_kept_for_a_restart() {
+        assert!(super::is_newer("0.14.0", "0.13.0"));
+        assert!(super::is_newer("0.13.0", "0.13.0-beta.1"));
+        assert!(!super::is_newer("0.13.0", "0.13.0"));
+        assert!(!super::is_newer("0.12.9", "0.13.0"));
+        // Unknown versions keep the replacement of another build.
+        assert!(!super::is_newer("dev", "0.13.0"));
+        assert!(!super::is_newer("0.14.0", "dev"));
+    }
+
+    fn backend(version: &str, executable: &std::path::Path) -> crate::protocol::Version {
+        crate::protocol::Version {
+            api_version: crate::protocol::API_VERSION,
+            product: crate::brand::APP_IDENTIFIER.into(),
+            version: version.into(),
+            instance_id: "instance".into(),
+            process_id: 1,
+            executable: executable.display().to_string(),
+            agent_path_overrides: None,
+            agent_validation_overrides: None,
+            accepts_agent_environment: None,
+            supervised: None,
+        }
+    }
+
+    #[test]
+    fn a_newer_backend_is_kept_and_named_by_its_installation() {
+        use super::{newer_backend_of, APP_UPDATED, OTHER_INSTALLATION};
+        let root = tempfile::tempdir().unwrap();
+        let ours = root.path().join("pap-service");
+        let theirs = root.path().join("other").join("pap-service");
+        std::fs::create_dir_all(theirs.parent().unwrap()).unwrap();
+        std::fs::write(&ours, "").unwrap();
+        std::fs::write(&theirs, "").unwrap();
+        let installed = || Ok(ours.canonicalize().unwrap());
+        // Older or equal backends keep the existing replacement path.
+        assert_eq!(
+            newer_backend_of(&backend("0.13.0", &ours), "0.13.0", installed()),
+            None
+        );
+        assert_eq!(
+            newer_backend_of(&backend("0.12.0", &theirs), "0.13.0", installed()),
+            None
+        );
+        // A newer backend of this installation: restart the client.
+        assert_eq!(
+            newer_backend_of(&backend("0.14.0", &ours), "0.13.0", installed()),
+            Some(APP_UPDATED)
+        );
+        // A newer backend positively identified as another installation's.
+        assert_eq!(
+            newer_backend_of(&backend("0.14.0", &theirs), "0.13.0", installed()),
+            Some(OTHER_INSTALLATION)
+        );
+        // The package manager replaced this client's executable, so Linux
+        // reports it "(deleted)" and the installed backend cannot be resolved.
+        let replaced = root.path().join("pap-desktop (deleted)");
+        let unresolved = replaced
+            .canonicalize()
+            .map_err(|_| "Cannot identify the installed background service".to_string());
+        assert_eq!(
+            newer_backend_of(&backend("0.14.0", &ours), "0.13.0", unresolved),
+            Some(APP_UPDATED)
+        );
+    }
+
+    #[test]
+    fn another_installation_is_not_reported_as_an_update() {
+        let client = super::Client::new();
+        client.report_disconnect(super::OTHER_INSTALLATION.into());
+        client.report_disconnect(super::OTHER_INSTALLATION.into());
+        let state = client.cached_state();
+        assert_eq!(state.app_outdated, None);
+        assert_eq!(state.error.as_deref(), Some(super::OTHER_INSTALLATION));
+        assert_ne!(
+            state.protection().phase,
+            crate::protection::ProtectionPhase::AppUpdated
+        );
+    }
+
+    #[test]
+    fn a_newer_backend_replaces_any_disconnection_with_a_restart_request() {
+        let client = super::Client::new();
+        client.report_disconnect("Background service is not running.".into());
+        client.report_disconnect(super::APP_UPDATED.into());
+        let state = client.cached_state();
+        assert_eq!(state.app_outdated, Some(true));
+        assert_eq!(state.error.as_deref(), Some(super::APP_UPDATED));
+        assert_eq!(
+            state.protection().phase,
+            crate::protection::ProtectionPhase::AppUpdated
+        );
+        // Later failures do not hide it.
+        client.report_disconnect("Management connection failed.".into());
+        assert_eq!(
+            client.cached_state().error.as_deref(),
+            Some(super::APP_UPDATED)
+        );
     }
 
     #[test]

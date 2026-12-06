@@ -33,6 +33,8 @@ pub enum ProtectionPhase {
     /// protection are unknown until it answers.
     Starting,
     Reconnecting,
+    /// A newer backend of this installation is running; the app must restart.
+    AppUpdated,
     LocalApiUnavailable,
     VerifyingConfiguration,
     Verifying,
@@ -92,6 +94,7 @@ impl Protection {
         let (title, tone) = match phase {
             ProtectionPhase::Starting => ("Starting…", Tone::Neutral),
             ProtectionPhase::Reconnecting => ("Reconnecting…", Tone::Neutral),
+            ProtectionPhase::AppUpdated => ("Restart required", Tone::Warning),
             ProtectionPhase::LocalApiUnavailable => ("Local API unavailable", Tone::Danger),
             ProtectionPhase::VerifyingConfiguration => ("Verifying configuration…", Tone::Neutral),
             ProtectionPhase::Verifying => ("Verifying…", Tone::Neutral),
@@ -141,6 +144,9 @@ impl Protection {
 fn phase(state: &AppState) -> ProtectionPhase {
     if state.backend_connected == Some(false) && state.error.is_none() {
         return ProtectionPhase::Starting;
+    }
+    if state.app_outdated == Some(true) {
+        return ProtectionPhase::AppUpdated;
     }
     if state.reconnecting {
         return if state.verification_failed {
