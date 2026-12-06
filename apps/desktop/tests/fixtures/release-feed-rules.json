@@ -1,0 +1,11 @@
+[
+  { "version": "0.2.0-beta.10", "channel": "beta", "current": "0.2.0-beta.2", "expected": "advance" },
+  { "version": "0.2.0-beta.2", "channel": "beta", "current": "0.2.0-beta.10", "expected": "hold" },
+  { "version": "0.2.0-beta.2", "channel": "beta", "current": "0.2.0-beta.2", "expected": "hold" },
+  { "version": "0.2.0", "channel": "stable", "current": "0.1.9", "expected": "advance" },
+  { "version": "0.2.0", "channel": "beta", "current": "0.2.0-beta.10", "expected": "advance" },
+  { "version": "0.2.1-beta.1", "channel": "beta", "current": "0.2.0", "expected": "advance" },
+  { "version": "0.1.9", "channel": "beta", "current": "0.2.0-beta.1", "expected": "hold" },
+  { "version": "0.2.1-beta.1", "channel": "stable", "current": "0.2.0", "expected": "reject" },
+  { "version": "0.2.0-rc.1", "channel": "beta", "current": "0.1.9", "expected": "reject" }
+]
