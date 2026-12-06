@@ -204,7 +204,10 @@ in `/UPDATE /R` mode after that shutdown, relaunch the installed app so it
 restarts the backend. The tests check the updated CLI
 and backend versions, Windows Open at Login, the user preference and the
 OpenCode configuration. Live NSIS runs also check that the OpenCode connection
-and verified protection resume. The DMG rows cover installation only. The
+and verified protection resume. The same-run NSIS rows reinstall the candidate
+silently and exercise the maintenance-page uninstall handoff. Both paths must
+replace a running backend and preserve its session on live runs. A reinstall
+over a stopped backend must leave it idle. The DMG rows cover installation only. The
 macOS in-app upgrade uses a separate app bundle archive, and the product
 exposes Tauri's updater check, download and signature verification through
 the desktop UI.

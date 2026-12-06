@@ -302,6 +302,51 @@ async function failUpdateBeforeInstall(installer, previous, expectedAgentConfig)
   await stopBackendForUpdate(relaunched);
 }
 
+async function checkNsisInstallerResume() {
+  const installer = artifact("exe");
+  const installArgs = `/S /D=${directory}`;
+  const marker = path.join(scratch, "pap-resume");
+  const handoff = { PAP_INSTALLER_RESUME_MARKER: marker };
+  const entry = registryValue(runKey, product);
+  const agentConfig = JSON.parse(readFileSync(opencodeConfig, "utf8"));
+  await stopApp();
+
+  // Both sides of the maintenance-page handoff need the candidate hooks.
+  for (const uninstallFirst of [false, true]) {
+    console.log(`Checking NSIS resume ${uninstallFirst ? "after the maintenance-page uninstall" : "after an in-place silent install"}`);
+    const previous = status();
+    assert.ok(previous.backend?.instanceId, "Expected a running backend before the NSIS upgrade");
+    if (uninstallFirst) {
+      const uninstaller = path.join(directory, "uninstall.exe");
+      nsis(uninstaller, `/S _?=${directory}`, 0, handoff);
+      assert.ok(exists(marker), "The upgrade uninstaller did not record the running backend");
+    }
+    nsis(installer.file, installArgs, 0, uninstallFirst ? handoff : {});
+    assert.ok(!exists(marker), "The installer left the maintenance-page resume marker");
+    const current = status().backend;
+    assert.equal(current?.version, installer.version, "The installer did not start the candidate backend");
+    assert.notEqual(current.instanceId, previous.backend.instanceId, "The old backend survived installation");
+    assertPath(current.executable, path.join(directory, "private-ai-proxy-service.exe"), "The installer started a different backend");
+    checkAliases();
+    assert.equal(registryValue(runKey, product), entry, "The upgrade changed the Open at Login entry");
+    if (live) {
+      await waitFor("the installer to resume the same verified protection session", () => {
+        const gateway = status().gateway;
+        return gateway?.protection.phase === "protected" && gateway.status === "verified"
+          && gateway.sessionActive === true && gateway.sessionId === previous.gateway.sessionId;
+      }, 90_000);
+    }
+    assert.deepEqual(JSON.parse(readFileSync(opencodeConfig, "utf8")), agentConfig, "The upgrade changed the OpenCode config");
+  }
+
+  console.log("Checking that an idle NSIS install stays idle");
+  await stopBackendForUpdate(status().backend);
+  nsis(installer.file, installArgs);
+  assert.equal(status().status, "not_running", "The installer started a previously stopped backend");
+  assert.deepEqual(JSON.parse(readFileSync(opencodeConfig, "utf8")), agentConfig, "The idle upgrade changed the OpenCode config");
+  pap(["service", "start"]);
+}
+
 async function upgradeScript() {
   const archive = artifact("zip");
   const previous = status();
@@ -459,6 +504,7 @@ try {
     if (method === "script") await upgradeScript();
     else await upgradeNsis();
   }
+  if (method === "nsis" && !tag) await checkNsisInstallerResume();
   assertLoginBackend(status());
   checkDoctor();
 } catch (error) {

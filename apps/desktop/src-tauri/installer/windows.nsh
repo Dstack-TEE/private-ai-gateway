@@ -5,6 +5,38 @@ Var PapInstanceLockHandle
 Var PapInstanceLockOverlapped
 Var PapInstanceLockHeld
 Var PapLockPath
+Var PapResumeMarker
+
+!macro PAP_RESOLVE_RESUME_MARKER
+  ReadEnvStr $PapResumeMarker "PAP_INSTALLER_RESUME_MARKER"
+  ${If} $PapResumeMarker == ""
+    InitPluginsDir
+    StrCpy $PapResumeMarker "$PLUGINSDIR\pap-resume"
+  ${EndIf}
+!macroend
+
+!ifdef MUI_INCLUDED
+!define MUI_CUSTOMFUNCTION_GUIINIT PapExportResumeMarker
+!define MUI_CUSTOMFUNCTION_ABORT PapWarnPendingResume
+
+Function PapExportResumeMarker
+  ${If} $UpdateMode != 1
+    ; Tauri's maintenance page can run the old uninstaller before PREINSTALL.
+    !insertmacro PAP_RESOLVE_RESUME_MARKER
+    System::Call 'kernel32::SetEnvironmentVariableW(w "PAP_INSTALLER_RESUME_MARKER", w "$PapResumeMarker") i.R0'
+    ${If} $R0 == 0
+      DetailPrint "Could not pass the Private AI Proxy resume marker to the old uninstaller."
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
+Function PapWarnPendingResume
+  ${If} $PapResumeMarker != ""
+  ${AndIf} ${FileExists} "$PapResumeMarker"
+    MessageBox MB_ICONEXCLAMATION|MB_OK "Private AI Proxy protection is paused. Run the installer again and open Private AI Proxy to resume protection."
+  ${EndIf}
+FunctionEnd
+!endif
 
 !macro PAP_RELEASE_LOCK KIND
   ${If} $Pap${KIND}LockHeld == 1
@@ -32,7 +64,7 @@ Var PapLockPath
 ; .onInstSuccess, so an update that fails here would leave the app and the
 ; backend stopped, and agents pointed at a stopped Local API. Relaunch the
 ; installed app, which is unchanged before PREINSTALL succeeds, the same way:
-; https://github.com/tauri-apps/tauri/blob/tauri-cli-v2.12.1/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi#L744-L754
+; https://github.com/tauri-apps/tauri/blob/tauri-cli-v2.13.0/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi#L509-L522
 ; Squirrel.Mac's ShipIt likewise launches the app "regardless of whether
 ; installation succeeds or fails":
 ; https://github.com/Squirrel/Squirrel.Mac/blob/4ad097499fab49c34755981aefaa66ffcd608d71/Squirrel/ShipIt-main.m#L177-L178
@@ -63,9 +95,13 @@ Var PapLockPath
   ${OrIf} $PassiveMode == 1
     !ifndef __UNINSTALL__
       !insertmacro PAP_RELAUNCH_AFTER_FAILED_UPDATE
+      !ifdef MUI_INCLUDED
+        ; Quit skips the .onInstFailed callback.
+        Call PapResumeAfterFailedInstall
+      !endif
     !endif
     ; Tauri uses Quit for an immediate exit from its failed WebView2 update.
-    ; https://github.com/tauri-apps/tauri/blob/tauri-cli-v2.12.1/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi#L625-L631
+    ; https://github.com/tauri-apps/tauri/blob/tauri-cli-v2.13.0/crates/tauri-bundler/src/bundle/windows/nsis/includes/webview2.nsh#L118-L123
     Quit
   ${EndIf}
   MessageBox MB_ICONSTOP|MB_OK "${MESSAGE}"
@@ -157,6 +193,16 @@ Var PapLockPath
 !macroend
 
 !macro NSIS_HOOK_PREINSTALL
+  ${If} $UpdateMode != 1
+    !insertmacro PAP_RESOLVE_RESUME_MARKER
+    ReadEnvStr $R0 "PAP_INSTALLER_RESUME_MARKER"
+    ${If} $R0 != ""
+      System::Call 'kernel32::SetEnvironmentVariableW(w "PAP_INSTALLER_RESUME_MARKER", p 0) i.R0'
+      ${If} $R0 == 0
+        DetailPrint "Could not clear the Private AI Proxy resume marker from the installer environment."
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
   !insertmacro PAP_ACQUIRE_STARTUP_LOCK
   !insertmacro PAP_CHECK_CLI "private-ai-proxy.exe"
   SearchPath $R0 "pap.exe"
@@ -181,10 +227,18 @@ Var PapLockPath
     !insertmacro PAP_ACQUIRE_INSTANCE_LOCK
   ${ElseIf} ${FileExists} "$INSTDIR\private-ai-proxy.exe"
     StrCpy $R4 "$INSTDIR\private-ai-proxy.exe"
-    ExecWait '"$R4" --yes service stop' $R0
+    nsExec::ExecToLog '"$R4" service installer-restart --resume-marker "$PapResumeMarker"'
+    Pop $R0
     ${If} $R0 != 0
-      !insertmacro PAP_FAIL "The existing Private AI Proxy background service could not be stopped. The installation was not replaced."
+      DetailPrint "Could not preserve the Private AI Proxy background service during upgrade ($R0). Stopping the service."
+      Delete "$PapResumeMarker"
+      nsExec::ExecToLog '"$R4" --yes service stop'
+      Pop $R0
+      ${If} $R0 != 0
+        DetailPrint "Could not stop the existing Private AI Proxy background service ($R0)."
+      ${EndIf}
     ${EndIf}
+    ClearErrors
   ${EndIf}
 !macroend
 
@@ -195,12 +249,17 @@ Var PapLockPath
   !define PAP_STARTUP_INFO_SIZE 68
 !endif
 
-Function PapRegisterCli
+; $R0 is the CLI argument string and $R1 is the timeout in milliseconds.
+; Returns 0 or a description of the failure in $R0.
+Function PapRunCli
   Push $R1
   Push $R2
   Push $R3
   Push $R4
   Push $R5
+  Push $R6
+  StrCpy $R6 $R1
+  StrCpy $R3 '"$INSTDIR\private-ai-proxy.exe" $R0'
 
   ; LPTR allocates a zeroed STARTUPINFOW. The other struct is PROCESS_INFORMATION.
   System::Call 'kernel32::LocalAlloc(i 0x40, p ${PAP_STARTUP_INFO_SIZE}) p.R1'
@@ -209,8 +268,6 @@ Function PapRegisterCli
   ${If} $R1 != 0
   ${AndIf} $R2 != 0
     System::Call '*$R1(i ${PAP_STARTUP_INFO_SIZE})'
-    StrCpy $R3 '"$INSTDIR\private-ai-proxy.exe" cli install'
-
     ; ExecWait uses CREATE_DEFAULT_ERROR_MODE, which allows loader dialogs.
     ; Inherit SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX instead.
     System::Call 'kernel32::GetErrorMode() i.R4'
@@ -225,7 +282,7 @@ Function PapRegisterCli
       System::Call '*$R2(p .R3, p .R4)'
       System::Call 'kernel32::CloseHandle(p R4)'
       ; Use a wall-clock deadline independent of any output from the CLI.
-      System::Call 'kernel32::WaitForSingleObject(p R3, i 30000) i.R5'
+      System::Call 'kernel32::WaitForSingleObject(p R3, i R6) i.R5'
       ${If} $R5 == 0
         System::Call 'kernel32::GetExitCodeProcess(p R3, *i .R4) i.R5'
         ${If} $R5 == 0
@@ -252,6 +309,7 @@ Function PapRegisterCli
     System::Free $R2
   ${EndIf}
 
+  Pop $R6
   Pop $R5
   Pop $R4
   Pop $R3
@@ -259,10 +317,38 @@ Function PapRegisterCli
   Pop $R1
 FunctionEnd
 
+Function PapResumeBackend
+  StrCpy $R0 0
+  ${If} $PapResumeMarker != ""
+  ${AndIf} ${FileExists} "$PapResumeMarker"
+  ${AndIf} ${FileExists} "$INSTDIR\private-ai-proxy.exe"
+    Delete "$PapResumeMarker"
+    StrCpy $R0 "service start"
+    StrCpy $R1 75000
+    Call PapRunCli
+  ${EndIf}
+FunctionEnd
+
+!ifdef MUI_INCLUDED
+Function PapResumeAfterFailedInstall
+  !insertmacro PAP_RELEASE_LOCKS
+  Call PapResumeBackend
+  ${If} $R0 != 0
+    DetailPrint "Could not resume the Private AI Proxy background service after the failed installation ($R0). Run the installer again and open Private AI Proxy to resume protection."
+  ${EndIf}
+FunctionEnd
+
+Function .onInstFailed
+  Call PapResumeAfterFailedInstall
+FunctionEnd
+!endif
+
 !macro NSIS_HOOK_POSTINSTALL
   ; WinGet reads the quiet command from Apps & Features, as in electron-builder.
   WriteRegStr SHCTX "${UNINSTKEY}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
-  Call PapRegisterCli
+  StrCpy $R0 "cli install"
+  StrCpy $R1 30000
+  Call PapRunCli
   ${If} $R0 == 0
     ${IfNot} ${FileExists} "$INSTDIR\pap.cmd"
       StrCpy $R0 "the pap shortcut is missing"
@@ -282,15 +368,41 @@ FunctionEnd
     ${EndIf}
     ClearErrors
   ${EndIf}
+  Call PapResumeBackend
+  ${If} $R0 != 0
+    DetailPrint "Private AI Proxy was installed, but could not resume the background service ($R0). Restoring agent settings."
+    ${IfNot} ${Silent}
+    ${AndIf} $PassiveMode != 1
+      SetDetailsView show
+    ${EndIf}
+    nsExec::ExecToLog '"$INSTDIR\private-ai-proxy.exe" --yes service stop'
+    Pop $R0
+    ${If} $R0 != 0
+      DetailPrint "Could not restore the Private AI Proxy agent settings ($R0). Open Private AI Proxy to resume protection."
+    ${EndIf}
+    ClearErrors
+  ${EndIf}
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
   !insertmacro PAP_ACQUIRE_STARTUP_LOCK
+  StrCpy $R4 "$INSTDIR\private-ai-proxy.exe"
+  ReadEnvStr $PapResumeMarker "PAP_INSTALLER_RESUME_MARKER"
+  ${If} $PapResumeMarker != ""
+  ${AndIf} $UpdateMode != 1
+  ${AndIf} $DeleteAppDataCheckboxState != 1
+  ${AndIf} ${FileExists} "$R4"
+    nsExec::ExecToLog '"$R4" service installer-restart --resume-marker "$PapResumeMarker"'
+    Pop $R0
+    ${If} $R0 != 0
+      !insertmacro PAP_FAIL "Private AI Proxy could not prepare the background service for the upgrade."
+    ${EndIf}
+    StrCpy $UpdateMode 1
+  ${EndIf}
   ${If} $UpdateMode == 1
     !insertmacro PAP_ACQUIRE_INSTANCE_LOCK
   ${EndIf}
 
-  StrCpy $R4 "$INSTDIR\private-ai-proxy.exe"
   ${If} ${FileExists} "$R4"
     ${If} $UpdateMode <> 1
       ExecWait '"$R4" --yes service disable --for-uninstall' $R0

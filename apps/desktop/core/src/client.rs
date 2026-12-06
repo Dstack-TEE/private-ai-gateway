@@ -793,6 +793,31 @@ impl Client {
         Self::ensure_service()
     }
 
+    /// Stops the owned NSIS backend for an upgrade and records that the
+    /// installer should resume it after replacing its files.
+    pub fn stop_for_installer(&self, resume_marker: &Path) -> Result<bool, String> {
+        let data = crate::paths::app_data_dir()?;
+        // NSIS already holds the gate when it calls the installed CLI.
+        let _startup = crate::lock::startup(&data)
+            .map_err(|error| format!("Cannot secure installer startup gate: {error}"))?;
+        let running = match block_on(open())? {
+            Ok(connection) => connection.version,
+            Err(error) if absent(&error) => return Ok(false),
+            Err(error) => return Err(connection_error(error)),
+        };
+        self.shutdown_matching(
+            Some(&installed_backend()?),
+            ShutdownMode::UpdateRestart,
+            Some(&running.instance_id),
+        )?;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(resume_marker)
+            .map_err(|error| format!("Cannot create installer resume marker: {error}"))?;
+        Ok(true)
+    }
+
     /// Restarts an already-running script installation. Windows leaves the
     /// backend stopped until the installer has replaced the locked directory.
     pub fn restart_for_installer(&self, install_dir: Option<&Path>) -> Result<bool, String> {
