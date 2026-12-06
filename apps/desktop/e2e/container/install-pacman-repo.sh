@@ -45,7 +45,9 @@ for extension in db files; do
 done
 
 if [[ "$action" == install ]]; then
-  pacman -Syu --noconfirm private-ai-proxy-cli | tee /tmp/pap-pacman.log
+  # Fresh and previous-version fixtures can publish different signed
+  # databases in the same second. Refresh both the database and signature.
+  pacman -Syyu --noconfirm private-ai-proxy-cli | tee /tmp/pap-pacman.log
   expected=0
 else
   pacman -Syu --noconfirm | tee /tmp/pap-pacman.log
