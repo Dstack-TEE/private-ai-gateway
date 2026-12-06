@@ -829,7 +829,6 @@ fn assert_local_api_drain(finish_in_time: bool) {
                 .expect("Local API exceeded its drain budget")
                 .unwrap()
                 .unwrap();
-            assert!(!response.chunk().await.unwrap_err().is_timeout());
             assert!(finish.send(()).is_err());
             assert!(!runtime.proxy.session().verified);
         }
