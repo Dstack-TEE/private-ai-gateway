@@ -720,6 +720,7 @@ fn local_api_stop_releases_port_and_drains_in_flight_stream() {
 #[test]
 fn local_api_shutdown_closes_idle_keep_alive_connections_promptly() {
     use desktop_core::protocol::ShutdownMode;
+    use std::time::Duration;
 
     let executor = tokio::runtime::Builder::new_current_thread()
         .enable_all()
