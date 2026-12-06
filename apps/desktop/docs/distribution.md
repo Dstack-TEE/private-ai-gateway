@@ -306,6 +306,8 @@ lists only the commits since the last beta, so curate the notes before merging.
    gh workflow run desktop-release-please.yml --ref main
    ```
 
+   For a PR-based promotion, set `release-as` to the stable version under `packages["apps/desktop"]` in `apps/desktop/release-please-config.json`, then remove it in a follow-up PR immediately after the stable tag is created.
+
 4. Curate the release PR (`gh pr list --label "autorelease: pending"`) so that
    it covers every change since the previous stable release, using the beta sections of
    `CHANGELOG.md`:

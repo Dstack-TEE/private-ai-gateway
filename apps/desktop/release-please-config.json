@@ -6,6 +6,7 @@
       "component": "desktop",
       "include-component-in-tag": true,
       "versioning": "prerelease",
+      "release-as": "0.13.0",
       "prerelease": true,
       "prerelease-type": "beta.1",
       "bump-minor-pre-major": true,
