@@ -11,6 +11,8 @@ use std::{
 
 const SERVICE_BINARY: &str = "private-ai-proxy-service";
 const MAX_STARTUP_DIAGNOSTICS: usize = 16 * 1024;
+/// Maximum time the backend allows from shutdown to process exit.
+pub const BACKEND_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct BackgroundService {
     child: Child,

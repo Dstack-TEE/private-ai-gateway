@@ -564,7 +564,11 @@ fn shutdown_blocks_later_configuration_changes() {
     let directory = tempfile::tempdir().unwrap();
     let runtime = test_runtime(&executor, directory.path());
     executor
-        .block_on(runtime.shutdown(desktop_core::protocol::ShutdownMode::Quit, true))
+        .block_on(runtime.shutdown(
+            desktop_core::protocol::ShutdownMode::Quit,
+            true,
+            Instant::now() + crate::server::LOCAL_API_DRAIN_BUDGET,
+        ))
         .unwrap();
     let state = runtime.state();
     assert_eq!(state.status, VerificationStatus::Stopped);
@@ -612,6 +616,7 @@ fn shutdown_stops_waiting_for_a_stuck_command_after_its_bound() {
             &admission,
             desktop_core::protocol::ShutdownMode::Quit,
             true,
+            started + crate::server::LOCAL_API_DRAIN_BUDGET,
         )
         .await
         .unwrap();
@@ -659,7 +664,13 @@ fn update_restart_preserves_only_an_active_protection_session() {
             });
         }
 
-        executor.block_on(runtime.shutdown(mode, true)).unwrap();
+        executor
+            .block_on(runtime.shutdown(
+                mode,
+                true,
+                Instant::now() + crate::server::LOCAL_API_DRAIN_BUDGET,
+            ))
+            .unwrap();
 
         let state = runtime.state();
         assert_eq!(state.status, VerificationStatus::Stopped);
@@ -671,7 +682,7 @@ fn update_restart_preserves_only_an_active_protection_session() {
 }
 
 #[test]
-fn finished_local_listener_can_restart_at_the_same_address() {
+fn local_api_drains_streams_and_releases_its_port_on_shutdown() {
     // Other tests in this binary spawn child processes. On macOS std marks a
     // new socket close-on-exec in a second call after creating it
     // (rust-lang/rust#24237), so a child spawned in between inherits the
@@ -682,7 +693,7 @@ fn finished_local_listener_can_restart_at_the_same_address() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "controller::tests::finished_local_listener_can_restart_at_the_same_address",
+                "controller::tests::local_api_drains_streams_and_releases_its_port_on_shutdown",
                 "--nocapture",
             ])
             .env(CHILD, "1")
@@ -697,31 +708,129 @@ fn finished_local_listener_can_restart_at_the_same_address() {
         );
         return;
     }
-    let executor = tokio::runtime::Runtime::new().unwrap();
+    assert_local_api_drain(true);
+    assert_local_api_drain(false);
+}
+
+fn assert_local_api_drain(finish_in_time: bool) {
+    use axum::{
+        body::{Body, Bytes},
+        http::Request,
+        response::Response,
+    };
+    use desktop_core::protocol::ShutdownMode;
+    use std::{convert::Infallible, time::Duration};
+    use tokio::sync::oneshot;
+
+    struct StreamingService(Mutex<Option<oneshot::Receiver<()>>>);
+    impl proxy::VerifiedService for StreamingService {
+        fn call(
+            self: Arc<Self>,
+            _: Request<Body>,
+            _: Option<proxy::ForwardContext>,
+        ) -> proxy::VerifiedResponse {
+            let finish = self.0.lock().unwrap().take().unwrap();
+            Box::pin(async move {
+                Response::new(Body::from_stream(async_stream::stream! {
+                    yield Ok::<_, Infallible>(Bytes::from_static(b"first"));
+                    finish.await.unwrap();
+                    yield Ok(Bytes::from_static(b"last"));
+                }))
+            })
+        }
+    }
+
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
     let directory = tempfile::tempdir().unwrap();
     let runtime = test_runtime(&executor, directory.path());
     executor.block_on(async {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let config = ListenConfig {
-            port: listener.local_addr().unwrap().port(),
+        let (finish, waiting) = oneshot::channel();
+        let token = runtime.client_key().unwrap();
+        let mut tokens = TokenSet::default();
+        tokens.insert(token.clone(), LOCAL_TOOLS_AGENT.to_string());
+        runtime.proxy.set_tokens(tokens);
+        runtime.proxy.set_api_key(Some("provider-key".into()));
+        runtime.proxy.publish(proxy::Session {
+            service: Some(Arc::new(StreamingService(Mutex::new(Some(waiting))))),
+            verified: true,
+            catalog: Some(
+                Catalog::from_remote(&serde_json::json!({"data": [{"id": "test/model"}]}), 1)
+                    .unwrap(),
+            ),
             ..Default::default()
-        };
-        let resolved = settings_config::resolve_local_api(config.clone()).unwrap();
+        });
+        let listener = proxy::bind_std("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = listener.local_addr().unwrap();
         runtime
             .endpoint
             .start(
                 runtime.manager.clone(),
                 runtime.proxy.clone(),
                 listener,
-                config,
+                ListenConfig::default(),
             )
             .unwrap();
-        // Stopping releases the port at once.
-        runtime.endpoint.stop().await.unwrap();
-        runtime.restore_endpoint(&resolved).unwrap();
-        assert!(std::net::TcpListener::bind(resolved.bind).is_err());
-        assert!(runtime.restore_endpoint(&resolved).is_err());
-        runtime.endpoint.stop().await.unwrap();
+        let mut response = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(25))
+            .build()
+            .unwrap()
+            .get(format!("http://{address}/v1/usage"))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        assert_eq!(response.chunk().await.unwrap().unwrap(), "first");
+
+        if !finish_in_time {
+            tokio::time::pause();
+        }
+        let budget = crate::server::LOCAL_API_DRAIN_BUDGET;
+        let deadline = Instant::now() + budget;
+        let worker = runtime.clone();
+        let shutdown =
+            tokio::spawn(async move { worker.shutdown(ShutdownMode::Quit, true, deadline).await });
+        let expires = std::time::Instant::now() + Duration::from_secs(5);
+        let rebound = loop {
+            if let Ok(listener) = proxy::bind_std(address) {
+                break listener;
+            }
+            assert!(
+                std::time::Instant::now() < expires,
+                "listener remained bound"
+            );
+            tokio::task::yield_now().await;
+        };
+        assert!(!shutdown.is_finished());
+        assert!(runtime.proxy.session().verified);
+        if finish_in_time {
+            finish.send(()).unwrap();
+            assert_eq!(response.chunk().await.unwrap().unwrap(), "last");
+            assert!(response.chunk().await.unwrap().is_none());
+        } else {
+            tokio::time::advance(budget - Duration::from_secs(1)).await;
+            assert!(!shutdown.is_finished());
+            assert!(runtime.proxy.session().verified);
+            tokio::time::advance(Duration::from_secs(1)).await;
+            tokio::time::timeout_at(deadline + Duration::from_millis(100), shutdown)
+                .await
+                .expect("Local API exceeded its drain budget")
+                .unwrap()
+                .unwrap();
+            assert!(!response.chunk().await.unwrap_err().is_timeout());
+            assert!(finish.send(()).is_err());
+            assert!(!runtime.proxy.session().verified);
+            return;
+        }
+        shutdown.await.unwrap().unwrap();
+        assert!(!runtime.proxy.session().verified);
+        drop(rebound);
+        assert!(proxy::bind_std(address).is_ok());
     });
 }
 
@@ -968,7 +1077,11 @@ fn recovery_keeps_agent_routes_and_tokens_but_pauses_their_requests() {
         .unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), moved);
     executor
-        .block_on(runtime.shutdown(desktop_core::protocol::ShutdownMode::UpdateRestart, true))
+        .block_on(runtime.shutdown(
+            desktop_core::protocol::ShutdownMode::UpdateRestart,
+            true,
+            Instant::now() + crate::server::LOCAL_API_DRAIN_BUDGET,
+        ))
         .unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), moved);
 }

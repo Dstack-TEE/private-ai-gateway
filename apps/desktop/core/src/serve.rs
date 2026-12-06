@@ -4,7 +4,7 @@
 //! set, and a cap on open connections. The loop follows axum's
 //! `serve-with-hyper` example and hyper-util's `server_graceful` example.
 
-use std::{future::Future, pin::pin, sync::Arc, time::Duration};
+use std::{future::Future, pin::pin, time::Duration};
 
 use axum::{extract::ConnectInfo, serve::Listener, Router};
 use hyper::{body::Incoming, server::conn::http1, Request};
@@ -12,7 +12,7 @@ use hyper_util::{
     rt::{TokioIo, TokioTimer},
     server::graceful::GracefulShutdown,
 };
-use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
 use tower_service::Service;
 
 /// A client must send a request's headers within this time, hyper's default.
@@ -26,6 +26,7 @@ const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// bound again, and returns the drain: idle connections close at once, and
 /// the drain completes when the open requests have been answered. A request
 /// that stopped its own listener must not wait for the drain.
+/// Dropping the drain aborts any connections that are still open.
 pub async fn serve<L>(
     mut listener: L,
     router: Router,
@@ -40,17 +41,15 @@ where
     builder
         .timer(TokioTimer::new())
         .header_read_timeout(HEADER_READ_TIMEOUT);
-    let connections = Arc::new(Semaphore::new(max_connections));
+    let mut connections = JoinSet::new();
     let graceful = GracefulShutdown::new();
     let mut signal = pin!(signal);
     loop {
-        let accepted = async {
-            let permit = connections.clone().acquire_owned().await;
-            (permit, listener.accept().await)
-        };
-        let (permit, (io, address)) = tokio::select! {
-            accepted = accepted => accepted,
+        let (io, address) = tokio::select! {
+            biased;
             () = &mut signal => break,
+            Some(_) = connections.join_next() => continue,
+            accepted = listener.accept(), if connections.len() < max_connections => accepted,
         };
         let router = router.clone();
         let service = hyper::service::service_fn(move |mut request: Request<Incoming>| {
@@ -60,15 +59,17 @@ where
             router.clone().call(request)
         });
         let connection = graceful.watch(builder.serve_connection(TokioIo::new(io), service));
-        tokio::spawn(async move {
+        connections.spawn(async move {
             if let Err(error) = connection.await {
                 tracing::trace!("Connection closed: {error}");
             }
-            drop(permit);
         });
     }
     drop(listener);
-    graceful.shutdown()
+    async move {
+        graceful.shutdown().await;
+        drop(connections);
+    }
 }
 
 #[cfg(test)]

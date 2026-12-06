@@ -176,34 +176,45 @@ impl DesktopRuntime {
     /// withdraws their tokens. A restart keeps them pointed at the Local API,
     /// which refuses them until protection is verified again.
     pub(super) fn stop_with_reconnect(&self, reconnecting: bool) -> Result<AppState, Error> {
-        self.stop_verifier(reconnecting, !reconnecting, false)
+        self.stop_verifier(reconnecting, !reconnecting)
     }
 
     pub(super) fn stop_verifier(
         &self,
         reconnecting: bool,
         restore_agents: bool,
-        purge_provider: bool,
     ) -> Result<AppState, Error> {
         let _guard = self.lock_agents()?;
-        if self.instance.is_some() && restore_agents && purge_provider && self.agent_configuration {
-            self.current_projector()?.mark_uninstall()?;
-        }
         let result = self.manager.stop_with_reconnect(reconnecting);
         self.proxy.set_api_key(None);
         if self.instance.is_some() && restore_agents {
             self.withdraw_agent_tokens()?;
-            if self.agent_configuration {
-                all_applied(self.current_projector()?.reconcile(None)?)?;
-            }
+            self.restore_agent_configs(false)?;
         }
         Ok(result?)
     }
 
-    /// Stops protection, the Local API and the web UI. A `refusable` shutdown
+    /// Restore on-disk agent configuration without revoking in-flight requests.
+    fn restore_agent_configs(&self, purge_provider: bool) -> Result<(), Error> {
+        if self.instance.is_some() && self.agent_configuration {
+            let projector = self.current_projector()?;
+            if purge_provider {
+                projector.mark_uninstall()?;
+            }
+            all_applied(projector.reconcile(None)?)?;
+        }
+        Ok(())
+    }
+
+    /// Stops the Local API, protection and the web UI. A `refusable` shutdown
     /// (a client's request) fails before stopping anything when the agent
     /// configurations cannot be restored; any other one continues.
-    pub async fn shutdown(&self, mode: ShutdownMode, refusable: bool) -> Result<(), Error> {
+    pub(crate) async fn shutdown(
+        &self,
+        mode: ShutdownMode,
+        refusable: bool,
+        local_api_deadline: Instant,
+    ) -> Result<(), Error> {
         // Shutdown waits for a configuration transaction to commit or roll back.
         // Cancelling that future midway could split credential and config state;
         // the server's shutdown watchdog bounds the wait.
@@ -212,26 +223,37 @@ impl DesktopRuntime {
         if self.closing() {
             return Ok(());
         }
-        self.recovery.cancel();
         let preserve_session = mode == ShutdownMode::UpdateRestart && self.state().session_active;
+        let restored = {
+            let agents = self.lock_agents();
+            let restored = match &agents {
+                Err(error) => Err(error.clone()),
+                Ok(_) if preserve_session => Ok(()),
+                Ok(_) => self.restore_agent_configs(mode == ShutdownMode::Uninstall),
+            };
+            // Keep serving if a client asked to quit and agents could not be restored.
+            if refusable && !cfg!(all(target_os = "macos", feature = "mac-app-store")) {
+                restored.as_ref().map_err(Clone::clone)?;
+            }
+            // Keep the reconciler from re-projecting agents while the verifier drains.
+            self.exiting.store(true, Ordering::Release);
+            self.recovery.cancel();
+            restored
+        };
+        tracing::info!("Shutdown: draining the Local API");
+        let drained = self.endpoint.drain(local_api_deadline).await;
         tracing::info!("Shutdown: stopping protection");
-        let restored = self.stop_verifier(
-            preserve_session,
-            !preserve_session,
-            mode == ShutdownMode::Uninstall,
-        );
-        // Outside the Mac App Store, a client's shutdown that ends the session
-        // never leaves agents pointing at a stopped Local API: a failed
-        // restore keeps the backend running. An update restart or a supervised
-        // shutdown keeps agents pointed at the Local API for the next backend.
-        // A signal or the owning app's exit stops it regardless.
-        if refusable && !cfg!(all(target_os = "macos", feature = "mac-app-store")) {
-            restored.as_ref().map_err(Clone::clone)?;
-        }
-        tracing::info!("Shutdown: stopping the Local API and the web UI");
-        self.endpoint.stop().await?;
+        let stopped = self.stop_verifier(preserve_session, false);
         self.web_ui.stop().await;
-        self.exiting.store(true, Ordering::Release);
-        restored.map(|_| ())
+        // After the listener closes, a teardown error cannot refuse shutdown.
+        let result = restored.and(drained).and(stopped.map(|_| ()));
+        if refusable {
+            if let Err(error) = result {
+                tracing::warn!("Shutdown: {error}");
+            }
+            Ok(())
+        } else {
+            result
+        }
     }
 }
