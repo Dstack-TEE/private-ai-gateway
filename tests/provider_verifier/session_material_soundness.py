@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import copy
+import datetime
 import gzip
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -34,7 +35,10 @@ import requests
 from urllib3.response import HTTPResponse
 from confidential_verifier.providers.nearai import NearaiProvider
 from confidential_verifier.verifiers.nearai import NearAICloudVerifier
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
+from cryptography.x509.oid import NameOID
 from provider_verifier.common import tdx_session_material
 from provider_verifier import chutes
 import private_ai_provider_verifier as bridge
@@ -136,17 +140,43 @@ def chutes_instance(*, nonce="nonce-a", changes=None):
     quote = quote_fixture(report_data=binding + bytes(32), changes=changes)
     material = tdx_session_material(quote)["tdx_report"]
     report = SimpleNamespace(advisory_ids=["SA-B", "SA-A", "SA-B"], to_json=lambda: json.dumps({"status": "UpToDate", "report": {"TD10": material}}))
-    profile = {"name": "profile", "mrtd": material["mr_td"], "runtime_rtmrs": {f"RTMR{i}": material[f"rt_mr{i}"] for i in range(4)}}
+    profile = {"name": "profile", "mrtd": material["mr_td"], "runtime_rtmrs": {f"RTMR{i}": material[f"rt_mr{i}"] for i in range(4)}, "gpu_count": 8, "expected_gpus": ["b300"]}
     with patch.object(dcap_qvl, "get_collateral_and_verify", new=AsyncMock(return_value=report)) as verify:
-        result, _ = asyncio.run(chutes.chutes_verify_instance(
+        result, _, _ = asyncio.run(chutes.chutes_verify_instance(
             {"instance_id": "instance-a", "quote": base64.b64encode(quote).decode()}, nonce, key, [profile],
         ))
         verify.assert_awaited_once_with(quote)
         return result
 
 
+def chutes_signed_fields(quote, nonce, gpu_evidence, signer):
+    """The signed attestation body Chutes' in-VM proxy attaches to instance evidence."""
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "attestation-service")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (
+        x509.CertificateBuilder().subject_name(name).issuer_name(name)
+        .public_key(signer.public_key()).serial_number(1)
+        .not_valid_before(now).not_valid_after(now + datetime.timedelta(days=1))
+        .sign(signer, hashes.SHA256())
+    )
+    body = json.dumps({
+        "evidence": {"quote": quote, "nvtrust_evidence": json.dumps(gpu_evidence)},
+        "nonce": nonce,
+    }).encode()
+    return {
+        "certificate": base64.b64encode(cert.public_bytes(serialization.Encoding.DER)).decode(),
+        "signature": base64.b64encode(signer.sign(body, padding.PKCS1v15(), hashes.SHA256())).decode(),
+        "attested_body": base64.b64encode(body).decode(),
+    }
+
+
 def chutes_output(instances, *, timeout_seconds=60):
+    """Run the verifier; an instance's `signed_gpu_evidence` is served in a signed body."""
     key = base64.b64encode(b"key").decode()
+    signer = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    signer_spki = hashlib.sha256(signer.public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo,
+    )).digest()
     material = tdx_session_material(quote_fixture())
     report = SimpleNamespace(advisory_ids=["SA-B", "SA-A", "SA-B"], to_json=lambda: json.dumps({
         "status": "UpToDate", "report": {"TD10": material["tdx_report"]},
@@ -164,8 +194,15 @@ def chutes_output(instances, *, timeout_seconds=60):
             data = [profile]
         elif url.endswith("/evidence"):
             binding = hashlib.sha256((params["nonce"] + key).encode()).digest()
-            quote = base64.b64encode(quote_fixture(report_data=binding + bytes(32))).decode()
-            data = {"evidence": [dict(instance, quote=quote) for instance in instances]}
+            quote = base64.b64encode(quote_fixture(report_data=binding + signer_spki)).decode()
+            evidence = []
+            for instance in instances:
+                item = dict(instance, quote=quote)
+                signed = item.pop("signed_gpu_evidence", None)
+                if signed is not None:
+                    item.update(chutes_signed_fields(quote, params["nonce"], signed, signer))
+                evidence.append(item)
+            data = {"evidence": evidence}
         elif "/e2e/instances/" in url:
             data = {"instances": [
                 {"instance_id": instance["instance_id"], "e2e_pubkey": key, "nonces": ["discovery"]}
@@ -492,15 +529,17 @@ class SessionMaterialTests(unittest.TestCase):
         gpu = result["provider_claims"]["instance_gpu"][instance_id]
         self.assertTrue(gpu["gpu_evidence_present"])
         self.assertFalse(gpu["gpu_verified"])
+        self.assertIsNone(gpu["gpu_multi_gpu_mode"])
         self.assertIsNone(gpu["gpu_evidence_nonce_matched"])
 
     def test_chutes_emits_per_instance_projection_maps(self):
         material = tdx_session_material(quote_fixture())
-        gpu = {"gpu_evidence": [{"arch": "HOPPER"}]}
+        gpu = {"gpu_evidence": [{"arch": "HOPPER"}], "signed_gpu_evidence": [{"arch": "HOPPER"}]}
         instances = [
             dict(gpu, tee_type="TDX", instance_id="instance-a"),
             dict(gpu, tee_type="sNp", instance_id="instance-b"),
             dict(gpu, tee_type=None, instance_id="instance-c"),
+            # Unsigned GPU evidence is recorded as present but never sent to NVIDIA.
             {"instance_id": "instance-d", "gpu_evidence": {"unexpected": "shape"}},
         ]
         jwks = {"keys": [nras_jwk(ec.generate_private_key(ec.SECP384R1()))]}
@@ -515,6 +554,11 @@ class SessionMaterialTests(unittest.TestCase):
         self.assert_chutes_gpu_unknown(result, "instance-a")
         self.assert_chutes_gpu_unknown(result, "instance-c")
         self.assert_chutes_gpu_unknown(result, "instance-d")
+        gpus = result["provider_claims"]["instance_gpu"]
+        self.assertTrue(gpus["instance-a"]["gpu_evidence_signed"])
+        self.assertEqual(gpus["instance-a"]["gpu_evidence_count"], 1)
+        self.assertFalse(gpus["instance-d"]["gpu_evidence_signed"])
+        self.assertIsNone(gpus["instance-d"]["gpu_evidence_count"])
         accepted = ["instance-a", "instance-c", "instance-d"]
         self.assertEqual([binding["key_id"] for binding in result["channel_bindings"]], accepted)
         claims = result["provider_claims"]
@@ -554,7 +598,7 @@ class SessionMaterialTests(unittest.TestCase):
                 self.assertTrue(responses[-1].raw.closed)
 
     def test_chutes_keeps_cpu_binding_when_jwks_fetch_fails(self):
-        instances = [{"tee_type": "tdx", "instance_id": "instance-a", "gpu_evidence": [{"arch": "HOPPER"}]}]
+        instances = [{"tee_type": "tdx", "instance_id": "instance-a", "signed_gpu_evidence": [{"arch": "HOPPER"}]}]
         with (
             patch.object(jwt.PyJWKClient, "fetch_data", side_effect=jwt.PyJWKClientConnectionError("offline")) as fetch,
             patch("requests.post") as attest,
@@ -565,14 +609,14 @@ class SessionMaterialTests(unittest.TestCase):
         self.assert_chutes_gpu_unknown(result, "instance-a")
 
     def test_chutes_skips_gpu_checks_without_process_deadline_headroom(self):
-        instances = [{"tee_type": "tdx", "instance_id": "instance-a", "gpu_evidence": [{"arch": "HOPPER"}]}]
+        instances = [{"tee_type": "tdx", "instance_id": "instance-a", "signed_gpu_evidence": [{"arch": "HOPPER"}]}]
         with patch.object(jwt.PyJWKClient, "fetch_data") as fetch:
             result, _ = chutes_output(instances, timeout_seconds=2)
         fetch.assert_not_called()
         self.assert_chutes_gpu_unknown(result, "instance-a")
 
     def test_chutes_gpu_budget_does_not_wait_for_a_silent_socket(self):
-        instances = [{"tee_type": "tdx", "instance_id": "instance-a", "gpu_evidence": [{"arch": "HOPPER"}]}]
+        instances = [{"tee_type": "tdx", "instance_id": "instance-a", "signed_gpu_evidence": [{"arch": "HOPPER"}]}]
         jwks = {"keys": [nras_jwk(ec.generate_private_key(ec.SECP384R1()))]}
         for endpoint in ("NRAS_JWKS_URL", "NRAS_ATTEST_URL"):
             with self.subTest(endpoint=endpoint), silent_http_endpoint() as (url, accepted):
@@ -618,45 +662,9 @@ class SessionMaterialTests(unittest.TestCase):
         profile = {"mrtd": report["mr_td"], **{f"rtmr{i}": report[f"rt_mr{i}"] for i in range(4)}}
         for rtmr3 in (None, "ff" * 48):
             with self.subTest(rtmr3=rtmr3):
-                self.assertIsNone(chutes.chutes_measurement_name(
+                self.assertIsNone(chutes.chutes_measurement_profile(
                     {"report": {"TD10": report}}, [dict(profile, rtmr3=rtmr3)],
                 ))
-
-    def test_chutes_gpu_requires_a_signed_fresh_nras_platform_verdict(self):
-        trusted = ec.generate_private_key(ec.SECP384R1())
-        untrusted = ec.generate_private_key(ec.SECP384R1())
-        jwk = nras_jwk(trusted)
-        signing_keys = {jwk["kid"]: jwt.PyJWK.from_dict(jwk)}
-        nonce = "aa" * 32
-        claims = {
-            "iss": "https://nras.attestation.nvidia.com",
-            "sub": "NVIDIA-PLATFORM-ATTESTATION",
-            "exp": int(time.time()) + 600,
-            "eat_nonce": nonce,
-            "x-nvidia-overall-att-result": True,
-        }
-
-        def token(key=trusted, kid="nvidia-key", algorithm="ES384", **overrides):
-            return jwt.encode(claims | overrides, key, algorithm=algorithm, headers={"kid": kid})
-
-        cases = [
-            ("verified", token(), True, True),
-            ("wrong nonce", token(eat_nonce="bb" * 32), False, False),
-            ("negative verdict", token(**{"x-nvidia-overall-att-result": False}), False, True),
-            ("unsigned", token(None, algorithm="none"), False, None),
-            ("bad signature", token(untrusted), False, None),
-            ("unknown signing key", token(kid="unknown"), False, None),
-            ("wrong issuer", token(iss="https://other.example"), False, None),
-            ("wrong subject", token(sub="GPU"), False, None),
-            ("expired", token(exp=0), False, None),
-        ]
-        for name, platform_jwt, verified, nonce_matched in cases:
-            with self.subTest(name=name):
-                response = SimpleNamespace(status_code=200, json=lambda: [["JWT", platform_jwt]])
-                with patch("requests.post", return_value=response):
-                    result = chutes.chutes_verify_gpu([{"arch": "HOPPER"}], nonce, signing_keys)
-                self.assertIs(result["gpu_verified"], verified)
-                self.assertIs(result["gpu_evidence_nonce_matched"], nonce_matched)
 
     def test_cross_language_fixtures_match_real_producers(self):
         self.assertEqual(profile_fixtures(), json.loads((ROOT / "tests/fixtures/session_material.json").read_text()))

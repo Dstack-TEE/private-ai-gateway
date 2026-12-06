@@ -8,11 +8,18 @@
     "chute_id": "chute",
     "evidence_scope": "model_instance",
     "gpu_arch": null,
+    "gpu_evidence_count": null,
     "gpu_evidence_nonce_matched": null,
     "gpu_evidence_present": false,
+    "gpu_evidence_signed": false,
+    "gpu_multi_gpu_mode": null,
     "gpu_verified": false,
     "instance_id": "instance-a",
     "measurement": "profile",
+    "profile_expected_gpus": [
+      "b300"
+    ],
+    "profile_gpu_count": 8,
     "session_material_version": "chutes/1",
     "tcb_status": "UpToDate",
     "tdx_report": {

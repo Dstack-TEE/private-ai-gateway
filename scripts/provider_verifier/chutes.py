@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import binascii
 import hashlib
+import hmac
 import json
 import secrets
 import time
@@ -15,6 +17,10 @@ from typing import Any
 
 import jwt
 import requests
+from cryptography import x509
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from .common import (
     ResponseTooLarge,
@@ -129,10 +135,15 @@ def chutes_discovery_interval_seconds(options: dict[str, str]) -> float:
     return interval
 
 
-def chutes_measurement_name(
+def chutes_measurement_profile(
     dcap_result: dict[str, Any],
     measurements: list[dict[str, Any]],
-) -> str | None:
+) -> dict[str, Any] | None:
+    """The published profile whose MRTD and RTMR0-3 match the verified quote.
+
+    RTMR0 covers the VM's PCI layout, so the profile's GPU count describes the
+    attested VM. The count is None unless every matching profile agrees on it.
+    """
     td10 = ((dcap_result.get("report") or {}).get("TD10") or {})
     mrtd = str(td10.get("mr_td") or "").lower()
     rtmrs = {
@@ -143,6 +154,7 @@ def chutes_measurement_name(
     }
     if not mrtd or not all(rtmrs.values()):
         return None
+    matches = []
     for profile in measurements:
         if str(profile.get("mrtd") or "").lower() != mrtd:
             continue
@@ -153,8 +165,150 @@ def chutes_measurement_name(
         if isinstance(expected, dict) and all(
             str(expected.get(k) or "").lower() == v for k, v in rtmrs.items()
         ):
-            return str(profile.get("name") or "unnamed")
+            matches.append(profile)
+    if not matches:
+        return None
+    counts = {_profile_gpu_count(profile) for profile in matches}
+    gpus = {_profile_expected_gpus(profile) for profile in matches}
+    gpu_count = counts.pop() if len(counts) == 1 else None
+    expected_gpus = gpus.pop() if len(gpus) == 1 else None
+    return {
+        "name": str(matches[0].get("name") or "unnamed"),
+        "gpu_count": gpu_count,
+        "expected_gpus": list(expected_gpus) if expected_gpus is not None else None,
+    }
+
+
+def _profile_gpu_count(profile: dict[str, Any]) -> int | None:
+    count = profile.get("gpu_count")
+    return count if type(count) is int and count >= 0 else None
+
+
+def _profile_expected_gpus(profile: dict[str, Any]) -> tuple[str, ...] | None:
+    gpus = profile.get("expected_gpus")
+    if isinstance(gpus, list) and all(isinstance(gpu, str) for gpu in gpus):
+        return tuple(gpus)
     return None
+
+
+def chutes_signed_gpu_evidence(
+    evidence: dict[str, Any], quote_bytes: bytes, nonce: str
+) -> list[dict[str, Any]]:
+    """The GPU evidence list from the instance's signed attestation body.
+
+    Chutes' in-VM attestation proxy signs the instance's evidence response with
+    an RSA key created inside the VM, and the quote's report_data[32:64] is
+    SHA256 of that key (DER SPKI). The top-level `gpu_evidence` is unsigned.
+    Raises ValueError when any check fails.
+    """
+    certificate = evidence.get("certificate")
+    signature = evidence.get("signature")
+    attested_body = evidence.get("attested_body")
+    if not all(isinstance(v, str) and v for v in (certificate, signature, attested_body)):
+        raise ValueError("Chutes evidence has no signed attestation body")
+    try:
+        cert = x509.load_der_x509_certificate(base64.b64decode(certificate, validate=True))
+        signature_bytes = base64.b64decode(signature, validate=True)
+        body_bytes = base64.b64decode(attested_body, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError("Chutes signed attestation body is not valid base64/DER") from exc
+    public_key = cert.public_key()
+    if not isinstance(public_key, rsa.RSAPublicKey):
+        raise ValueError("Chutes attestation certificate key is not RSA")
+    try:
+        public_key.verify(signature_bytes, body_bytes, padding.PKCS1v15(), hashes.SHA256())
+    except InvalidSignature as exc:
+        raise ValueError("Chutes attestation body signature does not verify") from exc
+    spki = public_key.public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    if not hmac.compare_digest(hashlib.sha256(spki).digest(), chutes_report_data(quote_bytes)[32:]):
+        raise ValueError("Chutes attestation certificate key is not bound to report_data")
+
+    body = json.loads(body_bytes)
+    inner = body.get("evidence") if isinstance(body, dict) else None
+    if not isinstance(inner, dict):
+        raise ValueError("Chutes signed attestation body has no evidence object")
+    # sek8s names the quote `quote`; releases before a526aef named it `tdx_quote`.
+    quote_fields = [inner[key] for key in ("quote", "tdx_quote") if key in inner]
+    if len(quote_fields) != 1 or not isinstance(quote_fields[0], str):
+        raise ValueError("Chutes signed attestation body must carry exactly one quote")
+    if base64.b64decode(quote_fields[0], validate=True) != quote_bytes:
+        raise ValueError("Chutes signed attestation body quote is not the verified quote")
+    if body.get("nonce") != nonce:
+        raise ValueError("Chutes signed attestation body nonce is not the request nonce")
+    nvtrust = inner.get("nvtrust_evidence")
+    gpu_evidence = json.loads(nvtrust) if isinstance(nvtrust, str) else None
+    if not isinstance(gpu_evidence, list) or not all(isinstance(g, dict) for g in gpu_evidence):
+        raise ValueError("Chutes signed attestation body has malformed GPU evidence")
+    return gpu_evidence
+
+
+# Layout and field IDs from NVIDIA's local GPU verifier (nvtrust
+# guest_tools/gpu_verifiers/local_gpu_verifier/src/verifier/attestation):
+# the evidence is a 37-byte SPDM GET_MEASUREMENTS request followed by the
+# signed response, whose opaque data is a list of little-endian
+# (type u16, size u16, value) fields.
+SPDM_MEASUREMENT_REQUEST_BYTES = 37
+OPAQUE_FIELD_ID_OPAQUE_DATA_VERSION = 34
+OPAQUE_FIELD_ID_FEATURE_FLAG = 36
+# OpaqueData.parse_feature_flag: single-GPU passthrough, multi-GPU passthrough
+# (Blackwell, encrypted NVLink), Protected PCIe (Hopper, unencrypted NVLink).
+GPU_FEATURE_FLAG_MODES = {0: "spt", 1: "mpt", 2: "ppcie"}
+
+
+def chutes_gpu_cc_mode(gpu_evidence_item: dict[str, Any]) -> str | None:
+    """The confidential-computing mode in one GPU's signed SPDM measurement response.
+
+    None when the report predates the feature flag (opaque data version 0) or
+    carries a value NVIDIA's verifier does not define. Raises ValueError on a
+    malformed report.
+    """
+    try:
+        report = base64.b64decode(gpu_evidence_item.get("evidence") or "", validate=True)
+    except (binascii.Error, ValueError, TypeError) as exc:
+        raise ValueError("GPU evidence is not base64") from exc
+
+    def take(offset: int, size: int) -> bytes:
+        if offset + size > len(report):
+            raise ValueError("GPU evidence is truncated")
+        return report[offset : offset + size]
+
+    # Response: version, code, param1, param2, block count (1 byte each), then
+    # the 3-byte measurement record length, record, 32-byte nonce, 2-byte opaque length.
+    offset = SPDM_MEASUREMENT_REQUEST_BYTES + 5
+    record_length = int.from_bytes(take(offset, 3), "little")
+    offset += 3 + record_length + 32
+    opaque_length = int.from_bytes(take(offset, 2), "little")
+    opaque = take(offset + 2, opaque_length)
+
+    fields: dict[int, bytes] = {}
+    cursor = 0
+    while cursor < len(opaque):
+        if cursor + 4 > len(opaque):
+            raise ValueError("GPU opaque data is truncated")
+        field_id = int.from_bytes(opaque[cursor : cursor + 2], "little")
+        size = int.from_bytes(opaque[cursor + 2 : cursor + 4], "little")
+        if cursor + 4 + size > len(opaque):
+            raise ValueError("GPU opaque data is truncated")
+        fields[field_id] = opaque[cursor + 4 : cursor + 4 + size]
+        cursor += 4 + size
+    version = fields.get(OPAQUE_FIELD_ID_OPAQUE_DATA_VERSION)
+    flag = fields.get(OPAQUE_FIELD_ID_FEATURE_FLAG)
+    if version is None or int.from_bytes(version, "little") < 1 or flag is None:
+        return None
+    return GPU_FEATURE_FLAG_MODES.get(int.from_bytes(flag, "little"))
+
+
+def chutes_gpu_fleet_mode(gpu_evidence: list[dict[str, Any]]) -> str | None:
+    """The mode every GPU reports, `mixed` when they differ, None when any is unreadable."""
+    try:
+        modes = {chutes_gpu_cc_mode(item) for item in gpu_evidence}
+    except ValueError:
+        return None
+    if not modes or None in modes:
+        return None
+    return modes.pop() if len(modes) == 1 else "mixed"
 
 
 def chutes_fetch_measurements(api_base: str, timeout: int) -> tuple[str, str, bytes]:
@@ -175,25 +329,112 @@ def chutes_fetch_nras_keys() -> dict[str, jwt.PyJWK]:
     return {key.key_id: key for key in jwks.get_signing_keys() if key.key_id is not None}
 
 
-def chutes_gpu_metadata(gpu_evidence: Any) -> dict[str, Any]:
-    first = gpu_evidence[0] if isinstance(gpu_evidence, list) and gpu_evidence else None
+def chutes_gpu_metadata(
+    unsigned_evidence: Any,
+    signed_evidence: list[dict[str, Any]] | None,
+    profile: dict[str, Any],
+) -> dict[str, Any]:
+    """An instance's GPU facts before NRAS. Only signed evidence is ever checked."""
+    first = signed_evidence[0] if signed_evidence else None
     return {
-        "gpu_evidence_present": bool(gpu_evidence),
+        "gpu_evidence_present": bool(unsigned_evidence) or bool(signed_evidence),
+        "gpu_evidence_signed": signed_evidence is not None,
+        "gpu_evidence_count": len(signed_evidence) if signed_evidence is not None else None,
         "gpu_verified": False,
         "gpu_evidence_nonce_matched": None,
         "gpu_arch": first.get("arch") if isinstance(first, dict) else None,
+        "gpu_multi_gpu_mode": None,
+        "profile_gpu_count": profile["gpu_count"],
+        "profile_expected_gpus": profile["expected_gpus"],
     }
 
 
-def chutes_verify_gpu(
-    gpu_evidence: list[Any],
+def _nras_claims(
+    token: Any, signing_keys: dict[str, jwt.PyJWK], subject: str | None = None
+) -> dict[str, Any]:
+    if not isinstance(token, str):
+        raise ValueError("NRAS token is not a string")
+    signing_key = signing_keys.get(jwt.get_unverified_header(token).get("kid"))
+    if signing_key is None:
+        raise ValueError("NRAS token is signed by an unknown key")
+    return jwt.decode(
+        token,
+        signing_key,
+        algorithms=["ES384"],
+        issuer=NRAS_ORIGIN,
+        subject=subject,
+        options={"require": ["exp", "sub"] if subject else ["exp"]},
+    )
+
+
+def _nras_gpu_passed(token: Any, digest: Any, nonce: str, signing_keys: dict[str, jwt.PyJWK]) -> str | None:
+    """This GPU's device identity (`ueid`) when its own NRAS token passes, else None."""
+    if digest != ["DIGEST", ["SHA-256", hashlib.sha256(str(token).encode()).hexdigest()]]:
+        return None
+    claims = _nras_claims(token, signing_keys)
+    ueid = claims.get("ueid")
+    passed = (
+        claims.get("eat_nonce") == nonce
+        and claims.get("measres") == "success"
+        and claims.get("x-nvidia-gpu-attestation-report-signature-verified") is True
+        and claims.get("x-nvidia-gpu-attestation-report-nonce-match") is True
+        and claims.get("x-nvidia-gpu-arch-check") is True
+        and claims.get("secboot") is True
+        and claims.get("dbgstat") == "disabled"
+    )
+    return ueid if passed and isinstance(ueid, str) and ueid else None
+
+
+def chutes_nras_gpu_verdict(
+    tokens: Any,
+    gpu_count: int,
     expected_report_data: str,
     signing_keys: dict[str, jwt.PyJWK],
+) -> tuple[bool, bool]:
+    """(platform nonce matched, every GPU passed) from NRAS's signed tokens.
+
+    The platform token lists a SHA-256 digest of each per-GPU token. Each of
+    the `gpu_count` GPUs must pass on its own, as a distinct device (`ueid`).
+    """
+    if not isinstance(tokens, list) or len(tokens) != 2:
+        raise ValueError("NRAS response is not [platform, per-GPU tokens]")
+    platform, per_gpu = tokens
+    if not isinstance(platform, list) or len(platform) != 2 or platform[0] != "JWT":
+        raise ValueError("NRAS platform token is malformed")
+    claims = _nras_claims(platform[1], signing_keys, subject="NVIDIA-PLATFORM-ATTESTATION")
+    nonce_matched = claims.get("eat_nonce") == expected_report_data
+    submods = claims.get("submods")
+    if (
+        not nonce_matched
+        or claims.get("x-nvidia-overall-att-result") is not True
+        or not isinstance(per_gpu, dict)
+        or not isinstance(submods, dict)
+        or len(per_gpu) != gpu_count
+        or set(per_gpu) != set(submods)
+    ):
+        return nonce_matched, False
+    device_ids = [
+        _nras_gpu_passed(token, submods[name], expected_report_data, signing_keys)
+        for name, token in per_gpu.items()
+    ]
+    passed = None not in device_ids and len(set(device_ids)) == gpu_count
+    return nonce_matched, passed
+
+
+def chutes_verify_gpu(
+    gpu_evidence: list[dict[str, Any]],
+    expected_report_data: str,
+    signing_keys: dict[str, jwt.PyJWK],
+    metadata: dict[str, Any],
 ) -> dict[str, Any]:
-    """Record NVIDIA's signed, nonce-bound platform verdict as supplemental evidence."""
-    result = chutes_gpu_metadata(gpu_evidence)
+    """Check the signed GPU evidence with NRAS and read each GPU's signed CC mode.
+
+    GPU results are supplemental: any failure leaves `gpu_verified` false and
+    the mode unread, and the instance's CPU binding stands.
+    """
+    result = dict(metadata)
     arch = result["gpu_arch"]
-    if not arch:
+    if not arch or not gpu_evidence:
         return result
 
     try:
@@ -209,29 +450,14 @@ def chutes_verify_gpu(
         )
         if response.status_code != 200:
             return result
-        tokens = response.json()
-        if not tokens or not isinstance(tokens, list):
-            return result
-        platform = tokens[0]
-        if not isinstance(platform, list) or len(platform) < 2 or platform[0] != "JWT":
-            return result
-        token = platform[1]
-        signing_key = signing_keys.get(jwt.get_unverified_header(token).get("kid"))
-        if signing_key is None:
-            return result
-        claims = jwt.decode(
-            token,
-            signing_key,
-            algorithms=["ES384"],
-            issuer=NRAS_ORIGIN,
-            subject="NVIDIA-PLATFORM-ATTESTATION",
-            options={"require": ["exp", "sub"]},
+        nonce_matched, passed = chutes_nras_gpu_verdict(
+            response.json(), len(gpu_evidence), expected_report_data, signing_keys
         )
-        nonce_matched = claims.get("eat_nonce") == expected_report_data
         result["gpu_evidence_nonce_matched"] = nonce_matched
-        result["gpu_verified"] = (
-            claims.get("x-nvidia-overall-att-result") is True and nonce_matched
-        )
+        result["gpu_verified"] = passed
+        if passed:
+            # The mode is read from the same bytes whose GPU signatures NRAS verified.
+            result["gpu_multi_gpu_mode"] = chutes_gpu_fleet_mode(gpu_evidence)
     except Exception:  # noqa: BLE001 - GPU failures must remain supplemental
         return result
     return result
@@ -254,7 +480,7 @@ async def _run_gpu_io[T](operation: Callable[[], T]) -> T:
 
 
 async def chutes_apply_gpu_checks(
-    jobs: list[tuple[dict[str, Any], list[Any], str]], verifier_deadline: float
+    jobs: list[tuple[dict[str, Any], list[dict[str, Any]], str]], verifier_deadline: float
 ) -> None:
     now = asyncio.get_running_loop().time()
     deadline = min(now + NRAS_GPU_BUDGET_SECONDS, verifier_deadline)
@@ -268,10 +494,12 @@ async def chutes_apply_gpu_checks(
 
             slots = asyncio.Semaphore(NRAS_GPU_CONCURRENCY)
 
-            async def check(instance: dict[str, Any], evidence: list[Any], nonce: str) -> None:
+            async def check(
+                instance: dict[str, Any], evidence: list[dict[str, Any]], nonce: str
+            ) -> None:
                 async with slots:
                     instance["gpu"] = await _run_gpu_io(
-                        lambda: chutes_verify_gpu(evidence, nonce, signing_keys)
+                        lambda: chutes_verify_gpu(evidence, nonce, signing_keys, instance["gpu"])
                     )
 
             await asyncio.gather(*(check(*job) for job in jobs), return_exceptions=True)
@@ -284,7 +512,7 @@ async def chutes_verify_instance(
     nonce: str,
     e2e_pubkey: str,
     measurements: list[dict[str, Any]],
-) -> tuple[dict[str, Any], str]:
+) -> tuple[dict[str, Any], str, list[dict[str, Any]] | None]:
     import dcap_qvl
 
     instance_id = evidence.get("instance_id")
@@ -307,20 +535,25 @@ async def chutes_verify_instance(
     # The quote signature/collateral, report_data binding, debug-mode bit and
     # measurement match above and below remain hard gates.
     tcb_status = dcap_result.get("status")
-    measurement = chutes_measurement_name(dcap_result, measurements)
-    if not measurement:
+    profile = chutes_measurement_profile(dcap_result, measurements)
+    if not profile:
         raise ValueError("Chutes quote measurements do not match a public profile")
+    try:
+        signed_gpu_evidence = chutes_signed_gpu_evidence(evidence, quote_bytes, nonce)
+    except ValueError:
+        # Unsigned or unbound GPU evidence is never checked; the CPU binding stands.
+        signed_gpu_evidence = None
 
     instance = {
         **tdx_session_material(quote_bytes),
         "advisory_ids": sorted(set(verified_report.advisory_ids)),
         "instance_id": instance_id,
-        "measurement": measurement,
+        "measurement": profile["name"],
         "public_key_sha256": sha256_base64_key(e2e_pubkey),
         "tcb_status": tcb_status,
-        "gpu": chutes_gpu_metadata(evidence.get("gpu_evidence") or []),
+        "gpu": chutes_gpu_metadata(evidence.get("gpu_evidence"), signed_gpu_evidence, profile),
     }
-    return instance, expected_report_data
+    return instance, expected_report_data, signed_gpu_evidence
 
 
 async def verify_chutes(request: dict[str, Any]) -> None:
@@ -496,12 +729,12 @@ async def _verify_chutes(request: dict[str, Any]) -> None:
     verified = []
     errors = []
     gpu_jobs = []
-    for (evidence, _), result in zip(eligible, results, strict=True):
+    for result in results:
         if isinstance(result, tuple):
-            instance, expected_report_data = result
+            instance, expected_report_data, signed_gpu_evidence = result
             verified.append(instance)
-            if instance["gpu"]["gpu_arch"]:
-                gpu_jobs.append((instance, evidence["gpu_evidence"], expected_report_data))
+            if signed_gpu_evidence and instance["gpu"]["gpu_arch"]:
+                gpu_jobs.append((instance, signed_gpu_evidence, expected_report_data))
         elif isinstance(result, Exception):
             errors.append(str(result))
     bindings = [

@@ -4134,6 +4134,11 @@ async fn chutes_groups_pin_instances_cite_the_served_instance_and_survive_siblin
             "gpu_arch",
             "gpu_evidence_present",
             "gpu_evidence_nonce_matched",
+            "gpu_evidence_signed",
+            "gpu_evidence_count",
+            "gpu_multi_gpu_mode",
+            "profile_gpu_count",
+            "profile_expected_gpus",
         ] {
             fleet["instance_gpu"][id][key] = own[key].clone();
         }

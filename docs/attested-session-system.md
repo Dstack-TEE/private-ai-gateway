@@ -129,10 +129,11 @@ prove integrity; they do not perform provider-specific deep audit (§9.2(4)). La
 revalidation is the attested aggregator's assertion. A policy requiring independent
 evidence for every authorizing round cannot rely on a snapshot alone.
 
-The Chutes GPU check is a supplemental outcome. It verifies NRAS's signed,
-nonce-matched verdict but does not bind device identity to the serving CPU.
-Snapshot reuse establishes neither authenticated GPU identity nor continued use
-of a particular GPU. PhalaDirect's GPU claim comes from dstack's boot-time GPU
+The Chutes GPU check is a supplemental outcome. It reads GPU evidence from a
+body signed by a key that the quote's `report_data` commits to, and NRAS checks
+each GPU for the session's nonce. The session material records the outcome, GPU
+count and mode, not GPU device IDs. Snapshot reuse establishes neither
+authenticated GPU identity nor continued use of a particular GPU. PhalaDirect's GPU claim comes from dstack's boot-time GPU
 attestation, which the quote binds to the serving CVM. ArmetAI and SecretAI
 require separately reviewed, complete CPU/GPU projections before they can reuse
 across evidence changes.
@@ -260,9 +261,9 @@ claims from a verified upstream event:
 
 - A `failed` result asserts nothing.
 - The event's stable `provider_type`, distinct from the operator's per-entry
-  `name`, selects one claim mapper. NEAR AI, Chutes, and 0G share the Intel
-  TDX mapper. Phala direct uses the same mapping plus its accelerator rule
-  below. Tinfoil, SecretAI, and ArmetAI have their own mappers. Privatemode's
+  `name`, selects one claim mapper. NEAR AI and 0G share the Intel TDX
+  mapper. Phala direct and Chutes use the same mapping plus their accelerator
+  rules below. Tinfoil, SecretAI, and ArmetAI have their own mappers. Privatemode's
   mapper asserts only `tee_attested` as `verifier_derived`, because its
   manifest observation is not bound to the request's secret. Every other
   verifier, including `aci-service`, uses the generic mapper, which asserts
@@ -293,7 +294,7 @@ provider's verification page states which claims its adapter asserts and why:
 ### Accelerators
 
 `no_unattested_accelerators` covers every TEE that sees the plaintext (spec
-§8.3). Two providers assert it:
+§8.3). Three providers decide it:
 
 - **Phala direct**, as `hardware_proven`, because its evidence covers the CVM
   that runs the model. The attested `vm_config` must have `num_nvswitches` 0
@@ -308,6 +309,15 @@ provider's verification page states which claims its adapter asserts and why:
   only to enclaves it verifies against pinned Tinfoil releases; those enclaves
   attest every GPU at boot. See
   [Tinfoil accelerators](providers/tinfoil/verification.md#accelerators).
+- **Chutes**, per instance, as `verifier_derived`. The GPU evidence must come
+  from a body signed by a key that the quote's `report_data` commits to, and
+  NRAS must pass every GPU for the session's nonce. When the evidence covers
+  the `gpu_count` of the matched measurement profile and every GPU reports
+  multi-GPU mode, which encrypts NVLink, the claim is asserted (8×B200,
+  8×B300). GPUs in Protected PCIe mode refute it (8×H200): their NVLink
+  traffic is not encrypted and passes through NVSwitches that nothing attests.
+  The GPU count rests on Chutes' unsigned measurement feed. See
+  [Chutes accelerators](providers/chutes/verification.md#accelerators).
 
 Every other provider leaves it `unknown`. GPU results such as `gpu_verified`
 stay in `extra`.
@@ -316,7 +326,7 @@ stay in `extra`.
 | --- | --- |
 | Phala direct | Unknown only when the attested `vm_config` passes in NVSwitches, leaves hotplug on, or the GPUs run in Protected PCIe mode. |
 | [Tinfoil](providers/tinfoil/verification.md#accelerators) | Unknown only when the release is not signed by the router repository, the router config attaches a GPU or may turn debug on, or those facts could not be read. |
-| [Chutes](providers/chutes/verification.md) | GPU evidence comes from an unsigned field and is not bound to the attested VM. Nothing compares the evidence count with an attested device count, and 8×H200 instances pass NVSwitches into the VM without switch evidence. |
+| [Chutes](providers/chutes/verification.md#accelerators) | Unknown when the GPU evidence is unsigned or unbound, NRAS does not pass every GPU, the evidence covers a different number of GPUs than the profile (8×RTX PRO 6000 instances cover 1 of the VM's 8), or the GPUs report single-GPU mode in a multi-GPU VM or mixed or unread modes. |
 | [SecretAI](providers/secret-ai/verification.md) | No attested device count (the SEV-SNP launch measurement does not cover PCI devices) and no measured boot-time GPU gate. |
 | [ArmetAI](providers/armet-ai/verification.md) | The TD binds GPU and NVSwitch evidence into `report_data`, but the gateway verifies only the GPU half and does not check the Protected PCIe topology or mode. |
 | [NEAR AI](providers/near-ai/verification.md) | Model CVMs run 8×H200 in Protected PCIe mode with 4 NVSwitches that nothing attests, there is no boot-time GPU gate, and the router does not require GPU evidence. |
