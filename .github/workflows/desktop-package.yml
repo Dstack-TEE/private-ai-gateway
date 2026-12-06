@@ -695,30 +695,12 @@ jobs:
 
       - name: Fetch stable R2 update feed
         if: runner.os == 'Linux'
-        id: stable_r2_feed
         working-directory: apps/desktop
         shell: bash
         run: |
           set -euo pipefail
-          feed="$RUNNER_TEMP/desktop-stable-feed.json"
           pkg="$(cat packaging/linux-repository-url.txt)"
-          status="$(curl -sSL -o "$feed" -w '%{http_code}' "$pkg/desktop/stable/latest.json")"
-          if [[ "$status" == 200 ]]; then
-            echo 'source=r2' >> "$GITHUB_OUTPUT"
-          elif [[ "$status" == 404 && "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            echo 'source=legacy' >> "$GITHUB_OUTPUT"
-          else
-            echo "::error::Stable R2 update feed returned HTTP $status"
-            exit 1
-          fi
-
-      - name: Fetch legacy stable bridge feed
-        if: runner.os == 'Linux' && steps.stable_r2_feed.outputs.source == 'legacy'
-        shell: bash
-        run: |
-          set -euo pipefail
-          echo '::notice::Using the legacy stable bridge feed until the R2 feed is seeded'
-          curl -fsSL -o "$RUNNER_TEMP/desktop-stable-feed.json" https://github.com/Dstack-TEE/private-ai-gateway/releases/download/desktop-updates-stable/latest.json
+          curl -fsSL -o "$RUNNER_TEMP/desktop-stable-feed.json" "$pkg/desktop/stable/latest.json"
 
       - name: Check installed Linux sidecars without UI
         if: runner.os == 'Linux'

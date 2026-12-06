@@ -211,23 +211,21 @@ In these steps, `<version>` is the stable version being released,
 `<previous>` the stable version before it, `<latest-beta>` the newest beta
 version, and `<next-patch>` the patch version after `<version>`.
 
-#### Seeding the package-host feeds
+#### Checking and restoring the package-host feeds
 
-For the migration, dispatch **Publish desktop update feed**
-(`desktop-update-feed.yml`) from `main` after the migration merges with its
-`mode` set to `r2`. Use `desktop-v0.12.2` and then `desktop-v0.13.0-beta.1` as
-the `tag` inputs. These are existing published releases. The workflow only
-advances versions, so rerunning either tag leaves any newer feed in place.
+The **Resolve the published stable desktop release** job in the nightly
+**Desktop live E2E** workflow checks both `latest.json` and `latest-version`
+on each channel. The stable files must match the latest published stable
+desktop release. The beta files must be at least as new as the greater of the
+latest stable and beta releases, by version. A missing, malformed, or stale
+file fails the job. Restoring older feed files during a rollback also triggers
+the check while the newer release remains published.
 
-Verify the public `desktop/stable/latest.json` announces 0.12.2 and that both
-`desktop/beta/latest.json` and `desktop/beta/latest-version` announce
-0.13.0-beta.1, unless a newer release has already advanced them. Confirm all
-three responses carry `Cache-Control: no-cache` before the next desktop release.
-
-To restore a missing `latest-version` file, dispatch the workflow from `main`
-with the published tag currently promoted on that channel. After it succeeds,
-verify that `desktop/<channel>/latest-version` matches the channel's
-`latest.json` version and carries `Cache-Control: no-cache`.
+To restore a missing `latest-version` file, dispatch **Publish desktop update
+feed** (`desktop-update-feed.yml`) from `main` in `r2` mode with the published
+tag currently promoted on that channel. After it succeeds, verify that
+`desktop/<channel>/latest-version` matches the channel's `latest.json` version
+and carries `Cache-Control: no-cache`.
 
 #### Pre-tag live E2E gate
 
