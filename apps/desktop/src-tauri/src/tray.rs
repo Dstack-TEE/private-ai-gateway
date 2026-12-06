@@ -621,7 +621,26 @@ fn icon_image((protected, dark): (bool, bool)) -> tauri::Result<Image<'static>> 
         (true, true) => include_bytes!("../../assets/tray/protected-dark.png"),
         (false, true) => include_bytes!("../../assets/tray/unprotected-dark.png"),
     };
-    Image::from_bytes(bytes)
+    let image = Image::from_bytes(bytes)?;
+    #[cfg(target_os = "macos")]
+    let image = padded_vertically(&image, MACOS_ICON_PADDING);
+    Ok(image)
+}
+
+/// tray-icon 0.27 sizes a macOS icon by its pixels (Tauri gives it no scale)
+/// and caps its height at 22pt, where 0.25 drew every icon 18pt tall. With 4
+/// transparent rows above and below, the 36 px artwork is 44 px tall and draws
+/// 18pt × 22pt: the artwork keeps its 18pt size, and the menu bar item keeps
+/// its width.
+#[cfg(any(target_os = "macos", test))]
+const MACOS_ICON_PADDING: u32 = 4;
+
+/// `image` with `rows` transparent rows above and below it.
+#[cfg(any(target_os = "macos", test))]
+fn padded_vertically(image: &Image<'_>, rows: u32) -> Image<'static> {
+    let padding = vec![0; image.width() as usize * 4 * rows as usize];
+    let rgba = [padding.as_slice(), image.rgba(), &padding].concat();
+    Image::new_owned(rgba, image.width(), image.height() + 2 * rows)
 }
 
 #[cfg(test)]
@@ -676,5 +695,17 @@ mod tests {
         ] {
             assert_eq!(task.failure(), failure);
         }
+    }
+
+    #[test]
+    fn macos_icon_pads_the_artwork_with_transparent_rows() {
+        let artwork = Image::from_bytes(include_bytes!("../../assets/tray/protected.png")).unwrap();
+        let icon = padded_vertically(&artwork, MACOS_ICON_PADDING);
+        assert_eq!((icon.width(), icon.height()), (36, 44));
+        let padding = 36 * 4 * 4;
+        let (top, rest) = icon.rgba().split_at(padding);
+        let (art, bottom) = rest.split_at(artwork.rgba().len());
+        assert!(top.iter().chain(bottom).all(|&byte| byte == 0));
+        assert_eq!(art, artwork.rgba());
     }
 }
