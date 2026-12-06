@@ -16,7 +16,7 @@
 use std::collections::VecDeque;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use crate::aci::types::AttestationReport;
@@ -298,7 +298,7 @@ impl ProxyState {
     }
 
     fn record(&self, exchange: RecordedExchange) {
-        let mut recorded = self.recorded.lock().expect("recorded ring poisoned");
+        let mut recorded = self.recorded.lock().unwrap_or_else(PoisonError::into_inner);
         if recorded.len() == RECORDED_CAP {
             recorded.pop_front();
         }
