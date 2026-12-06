@@ -1,23 +1,9 @@
-# Dependabot version updates for the desktop app (apps/desktop) and
-# TypeScript clients workspace (clients). `chore(deps)` commits do not bump
-# the desktop version or appear in its release-please changelog. Clients
-# releases are manual; see clients/releasing.md.
+# Dependabot version updates for the desktop app (apps/desktop) and its
+# end-to-end workspace. `chore(deps)` commits do not bump the desktop version
+# or appear in its release-please changelog. Clients releases are manual; see
+# clients/releasing.md.
 version: 2
 updates:
-  - package-ecosystem: github-actions
-    directory: /
-    schedule:
-      interval: weekly
-    commit-message:
-      prefix: chore(deps)
-    groups:
-      desktop-github-actions:
-        patterns:
-          - "*"
-        update-types:
-          - minor
-          - patch
-
   # The release-submit Dockerfile owns the desktop packaging images and their
   # digest pins.
   - package-ecosystem: docker
