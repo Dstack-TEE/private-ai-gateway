@@ -49,4 +49,13 @@ curl -s https://mainnet.base.org -H 'content-type: application/json' -d '{"jsonr
 # "result" ends in ...0001 when the hash is allowed.
 ```
 
+Check that the attached files are the ones this release published (GitHub signs immutable releases):
+
+```bash
+gh release download gateway-stable-2026-12-01 --repo Dstack-TEE/private-ai-gateway
+gh release verify-asset gateway-stable-2026-12-01 measurements.json --repo Dstack-TEE/private-ai-gateway
+gh release verify-asset gateway-stable-2026-12-01 app_compose.json --repo Dstack-TEE/private-ai-gateway
+gh release verify-asset gateway-stable-2026-12-01 docker-compose.yml --repo Dstack-TEE/private-ai-gateway
+```
+
 Do not pin `instance-id`, `report_data`, RTMR3 or `workload_keyset_digest`; they vary per instance or change at keyset renewal.
