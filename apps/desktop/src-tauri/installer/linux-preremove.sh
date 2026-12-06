@@ -34,7 +34,7 @@ run_for_user() {
   if [ "$user" != root ]; then
     set -- runuser --user "$user" -- "$@"
   fi
-  timeout --kill-after=5s 30s "$@" </dev/null >/dev/null 2>&1
+  timeout --kill-after=5s 45s "$@" </dev/null >/dev/null 2>&1
 }
 
 if [ "$cleanup" -eq 1 ] && [ -x "$pap" ] && ! command -v timeout >/dev/null 2>&1; then
