@@ -463,6 +463,13 @@ with a **Relaunch** button. If the backend runs outside systemd or your version
 of systemd lacks cross-user access, run `pap service restart` to switch a running
 backend to the new version.
 
+Switching between the desktop and CLI packages with APT or DNF runs the
+outgoing package's uninstall cleanup. This stops protection and restores the
+agent settings managed by Private AI Proxy, including removing provider entries
+it created. After installing the other package, run `pap start` as your usual
+user, or open the desktop app and choose **Start Protection** if protection
+is off. Reconnect any agents you want to use with protection.
+
 ## Uninstall
 
 Uninstalling the desktop or CLI package removes any APT or DNF repository file

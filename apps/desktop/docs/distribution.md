@@ -720,12 +720,16 @@ maintainer, homepage and the desktop description) comes from the brand
 configuration, as Tauri's does, and every entry carries the commit time (or
 `SOURCE_DATE_EPOCH`), so pacman's file checks match.
 
-Package pre-removal hooks clean up only for an actual removal. They disable the
-per-user login service, stop the backend, and restore managed agent settings for
-users reachable from the package script. Restart hooks run after package
-replacement and preserve the protection session and managed agent settings.
-Cleanup failures are reported and do not block removal. See [Uninstall](../../../docs/private-ai-proxy-install.md#uninstall)
-for recovery steps when a user service is unavailable.
+Removing a package runs its uninstall cleanup, including when APT or DNF
+switches between the desktop and CLI packages. For each user the removal hook
+can reach, it unregisters the login service, stops protection, restores
+managed agent settings, and removes provider entries created by Private AI
+Proxy. After switching, run `pap start` as the affected user, or open the
+desktop app and choose **Start Protection** if protection is off. Reconnect
+any agents that should use protection. Cleanup failures are reported and do
+not block removal.
+See [Uninstall](../../../docs/private-ai-proxy-install.md#uninstall) for
+recovery steps when a user service is unavailable.
 
 ### Linux release signing
 
