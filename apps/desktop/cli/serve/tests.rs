@@ -287,6 +287,7 @@ fn request_outcome_event_is_stable_json() {
         receipt_id: Some("rcpt-1".to_string()),
         receipt: None,
         verified: Some(true),
+        response_interruption: None,
         detail: "receipt verified".to_string(),
         context: None,
         rewritten: Some(false),
@@ -492,7 +493,10 @@ async fn client_cancelled_stream_is_not_a_failed_proof() {
 
     let outcome = outcomes.recv().await.expect("cancellation outcome");
     assert_eq!(outcome.verified, None);
-    assert!(outcome.detail.contains("canceled or protection stopped"));
+    assert_eq!(
+        outcome.response_interruption,
+        Some(ResponseInterruption::ClientCancelled)
+    );
 }
 
 #[tokio::test]
@@ -1327,7 +1331,10 @@ async fn client_drop_mid_stream_closes_upstream_and_records_cancellation() {
     .await
     .expect("upstream body should close and report cancellation within the grace period");
     assert_eq!(outcome.verified, None);
-    assert!(outcome.detail.contains("canceled or protection stopped"));
+    assert_eq!(
+        outcome.response_interruption,
+        Some(ResponseInterruption::ClientCancelled)
+    );
     let recorded = state.recorded.lock().unwrap();
     assert_eq!(recorded.len(), 1);
     assert!(matches!(recorded[0].delivery, ResponseDelivery::Cancelled));
@@ -1571,6 +1578,7 @@ fn proxy_event(generation: u64, request_id: &str) -> ProxyEvent {
         receipt_id: None,
         receipt: None,
         verified: None,
+        response_interruption: None,
         detail: String::new(),
         at: 1,
         local_policy_applied: None,
@@ -1597,6 +1605,7 @@ async fn managed_verdict_waits_for_a_full_queue_and_keeps_attribution() {
         receipt_id: Some("rcpt-1".to_string()),
         receipt: None,
         verified: Some(false),
+        response_interruption: None,
         detail: "receipt failed".to_string(),
         context: Some(ForwardContext {
             generation: 9,
@@ -1665,6 +1674,10 @@ async fn stopping_during_post_stream_does_not_report_a_failed_verdict() {
         .unwrap();
     assert_eq!(outcome.receipt_id.as_deref(), Some("rcpt-stopped"));
     assert_eq!(outcome.verified, None);
+    assert_eq!(
+        outcome.response_interruption,
+        Some(ResponseInterruption::ProtectionRevoked)
+    );
     assert!(outcome.detail.contains("protection stopped"));
     assert!(outcomes.try_recv().is_err());
 }

@@ -37,7 +37,7 @@ async fn control_list(
                     "status": exchange.status,
                     "streamed": exchange.streamed,
                     "truncated": matches!(&exchange.delivery, ResponseDelivery::Failed(_)),
-                    "cancelled": matches!(&exchange.delivery, ResponseDelivery::Cancelled),
+                    "cancelled": exchange.delivery.interruption().is_some(),
                     "at": exchange.at,
                     "verified": exchange.verified,
                 })
@@ -81,6 +81,7 @@ async fn control_verify(
             receipt_id: Some(exchange.receipt_id.clone()),
             receipt,
             verified,
+            response_interruption: exchange.delivery.interruption(),
             detail,
             context: exchange.context.clone(),
             rewritten,

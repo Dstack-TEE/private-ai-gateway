@@ -230,6 +230,7 @@ mod tests {
                 receipt_id: None,
                 receipt: None,
                 verified: None,
+                response_interruption: None,
                 detail: "first\nsecond".to_string(),
                 context: None,
                 rewritten: None,

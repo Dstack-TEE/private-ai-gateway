@@ -261,6 +261,7 @@ pub(super) fn managed_reporter(events: tokio::sync::mpsc::Sender<ProxyEvent>) ->
             receipt_id: outcome.receipt_id,
             receipt: outcome.receipt,
             verified: outcome.verified,
+            response_interruption: outcome.response_interruption,
             detail: outcome.detail,
             at: context.at,
             local_policy_applied: Some(outcome.local_policy_applied),

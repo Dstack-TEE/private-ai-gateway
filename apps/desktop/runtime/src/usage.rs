@@ -11,7 +11,7 @@ use rusqlite::{
 use rusqlite_migration::{Migrations, M};
 
 use desktop_core::{
-    contracts::{RequestActivity, UsageSummary},
+    contracts::{RequestActivity, ResponseInterruption, UsageSummary},
     private_fs::{self, Publish},
     usage::{UsageModelPoint, UsagePage, UsagePoint, UsageQuery},
 };
@@ -108,10 +108,10 @@ impl UsageStore {
                    id, session_id, at, agent, model, method, path, status, streamed,
                    receipt_id, verified, detail, locally_constrained, rewritten,
                    left_device, input_tokens, output_tokens, cache_read_tokens,
-                   cache_write_tokens, cost_usd, updated_at
+                   cache_write_tokens, cost_usd, response_interruption, updated_at
                  ) VALUES (
                    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
-                   ?14, ?15, ?16, ?17, ?18, ?19, ?20, unixepoch()
+                   ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, unixepoch()
                  )
                  ON CONFLICT(id) DO UPDATE SET
                    session_id = excluded.session_id,
@@ -133,6 +133,7 @@ impl UsageStore {
                    cache_read_tokens = coalesce(excluded.cache_read_tokens, usage_records.cache_read_tokens),
                    cache_write_tokens = coalesce(excluded.cache_write_tokens, usage_records.cache_write_tokens),
                    cost_usd = coalesce(excluded.cost_usd, usage_records.cost_usd),
+                   response_interruption = nullif(max(coalesce(usage_records.response_interruption, 0), coalesce(excluded.response_interruption, 0)), 0),
                    updated_at = unixepoch()",
                 params![
                     item.id,
@@ -155,6 +156,7 @@ impl UsageStore {
                     item.cache_read_tokens,
                     item.cache_write_tokens,
                     item.cost_usd,
+                    item.response_interruption.map(|cause| cause as u8),
                 ],
             )
             .map_err(|error| format!("Cannot save usage: {error}"))?;
@@ -396,6 +398,7 @@ const MIGRATIONS_SLICE: &[M<'_>] = &[
     M::up(SCHEMA_V1),
     // The receipt document as the service returned it (spec §7.2).
     M::up("ALTER TABLE usage_records ADD COLUMN receipt TEXT;"),
+    M::up("ALTER TABLE usage_records ADD COLUMN response_interruption INTEGER CHECK (response_interruption IN (1, 2));"),
 ];
 const MIGRATIONS: Migrations<'_> = Migrations::from_slice(MIGRATIONS_SLICE);
 
@@ -578,9 +581,15 @@ fn query_all<T>(
 
 const COLUMNS: &str = "id, session_id, method, path, model, status, streamed, receipt_id, verified,
      detail, at, agent, locally_constrained, rewritten, left_device, input_tokens,
-     output_tokens, cache_read_tokens, cache_write_tokens, cost_usd";
+     output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, response_interruption";
 
 fn row_to_activity(row: &Row<'_>) -> rusqlite::Result<RequestActivity> {
+    let response_interruption = match row.get::<_, Option<i64>>(20)? {
+        None => None,
+        Some(1) => Some(ResponseInterruption::ClientCancelled),
+        Some(2) => Some(ResponseInterruption::ProtectionRevoked),
+        Some(value) => return Err(rusqlite::Error::IntegralValueOutOfRange(20, value)),
+    };
     Ok(RequestActivity {
         id: row.get(0)?,
         session_id: row.get(1)?,
@@ -591,6 +600,7 @@ fn row_to_activity(row: &Row<'_>) -> rusqlite::Result<RequestActivity> {
         streamed: row.get(6)?,
         receipt_id: row.get(7)?,
         verified: row.get(8)?,
+        response_interruption,
         detail: row.get(9)?,
         at: row.get(10)?,
         agent: row.get(11)?,
@@ -658,6 +668,7 @@ mod tests {
             streamed: true,
             receipt_id: Some(format!("receipt-{id}")),
             verified: Some(true),
+            response_interruption: None,
             detail: "receipt verified".to_string(),
             at,
             agent: Some(agent.to_string()),
@@ -943,7 +954,9 @@ mod tests {
             store.active_session().unwrap(),
             Some(("session-2".into(), 5))
         );
-        assert_eq!(store.get("kept").unwrap().unwrap().session_id, "session-2");
+        let kept = store.get("kept").unwrap().unwrap();
+        assert_eq!(kept.session_id, "session-2");
+        assert_eq!(kept.response_interruption, None);
         assert_eq!(store.receipt("kept").unwrap(), Some(Some(receipt.into())));
     }
 

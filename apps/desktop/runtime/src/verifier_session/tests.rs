@@ -1,4 +1,5 @@
 use super::*;
+use desktop_core::contracts::ResponseInterruption;
 
 struct HttpService {
     base_url: String,
@@ -938,6 +939,7 @@ async fn stale_verifier_generation_cannot_record_activity() {
         receipt_id: Some("stale-receipt".to_string()),
         receipt: None,
         verified: Some(false),
+        response_interruption: None,
         detail: "late verdict".to_string(),
         at: 1,
         local_policy_applied: Some(true),
@@ -986,6 +988,7 @@ async fn a_verdict_saves_the_checked_receipt_with_its_record() {
         receipt_id: Some("rcpt-1".to_string()),
         receipt: Some(receipt.to_string()),
         verified: Some(true),
+        response_interruption: None,
         detail: "receipt verified".to_string(),
         at: 1,
         local_policy_applied: Some(true),
@@ -1002,6 +1005,62 @@ async fn a_verdict_saves_the_checked_receipt_with_its_record() {
         manager.usage.receipt("request-1").unwrap(),
         Some(Some(receipt.to_string()))
     );
+}
+
+#[tokio::test]
+async fn response_interruption_survives_usage_updates_and_revocation_takes_precedence() {
+    let (events, _) = tokio::sync::mpsc::channel(8);
+    let manager = SessionManager::new(
+        ProxyState::new(events, std::time::Duration::ZERO).unwrap(),
+        Arc::new(UsageStore::memory().unwrap()),
+        Arc::new(WaitingSidecar),
+        Handle::current(),
+        AppState::default(),
+    );
+    let generation = manager.lock().unwrap().generation;
+    let event = |status, response_interruption| ProxyEvent {
+        generation,
+        request_id: "request-1".into(),
+        session_id: "session-1".into(),
+        agent: Some("codex".into()),
+        method: "POST".into(),
+        path: "/v1/responses".into(),
+        model: None,
+        status,
+        streamed: true,
+        receipt_id: Some("rcpt-1".into()),
+        receipt: None,
+        verified: None,
+        response_interruption,
+        detail: String::new(),
+        at: 1,
+        local_policy_applied: None,
+        rewritten: None,
+        left_device: true,
+        input_tokens: None,
+        output_tokens: None,
+        cache_read_tokens: None,
+        cache_write_tokens: None,
+        cost_usd: None,
+    };
+    let check = |expected| {
+        let stored = manager.usage.get("request-1").unwrap().unwrap();
+        let current = &manager.snapshot().activity[0];
+        assert_eq!(stored.response_interruption, Some(expected));
+        assert_eq!(current.response_interruption, Some(expected));
+        assert_eq!(stored.status, current.status);
+        assert_eq!(stored.verified, None);
+        assert_eq!(current.verified, None);
+    };
+
+    manager.record_proxy_event(event(200, Some(ResponseInterruption::ClientCancelled)));
+    manager.record_proxy_event(event(200, None));
+    check(ResponseInterruption::ClientCancelled);
+
+    manager.record_proxy_event(event(502, Some(ResponseInterruption::ProtectionRevoked)));
+    manager.record_proxy_event(event(200, Some(ResponseInterruption::ClientCancelled)));
+    check(ResponseInterruption::ProtectionRevoked);
+    assert_eq!(manager.usage.get("request-1").unwrap().unwrap().status, 502);
 }
 
 use serde_json::json;
@@ -1021,6 +1080,7 @@ fn receipt_activity(id: &str, session_id: &str, status: u16, detail: &str) -> Re
         streamed: true,
         receipt_id: Some("rcpt-merge".to_string()),
         verified: Some(status < 400),
+        response_interruption: None,
         detail: detail.to_string(),
         at: 101,
         agent: Some("claude-code".to_string()),
@@ -1050,6 +1110,7 @@ fn proxy_receipt_and_usage_events_merge_into_one_complete_activity() {
             streamed: true,
             receipt_id: Some("rcpt-merge".to_string()),
             verified: None,
+            response_interruption: None,
             detail: "Awaiting receipt verification".to_string(),
             at: 100,
             agent: Some("claude-code".to_string()),
@@ -1079,6 +1140,7 @@ fn proxy_receipt_and_usage_events_merge_into_one_complete_activity() {
             streamed: true,
             receipt_id: None,
             verified: None,
+            response_interruption: None,
             detail: String::new(),
             at: 102,
             agent: Some("claude-code".to_string()),

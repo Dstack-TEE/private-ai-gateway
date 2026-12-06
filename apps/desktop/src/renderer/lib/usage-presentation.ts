@@ -3,9 +3,8 @@ import { AGENTS, type RequestActivity, type Tone } from "../../shared/contracts"
 import { formatCompact } from "./format";
 
 export function isStreamCancelled(activity: RequestActivity): boolean {
-  // Existing usage records persist the verifier's cancellation detail.
   return activity.leftDevice && activity.verified === null && Boolean(activity.receiptId)
-    && activity.detail === "Response stream was canceled or protection stopped; no complete response receipt was recorded.";
+    && activity.responseInterruption === "clientCancelled";
 }
 
 export function outcomeOf(activity: RequestActivity): { label: string; tone: Tone; icon: typeof ShieldCheck } {

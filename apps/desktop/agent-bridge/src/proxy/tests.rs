@@ -1609,6 +1609,10 @@ async fn token_revocation_interrupts_a_stream_after_its_first_chunk() {
     .unwrap();
     assert!(failure.left_device);
     assert!(failure.detail.contains("revoked"));
+    assert_eq!(
+        failure.response_interruption,
+        Some(ResponseInterruption::ProtectionRevoked)
+    );
 }
 
 #[tokio::test]

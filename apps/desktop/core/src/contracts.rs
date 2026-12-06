@@ -45,6 +45,16 @@ pub struct ServiceIdentity {
     pub supported_e2ee_versions: Vec<String>,
 }
 
+/// Why response delivery ended early. The values are stored in the usage
+/// database, with revocation taking precedence when both causes are reported.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, TS, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "camelCase")]
+#[repr(u8)]
+pub enum ResponseInterruption {
+    ClientCancelled = 1,
+    ProtectionRevoked = 2,
+}
+
 /// One request seen by the local proxy: forwarded through the verifier (with
 /// its receipt verdict) or answered locally (rejected before any receipt).
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
@@ -63,6 +73,8 @@ pub struct RequestActivity {
     pub receipt_id: Option<String>,
     #[ts(optional = false)]
     pub verified: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub response_interruption: Option<ResponseInterruption>,
     pub detail: String,
     pub at: u64,
     /// The connected agent that sent it, when it presented a token.
@@ -857,6 +869,7 @@ mod typescript {
             VerificationCheck,
             ServiceIdentity,
             SourceProvenance,
+            ResponseInterruption,
             RequestActivity,
             UsageSummary,
             CatalogSummary,
