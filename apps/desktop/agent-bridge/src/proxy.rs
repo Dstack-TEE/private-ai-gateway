@@ -32,6 +32,8 @@ use std::{
     time::Duration,
 };
 
+use std::sync::atomic::AtomicBool;
+
 use axum::{
     body::{to_bytes, Body, Bytes},
     extract::State,
@@ -77,6 +79,9 @@ const VERIFIER_CALL_TIMEOUT: Duration = Duration::from_millis(100);
 pub const VERIFICATION_WAIT: Duration = Duration::from_secs(30);
 /// The `Retry-After` of a request refused while a session awaits verification.
 const VERIFICATION_RETRY_SECS: u64 = 5;
+/// OpenAI and Anthropic clients retry 5xx responses and honor this header.
+/// One second matches their initial retry delay while the old backend drains.
+const SHUTDOWN_RETRY_SECS: u64 = 1;
 /// The error code for a model the catalog lacks.
 const MODEL_NOT_FOUND: &str = "model_not_found";
 const EMBEDDING_MODELS_PATH: &str = "/v1/embeddings/models";
@@ -199,6 +204,9 @@ struct Credentials {
 
 pub struct ProxyState {
     session: RwLock<Session>,
+    /// Set before the Local API enters its listener drain. Existing keep-alive
+    /// connections then receive the same retryable response as new ones.
+    draining: AtomicBool,
     /// Wakes the requests waiting for a verification on every publication.
     session_published: tokio::sync::Notify,
     verification_wait: Duration,
@@ -257,6 +265,7 @@ impl ProxyState {
     ) -> Result<Arc<Self>, String> {
         Ok(Arc::new(Self {
             session: RwLock::new(Session::default()),
+            draining: AtomicBool::new(false),
             session_published: tokio::sync::Notify::new(),
             verification_wait,
             pending_since: RwLock::new(None),
@@ -271,6 +280,17 @@ impl ProxyState {
             #[cfg(test)]
             pause: std::sync::Mutex::new(None),
         }))
+    }
+
+    pub fn draining(&self) -> bool {
+        self.draining.load(Ordering::Acquire)
+    }
+
+    /// Cancels deliveries only when the Local API drain deadline has forced
+    /// the backend to stop. The resulting audit is protection-revoked rather
+    /// than a client cancellation.
+    pub fn stop_for_shutdown(&self) {
+        self.revoke_deliveries();
     }
 
     /// How a request for a model the catalog lacks has it read again.
@@ -636,6 +656,11 @@ impl Rejection {
                 .headers_mut()
                 .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
         }
+        if self.code == "shutdown_in_progress" {
+            response
+                .headers_mut()
+                .insert(header::CONNECTION, HeaderValue::from_static("close"));
+        }
         response
     }
 }
@@ -658,21 +683,31 @@ pub fn bind_std(addr: SocketAddr) -> Result<std::net::TcpListener, String> {
 pub async fn serve(
     state: Arc<ProxyState>,
     listener: std::net::TcpListener,
-    shutdown: CancellationToken,
+    drain: CancellationToken,
+    close: CancellationToken,
 ) -> Result<(), String> {
     listener
         .set_nonblocking(true)
         .map_err(|error| format!("Cannot configure the local listener: {error}"))?;
     let listener = TcpListener::from_std(listener)
         .map_err(|error| format!("Cannot use the local listener: {error}"))?;
-    desktop_core::serve::serve(
+    let state_for_drain = state.clone();
+    let drain_signal = async move {
+        drain.cancelled().await;
+        state_for_drain.draining.store(true, Ordering::Release);
+    };
+    let drain = desktop_core::serve::serve_with_drain(
         listener,
-        router(state),
+        router(state.clone()),
+        routes::draining_router(state),
         MAX_CONNECTIONS,
-        shutdown.cancelled_owned(),
+        drain_signal,
+        close.cancelled_owned(),
     )
-    .await
     .await;
+    // A rebind closes the listener before existing streams finish. Keep those
+    // connections alive independently of the endpoint task.
+    tokio::spawn(drain);
     Ok(())
 }
 
@@ -685,8 +720,26 @@ async fn relay(
     path: &'static str,
 ) -> Response {
     // Only a recognized caller waits.
-    if let Err(rejection) = state.authorize(&headers, path) {
-        return reject(&state, None, "POST", path, None, surface, rejection);
+    let initial_auth = match state.authorize(&headers, path) {
+        Ok(auth) => auth,
+        Err(rejection) => return reject(&state, None, "POST", path, None, surface, rejection),
+    };
+    if state.draining() {
+        let rejection = Rejection::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "shutdown_in_progress",
+            "The Local API is restarting; retry shortly",
+        )
+        .retry_after(Some(SHUTDOWN_RETRY_SECS));
+        return reject(
+            &state,
+            Some(initial_auth.agent),
+            "POST",
+            path,
+            None,
+            surface,
+            rejection,
+        );
     }
     state.verification_settled().await;
     // The restart that ends an outage changes the credential epoch; what was

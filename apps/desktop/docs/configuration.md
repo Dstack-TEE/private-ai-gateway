@@ -326,8 +326,10 @@ helper's DACL may grant modification rights only to those principals.
   are refused at once with `503` and a `Retry-After` header. A request that was
   already being sent when verification was lost is ended: it may have reached
   the service, so its error says that delivery is unknown and carries no
-  `Retry-After`. While the background service itself restarts, nothing listens, and a
-  client's own connection retry applies. A Local API address change rewrites
+  `Retry-After`. While the background service itself restarts, the Local API
+  listener stays open during its drain and answers new authenticated requests
+  with `503` and `Retry-After`; after the old process exits, a client's own
+  connection retry applies. A Local API address change rewrites
   them to the new address, unless the background service has not verified a catalog since
   it started; then they keep the previous address, where the Local API no
   longer listens, until verification projects them again.

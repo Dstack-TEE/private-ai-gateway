@@ -21,6 +21,34 @@ pub fn router(state: Arc<ProxyState>) -> Router {
         .with_state(state)
 }
 
+/// Router used while the backend is draining. It authenticates the caller
+/// before returning a retryable response, but never reads or forwards a body.
+pub fn draining_router(state: Arc<ProxyState>) -> Router {
+    Router::new().fallback(draining).with_state(state)
+}
+
+async fn draining(State(state): State<Arc<ProxyState>>, headers: HeaderMap, uri: Uri) -> Response {
+    let path = uri.path();
+    let surface = match path {
+        "/v1/messages" | "/v1/messages/count_tokens" => Surface::Messages,
+        "/v1/responses" | "/v1/responses/compact" => Surface::Responses,
+        "/v1/systemone" => Surface::SystemOne,
+        "/v1/images/generations" => Surface::Images,
+        "/v1/audio/transcriptions" => Surface::AudioTranscriptions,
+        _ => Surface::ChatCompletions,
+    };
+    if let Err(rejection) = state.authorize(&headers, path) {
+        return rejection.response(surface);
+    }
+    Rejection::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "shutdown_in_progress",
+        "The Local API is restarting; retry shortly",
+    )
+    .retry_after(Some(SHUTDOWN_RETRY_SECS))
+    .response(surface)
+}
+
 async fn health(State(state): State<Arc<ProxyState>>) -> Response {
     let session = state.session();
     let models = session
@@ -36,6 +64,15 @@ pub(super) async fn models(State(state): State<Arc<ProxyState>>, headers: Header
         Ok(auth) => auth,
         Err(rejection) => return rejection.response(surface),
     };
+    if state.draining() {
+        return Rejection::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "shutdown_in_progress",
+            "The Local API is restarting; retry shortly",
+        )
+        .retry_after(Some(SHUTDOWN_RETRY_SECS))
+        .response(surface);
+    }
     state.verification_settled().await;
     let session = state.session();
     match (session.verified, session.catalog) {
@@ -65,6 +102,15 @@ async fn usage(State(state): State<Arc<ProxyState>>, headers: HeaderMap, uri: Ur
     let path = "/v1/usage";
     if let Err(rejection) = state.authorize(&headers, path) {
         return rejection.response(surface);
+    }
+    if state.draining() {
+        return Rejection::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "shutdown_in_progress",
+            "The Local API is restarting; retry shortly",
+        )
+        .retry_after(Some(SHUTDOWN_RETRY_SECS))
+        .response(surface);
     }
     state.verification_settled().await;
     let auth = match state.authorize(&headers, path) {

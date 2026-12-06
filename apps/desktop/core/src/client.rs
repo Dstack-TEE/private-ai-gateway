@@ -392,6 +392,11 @@ impl Client {
                 };
                 match watched {
                     Watched::State(state) => {
+                        // The event stream is opened only after the version
+                        // handshake accepts this backend's build. A follower
+                        // that did not start it still establishes ownership
+                        // once its first state arrives.
+                        APP_STARTED.store(true, Ordering::Release);
                         client.states.send_replace(*state);
                         recovering = None;
                         supervised_until = None;
