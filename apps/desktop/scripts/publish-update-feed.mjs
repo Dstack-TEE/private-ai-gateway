@@ -106,7 +106,7 @@ async function advance(channel) {
       upload(key, "application/json", `${JSON.stringify(candidate, null, 2)}\n`);
       advanced = true;
     }
-    if (channel === "beta" && name === "latest.json") {
+    if (name === "latest.json") {
       // A retry can catch the installer up after the manifest already advanced.
       const version = advances ? release.version : current;
       const versionKey = `${directory}/latest-version`;

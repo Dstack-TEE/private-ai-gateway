@@ -220,6 +220,20 @@ Verify the public `desktop/stable/latest.json` announces 0.12.2 and that both
 0.13.0-beta.1, unless a newer release has already advanced them. Confirm all
 three responses carry `Cache-Control: no-cache` before the next desktop release.
 
+After the stable `latest-version` publisher merges and before the install
+scripts switch to it, seed the stable version file from `main`:
+
+```sh
+gh workflow run desktop-update-feed.yml --repo Dstack-TEE/private-ai-gateway \
+  --ref main -f tag=desktop-v0.13.0
+```
+
+After the workflow succeeds, verify that
+`https://pkg.redpill.ai/desktop/stable/latest-version` matches the stable
+`latest.json` version and carries `Cache-Control: no-cache`. To restore a
+missing version file later, run the same workflow from `main` with the
+currently promoted stable tag.
+
 #### Pre-tag live E2E gate
 
 Run the full [live E2E candidate gate](#live-end-to-end-test) on the current
