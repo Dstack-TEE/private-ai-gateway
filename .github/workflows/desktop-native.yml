@@ -406,6 +406,20 @@ jobs:
     uses: ./.github/workflows/desktop-update-feed.yml
     with:
       tag: ${{ github.ref_name }}
+      mode: r2
+    secrets:
+      PKG_REPO_R2_ACCESS_KEY_ID: ${{ secrets.PKG_REPO_R2_ACCESS_KEY_ID }}
+      PKG_REPO_R2_SECRET_ACCESS_KEY: ${{ secrets.PKG_REPO_R2_SECRET_ACCESS_KEY }}
+
+  legacy-feed-bridge:
+    needs: [version, update-feed]
+    if: ${{ !cancelled() && needs.update-feed.result == 'success' && needs.version.outputs.channel == 'stable' }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/desktop-update-feed.yml
+    with:
+      tag: ${{ github.ref_name }}
+      mode: bridge
     secrets:
       PKG_REPO_R2_ACCESS_KEY_ID: ${{ secrets.PKG_REPO_R2_ACCESS_KEY_ID }}
       PKG_REPO_R2_SECRET_ACCESS_KEY: ${{ secrets.PKG_REPO_R2_SECRET_ACCESS_KEY }}
