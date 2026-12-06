@@ -463,7 +463,10 @@ fn update(app: &AppHandle, state: &AppState) {
                 shown.agents = Some(agents);
                 refresh_agents(app);
             }
-            let icon = (protection.phase == ProtectionPhase::Protected, shown.icon.1);
+            let icon = (
+                protection_icon_is_protected(protection.phase, shown.icon.0),
+                shown.icon.1,
+            );
             if let Err(error) = show_icon(app, &mut shown.icon, icon) {
                 tracing::warn!("Cannot update tray protection state: {error}");
             }
@@ -471,6 +474,17 @@ fn update(app: &AppHandle, state: &AppState) {
     }
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         let _ = tray.set_tooltip(Some(tooltip(&protection.title)));
+    }
+}
+
+fn protection_icon_is_protected(phase: ProtectionPhase, last_known: bool) -> bool {
+    match phase {
+        ProtectionPhase::Protected => true,
+        // The newer backend continues protecting while this client waits for
+        // a restart. Keep the last known icon, and leave an unknown state
+        // unprotected rather than claiming a verified connection.
+        ProtectionPhase::AppUpdated => last_known,
+        _ => false,
     }
 }
 
@@ -707,5 +721,21 @@ mod tests {
         let (art, bottom) = rest.split_at(artwork.rgba().len());
         assert!(top.iter().chain(bottom).all(|&byte| byte == 0));
         assert_eq!(art, artwork.rgba());
+    }
+
+    #[test]
+    fn restart_required_keeps_only_the_last_known_protection_icon() {
+        assert!(protection_icon_is_protected(
+            ProtectionPhase::Protected,
+            false
+        ));
+        assert!(protection_icon_is_protected(
+            ProtectionPhase::AppUpdated,
+            true
+        ));
+        assert!(!protection_icon_is_protected(
+            ProtectionPhase::AppUpdated,
+            false
+        ));
     }
 }
