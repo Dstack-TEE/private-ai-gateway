@@ -11,7 +11,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "../components/ui/tabs"
 import { UsageChart, type UsageMetric } from "../components/usage-chart";
 import { StateLabel } from "../components/state-label";
 import { HoverDetails } from "../components/hint";
-import { agentName, currency, formatTokens, outcomeOf, usageTokens } from "../lib/usage-presentation";
+import { agentName, currency, formatTokens, isStreamCancelled, outcomeOf, usageTokens } from "../lib/usage-presentation";
 import { USAGE_PAGE_SIZES, USAGE_SEARCH_DEFAULTS, usageDateBounds, usageDateLabel, usageDateSearch, usageDateSelection, type UsageSearch } from "../lib/usage-dates";
 import { Field, FieldError, FieldLabel, FieldSet, FieldLegend } from "../components/ui/field";
 import { Alert, AlertDescription, AlertTitle } from "../components/ui/alert";
@@ -180,8 +180,9 @@ function UsageStats({ page }: { page?: UsagePage }): React.JSX.Element {
 
 function Evidence({ activity }: { activity: RequestActivity }): React.JSX.Element {
   const outcome = outcomeOf(activity);
+  const cancelled = isStreamCancelled(activity);
   const receiptVerified = activity.leftDevice && activity.verified === true && Boolean(activity.receiptId);
-  const ReceiptIcon = !activity.leftDevice ? Ban : receiptVerified ? ShieldCheck : ShieldX;
+  const ReceiptIcon = cancelled ? outcome.icon : !activity.leftDevice ? Ban : receiptVerified ? ShieldCheck : ShieldX;
   const failed = activity.leftDevice && (activity.status < 200 || activity.status >= 300);
   const deliveryUnconfirmed = activity.leftDevice
     && activity.verified !== false
@@ -200,8 +201,8 @@ function Evidence({ activity }: { activity: RequestActivity }): React.JSX.Elemen
     <VerificationVerdict
       tone={verdictTone}
       icon={ReceiptIcon}
-      title={!activity.leftDevice ? "Request kept on this device" : receiptVerified ? "Signed receipt verified" : activity.verified === false ? "Receipt verification failed" : "No verified receipt"}
-      detail={!activity.leftDevice ? "Nothing was sent to the provider. No remote receipt is needed." : activity.verified === false ? "Receipt audit failed. Content may already have reached the client and cannot be retracted. See the recorded reason below." : receiptVerified ? "The signed receipt matches the request and response bytes recorded by the verifier." : "No successful verification result is recorded for this request."}
+      title={cancelled ? "Response stream cancelled" : !activity.leftDevice ? "Request kept on this device" : receiptVerified ? "Signed receipt verified" : activity.verified === false ? "Receipt verification failed" : "No verified receipt"}
+      detail={cancelled ? activity.detail : !activity.leftDevice ? "Nothing was sent to the provider. No remote receipt is needed." : activity.verified === false ? "Receipt audit failed. Content may already have reached the client and cannot be retracted. See the recorded reason below." : receiptVerified ? "The signed receipt matches the request and response bytes recorded by the verifier." : "No successful verification result is recorded for this request."}
     />
     <dl className="grid grid-cols-[82px_minmax(0,1fr)] gap-x-4 gap-y-4.5 text-sm max-[440px]:grid-cols-1">
       <EvidenceTerm>Request</EvidenceTerm>
@@ -245,7 +246,7 @@ function Evidence({ activity }: { activity: RequestActivity }): React.JSX.Elemen
         </>
       )}
     </dl>
-    {activity.detail && (activity.leftDevice && [402, 403, 429].includes(activity.status)
+    {!cancelled && activity.detail && (activity.leftDevice && [402, 403, 429].includes(activity.status)
       ? <p className="text-sm break-words">{activity.detail}</p>
       : <ProofNote label="Verification details" title="Verification details" className="break-words whitespace-pre-wrap">{activity.detail}</ProofNote>)}
     {activity.leftDevice && <ProofNote label="Verification scope" title="What verification checks">

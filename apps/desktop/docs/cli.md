@@ -306,6 +306,11 @@ Responses:
 
 - Responses stream through byte-exact while the proxy digests the wire bytes.
   Receipt checks never delay delivery or retract delivered bytes.
+- After a client disconnects, the proxy gives the upstream response up to
+  three seconds to finish. It audits a complete response as usual, including
+  when the client closes after the stream's terminal event. At the deadline,
+  it closes any unfinished upstream response and records its receipt exchange
+  as cancelled.
 - For each POST response with an `X-Receipt-Id`, the proxy records the receipt
   id and body digests, keeping the last 256 exchanges. After delivery it
   fetches the receipt and the session it cites, using the request's bearer

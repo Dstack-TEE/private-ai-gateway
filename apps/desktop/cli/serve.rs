@@ -17,6 +17,7 @@ use std::collections::VecDeque;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use crate::aci::types::AttestationReport;
 use crate::capture::{tee, CompletionHook, StreamEnd};
@@ -58,6 +59,8 @@ use report::{
     default_reporter, identity_event, json_event_sink, json_reporter, lifecycle_json,
     write_json_event,
 };
+
+const DISCONNECT_DRAIN_GRACE: Duration = Duration::from_secs(3);
 
 /// Headers that select E2EE v2, v2.1, or the legacy encrypted transport.
 /// `private-ai-proxy serve` exposes a plaintext local API, so even a partial encrypted
@@ -1213,18 +1216,31 @@ async fn proxy_inference(
             }
         }
     };
-    // Own the upstream body in a bounded producer task. If an Agent stops
-    // reading after its protocol-level terminal event, the receiver closes;
-    // the producer then drains without buffering so the full wire digest and
-    // receipt audit still complete. While the Agent is connected, the bounded
-    // channel preserves normal backpressure.
+    // Preserve backpressure while the client is connected. After a disconnect,
+    // allow a short drain for clients that close upon a protocol terminal event.
+    // If upstream has not reached EOF by then, dropping the tee aborts the
+    // upstream response and records the partial digest as cancelled.
     let (sender, mut receiver) = tokio::sync::mpsc::channel(4);
     tokio::spawn(async move {
         let mut stream = Box::pin(tee(upstream, hook));
-        let mut downstream_open = true;
-        while let Some(item) = stream.next().await {
-            if downstream_open && sender.send(item).await.is_err() {
-                downstream_open = false;
+        loop {
+            let item = tokio::select! {
+                biased;
+                _ = sender.closed() => break,
+                item = stream.next() => item,
+            };
+            let Some(item) = item else { return };
+            if sender.send(item).await.is_err() {
+                break;
+            }
+        }
+        let deadline = tokio::time::sleep(DISCONNECT_DRAIN_GRACE);
+        tokio::pin!(deadline);
+        loop {
+            tokio::select! {
+                biased;
+                _ = &mut deadline => break,
+                item = stream.next() => if item.is_none() { break; },
             }
         }
     });

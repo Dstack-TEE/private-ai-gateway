@@ -1,9 +1,16 @@
-import { Ban, Shield, ShieldCheck, ShieldX, TriangleAlert } from "lucide-react";
+import { Ban, CircleStop, Shield, ShieldCheck, ShieldX, TriangleAlert } from "lucide-react";
 import { AGENTS, type RequestActivity, type Tone } from "../../shared/contracts";
 import { formatCompact } from "./format";
 
+export function isStreamCancelled(activity: RequestActivity): boolean {
+  // Existing usage records persist the verifier's cancellation detail.
+  return activity.leftDevice && activity.verified === null && Boolean(activity.receiptId)
+    && activity.detail === "Response stream was canceled or protection stopped; no complete response receipt was recorded.";
+}
+
 export function outcomeOf(activity: RequestActivity): { label: string; tone: Tone; icon: typeof ShieldCheck } {
   if (!activity.leftDevice) return { label: "Blocked locally", tone: "neutral", icon: Ban };
+  if (isStreamCancelled(activity)) return { label: "Cancelled", tone: "neutral", icon: CircleStop };
   if (activity.verified === false) return { label: "Verification failed", tone: "danger", icon: TriangleAlert };
   if (activity.status < 200 || activity.status >= 300) return { label: "Upstream failed", tone: "danger", icon: TriangleAlert };
   if (activity.verified === true) return { label: "Protected", tone: "success", icon: ShieldCheck };
