@@ -1,10 +1,11 @@
 #!/bin/sh
 [ "$1" = configure ] || exit 0
 
+add_repository=true
 if [ -r /usr/share/debconf/confmodule ]; then
     . /usr/share/debconf/confmodule
     if db_get shared/private-ai-proxy/add-repository && [ "$RET" = false ]; then
-        exit 0
+        add_repository=false
     fi
 fi
 
@@ -43,6 +44,19 @@ EOF
     chmod 0644 "$temporary" && mv -nT -- "$temporary" "$target"
 )
 
-configure_repository ||
-    printf '%s\n' 'private-ai-proxy: could not configure the APT repository' >&2
+if [ "$add_repository" = true ]; then
+    configure_repository ||
+        printf '%s\n' 'private-ai-proxy: could not configure the APT repository' >&2
+fi
+
+# An interrupted upgrade gets the same old version on dpkg --configure -a.
+if [ -n "${2:-}" ] && [ -z "${DPKG_ROOT:-}${DEBCONF_RECONFIGURE:-}" ]; then
+    if [ -x /usr/sbin/policy-rc.d ]; then
+        policy=0
+        /usr/bin/timeout -k 1s 5s /usr/sbin/policy-rc.d private-ai-proxy.service try-restart \
+            </dev/null >/dev/null 2>&1 || policy=$?
+        case "$policy" in 0|104) ;; *) exit 0 ;; esac
+    fi
+    /usr/libexec/private-ai-proxy/restart-user-service || :
+fi
 exit 0

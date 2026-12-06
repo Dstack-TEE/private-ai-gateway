@@ -639,11 +639,11 @@ Only a manifest with every desktop target advances a feed.
 | Windows desktop via WinGet | WinGet or the signed NSIS updater | Upgrade with WinGet or in the desktop app | Close the app for package manager upgrades |
 | Windows CLI via WinGet | WinGet stable package | `pap update` prints the WinGet upgrade command | Existing processes must close before upgrading |
 | Windows NSIS (current user) | `windows-<arch>` (the updater falls back from `windows-<arch>-nsis`) | In-app: the signed setup runs with `/P /UPDATE /R` | The app stops the owned backend for an update. The installer checks that the backend has exited, preserves connected agents and the user `PATH` entry, and relaunches the app to resume protection. If a check fails before any file is replaced, it relaunches the installed app instead |
-| Linux DEB or RPM with a repository | Stable and beta repositories. Automatic setup for APT and DNF unless opted out. Manual setup for Zypper. | `pap update` and Settings > About show the APT, DNF, or Zypper upgrade command | The next launch starts the new backend |
+| Linux DEB or RPM with a repository | Stable and beta repositories. Automatic setup for APT and DNF unless opted out. Manual setup for Zypper. | `pap update` and Settings > About show the APT, DNF, or Zypper upgrade command | The upgrade queues a graceful restart for a running systemd user service |
 | Linux desktop DEB without its repository | `linux-<arch>-deb` | In-app: `pkexec dpkg -i` (then zenity/kdialog with `sudo -S`, then `sudo`) | The owned backend is stopped first. The relaunched app starts the new backend using the packaged systemd user service when enabled |
 | Linux desktop RPM without its repository | `linux-<arch>-rpm` | In-app: [reuse the registered key or import the embedded release certificate](#linux-release-signing), then run `rpm -U`. Privileged operations use `pkexec` with the same fallbacks as DEB | As DEB |
-| Arch User Repository desktop and CLI packages | Stable releases | Update with an AUR helper or rebuild with `makepkg`. The app shows the AUR package details | The next launch starts the new backend |
-| Arch desktop or CLI package with the pacman repository | Configured repository | Run `sudo pacman -Syu`. Settings > About and `pap update` show this command | The next launch starts the new backend |
+| Arch User Repository desktop and CLI packages | Stable releases | Update with an AUR helper or rebuild with `makepkg`. The app shows the AUR package details | Pacman queues a restart of the running systemd user service. Reopen any open desktop app |
+| Arch desktop or CLI package with the pacman repository | Configured repository | Run `sudo pacman -Syu`. Settings > About and `pap update` show this command | Same as the AUR packages |
 | Arch desktop package without its repository | Version from `latest.json` | Settings > About directs users to `pap update`, which verifies the package against the signed `SHA256SUMS` before `sudo pacman -U ./<file>` | `pap update` restarts the backend after installation |
 | CLI-only DEB without its repository | Same | `pap update` verifies the DEB against the release's signed `SHA256SUMS`, then runs `sudo apt install ./<file>` | `pap update` restarts the backend after installation |
 | CLI-only RPM without its repository | Same | `pap update` verifies the RPM against the signed `SHA256SUMS`, then runs `sudo rpm -U ./<file>` with the release key | As above |
@@ -655,6 +655,26 @@ Only a manifest with every desktop target advances a feed.
 | Portable archive | Same | As above with the archive URL; extract it into a fresh directory | As above |
 | Mac App Store | App Store | App Store | MAS has no feed checks |
 | AppImage (legacy) | None | Unsupported; migrate to a native package manually | — |
+
+DEB, RPM and Arch packages use the same helper to queue
+`systemctl --user --no-block try-restart` in each running user manager.
+The DEB runs it when configuring an upgrade, including when
+`dpkg --configure -a` finishes an interrupted upgrade. The RPM runs it from
+the incoming package's `%posttrans`, using a flag from `%post` to identify
+upgrades on older RPM versions. Both reload user managers first. The
+Arch and AUR packages use a pacman post-transaction hook after Arch's
+user-manager reload hook.
+
+A stopped unit stays stopped, and the upgrade leaves enablement alone.
+Systemd sends SIGTERM to the supervised backend, which drains for up to 30
+seconds and keeps the protection session and connected-agent configuration
+for the new backend. The package transaction can finish while the backends
+drain. Reopen any open desktop app to load the new GUI.
+
+The helper skips chroots, systems without a running systemd manager and
+versions of systemd that cannot reach another user's manager. DEB packages
+also honor `policy-rc.d`. A detached backend keeps running until it is
+restarted by the user or a client.
 
 The install scripts check whether the target CLI supports installer restarts.
 Earlier target releases, including 0.12.0, retain the original script behavior.
@@ -683,21 +703,20 @@ sorts a trailing letter segment before the release (`vercmp`). Every earlier pac
 `0.2.0~beta.1`, including the RPMs published as `0.1.7-0.beta.n.1` and the
 0.1.7-beta.1 desktop RPM published as `0.1.7-beta.1-1`, so they update in place.
 
-The packages do not check for running processes, like the Chrome, VS Code and
-Firefox packages: dpkg, rpm and pacman already refuse files that another
-package owns, and replacing the executables of a running program is safe on
-Linux. A backend keeps running its old build until it stops; the next client
-command restarts a backend from another build. Run `pap --yes service stop` as
-the owning user to switch at once. Package metadata (name,
+Package managers can replace running executables on Linux and refuse files
+owned by another package. On supported distributions, the upgrade then
+restarts the active systemd user service. A backend outside that service
+keeps running its old build until it stops. Run `pap service restart` as
+the owning user to switch it to the new build. Package metadata (name,
 maintainer, homepage and the desktop description) comes from the brand
 configuration, as Tauri's does, and every entry carries the commit time (or
 `SOURCE_DATE_EPOCH`), so pacman's file checks match.
 
-Package pre-removal hooks run only for an actual removal. They disable the
+Package pre-removal hooks clean up only for an actual removal. They disable the
 per-user login service, stop the backend, and restore managed agent settings for
-users reachable from the package script. Upgrade hooks remain no-ops, so an
-upgrade can replace files while a backend is running. Cleanup failures are
-reported and do not block removal. See [Uninstall](../../../docs/private-ai-proxy-install.md#uninstall)
+users reachable from the package script. Restart hooks run after package
+replacement and preserve the protection session and managed agent settings.
+Cleanup failures are reported and do not block removal. See [Uninstall](../../../docs/private-ai-proxy-install.md#uninstall)
 for recovery steps when a user service is unavailable.
 
 ### Linux release signing

@@ -449,6 +449,16 @@ recognizes both automatic and manual repository setups when the source is enable
 | Windows PowerShell installer | Run `pap update`. After the CLI exits, the verified installer replaces it in its existing installation directory. |
 | Desktop app | Check for updates in Settings > About. For Mac App Store installs, use the App Store. |
 
+Starting with 0.14.0, APT, RPM and Arch package upgrades queue a graceful
+restart for a running systemd user service, preserving the protection session
+and connected-agent configuration. The upgrade can finish while the service is
+still draining. If you left the 0.13.0 desktop app open during the upgrade, it
+still shows the old `pap service start` message. Quit and reopen the app. From
+0.14.0 onward, an app left open during an upgrade shows **Restart required**
+with a **Relaunch** button. If the backend runs outside systemd or your version
+of systemd lacks cross-user access, run `pap service restart` to switch a running
+backend to the new version.
+
 ## Uninstall
 
 Uninstalling the desktop or CLI package removes any APT or DNF repository file

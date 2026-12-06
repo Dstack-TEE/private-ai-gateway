@@ -43,10 +43,10 @@ upgrade_signed_rpm() {
 }
 
 case "$row" in
-  ubuntu-deb-opencode)
+  *-deb-opencode)
     DEBIAN_FRONTEND=noninteractive apt-get install -y "$packages"/private-ai-proxy-cli-*.deb
     ;;
-  fedora-rpm-bun|fedora43-rpm-bun)
+  *-rpm-bun)
     package="$packages/private-ai-proxy-cli-$version-linux-x64.rpm"
     if [[ "$row" == fedora43-rpm-bun && "$action" == upgrade && -n "${PAP_E2E_PUBLISHED_TAG:-}" ]]; then
       # Read the signature metadata without enforcing verification on the query.

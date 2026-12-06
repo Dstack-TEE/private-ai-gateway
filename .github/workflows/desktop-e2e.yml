@@ -11,6 +11,7 @@ on:
       - 'apps/desktop/packaging/linux-*.txt'
       - 'apps/desktop/packaging/linux-signing-key.asc'
       - 'apps/desktop/scripts/package-linux.mjs'
+      - 'apps/desktop/src-tauri/installer/*.hook'
       - 'apps/desktop/src-tauri/installer/linux-*.sh'
       - 'apps/desktop/src-tauri/installer/linux-deb-templates'
   schedule:
@@ -178,7 +179,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        row: ${{ fromJSON(inputs.matrix == '' && (inputs.tag == '' && '["ubuntu-deb-opencode","ubuntu-script-npm","fedora-rpm-bun","fedora43-rpm-bun","arch-pacman-opencode"]' || '["ubuntu-deb-opencode","fedora-rpm-bun","fedora43-rpm-bun","arch-pacman-opencode"]') || format('[{0}]', toJSON(inputs.matrix))) }}
+        row: ${{ fromJSON(inputs.matrix == '' && format('["ubuntu-deb-opencode","ubuntu22-deb-opencode","debian12-deb-opencode","debian13-deb-opencode","el9-rpm-bun","fedora-rpm-bun","fedora43-rpm-bun","arch-pacman-opencode"{0}]', inputs.tag == '' && ',"ubuntu-script-npm"' || '') || format('[{0}]', toJSON(inputs.matrix))) }}
     steps:
       - &checkout-systemd
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

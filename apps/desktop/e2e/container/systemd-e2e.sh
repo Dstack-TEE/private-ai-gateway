@@ -12,7 +12,7 @@ if [[ "$skip_request" != true ]]; then
 fi
 uid="$(id -u tester)"
 case "$row" in
-  ubuntu-deb-opencode|fedora-rpm-bun|fedora43-rpm-bun|arch-pacman-opencode) pap=/usr/bin/pap ;;
+  *-deb-opencode|*-rpm-bun|arch-pacman-opencode) pap=/usr/bin/pap ;;
   ubuntu-script-npm) pap=/home/tester/.local/bin/pap ;;
   ubuntu-npm-nvm) pap="$(find /home/tester/.nvm/versions/node -path '*/bin/pap' -print -quit)" ;;
 esac
@@ -21,7 +21,7 @@ agent_path=/home/tester/.local/bin:/home/tester/.npm-global/bin:/home/tester/.op
 agent_dir=/home/tester/.opencode/bin
 expected_opencode_version="$OPENCODE_V2_VERSION"
 case "$row" in
-  fedora-rpm-bun|fedora43-rpm-bun|ubuntu-npm-nvm) expected_opencode_version="$OPENCODE_VERSION" ;;
+  *-rpm-bun|ubuntu-npm-nvm) expected_opencode_version="$OPENCODE_VERSION" ;;
 esac
 if [[ "$row" == ubuntu-npm-nvm ]]; then
   agent_path="$(dirname "$pap"):$agent_path"
@@ -31,6 +31,7 @@ unit=private-ai-proxy.service
 snapshot_dir=/home/tester/.pap-e2e-config-before
 opencode_config=/home/tester/.config/opencode/opencode.json
 opencode_snapshot="$snapshot_dir/opencode.json"
+usage_db=/home/tester/.local/share/org.dstack.private-ai-proxy/usage.sqlite3
 updated_version="${PAP_E2E_RELEASE_TAG#desktop-v}"
 from_tag="$PAP_E2E_FROM_TAG"
 
@@ -107,6 +108,54 @@ wait_for_upgraded_backend() {
 
 installer_restarts_backend() { check "$pap" service installer-restart --help >/dev/null 2>&1; }
 
+prepare_upgrade_user() {
+  local user="$1" enable="$2" user_id
+  useradd --create-home "$user"
+  user_id="$(id -u "$user")"
+  systemctl start "user@$user_id.service"
+  if [[ "$enable" == true ]]; then
+    runuser -u "$user" -- env XDG_RUNTIME_DIR="/run/user/$user_id" systemctl --user enable "$unit"
+  fi
+}
+
+active_session() {
+  check sqlite3 -readonly "$usage_db" 'SELECT session_id, started_at FROM active_session WHERE singleton = 1'
+}
+
+assert_backend_replaced() {
+  local user="$1" old_pid="$2" new_pid
+  for _ in $(seq 1 45); do
+    new_pid="$(systemctl --user --machine="$user@.host" show "$unit" -p MainPID --value)"
+    if [[ "$new_pid" != "$old_pid" && "/proc/$new_pid/exe" -ef /usr/libexec/private-ai-proxy/private-ai-proxy-service ]]; then
+      echo "[$row] Restarted $user's backend from PID $old_pid to $new_pid"
+      return 0
+    fi
+    sleep 1
+  done
+  echo "The package transaction did not replace $user's supervised backend" >&2
+  return 1
+}
+
+assert_arch_chroot_skipped() (
+  root="$(mktemp -d)"
+  trap 'rm -rf "$root"' EXIT
+  # Expose the booted container's /run so the chroot guard is exercised.
+  unshare --mount --propagation private bash -euc '
+    root="$1"
+    mkdir "$root"/{usr,proc,run}
+    ln -s usr/bin "$root/bin"
+    ln -s usr/lib "$root/lib"
+    ln -s usr/lib "$root/lib64"
+    for directory in usr proc run; do
+      mount --bind "/$directory" "$root/$directory"
+    done
+    chroot "$root" /usr/bin/systemd-notify --booted
+    chroot "$root" /usr/bin/systemd-detect-virt --chroot
+    output="$(chroot "$root" /usr/libexec/private-ai-proxy/restart-user-service pacman)"
+    test -z "$output"
+  ' _ "$root"
+)
+
 if [[ "$phase" == prepare ]]; then
   echo "[$row] install"
   for _ in $(seq 1 60); do
@@ -154,7 +203,89 @@ if [[ "$phase" == prepare ]]; then
 
   if [[ -n "$from_tag" ]]; then
     echo "[$row] upgrade $from_tag -> $PAP_E2E_RELEASE_TAG"
-    bash /e2e/container/install-systemd-package.sh upgrade "$PAP_E2E_RELEASE_TAG" /pkg
+    package="/pkg/private-ai-proxy-cli-$updated_version-linux-x64"
+    members=""
+    case "$row" in
+      *-deb-opencode) members="$(dpkg-deb --contents "$package.deb")" ;;
+      *-rpm-bun) members="$(rpm -qpl --nosignature "$package.rpm")" ;;
+      arch-pacman-opencode) members="$(bsdtar -tf "$package.pkg.tar.zst")" ;;
+    esac
+    native_restarts=false
+    if [[ "$members" == *usr/libexec/private-ai-proxy/restart-user-service* ]]; then native_restarts=true; fi
+    if [[ "$native_restarts" == true ]]; then
+      prepare_upgrade_user pap-idle true
+      idle_ctl=(systemctl --user --machine=pap-idle@.host)
+      test "$("${idle_ctl[@]}" show "$unit" -p ActiveState --value)" = inactive
+      prepare_upgrade_user pap-disabled false
+      disabled_ctl=(systemctl --user --machine=pap-disabled@.host)
+      test "$("${disabled_ctl[@]}" show "$unit" -p UnitFileState --value)" = disabled
+      test "$("${disabled_ctl[@]}" show "$unit" -p ActiveState --value)" = inactive
+      if [[ "$skip_request" == true ]]; then
+        # Model a saved session from a previous run without credentials or a
+        # gateway. The supervised backend loads it on startup.
+        userctl stop "$unit"
+        check sqlite3 "$usage_db" "INSERT INTO active_session VALUES (1, 'package-upgrade-fixture', 1)"
+        userctl start "$unit"
+        main_pid="$(userctl show "$unit" -p MainPID --value)"
+        test "$main_pid" -gt 0
+        for _ in {1..15}; do
+          status="$(check "$pap" --json status)"
+          if jq -e '.gateway.sessionId == "package-upgrade-fixture" and .gateway.sessionActive' <<<"$status" >/dev/null; then break; fi
+          sleep 1
+        done
+        jq -e '.gateway.sessionId == "package-upgrade-fixture" and .gateway.sessionActive' <<<"$status" >/dev/null
+      fi
+      session_before="$(active_session)"
+      test -n "$session_before"
+      cp "$opencode_config" "$snapshot_dir/opencode-before-upgrade.json"
+      if [[ "$row" == arch-pacman-opencode ]]; then
+        prepare_upgrade_user pap-active true
+        other_ctl=(systemctl --user --machine=pap-active@.host)
+        "${other_ctl[@]}" start "$unit"
+        other_pid="$("${other_ctl[@]}" show "$unit" -p MainPID --value)"
+        test "$other_pid" -gt 0
+      fi
+    fi
+    if [[ "$native_restarts" == true && "$row" == *-deb-opencode && "$row" != ubuntu-deb-opencode ]]; then
+      echo "[$row] resume the upgrade after an interrupted package transaction"
+      # Repository opt-out must leave the restart part of postinst in effect.
+      printf '%s\n' 'private-ai-proxy-cli shared/private-ai-proxy/add-repository boolean false' | debconf-set-selections
+      DEBIAN_FRONTEND=noninteractive dpkg --unpack "$package.deb"
+      test "$(dpkg-query -W -f='${Status}' private-ai-proxy-cli)" = 'install ok unpacked'
+      test "$(userctl show "$unit" -p MainPID --value)" = "$main_pid"
+      DEBIAN_FRONTEND=noninteractive dpkg --configure -a
+      test "$(dpkg-query -W -f='${Status}' private-ai-proxy-cli)" = 'install ok installed'
+    else
+      bash /e2e/container/install-systemd-package.sh upgrade "$PAP_E2E_RELEASE_TAG" /pkg
+    fi
+    if [[ "$native_restarts" == true ]]; then
+      assert_backend_replaced tester "$main_pid"
+      if [[ "$row" == arch-pacman-opencode ]]; then
+        assert_backend_replaced pap-active "$other_pid"
+        assert_arch_chroot_skipped
+      fi
+      "${idle_ctl[@]}" is-enabled "$unit"
+      test "$("${idle_ctl[@]}" show "$unit" -p ActiveState --value)" = inactive
+      test "$("${disabled_ctl[@]}" show "$unit" -p UnitFileState --value)" = disabled
+      test "$("${disabled_ctl[@]}" show "$unit" -p ActiveState --value)" = inactive
+      wait_for_upgraded_backend upgraded-status.json
+      test "$(active_session)" = "$session_before"
+      jq -e --arg id "${session_before%%|*}" '.gateway.sessionId == $id and .gateway.sessionActive' /work/upgraded-status.json >/dev/null
+      cmp "$snapshot_dir/opencode-before-upgrade.json" "$opencode_config"
+      if [[ "$row" == *-deb-opencode ]]; then
+        upgraded_pid="$(userctl show "$unit" -p MainPID --value)"
+        DEBIAN_FRONTEND=noninteractive dpkg --configure -a
+        test "$(userctl show "$unit" -p MainPID --value)" = "$upgraded_pid"
+      fi
+      if [[ "$skip_request" == true ]]; then
+        check "$pap" --yes stop
+      fi
+      if [[ "$row" == arch-pacman-opencode ]]; then
+        "${other_ctl[@]}" disable --now "$unit"
+      fi
+    elif [[ "$row" == arch-pacman-opencode || "$row" == *-deb-opencode ]]; then
+      test "$(userctl show "$unit" -p MainPID --value)" = "$main_pid"
+    fi
     assert_version "$updated_version"
     if [[ "$row" == ubuntu-script-npm ]]; then
       receipt="$(dirname "$(readlink -f "$pap")")/.private-ai-proxy-receipt"
@@ -267,8 +398,11 @@ case "$row" in
 esac
 # The native package managers run the per-user cleanup in the removal hook.
 case "$row" in
-  ubuntu-deb-opencode) apt-get remove -y private-ai-proxy-cli >/dev/null ;;
-  fedora-rpm-bun|fedora43-rpm-bun) dnf remove -y private-ai-proxy-cli >/dev/null ;;
+  *-deb-opencode)
+    apt-get remove -y private-ai-proxy-cli >/dev/null
+    DEBIAN_FRONTEND=noninteractive dpkg --purge private-ai-proxy-cli
+    ;;
+  *-rpm-bun) dnf remove -y private-ai-proxy-cli >/dev/null ;;
   arch-pacman-opencode) pacman -R --noconfirm private-ai-proxy-cli >/dev/null ;;
   ubuntu-script-npm) rm -f /home/tester/.local/bin/{pap,aci,private-ai-proxy}; rm -rf /home/tester/.local/share/private-ai-proxy-custom ;;
   ubuntu-npm-nvm) check npm uninstall --global private-ai-proxy >/dev/null ;;
