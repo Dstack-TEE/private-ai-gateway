@@ -11,6 +11,7 @@ pub fn router(state: Arc<ProxyState>) -> Router {
         .route("/v1/responses", post(responses))
         .route("/v1/responses/compact", post(responses_compact))
         .route("/v1/systemone", post(systemone))
+        .route(Surface::Embeddings.path(), post(embeddings))
         .route(Surface::Images.path(), post(images))
         .route(
             Surface::AudioTranscriptions.path(),
@@ -216,6 +217,23 @@ async fn images(
     .await
 }
 
+async fn embeddings(
+    State(state): State<Arc<ProxyState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Body,
+) -> Response {
+    relay(
+        state,
+        headers,
+        uri,
+        body,
+        Surface::Embeddings,
+        Surface::Embeddings.path(),
+    )
+    .await
+}
+
 async fn audio_transcriptions(
     State(state): State<Arc<ProxyState>>,
     headers: HeaderMap,
@@ -239,7 +257,8 @@ async fn not_found() -> Response {
         StatusCode::NOT_FOUND,
         "not_found",
         &format!(
-            "{PRODUCT_NAME} serves /v1/models, /v1/usage, /v1/chat/completions, /v1/messages, /v1/messages/count_tokens, /v1/responses, /v1/responses/compact, /v1/systemone, {}, and {}",
+            "{PRODUCT_NAME} serves /v1/models, /v1/usage, /v1/chat/completions, /v1/messages, /v1/messages/count_tokens, /v1/responses, /v1/responses/compact, /v1/systemone, {}, {}, and {}",
+            Surface::Embeddings.path(),
             Surface::Images.path(),
             Surface::AudioTranscriptions.path()
         ),

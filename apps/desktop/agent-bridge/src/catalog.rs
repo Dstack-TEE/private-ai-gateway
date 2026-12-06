@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 
 pub(crate) const IMAGES_GENERATIONS_PATH: &str = "/v1/images/generations";
 pub(crate) const AUDIO_TRANSCRIPTIONS_PATH: &str = "/v1/audio/transcriptions";
+pub(crate) const EMBEDDINGS_PATH: &str = "/v1/embeddings";
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct RemoteModel {
@@ -35,6 +36,7 @@ pub enum Surface {
     SystemOne,
     Images,
     AudioTranscriptions,
+    Embeddings,
 }
 
 impl Surface {
@@ -46,6 +48,7 @@ impl Surface {
             Surface::SystemOne => "/v1/systemone",
             Surface::Images => IMAGES_GENERATIONS_PATH,
             Surface::AudioTranscriptions => AUDIO_TRANSCRIPTIONS_PATH,
+            Surface::Embeddings => EMBEDDINGS_PATH,
         }
     }
 
@@ -54,6 +57,7 @@ impl Surface {
             Surface::SystemOne => "decisions",
             Surface::Images => "image",
             Surface::AudioTranscriptions => "transcription",
+            Surface::Embeddings => "embeddings",
             Surface::ChatCompletions | Surface::Messages | Surface::Responses => "text",
         }
     }
@@ -79,7 +83,7 @@ impl CatalogModel {
             .extra
             .get("output_modalities")
             // Text and decisions accept legacy catalogs without modality metadata;
-            // images and transcription require an explicit advertisement.
+            // other outputs require an explicit advertisement.
             .map_or(matches!(modality, "text" | "decisions"), |modalities| {
                 modalities
                     .as_array()

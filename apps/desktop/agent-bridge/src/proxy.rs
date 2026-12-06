@@ -57,7 +57,7 @@ use desktop_core::{
 
 use crate::{
     agents::AgentIntegration,
-    catalog::{Catalog, Surface},
+    catalog::{Catalog, RemoteModel, Surface},
     tokens::{agent_allows, TokenSet},
 };
 
@@ -650,9 +650,10 @@ async fn relay(
         }
     };
     let mut admitted = check_catalog(&state, model.as_deref(), surface);
-    if admitted
-        .as_ref()
-        .is_err_and(|rejection| rejection.code == MODEL_NOT_FOUND)
+    if surface != Surface::Embeddings
+        && admitted
+            .as_ref()
+            .is_err_and(|rejection| rejection.code == MODEL_NOT_FOUND)
     {
         // The read may take a while and must not hold a place in flight.
         drop(permit);
@@ -672,9 +673,13 @@ async fn relay(
         };
     }
     let _permit = permit;
-    if let Err(rejection) = admitted {
-        return reject(&state, Some(agent), "POST", path, model, surface, rejection);
-    }
+    let embedding_model = match (admitted, model.as_deref()) {
+        (Ok(()), _) => None,
+        (Err(_), Some(id)) if surface == Surface::Embeddings => Some(id),
+        (Err(rejection), _) => {
+            return reject(&state, Some(agent), "POST", path, model, surface, rejection)
+        }
+    };
     // Take the delivery token first, then re-validate session and credentials:
     // a revocation after this point cancels the token, and the send below is
     // raced against it, so nothing admitted here can leave once revoked.
@@ -693,6 +698,11 @@ async fn relay(
             return reject(&state, Some(agent), "POST", path, model, surface, rejection)
         }
     };
+    if let Some(id) = embedding_model {
+        if let Err(rejection) = check_embedding_catalog(&lease, &key, id, &delivery).await {
+            return reject(&state, Some(agent), "POST", path, model, surface, rejection);
+        }
+    }
     #[cfg(test)]
     {
         let pause = state.pause.lock().ok().and_then(|slot| slot.clone());
@@ -761,6 +771,62 @@ fn check_catalog(
     Ok(())
 }
 
+/// Some gateways publish embedding-only models in a separate catalog. Read
+/// it through the same verifier and credentials as the inference request.
+async fn check_embedding_catalog(
+    lease: &Lease,
+    key: &str,
+    model: &str,
+    delivery: &CancellationToken,
+) -> Result<(), Rejection> {
+    #[derive(Deserialize)]
+    struct EmbeddingCatalog {
+        data: Vec<RemoteModel>,
+    }
+
+    let unavailable = || {
+        Rejection::new(
+            StatusCode::BAD_GATEWAY,
+            "embedding_catalog_unavailable",
+            "The verified gateway's embedding model list could not be read",
+        )
+    };
+    let request = Request::get("/v1/embeddings/models")
+        .header(header::AUTHORIZATION, format!("Bearer {key}"))
+        .header(header::ACCEPT_ENCODING, "identity")
+        .body(Body::empty())
+        .map_err(|_| unavailable())?;
+    let listed = tokio::time::timeout(Duration::from_secs(30), async {
+        let response = call_verified(lease.service.clone(), request, None, delivery).await?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(false);
+        }
+        if !response.status().is_success() {
+            return Err(unavailable());
+        }
+        let body = deliver_body(response.into_body(), delivery.clone(), || None);
+        let bytes = to_bytes(body, MAX_BODY_BYTES)
+            .await
+            .map_err(|_| unavailable())?;
+        let catalog: EmbeddingCatalog =
+            serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
+        Ok(catalog
+            .data
+            .iter()
+            .any(|entry| entry.id == model && !entry.id.trim().is_empty()))
+    })
+    .await
+    .map_err(|_| unavailable())??;
+    if !listed {
+        return Err(Rejection::new(
+            StatusCode::NOT_FOUND,
+            MODEL_NOT_FOUND,
+            format!("`{model}` is not in the verified embedding model catalog"),
+        ));
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn forward(
     state: Arc<ProxyState>,
@@ -785,7 +851,12 @@ async fn forward(
         if !dropped.contains(name)
             && !matches!(
                 name,
-                "host" | "content-length" | "authorization" | "x-api-key" | "x-aci-tag"
+                "host"
+                    | "content-length"
+                    | "authorization"
+                    | "x-api-key"
+                    | "x-aci-tag"
+                    | "accept-encoding"
             )
         {
             request = request.header(name, value);
@@ -793,6 +864,8 @@ async fn forward(
     }
     let request = match request
         .header(header::AUTHORIZATION, format!("Bearer {key}"))
+        // Request unencoded bytes so usage is readable without changing the receipt digest.
+        .header(header::ACCEPT_ENCODING, "identity")
         .body(Body::from(body))
     {
         Ok(request) => request,
