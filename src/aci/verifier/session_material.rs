@@ -333,14 +333,8 @@ struct ChutesMaterial {
     _gpu_evidence_nonce_matched: Nullable<bool>,
     #[serde(rename = "gpu_evidence_signed")]
     _gpu_evidence_signed: bool,
-    #[serde(rename = "gpu_evidence_count")]
-    _gpu_evidence_count: Nullable<u64>,
     #[serde(rename = "gpu_multi_gpu_mode")]
     _gpu_multi_gpu_mode: Nullable<String>,
-    #[serde(rename = "profile_gpu_count")]
-    _profile_gpu_count: Nullable<u64>,
-    #[serde(rename = "profile_expected_gpus")]
-    _profile_expected_gpus: Nullable<Vec<String>>,
 }
 
 #[derive(Deserialize)]

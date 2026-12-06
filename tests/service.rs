@@ -358,9 +358,7 @@ async fn chutes_instance_session_is_stable_across_evidence_rounds() {
         "instance_gpu": {"instance-1": {"gpu_verified": false,
             "gpu_evidence_machine_bound": false, "gpu_evidence_present": false,
             "gpu_evidence_nonce_matched": null, "gpu_arch": null,
-            "gpu_evidence_signed": false, "gpu_evidence_count": null, "gpu_multi_gpu_mode": null,
-            "profile_gpu_count": own["profile_gpu_count"],
-            "profile_expected_gpus": own["profile_expected_gpus"]}},
+            "gpu_evidence_signed": false, "gpu_multi_gpu_mode": null}},
     });
     let chutes_event = |round: &str| UpstreamVerifiedEvent {
         provider_type: Some("chutes".to_string()),

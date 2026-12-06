@@ -140,7 +140,7 @@ def chutes_instance(*, nonce="nonce-a", changes=None):
     quote = quote_fixture(report_data=binding + bytes(32), changes=changes)
     material = tdx_session_material(quote)["tdx_report"]
     report = SimpleNamespace(advisory_ids=["SA-B", "SA-A", "SA-B"], to_json=lambda: json.dumps({"status": "UpToDate", "report": {"TD10": material}}))
-    profile = {"name": "profile", "mrtd": material["mr_td"], "runtime_rtmrs": {f"RTMR{i}": material[f"rt_mr{i}"] for i in range(4)}, "gpu_count": 8, "expected_gpus": ["b300"]}
+    profile = {"name": "profile", "mrtd": material["mr_td"], "runtime_rtmrs": {f"RTMR{i}": material[f"rt_mr{i}"] for i in range(4)}}
     with patch.object(dcap_qvl, "get_collateral_and_verify", new=AsyncMock(return_value=report)) as verify:
         result, _, _ = asyncio.run(chutes.chutes_verify_instance(
             {"instance_id": "instance-a", "quote": base64.b64encode(quote).decode()}, nonce, key, [profile],
@@ -556,9 +556,7 @@ class SessionMaterialTests(unittest.TestCase):
         self.assert_chutes_gpu_unknown(result, "instance-d")
         gpus = result["provider_claims"]["instance_gpu"]
         self.assertTrue(gpus["instance-a"]["gpu_evidence_signed"])
-        self.assertEqual(gpus["instance-a"]["gpu_evidence_count"], 1)
         self.assertFalse(gpus["instance-d"]["gpu_evidence_signed"])
-        self.assertIsNone(gpus["instance-d"]["gpu_evidence_count"])
         accepted = ["instance-a", "instance-c", "instance-d"]
         self.assertEqual([binding["key_id"] for binding in result["channel_bindings"]], accepted)
         claims = result["provider_claims"]
@@ -665,9 +663,45 @@ class SessionMaterialTests(unittest.TestCase):
         profile = {"mrtd": report["mr_td"], **{f"rtmr{i}": report[f"rt_mr{i}"] for i in range(4)}}
         for rtmr3 in (None, "ff" * 48):
             with self.subTest(rtmr3=rtmr3):
-                self.assertIsNone(chutes.chutes_measurement_profile(
+                self.assertIsNone(chutes.chutes_measurement_name(
                     {"report": {"TD10": report}}, [dict(profile, rtmr3=rtmr3)],
                 ))
+
+    def test_chutes_gpu_requires_a_signed_fresh_nras_platform_verdict(self):
+        trusted = ec.generate_private_key(ec.SECP384R1())
+        untrusted = ec.generate_private_key(ec.SECP384R1())
+        jwk = nras_jwk(trusted)
+        signing_keys = {jwk["kid"]: jwt.PyJWK.from_dict(jwk)}
+        nonce = "aa" * 32
+        claims = {
+            "iss": "https://nras.attestation.nvidia.com",
+            "sub": "NVIDIA-PLATFORM-ATTESTATION",
+            "exp": int(time.time()) + 600,
+            "eat_nonce": nonce,
+            "x-nvidia-overall-att-result": True,
+        }
+
+        def token(key=trusted, kid="nvidia-key", algorithm="ES384", **overrides):
+            return jwt.encode(claims | overrides, key, algorithm=algorithm, headers={"kid": kid})
+
+        cases = [
+            ("verified", token(), True, True),
+            ("wrong nonce", token(eat_nonce="bb" * 32), False, False),
+            ("negative verdict", token(**{"x-nvidia-overall-att-result": False}), False, True),
+            ("unsigned", token(None, algorithm="none"), False, None),
+            ("bad signature", token(untrusted), False, None),
+            ("unknown signing key", token(kid="unknown"), False, None),
+            ("wrong issuer", token(iss="https://other.example"), False, None),
+            ("wrong subject", token(sub="GPU"), False, None),
+            ("expired", token(exp=0), False, None),
+        ]
+        for name, platform_jwt, verified, nonce_matched in cases:
+            with self.subTest(name=name):
+                response = SimpleNamespace(status_code=200, json=lambda: [["JWT", platform_jwt]])
+                with patch("requests.post", return_value=response):
+                    result = chutes.chutes_verify_gpu([{"arch": "HOPPER"}], nonce, signing_keys)
+                self.assertIs(result["gpu_verified"], verified)
+                self.assertIs(result["gpu_evidence_nonce_matched"], nonce_matched)
 
     def test_cross_language_fixtures_match_real_producers(self):
         self.assertEqual(profile_fixtures(), json.loads((ROOT / "tests/fixtures/session_material.json").read_text()))
