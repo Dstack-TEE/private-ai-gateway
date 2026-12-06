@@ -293,12 +293,21 @@ provider's verification page states which claims its adapter asserts and why:
 ### Accelerators
 
 `no_unattested_accelerators` covers every TEE that sees the plaintext (spec
-§8.3). Only Phala direct asserts it, because its evidence covers the CVM that
-runs the model. The attested `vm_config` must have `num_nvswitches` 0 and
-`hotplug_off` true: dstack OS's boot-time attestation covers GPUs only, and
-with hotplug on the device set can change after boot. Under those conditions
-the claim is asserted as `hardware_proven` from the boot-time attestation of
-every GPU in per-GPU confidential-computing mode, or from `num_gpus` 0.
+§8.3). Two providers assert it:
+
+- **Phala direct**, as `hardware_proven`, because its evidence covers the CVM
+  that runs the model. The attested `vm_config` must have `num_nvswitches` 0
+  and `hotplug_off` true: dstack OS's boot-time attestation covers GPUs only,
+  and with hotplug on the device set can change after boot. Under those
+  conditions the claim follows from the boot-time attestation of every GPU in
+  per-GPU confidential-computing mode, or from `num_gpus` 0.
+- **Tinfoil**, as `verifier_derived`, with a caveat. The gateway checks that
+  the router release is signed by `tinfoilsh/confidential-model-router` and
+  that its measured config attaches no GPU and leaves debug off. The model
+  enclaves behind the router rest on the signed router code, which forwards
+  only to enclaves it verifies against pinned Tinfoil releases; those enclaves
+  attest every GPU at boot. See
+  [Tinfoil accelerators](providers/tinfoil/verification.md#accelerators).
 
 Every other provider leaves it `unknown`. GPU results such as `gpu_verified`
 stay in `extra`.
@@ -306,10 +315,10 @@ stay in `extra`.
 | Provider | Why `no_unattested_accelerators` is `unknown` |
 | --- | --- |
 | Phala direct | Unknown only when the attested `vm_config` passes in NVSwitches, leaves hotplug on, or the GPUs run in Protected PCIe mode. |
+| [Tinfoil](providers/tinfoil/verification.md#accelerators) | Unknown only when the release is not signed by the router repository, the router config attaches a GPU or may turn debug on, or those facts could not be read. |
 | [Chutes](providers/chutes/verification.md) | GPU evidence comes from an unsigned field and is not bound to the attested VM. Nothing compares the evidence count with an attested device count, and 8×H200 instances pass NVSwitches into the VM without switch evidence. |
 | [SecretAI](providers/secret-ai/verification.md) | No attested device count (the SEV-SNP launch measurement does not cover PCI devices) and no measured boot-time GPU gate. |
 | [ArmetAI](providers/armet-ai/verification.md) | The TD binds GPU and NVSwitch evidence into `report_data`, but the gateway verifies only the GPU half and does not check the Protected PCIe topology or mode. |
-| [Tinfoil](providers/tinfoil/verification.md) | The session reaches Tinfoil's router. Its model enclaves attest every GPU at boot, but the gateway pins no reviewed router release, so it cannot rely on the router's enforcement. |
 | [NEAR AI](providers/near-ai/verification.md) | Model CVMs run 8×H200 in Protected PCIe mode with 4 NVSwitches that nothing attests, there is no boot-time GPU gate, and the router does not require GPU evidence. |
 | [Privatemode](providers/privatemode/verification.md) | Workers gate on in-VM GPU attestation, but the proxy runs in dynamic manifest mode, so the manifest in effect is not bound to the session, and no GPU evidence reaches the gateway. |
 | [0G](providers/0g-private-computer/verification.md) | Brokers run dstack 0.5.15 with 8 GPUs and 4 NVSwitches and no boot-time GPU gate, and the adapter does not verify the VM configuration. |
