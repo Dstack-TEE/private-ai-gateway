@@ -129,11 +129,12 @@ succeeded, the Direct release proceeds:
    the upload-only bridge for the legacy GitHub stable feed as a separate
    `legacy-feed-bridge` job. A bridge failure leaves the R2 feeds published and
    does not block `publish-npm`. After a transient R2 failure, use **Re-run
-   failed jobs**. A bridge-only failure can be rerun from that job.
-   Dispatching `desktop-update-feed.yml` separately leaves `publish-npm`
-   skipped in the release run. In that case also dispatch
-   `private-ai-proxy-npm.yml` on the tag with `release_tag` set to the tag and
-   `publish` enabled;
+   failed jobs**. For manual recovery, dispatch `desktop-update-feed.yml` with
+   `mode=r2` first, wait for it to succeed, then dispatch it again with
+   `mode=bridge`. A bridge-only failure can be rerun from that job. Dispatching
+   `desktop-update-feed.yml` separately leaves `publish-npm` skipped in the
+   release run. In that case also dispatch `private-ai-proxy-npm.yml` on the
+   tag with `release_tag` set to the tag and `publish` enabled;
 4. dispatches the dedicated npm publisher at the release tag and waits for it.
    npm checks the top-level workflow identity for OIDC trusted publishing.
 
@@ -569,14 +570,15 @@ Versioned GitHub releases still host the packages, signed with the updater
 key and verified before installation.
 
 The legacy GitHub `desktop-updates-stable` release is an upload-only bridge
-for older stable-channel clients. The publisher advances and verifies the R2
-feeds first, then checks that the bridge release is published and mutable.
-A locked bridge therefore cannot block an R2 release. A bridge failure is
-reported separately after the R2 publish and can be retried once the release
-is mutable. Editing that release can make it immutable. The legacy
-`desktop-updates-beta` release is immutable and frozen. Beta-channel builds up
-through 0.13.0-beta.1 must update manually or switch to the stable channel and
-wait for a stable version newer than their installed build.
+for older stable-channel clients. The release workflow runs the authoritative
+R2 `update-feed` job first, then runs the separate `legacy-feed-bridge` job for
+stable releases. That job checks that the bridge release is published and
+mutable, uploads the manifest and verifies its served version. A locked bridge
+therefore cannot block an R2 release or npm publishing. Editing that release
+can make it immutable. The legacy `desktop-updates-beta` release is immutable
+and frozen. Beta-channel builds up through 0.13.0-beta.1 must update manually
+or switch to the stable channel and wait for a stable version newer than their
+installed build.
 
 The desktop app checks every six hours, after a failed check with backoff from
 one minute, and when **Check for Updates** in Settings > About (or the macOS
