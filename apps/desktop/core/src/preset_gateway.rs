@@ -11,11 +11,12 @@ pub const ACCEPTED_SUBJECTS: [&str; 2] = [
 /// The dstack KMS root of the preset gateways (compressed secp256k1).
 pub const KMS_ROOT_PUBLIC_KEY: &str =
     "02a335aea3df11d46ae0a373d3f26fbd1d208572ecc87e630e618dac693b7af721";
-/// The hosts of the preset URLs and of the legacy ones
-/// `config::migrated_preset_url` rewrites.
-const HOSTS: [&str; 4] = [
+/// The hosts of the preset gateways: those of the preset URLs, of the legacy
+/// ones `config::migrated_preset_url` rewrites, and `api.redpill.ai`.
+const HOSTS: [&str; 5] = [
     "rapid.api.redpill.ai",
     "rapid.inference.phala.com",
+    "api.redpill.ai",
     "tee.redpill.ai",
     "inference.phala.com",
 ];
@@ -50,6 +51,7 @@ mod tests {
             assert!(migrated_preset_url(provider, legacy).is_some());
             assert!(is_preset_url(legacy), "{legacy}");
         }
+        assert!(is_preset_url("https://api.redpill.ai"));
         assert!(is_preset_url("https://rapid.api.redpill.ai/x"));
         assert!(is_preset_url("https://RAPID.api.redpill.ai.:8443/"));
         for other in [

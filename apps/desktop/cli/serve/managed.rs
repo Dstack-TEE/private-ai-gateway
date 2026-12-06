@@ -130,21 +130,14 @@ impl VerifierLauncher for InProcessVerifierLauncher {
         events: VerifierEventSink,
         requests: tokio::sync::mpsc::Sender<ProxyEvent>,
     ) -> Result<Box<dyn VerifierTask>, String> {
-        let policy = verifier_policy(&config.remote_url).map_err(|error| error.to_string())?;
+        let options = verifier_options(config.remote_url).map_err(|error| error.to_string())?;
         let worker_events = events.clone();
         let task = self.spawn_task(events, move |cancelled| async move {
             let reporter = managed_reporter(requests);
             let initialized = tokio::select! {
                 _ = cancelled.cancelled() => return Ok::<(), String>(()),
                 result = initialize(
-                    VerifierOptions {
-                        base_url: config.remote_url.clone(),
-                        policy,
-                        enforce_verified: true,
-                        fixed_pins: Vec::new(),
-                        required_claims: Vec::new(),
-                        print_progress: false,
-                    },
+                    options,
                     reporter,
                     worker_events.clone(),
                     cancelled.clone(),
@@ -195,12 +188,19 @@ impl VerifierLauncher for InProcessVerifierLauncher {
 
 /// A preset gateway must report one of its app identities; any other service
 /// is verified without one.
-fn verifier_policy(remote_url: &str) -> Result<VerifierPolicy, CustodyPolicyError> {
-    Ok(VerifierPolicy {
-        custody: is_preset_url(remote_url)
-            .then(CustodyPolicy::preset)
-            .transpose()?,
-        ..VerifierPolicy::default()
+fn verifier_options(remote_url: String) -> Result<VerifierOptions, CustodyPolicyError> {
+    Ok(VerifierOptions {
+        policy: VerifierPolicy {
+            custody: is_preset_url(&remote_url)
+                .then(CustodyPolicy::preset)
+                .transpose()?,
+            ..VerifierPolicy::default()
+        },
+        base_url: remote_url,
+        enforce_verified: true,
+        fixed_pins: Vec::new(),
+        required_claims: Vec::new(),
+        print_progress: false,
     })
 }
 
@@ -296,9 +296,13 @@ mod tests {
     use super::*;
     use crate::transcript::{ID_2, ID_5, ID_6};
 
+    /// The options the launcher starts the verifier with.
     #[test]
     fn only_preset_gateways_have_anchors() {
-        let anchored = |url| verifier_policy(url).unwrap().custody.is_some();
+        let anchored = |url: &str| {
+            let options = verifier_options(url.into()).unwrap();
+            options.policy.custody.is_some()
+        };
         assert!(anchored("https://rapid.api.redpill.ai"));
         assert!(anchored("https://rapid.inference.phala.com/x"));
         assert!(!anchored("https://gateway.example"));
