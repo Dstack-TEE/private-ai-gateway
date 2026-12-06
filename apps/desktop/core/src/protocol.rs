@@ -194,6 +194,16 @@ commands! {
     PollAccountLogin { id: String } -> Option<AccountLoginDetails>;
     CancelAccountLogin { id: String } -> ();
     ActivateProfile { profile_id: String } -> AppStateWire;
+    /// Pins the identity the user reviewed for the active profile's gateway
+    /// URL. It must be the one `gateway_identity_changed` reports; protection
+    /// restarts and accepts only that identity.
+    TrustGatewayIdentity {
+        profile_id: String,
+        identity: crate::gateway_identity::GatewayIdentity,
+    } -> AppStateWire;
+    /// Forgets the identity pinned for a profile's gateway URL, whether or not
+    /// the gateway still reports one; the next protected start pins anew.
+    ForgetGatewayIdentity { profile_id: String } -> AppStateWire;
     DeleteProfile { profile_id: String } -> AppStateWire;
     ClearApiKey -> AppStateWire;
     ImportProfiles { backup: ProfileBackup } -> ImportResult;
@@ -372,6 +382,9 @@ pub enum ErrorCode {
     /// The service answered but failed verification, so protection stays off
     /// (fail closed); the message names the failing checks and what to do.
     ServiceVerificationFailed,
+    /// The service reported a different gateway identity than the
+    /// one pinned on first use; protection stays off until the user trusts it.
+    GatewayIdentityChanged,
     /// The backend kept running; its log has the reason (errdefs System, INTERNAL).
     ShutdownRefused,
     /// An unexpected failure whose details stay in the service (errdefs System, INTERNAL).
@@ -413,7 +426,8 @@ impl ErrorCode {
             Self::TooManyRequests => 429,
             Self::AccountError
             | Self::ServiceConnectionFailed
-            | Self::ServiceVerificationFailed => 502,
+            | Self::ServiceVerificationFailed
+            | Self::GatewayIdentityChanged => 502,
             Self::Busy => 503,
             Self::ShutdownRefused
             | Self::OperationFailed
@@ -501,9 +515,7 @@ mod tests {
             (Command::GetState {}, "get_state", json!({})),
             (
                 Command::Start {
-                    config: StartConfig {
-                        remote_url: "https://tee.example".into(),
-                    },
+                    config: StartConfig::new("https://tee.example".into()),
                 },
                 "start",
                 json!({"config": {"remoteUrl": "https://tee.example"}}),

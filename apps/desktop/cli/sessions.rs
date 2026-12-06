@@ -404,6 +404,7 @@ mod tests {
                 base_url: base_url.clone(),
                 observed_spki: pins.first().cloned(),
                 tls_pins: pins,
+                custody_anchor: None,
             };
             let args = SessionsArgs {
                 base_url,

@@ -27,7 +27,7 @@ pub enum CustodyPolicyError {
     InvalidKmsRootPublicKey(String),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CustodyPolicy {
     accepted_app_ids: BTreeSet<Vec<u8>>,
     accepted_kms_root_public_keys: BTreeSet<String>,

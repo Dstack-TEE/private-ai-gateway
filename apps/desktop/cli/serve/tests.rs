@@ -1898,6 +1898,7 @@ async fn verified_sessions_reject_rotated_listing_and_record_keys() {
             host,
             observed_spki: Some(PINNED_KEY.spki()),
             tls_pins: vec![PINNED_KEY.spki()],
+            custody_anchor: None,
         };
         let args = crate::args::SessionsArgs {
             base_url: upstream.base.clone(),
@@ -2360,6 +2361,7 @@ async fn a_managed_rotation_is_not_reported_as_a_failed_verification() {
             host: state.host.clone(),
             observed_spki: None,
             tls_pins: vec!["c0".repeat(32)],
+            custody_anchor: None,
         })
         .unwrap();
 
@@ -2593,6 +2595,7 @@ fn verify_with_report(state: &mut Arc<ProxyState>, report: AttestationReport) {
                 host: state.host.clone(),
                 observed_spki: None,
                 tls_pins: vec!["c0".repeat(32)],
+                custody_anchor: None,
             })
         })
     });
@@ -2737,6 +2740,7 @@ fn a_failed_rotation_pin_preserves_the_previous_identity_and_gate() {
         host: state.host.clone(),
         observed_spki: None,
         tls_pins: vec![],
+        custody_anchor: None,
     });
     assert!(result.unwrap_err().contains("no attested TLS key to pin"));
     assert_eq!(state.snapshot().current.digest(), previous.current.digest());

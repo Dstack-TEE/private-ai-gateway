@@ -1,5 +1,6 @@
 use super::*;
 use crate::verifier_session::Reverified;
+use desktop_core::gateway_identity::{GatewayIdentity, PinStore};
 
 impl DesktopRuntime {
     pub async fn save_configuration(
@@ -57,6 +58,8 @@ impl DesktopRuntime {
             remote_url: resolved.remote_url,
             auth: resolved.auth,
             verified_at: resolved.verified_at,
+            accepted_subjects: Vec::new(),
+            accepted_kms_roots: Vec::new(),
         };
         if let Some(auth) = auth {
             candidate.auth = auth;
@@ -83,9 +86,16 @@ impl DesktopRuntime {
                 .ok_or_else(|| Error::invalid_state("Enter an API key"))?,
             None => return Err(Error::invalid_state("Enter an API key for this profile")),
         };
-        let config = StartConfig {
-            remote_url: candidate.remote_url.clone(),
-        };
+        // Configured identity anchors live in config.toml and stay with the
+        // gateway they name.
+        if let Some(existing) = existing
+            .as_ref()
+            .filter(|existing| existing.remote_url == candidate.remote_url)
+        {
+            candidate.accepted_subjects = existing.accepted_subjects.clone();
+            candidate.accepted_kms_roots = existing.accepted_kms_roots.clone();
+        }
+        let config = candidate.start_config();
 
         // The profile that is protecting, unchanged, is attested where it
         // runs: stopping it to verify it would only cut its requests. The
@@ -264,6 +274,68 @@ impl DesktopRuntime {
         // profile is the resulting status, not a failed switch.
         if reconnect {
             if let Err(error) = self.start_inner(config) {
+                self.report_error(error);
+            }
+        }
+        Ok(self.state())
+    }
+
+    /// Pins the presented identity the user reviewed for the active
+    /// profile's gateway, and only that one: a gateway presenting another by
+    /// now stays blocked. Also during an automatic retry, which it replaces.
+    pub fn trust_gateway_identity(
+        self: &Arc<Self>,
+        profile_id: String,
+        identity: GatewayIdentity,
+    ) -> Result<AppState, Error> {
+        let _operation = self.configuration_change()?;
+        let state = self.state();
+        let change = state
+            .gateway_identity_changed
+            .as_ref()
+            .filter(|change| state.active_profile_id == profile_id && change.presented == identity)
+            .ok_or_else(|| {
+                Error::invalid_state(
+                    "The active profile's gateway does not present this identity. Review the current one before trusting it.",
+                )
+            })?;
+        PinStore::at(&self.data_dir).pin(&change.remote_url, identity)?;
+        self.restart_on_changed_pin(state)
+    }
+
+    /// Forgets the pin of a profile's gateway URL: the way back for one that
+    /// no longer reports any identity to trust instead.
+    pub fn forget_gateway_identity(
+        self: &Arc<Self>,
+        profile_id: String,
+    ) -> Result<AppState, Error> {
+        let _operation = self.configuration_change()?;
+        let config = self.settings.config()?;
+        let profile = config
+            .profiles
+            .get(&profile_id)
+            .ok_or_else(|| Error::invalid_state("Confidential AI profile not found"))?;
+        if profile.anchors().is_some() {
+            return Err(Error::invalid_state(
+                "This profile's gateway identity is built in or set in config.toml, not pinned.",
+            ));
+        }
+        if !PinStore::at(&self.data_dir).forget(&profile.remote_url)? {
+            return Err(Error::invalid_state(
+                "No identity is pinned for this profile's gateway.",
+            ));
+        }
+        let state = self.state();
+        if state.active_profile_id != profile_id {
+            return Ok(state);
+        }
+        self.restart_on_changed_pin(state)
+    }
+
+    fn restart_on_changed_pin(self: &Arc<Self>, state: AppState) -> Result<AppState, Error> {
+        if self.restart_needed(&state)? {
+            self.pause_protection()?;
+            if let Err(error) = self.start_inner(state.config) {
                 self.report_error(error);
             }
         }

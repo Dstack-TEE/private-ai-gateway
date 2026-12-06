@@ -17,7 +17,7 @@ import { ProtectedControl, ProtectionStatus } from "../components/protection";
 import { ServiceLogo } from "../components/brand";
 import { AccountBalanceValue } from "../components/account-tools";
 import { toneTextClass } from "../lib/tone";
-import { activeProfile, checkTitle } from "../lib/protection";
+import { activeProfile, checkTitle, gatewayUnpinned } from "../lib/protection";
 import { cn } from "../lib/utils";
 
 const TLS_TRACKS = [
@@ -111,6 +111,7 @@ function StatusSurface(): React.JSX.Element {
         <div className={cn("col-start-1 row-start-1 min-w-0 transition-colors duration-200 ease-out motion-reduce:transition-none", toneTextClass[protection.tone])}>
           <ProtectionStatus state={state} variant="card" />
           {failedCheck && <p className="mt-1 truncate text-xs text-muted-foreground">Failed check: {checkTitle(failedCheck)} — {failedCheck.detail}</p>}
+          {gatewayUnpinned(state) && <p className="mt-1 text-xs text-muted-foreground">Gateway identity not pinned</p>}
           {/* The problem is the title; the cause and the way out follow it (Windows' error message guidelines). */}
           {backendDown && state.error && <div className="mt-1 grid gap-0.5 text-xs text-muted-foreground wrap-anywhere">
             {state.endpointError && <p className="font-medium text-foreground">{state.endpointError}</p>}

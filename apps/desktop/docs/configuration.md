@@ -63,6 +63,9 @@ rather than the user: the values a connected agent's credential fields held
 before the connection took them over (put back on disconnect) and replaced
 account keys this device still has to revoke. Like `agent-connections.json`
 beside it, it must not be copied to another device.
+`gateway-identities.json` (owner-only) holds the gateway identities pinned on
+first use, by gateway URL, for custom profiles without `accepted-subjects` and
+`accepted-kms-roots`; see [Gateway Identity](cli.md#gateway-identity).
 
 ## Locations
 

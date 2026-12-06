@@ -128,6 +128,27 @@ pub struct Appraisal {
     /// The attested TLS SPKIs the channel check bound for this deployment's
     /// clients to pin (§4.2); empty unless it passed.
     pub tls_pins: Vec<String>,
+    /// The dstack identity the report's custody chain names, under any
+    /// custody policy; `None` when the chain does not verify.
+    pub custody_anchor: Option<CustodyAnchor>,
+}
+
+/// The dstack app identity a verified report names: the app-id the RTMR3
+/// event log measured and the KMS root its receipt key's custody chain ends
+/// at. Reported whatever the custody policy, so a caller can pin it on first
+/// use or name what changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CustodyAnchor {
+    pub app_id: Vec<u8>,
+    /// Compressed secp256k1 public key, lowercase hex.
+    pub kms_root_public_key: String,
+}
+
+impl CustodyAnchor {
+    /// The app-id as a custody policy subject, `app-id:0x<hex>`.
+    pub fn subject(&self) -> String {
+        format!("app-id:0x{}", hex::encode(&self.app_id))
+    }
 }
 
 /// Checks run in dependency order and are returned in §9.1 step order. A step
@@ -176,6 +197,9 @@ pub async fn appraise_report(inputs: AppraisalInputs<'_>) -> Result<Appraisal, S
     results.push(provenance_result);
 
     results.push(appraise_custody(&inputs, keyset, app_id.as_deref()));
+    let custody_anchor = keyset
+        .zip(app_id)
+        .and_then(|(keyset, app_id)| custody_anchor(&report.attestation.evidence, keyset, app_id));
 
     let (channel_result, tls_pins) = appraise_channel(&inputs, keyset);
     results.push(channel_result);
@@ -185,6 +209,7 @@ pub async fn appraise_report(inputs: AppraisalInputs<'_>) -> Result<Appraisal, S
         results,
         identity,
         tls_pins,
+        custody_anchor,
     })
 }
 
@@ -444,6 +469,27 @@ async fn appraise_provenance(
     (result.with_explain(explain), app_id)
 }
 
+/// The app-id and KMS root a verified custody chain names, whatever the
+/// custody policy. A keyset that declares another subject has none: no policy
+/// would accept it.
+fn custody_anchor(
+    evidence: &Value,
+    keyset: &WorkloadKeyset,
+    app_id: Vec<u8>,
+) -> Option<CustodyAnchor> {
+    let custody =
+        aci_verify::dstack::verify_dstack_kms_receipt_custody(evidence, keyset, &app_id).ok()?;
+    let anchor = CustodyAnchor {
+        app_id,
+        kms_root_public_key: custody.root_public_key,
+    };
+    keyset
+        .subject
+        .as_ref()
+        .is_none_or(|subject| *subject == anchor.subject())
+        .then_some(anchor)
+}
+
 fn appraise_custody(
     inputs: &AppraisalInputs<'_>,
     keyset: Option<&WorkloadKeyset>,
@@ -497,7 +543,7 @@ fn appraise_custody(
     pass(
         CheckId::Custody,
         format!(
-            "receipt key held under the dstack KMS chain; measured app-id 0x{} accepted",
+            "receipt key chains to an accepted dstack KMS root; measured app-id 0x{} accepted",
             hex::encode(app_id)
         ),
     )
@@ -671,6 +717,99 @@ mod tests {
             result.outcome,
             Outcome::Failed(FailureCause::Policy(_))
         ));
+    }
+
+    /// Trust on first use: the identity a verified chain names, pinned,
+    /// accepts that gateway again and no other app or KMS.
+    #[test]
+    fn a_pinned_identity_accepts_only_the_gateway_it_was_taken_from() {
+        let (report, keyset) = custody_report(1);
+        let anchor =
+            custody_anchor(&report.attestation.evidence, &keyset, APP_ID.to_vec()).unwrap();
+        assert_eq!(
+            anchor.subject(),
+            format!("app-id:0x{}", hex::encode(APP_ID))
+        );
+        let policy_root = anchor.kms_root_public_key.clone();
+        let pinned = desktop_core::gateway_identity::GatewayIdentity {
+            subject: anchor.subject(),
+            kms_root: anchor.kms_root_public_key,
+        }
+        .anchors();
+        let policy =
+            CustodyPolicy::new(pinned.accepted_subjects, pinned.accepted_kms_roots).unwrap();
+        let appraise = |report: &AttestationReport, keyset: &WorkloadKeyset, app_id: &[u8]| {
+            appraise_custody(
+                &inputs(report, CustodyEvidence::DstackKms { policy: &policy }),
+                Some(keyset),
+                Some(app_id),
+            )
+        };
+
+        assert!(appraise(&report, &keyset, &APP_ID).passed());
+        // The same app-id under another KMS root.
+        let (other_kms, other_keyset) = custody_report(4);
+        assert!(!appraise(&other_kms, &other_keyset, &APP_ID).passed());
+        // Another app-id: the chain no longer recovers the pinned root, and
+        // the pin does not name the app-id.
+        let other_app = custody_anchor(&report.attestation.evidence, &keyset, vec![0xcd; 20]);
+        assert_ne!(
+            other_app.map(|anchor| anchor.kms_root_public_key),
+            Some(policy_root.clone())
+        );
+        assert!(!appraise(&report, &keyset, &[0xcd; 20]).passed());
+        // No chain at all blocks once pinned, and offers nothing to trust.
+        let mut unproven = report.clone();
+        unproven.attestation.evidence = serde_json::json!({});
+        let missing = appraise(&unproven, &keyset, &APP_ID);
+        assert!(matches!(missing.outcome, Outcome::Failed(_)));
+        assert!(custody_anchor(&serde_json::json!({}), &keyset, APP_ID.to_vec()).is_none());
+        // Nor is an identity pinned that the keyset contradicts.
+        let mut contradicted = keyset.clone();
+        contradicted.subject = Some("app-id:0xcd".into());
+        assert!(
+            custody_anchor(&report.attestation.evidence, &contradicted, APP_ID.to_vec()).is_none()
+        );
+    }
+
+    /// The preset gateways' built-in identity is a valid policy that accepts
+    /// their app-ids under their KMS root, and nothing else.
+    #[test]
+    fn the_builtin_identity_accepts_the_preset_gateways_only() {
+        let anchors =
+            desktop_core::gateway_identity::builtin_anchors("https://rapid.api.redpill.ai")
+                .unwrap();
+        let root = anchors.accepted_kms_roots[0].clone();
+        let policy = CustodyPolicy::new(
+            anchors.accepted_subjects.clone(),
+            anchors.accepted_kms_roots,
+        )
+        .unwrap();
+        assert!(policy.accepts_kms_root(&root));
+        let fixture_root = hex::encode(signing_key(1).verifying_key().to_sec1_bytes());
+        assert!(!policy.accepts_kms_root(&fixture_root));
+        let (_, keyset) = custody_report(1);
+        for subject in &anchors.accepted_subjects {
+            let app_id = super::super::parse_app_id_subject(subject).unwrap();
+            assert!(policy.check_measured(&keyset, &app_id).is_ok(), "{subject}");
+        }
+        assert!(policy.check_measured(&keyset, &APP_ID).is_err());
+
+        // Without anchors the policy skips custody, and the identity is still
+        // reported for pinning.
+        let (report, keyset) = custody_report(1);
+        let skipped = appraise_custody(
+            &inputs(
+                &report,
+                CustodyEvidence::NotConfigured {
+                    reason: "no custody policy configured",
+                },
+            ),
+            Some(&keyset),
+            Some(&APP_ID),
+        );
+        assert!(!skipped.passed());
+        assert!(custody_anchor(&report.attestation.evidence, &keyset, APP_ID.to_vec()).is_some());
     }
 
     #[test]

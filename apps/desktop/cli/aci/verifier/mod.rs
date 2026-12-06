@@ -10,7 +10,7 @@ pub use aci_verify::report::{
 };
 pub use appraisal::{
     appraise_report, Appraisal, AppraisalInputs, ChannelEvidence, CheckId, CheckResult,
-    CustodyEvidence, FailureCause, Outcome, QuoteSource,
+    CustodyAnchor, CustodyEvidence, FailureCause, Outcome, QuoteSource,
 };
 pub use dstack::{dstack_rtmr3_event, verify_dstack_event_log, DstackEventLog, VerifiedEventLog};
 pub(crate) use policy::parse_app_id_subject;

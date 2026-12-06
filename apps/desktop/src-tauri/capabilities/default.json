@@ -45,6 +45,7 @@
     "allow-open-organization",
     "allow-cancel-account-login",
     "allow-activate-profile",
+    "allow-trust-gateway-identity",
     "allow-delete-profile",
     "allow-save-configuration",
     "allow-copy-text",

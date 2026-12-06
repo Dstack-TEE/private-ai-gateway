@@ -21,17 +21,7 @@ pub fn observing_spki_client(
     connect_timeout_seconds: u64,
     read_timeout_seconds: u64,
 ) -> Result<reqwest::Client, String> {
-    crate::install_crypto_provider();
-    let inner = rustls::client::WebPkiServerVerifier::builder(webpki_root_store())
-        .build()
-        .map_err(|e| format!("failed to build TLS verifier: {e}"))?;
-    let tls = rustls::ClientConfig::builder()
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(ObservingSpkiVerifier {
-            inner,
-            observations,
-        }))
-        .with_no_client_auth();
+    let tls = observing_spki_config(observations, webpki_root_store())?;
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(connect_timeout_seconds))
         .read_timeout(Duration::from_secs(read_timeout_seconds))
@@ -39,6 +29,23 @@ pub fn observing_spki_client(
         .use_preconfigured_tls(tls)
         .build()
         .map_err(|e| e.to_string())
+}
+
+fn observing_spki_config(
+    observations: Arc<SpkiObservations>,
+    roots: Arc<rustls::RootCertStore>,
+) -> Result<rustls::ClientConfig, String> {
+    crate::install_crypto_provider();
+    let inner = rustls::client::WebPkiServerVerifier::builder(roots)
+        .build()
+        .map_err(|e| format!("failed to build TLS verifier: {e}"))?;
+    Ok(rustls::ClientConfig::builder()
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(ObservingSpkiVerifier {
+            inner,
+            observations,
+        }))
+        .with_no_client_auth())
 }
 
 /// Client for public HTTPS services, such as the DCAP collateral services: it
@@ -187,13 +194,14 @@ impl SpkiObservations {
     }
 }
 
-/// Records the leaf SPKI per hostname and enforces registered pins. The
-/// certificate chain is deliberately not consulted: ACI's root of trust is the
-/// attested keyset (§1.1), and an attested certificate may be self-signed.
-/// Verification is what the §9.1 transcript reports; the handshake only
-/// observes and enforces the pin.
+/// Records the leaf SPKI per hostname and enforces registered pins. ACI's root
+/// of trust is the attested keyset (§1.1), and an attested certificate may be
+/// self-signed, so the certificate chain is not consulted in general. The
+/// preset gateways have publicly trusted certificates, and for them the chain
+/// and host name must also verify, on every handshake: attestation alone does
+/// not yet show that the attested app is the one that operates the host.
 struct ObservingSpkiVerifier {
-    /// Handshake signature checks and supported schemes only.
+    /// The preset hosts' certificates, and every host's handshake signatures.
     inner: Arc<dyn ServerCertVerifier>,
     observations: Arc<SpkiObservations>,
 }
@@ -208,15 +216,23 @@ impl ServerCertVerifier for ObservingSpkiVerifier {
     fn verify_server_cert(
         &self,
         end_entity: &CertificateDer<'_>,
-        _intermediates: &[CertificateDer<'_>],
+        intermediates: &[CertificateDer<'_>],
         server_name: &ServerName<'_>,
-        _ocsp_response: &[u8],
-        _now: UnixTime,
+        ocsp_response: &[u8],
+        now: UnixTime,
     ) -> Result<ServerCertVerified, RustlsError> {
-        self.observations.observe(
-            server_name_string(server_name),
-            leaf_spki_sha256_hex(end_entity)?,
-        )?;
+        let host = server_name_string(server_name);
+        if desktop_core::gateway_identity::is_builtin_host(&host) {
+            self.inner.verify_server_cert(
+                end_entity,
+                intermediates,
+                server_name,
+                ocsp_response,
+                now,
+            )?;
+        }
+        self.observations
+            .observe(host, leaf_spki_sha256_hex(end_entity)?)?;
         Ok(ServerCertVerified::assertion())
     }
 
@@ -279,6 +295,82 @@ mod tests {
         assert!(refused.is_err());
         // A refused key is never reported as observed.
         assert_eq!(observations.observed_spki("host.example"), Some(b));
+    }
+
+    const PRESET: &str = "rapid.api.redpill.ai";
+
+    /// A handshake with a server for `host` that presents `key`, under `roots`
+    /// and with the key pinned as an attested report would.
+    fn handshake(
+        host: &str,
+        key: &rcgen::CertifiedKey<rcgen::KeyPair>,
+        roots: rustls::RootCertStore,
+    ) -> Result<String, RustlsError> {
+        let observations = Arc::new(SpkiObservations::default());
+        let spki = leaf_spki_sha256_hex(key.cert.der()).unwrap();
+        observations.pin(host, std::slice::from_ref(&spki));
+        let config = observing_spki_config(observations.clone(), Arc::new(roots)).unwrap();
+        let name = ServerName::try_from(host.to_string()).unwrap();
+        let mut client = rustls::ClientConnection::new(Arc::new(config), name).unwrap();
+        let server = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![key.cert.der().clone()],
+                rustls::pki_types::PrivateKeyDer::try_from(key.signing_key.serialize_der())
+                    .unwrap(),
+            )
+            .unwrap();
+        let mut server = rustls::ServerConnection::new(Arc::new(server)).unwrap();
+        while client.is_handshaking() {
+            let mut wire = Vec::new();
+            client.write_tls(&mut wire).unwrap();
+            server.read_tls(&mut wire.as_slice()).unwrap();
+            server.process_new_packets()?;
+            let mut wire = Vec::new();
+            while server.wants_write() {
+                server.write_tls(&mut wire).unwrap();
+            }
+            let mut wire = wire.as_slice();
+            while !wire.is_empty() {
+                client.read_tls(&mut wire).unwrap();
+                client.process_new_packets()?;
+            }
+        }
+        assert_eq!(observations.observed_spki(host), Some(spki.clone()));
+        Ok(spki)
+    }
+
+    /// The attested pin does not stand in for a preset's public certificate,
+    /// nor is one required of any other host.
+    #[test]
+    fn only_preset_hosts_need_a_publicly_trusted_certificate() {
+        let key = |host: &str| rcgen::generate_simple_self_signed([host.to_string()]).unwrap();
+        let trusting = |key: &rcgen::CertifiedKey<rcgen::KeyPair>| {
+            let mut roots = rustls::RootCertStore::empty();
+            roots.add(key.cert.der().clone()).unwrap();
+            roots
+        };
+        let refused = |result| match result {
+            Err(RustlsError::InvalidCertificate(error)) => error,
+            other => panic!("the certificate must be refused, got {other:?}"),
+        };
+        let preset = key(PRESET);
+        let other = key("gw.example");
+        let public = || (*webpki_root_store()).clone();
+
+        // Untrusted, then trusted for another host.
+        assert!(matches!(
+            refused(handshake(PRESET, &preset, public())),
+            CertificateError::UnknownIssuer
+        ));
+        assert!(matches!(
+            refused(handshake(PRESET, &other, trusting(&other))),
+            CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. }
+        ));
+        assert!(handshake(PRESET, &preset, trusting(&preset)).is_ok());
+        // A custom host may be self-signed, also for another name.
+        assert!(handshake("gw.example", &other, public()).is_ok());
+        assert!(handshake("gw.example", &preset, public()).is_ok());
     }
 
     /// Pins are registered under `host_of(url)` and enforced under the

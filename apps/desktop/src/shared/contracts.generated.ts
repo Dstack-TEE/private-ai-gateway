@@ -53,6 +53,13 @@ protectedSince?: number, reconnecting: boolean,
  */
 verificationFailed: boolean,
 /**
+ * The service reported a different identity than the one pinned for its
+ * gateway. Protection stays off, and retries and network failures keep
+ * it, until the pinned identity returns or the user trusts the presented
+ * one (`trust_gateway_identity`).
+ */
+gatewayIdentityChanged?: GatewayIdentityChange,
+/**
  * User protection session, independent of the current verified transport.
  */
 sessionActive: boolean, sessionUsage: UsageSummary,
@@ -75,6 +82,22 @@ catalog?: CatalogSummary, webUi: WebUiStatus, configFiles: ConfigFiles,
  * Changes whenever the agents the backend reports change.
  */
 agentsRevision: number, };
+/**
+ * The dstack app identity a gateway's evidence reports.
+ */
+export type GatewayIdentity = {
+/**
+ * `app-id:0x<hex>`, as measured into RTMR3.
+ */
+subject: string,
+/**
+ * The KMS root the app's keys chain to, compressed secp256k1 hex.
+ */
+kmsRoot: string, };
+/**
+ * A verified gateway that reported another identity than the pinned one.
+ */
+export type GatewayIdentityChange = { remoteUrl: string, pinned: GatewayIdentity, presented: GatewayIdentity, };
 /**
  * The verifier's state. `Verifying` lasts until the service identity and
  * the catalog are both in.
@@ -354,6 +377,7 @@ export type UiRequests = {
   start: { config: StartConfig, };
   stop: Record<string, never>;
   activate_profile: { profileId: string, };
+  trust_gateway_identity: { profileId: string, identity: GatewayIdentity, };
   delete_profile: { profileId: string, };
   save_configuration: { profile: ConfidentialProfileInput, key?: string, };
   begin_account_login: { profile: ConfidentialProfileInput, };
@@ -400,6 +424,7 @@ export type UiResponses = {
   start: AppState;
   stop: AppState;
   activate_profile: AppState;
+  trust_gateway_identity: AppState;
   delete_profile: AppState;
   save_configuration: AppState;
   begin_account_login: LoginPresentation;

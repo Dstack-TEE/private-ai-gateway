@@ -56,9 +56,14 @@ impl SessionManager {
             VerifierEvent::Fatal {
                 error,
                 verification,
+                identity_change,
             } => {
                 runtime.lose_verification();
                 runtime.state.verification_failed = verification.is_some();
+                // Failing to reach the gateway settles nothing about its identity.
+                if verification.is_some() {
+                    runtime.state.gateway_identity_changed = identity_change;
+                }
                 runtime.state.checks = parse_checks(verification.as_ref());
                 runtime.state.error = Some(error.to_string());
                 runtime.failure = Some(error);

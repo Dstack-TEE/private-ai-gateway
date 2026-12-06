@@ -273,6 +273,8 @@ fn offline_removal_queues_cleanup_and_uncommitted_retirement_preserves_active_ke
                         overflow_to_credits: None,
                     },
                     verified_at: Some(1),
+                    accepted_subjects: Vec::new(),
+                    accepted_kms_roots: Vec::new(),
                 },
             )?)
         })
@@ -799,9 +801,7 @@ fn recovery_keeps_agent_routes_and_tokens_but_pauses_their_requests() {
         status: VerificationStatus::Verified,
         api_key_saved: true,
         session_active: true,
-        config: StartConfig {
-            remote_url: "https://rapid.inference.phala.com".into(),
-        },
+        config: StartConfig::new("https://rapid.inference.phala.com".into()),
         ..Default::default()
     };
     runtime.manager.restore_snapshot(verified.clone());
@@ -1145,9 +1145,7 @@ fn network_loss_revokes_session_and_manual_stop_cancels_recovery() {
             requests: 7,
             ..Default::default()
         },
-        config: StartConfig {
-            remote_url: "https://rapid.inference.phala.com".into(),
-        },
+        config: StartConfig::new("https://rapid.inference.phala.com".into()),
         ..Default::default()
     });
     runtime.proxy.publish(proxy::Session {
@@ -1512,9 +1510,7 @@ fn an_address_change_reconnects_only_a_remote_service() {
         status: VerificationStatus::Verified,
         session_id: Some("address-session".into()),
         session_active: true,
-        config: StartConfig {
-            remote_url: remote_url.into(),
-        },
+        config: StartConfig::new(remote_url.into()),
         ..Default::default()
     };
     for remote_url in [
@@ -1558,6 +1554,8 @@ fn clearing_an_account_key_queues_its_revocation() {
         remote_url: remote_url.into(),
         auth,
         verified_at: None,
+        accepted_subjects: Vec::new(),
+        accepted_kms_roots: Vec::new(),
     };
     let account = ProfileAuth::OAuth {
         account_id: "user_test".into(),
@@ -1728,6 +1726,7 @@ impl VerifierLauncher for UnreachableVerifier {
             )
             .into(),
             verification: None,
+            identity_change: None,
         });
         Ok(Box::new(IdleTask))
     }
@@ -1904,9 +1903,7 @@ fn an_address_change_restarts_only_a_session_whose_service_stopped_answering() {
         let runtime = test_runtime_with(&executor, directory.path(), launcher);
         let started = runtime
             .manager
-            .start(StartConfig {
-                remote_url: "https://rapid.inference.phala.com".into(),
-            })
+            .start(StartConfig::new("https://rapid.inference.phala.com".into()))
             .unwrap();
         executor
             .block_on(runtime.manager.wait_for_verification(
@@ -2064,4 +2061,143 @@ fn a_failed_profile_save_changes_nothing() {
         queued,
         [("revoke".to_string(), "old-key".to_string(), false)]
     );
+}
+
+#[test]
+fn trust_pins_exactly_the_identity_the_user_reviewed() {
+    use desktop_core::gateway_identity::{GatewayIdentity, GatewayIdentityChange, PinStore};
+
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = test_runtime(&executor, directory.path());
+    let identity = |subject: &str| GatewayIdentity {
+        subject: subject.into(),
+        kms_root: "02ab".into(),
+    };
+    let url = "https://gw.example";
+    let pins = PinStore::at(directory.path());
+    pins.pin(url, identity("app-id:0xaa")).unwrap();
+    let trust = |profile: &str, subject: &str| {
+        runtime.trust_gateway_identity(profile.into(), identity(subject))
+    };
+
+    // Nothing changed, so there is nothing to trust.
+    assert!(trust("lab", "app-id:0xbb").is_err());
+    runtime.manager.restore_snapshot(AppState {
+        active_profile_id: "lab".into(),
+        gateway_identity_changed: Some(GatewayIdentityChange {
+            remote_url: url.into(),
+            pinned: identity("app-id:0xaa"),
+            presented: identity("app-id:0xbb"),
+        }),
+        ..AppState::default()
+    });
+    // Another identity than the presented one, or another profile.
+    assert!(trust("lab", "app-id:0xcc").is_err());
+    assert!(trust("other", "app-id:0xbb").is_err());
+    assert_eq!(pins.get(url).unwrap(), Some(identity("app-id:0xaa")));
+    trust("lab", "app-id:0xbb").unwrap();
+    assert_eq!(pins.get(url).unwrap(), Some(identity("app-id:0xbb")));
+}
+
+/// Records what it was started with, and never verifies.
+#[derive(Default)]
+struct RecordingVerifier(Mutex<Vec<crate::verifier_session::VerifierConfig>>);
+
+impl VerifierLauncher for RecordingVerifier {
+    fn spawn(
+        &self,
+        config: crate::verifier_session::VerifierConfig,
+        _: crate::verifier_session::VerifierEventSink,
+        _: tokio::sync::mpsc::Sender<ProxyEvent>,
+    ) -> Result<Box<dyn crate::verifier_session::VerifierTask>, String> {
+        self.0.lock().unwrap().push(config);
+        Ok(Box::new(IdleTask))
+    }
+}
+
+/// A start names only a URL: the identity the service must report comes from
+/// the settings. Verifying a configuration pins nothing.
+#[test]
+fn protection_starts_with_the_anchors_of_its_profile() {
+    use desktop_core::contracts::ServiceProvider;
+    use desktop_core::gateway_identity::builtin_anchors;
+
+    for (provider, url) in [
+        (ServiceProvider::Redpill, "https://rapid.api.redpill.ai"),
+        (ServiceProvider::Phala, "https://rapid.inference.phala.com"),
+        (ServiceProvider::Custom, "https://gw.example"),
+    ] {
+        let executor = tokio::runtime::Runtime::new().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let launcher = Arc::new(RecordingVerifier::default());
+        let runtime = test_runtime_with(&executor, directory.path(), launcher.clone());
+        let input = ConfidentialProfileInput {
+            id: "work".into(),
+            name: "Work".into(),
+            provider,
+            remote_url: url.into(),
+        };
+        executor
+            .block_on(runtime.save_configuration(input, Some("sk-test-key-0123456789".into())))
+            .unwrap();
+        // As the management API decodes it.
+        let config = serde_json::from_value(serde_json::json!({"remoteUrl": url})).unwrap();
+        runtime.start(config).unwrap();
+        runtime.stop().unwrap();
+        runtime
+            .manager
+            .begin_verification(runtime.state().config, false)
+            .unwrap();
+        let launched = launcher.0.lock().unwrap();
+        assert_eq!(launched.len(), 2);
+        for config in launched.iter() {
+            assert_eq!(config.anchors, builtin_anchors(url), "{url}");
+        }
+        assert!(launched[0].pin_on_first_use && !launched[1].pin_on_first_use);
+        assert_eq!(
+            builtin_anchors(url).is_none(),
+            provider == ServiceProvider::Custom
+        );
+    }
+}
+
+#[test]
+fn forgetting_a_gateway_identity_clears_only_a_pin() {
+    use desktop_core::contracts::ServiceProvider;
+    use desktop_core::gateway_identity::{GatewayIdentity, PinStore};
+
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = test_runtime(&executor, directory.path());
+    for (id, provider, url) in [
+        (
+            "preset",
+            ServiceProvider::Redpill,
+            "https://rapid.api.redpill.ai",
+        ),
+        ("lab", ServiceProvider::Custom, "https://gw.example"),
+    ] {
+        let input = ConfidentialProfileInput {
+            id: id.into(),
+            name: id.into(),
+            provider,
+            remote_url: url.into(),
+        };
+        executor
+            .block_on(runtime.save_configuration(input, Some("sk-test-key-0123456789".into())))
+            .unwrap();
+    }
+    let pins = PinStore::at(directory.path());
+    let identity = GatewayIdentity {
+        subject: "app-id:0xaa".into(),
+        kms_root: "02ab".into(),
+    };
+    pins.pin("https://gw.example", identity).unwrap();
+    let forget = |id: &str| runtime.forget_gateway_identity(id.into());
+    assert!(forget("preset").is_err() && forget("missing").is_err());
+    assert!(pins.get("https://gw.example").unwrap().is_some());
+    forget("lab").unwrap();
+    assert_eq!(pins.get("https://gw.example").unwrap(), None);
+    assert!(forget("lab").is_err());
 }

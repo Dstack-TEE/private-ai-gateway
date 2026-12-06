@@ -167,8 +167,9 @@ without the other is an error. The receipt key's dstack KMS signature chain
 must then end at an accepted root, anchored on the app-id that the verified
 event log measures. The report's self-asserted `image_digest` is never an
 anchor: nothing measured corroborates it (spec 4.1), so any app under the same
-KMS root could claim it. Without the custody flags id-5 is an honest skip; no
-trust anchors are built in.
+KMS root could claim it. Without the custody flags id-5 is an honest skip; these
+commands build in no trust anchors. Protection does: see
+[Gateway Identity](#gateway-identity).
 
 Clients do not check whether the gateway runs a production or development dstack
 OS image. A development image permits operator access to the gateway. Users who
@@ -749,6 +750,73 @@ or verify. A profile without a credential is refused while protection is on,
 and neither the active profile nor protection changes.
 
 `--key-stdin` is for a pipe or redirected file, not a terminal.
+
+### Gateway Identity
+
+Protection compares the service's evidence with one dstack app identity, the
+same pair as `--accept-subject` and `--accept-dstack-kms-root-public-key`: the
+app-id in the event log that replays to the quote's RTMR3, and the KMS root the
+receipt key's signature chain ends at (check id-5). The pair stays the same
+across upgrades of an app. A mismatch keeps protection off, and every
+re-verification during the session compares it again.
+
+This is not proof of which app answers. The OS image (MRTD and RTMR0 to RTMR2)
+is not checked, and the event log and key chain are public: someone who runs a
+modified guest on genuine TDX hardware can report another app's identity.
+
+- **RedPill and Phala presets** build in the app-ids and KMS root of their
+  gateways. Every connection to a preset host, including the first attestation
+  request, must also present a publicly trusted certificate for that host name,
+  so redirecting its traffic is not enough to impersonate it.
+- **Custom profiles** may set the identity in `config.toml`; both keys are
+  required, and they are not allowed on the presets:
+
+  ```toml
+  [profiles.lab]
+  name = "Lab"
+  provider = "custom"
+  remote-url = "https://gateway.example"
+  accepted-subjects = ["app-id:0x<hex>"]
+  accepted-kms-roots = ["<compressed k256 public key hex>"]
+  ```
+
+- **Custom profiles without them** trust on first use, as SSH does with
+  `known_hosts`: the first time protection starts and verifies pins the
+  identity the gateway reports, in the owner-only `gateway-identities.json` in the app data
+  directory. Pins are kept per gateway URL, so profiles with the same URL share
+  one.
+- **A custom gateway that reports no identity**, with no dstack KMS custody
+  chain, keeps working without a pin: id-5 is skipped, and `pap status` and
+  Privacy verification say the identity is not pinned. Once its URL has a pin
+  or the profile sets the keys above, a missing or invalid chain fails
+  verification.
+
+When a pinned gateway reports another identity, protection stays off with
+**Gateway identity changed**. `pap status` and Privacy verification show the
+pinned and the presented identity. If you expected the change, trust the
+presented one with **Trust New Identity…** or:
+
+```sh
+pap profiles trust-identity lab
+```
+
+This pins exactly the identity shown, for every profile with that URL, and
+restarts protection; a gateway that presents yet another identity stays
+blocked. With `--yes`, pass the reviewed identity as `--app-id` and
+`--kms-root`.
+
+A pinned gateway that no longer reports any identity has none to trust. After
+checking with its operator, forget the pin, for every profile with that URL:
+
+```sh
+pap profiles forget-identity lab
+```
+
+The next time protection starts, the gateway is accepted without comparing it
+to the old identity. Verifying a profile never pins.
+
+The source a report declares is published by the service and not rebuilt, so
+Privacy verification shows it as declared.
 
 ## Automation
 

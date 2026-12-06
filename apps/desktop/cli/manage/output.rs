@@ -82,6 +82,15 @@ pub(super) fn render(action: &Action, value: &Value) -> String {
                 status(value)
             ),
             Profiles::Remove { id } => format!("Deleted profile: {}", safe(id)),
+            Profiles::ForgetIdentity { id } => format!(
+                "Forgot the gateway identity pinned for profile {}.\n{}",
+                safe(id),
+                status(value)
+            ),
+            Profiles::TrustIdentity { .. } => format!(
+                "Trusted the new gateway identity for every profile using its URL.\n{}",
+                status(value)
+            ),
             Profiles::Add { .. } | Profiles::Verify { .. } | Profiles::Edit { .. } => {
                 let mut result = format!("Profile verified and saved.\n{}", status(value));
                 if value["sessionActive"] != true {
@@ -348,6 +357,35 @@ fn status(value: &Value) -> String {
             text(&identity["trustLevel"])
         ));
     }
+    if let Some(change) = state
+        .get("gatewayIdentityChanged")
+        .filter(|change| change.is_object())
+    {
+        for (label, identity) in [
+            ("Gateway identity changed; now", &change["presented"]),
+            ("Pinned gateway identity", &change["pinned"]),
+        ] {
+            lines.push(format!(
+                "{label}: {}, KMS root {}",
+                text(&identity["subject"]),
+                text(&identity["kmsRoot"])
+            ));
+        }
+        lines.push(format!(
+            "If you expected this change: pap profiles trust-identity {} (applies to every profile using {})",
+            text(&state["activeProfileId"]),
+            text(&change["remoteUrl"])
+        ));
+    } else if state["status"] == "verified"
+        && state["configurationVerification"] != true
+        && state["checks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|check| check["id"] == "id-5" && check["status"] == "skip")
+    {
+        lines.push("Gateway identity: Not pinned (the gateway reports no key custody chain to compare; another attested app at this URL would not be detected)".into());
+    }
     if let Some(checks) = state["checks"]
         .as_array()
         .filter(|checks| !checks.is_empty())
@@ -597,6 +635,33 @@ mod tests {
         assert_eq!(
             details(&serde_json::json!({ "field\nlabel": field })),
             "Field label: x [PASS] forged field"
+        );
+    }
+
+    #[test]
+    fn status_shows_an_unpinned_or_changed_gateway_identity() {
+        let unpinned = serde_json::json!({"gateway": {
+            "status": "verified", "checks": [{"id": "id-5", "status": "skip"}],
+        }});
+        assert!(status(&unpinned).contains("Gateway identity: Not pinned"));
+        let identity = |id: &str| serde_json::json!({"subject": id, "kmsRoot": "02ab"});
+        let changed = status(&serde_json::json!({"gateway": {
+            "status": "error", "activeProfileId": "lab", "gatewayIdentityChanged": {
+                "remoteUrl": "https://gw.example",
+                "pinned": identity("app-id:0xaa"), "presented": identity("app-id:0xbb"),
+            },
+        }}));
+        assert!(
+            changed.contains("now: app-id:0xbb, KMS root 02ab"),
+            "{changed}"
+        );
+        assert!(
+            changed.contains("Pinned gateway identity: app-id:0xaa"),
+            "{changed}"
+        );
+        assert!(
+            changed.contains("every profile using https://gw.example"),
+            "{changed}"
         );
     }
 

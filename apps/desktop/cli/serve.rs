@@ -773,6 +773,17 @@ async fn initialize(
     shutdown: CancellationToken,
 ) -> Result<(Arc<ProxyState>, IdentityEvent, String), VerifyError> {
     let verification = verify_service(&options.base_url, None, &options.policy, false).await?;
+    initialize_verified(verification, options, reporter, event_sink, shutdown).await
+}
+
+/// [`initialize`] from a verification under `options.policy`.
+async fn initialize_verified(
+    verification: ServiceVerification,
+    options: VerifierOptions,
+    reporter: Reporter,
+    event_sink: VerifierEventSink,
+    shutdown: CancellationToken,
+) -> Result<(Arc<ProxyState>, IdentityEvent, String), VerifyError> {
     if options.print_progress {
         write_stdout(
             format!(

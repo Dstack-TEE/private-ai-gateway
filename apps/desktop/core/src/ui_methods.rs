@@ -16,6 +16,7 @@ macro_rules! renderer_methods {
                 start => Start,
                 stop => Stop,
                 activate_profile => ActivateProfile,
+                trust_gateway_identity => TrustGatewayIdentity,
                 delete_profile => DeleteProfile,
                 save_configuration => SaveConfiguration,
                 begin_account_login => BeginAccountLogin,
