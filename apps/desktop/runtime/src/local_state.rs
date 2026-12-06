@@ -218,7 +218,19 @@ mod tests {
             revoke: bool,
         }
 
-        let text = serde_json::to_string(&LocalSecrets::default()).unwrap();
+        let mut state = LocalSecrets::default();
+        state.account_cleanup.insert(
+            "retired".into(),
+            RetiredCredential {
+                profile_id: "work".into(),
+                action: "revoke".into(),
+                provider: ServiceProvider::Redpill,
+                key: "sk-old".into(),
+                revoke: true,
+                extra: BTreeMap::new(),
+            },
+        );
+        let text = serde_json::to_string(&state).unwrap();
         serde_json::from_str::<LegacyLocalSecrets>(&text).unwrap();
     }
 }
