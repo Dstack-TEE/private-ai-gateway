@@ -59,6 +59,9 @@ pub fn run() {
     desktop_core::logging::init();
     // desktop_core's update check (the pacman notice) uses reqwest's rustls
     // without a built-in crypto provider.
+    // Rustls 0.23.48 deprecates the ring provider because it lacks
+    // post-quantum algorithms. The desktop shell intentionally keeps ring.
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
