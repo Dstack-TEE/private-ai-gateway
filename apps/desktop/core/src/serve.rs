@@ -145,16 +145,17 @@ where
             router.clone().call(request)
         });
         let connection = builder.serve_connection(TokioIo::new(io), service);
-        let connection: Pin<Box<dyn Future<Output = Result<(), hyper::Error>> + Send>> = if draining {
-                Box::pin(connection)
-            } else {
-                Box::pin(
-                    graceful
-                        .as_ref()
-                        .expect("graceful shutdown is not started")
-                        .watch(connection),
-                )
-            };
+        let connection: Pin<Box<dyn Future<Output = Result<(), hyper::Error>> + Send>> = if draining
+        {
+            Box::pin(connection)
+        } else {
+            Box::pin(
+                graceful
+                    .as_ref()
+                    .expect("graceful shutdown is not started")
+                    .watch(connection),
+            )
+        };
         connections.spawn(async move {
             if let Err(error) = connection.await {
                 tracing::trace!("Connection closed: {error}");
