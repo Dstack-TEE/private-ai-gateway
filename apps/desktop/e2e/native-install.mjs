@@ -30,6 +30,7 @@ const launchdPlist = path.join(home, `Library/LaunchAgents/${launchdLabel}.plist
 const formula = "dstack-tee/private-ai/private-ai-proxy";
 const runKey = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const product = "Private AI Proxy";
+const uninstallKey = `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${product}`;
 const originalPath = env.PATH;
 const opencodeConfig = path.join(home, ".config/opencode/opencode.json");
 const originalConfig = {
@@ -83,9 +84,9 @@ function nsis(executable, argumentsText, expectedExitCode = 0, extraEnv = {}) {
   ].join("; ")], { expectedExitCode, env: { ...env, ...extraEnv, PAP_NSIS_EXE: executable, PAP_NSIS_ARGS: argumentsText } });
 }
 
-function artifact(suffix, expectedTag = tag, packageDir = "pap-packages") {
+function artifact(suffix, expectedTag = tag, packageDir = "pap-packages",
+  prefix = suffix === "zip" ? "private-ai-proxy-cli" : "private-ai-proxy") {
   const packages = path.join(RUNNER_TEMP, packageDir);
-  const prefix = suffix === "zip" ? "private-ai-proxy-cli" : "private-ai-proxy";
   const pattern = new RegExp(`^${prefix}-(\\d+\\.\\d+\\.\\d+(?:-beta\\.\\d+)?)-${platform}\\.${suffix}$`);
   const files = readdirSync(packages).filter((file) => pattern.test(file));
   assert.equal(files.length, 1, `Expected exactly one ${platform} ${suffix} installer`);
@@ -302,6 +303,45 @@ async function failUpdateBeforeInstall(installer, previous, expectedAgentConfig)
   await stopBackendForUpdate(relaunched);
 }
 
+async function checkNsisInstallerResume() {
+  const installer = artifact("exe");
+  const passiveUpgrade = artifact("exe", undefined, "pap-packages", "pap-nsis-passive-upgrade");
+  const entry = registryValue(runKey, product);
+  const agentConfig = JSON.parse(readFileSync(opencodeConfig, "utf8"));
+  await stopApp();
+
+  // Tauri uninstalls first on a passive same-version reinstall. The passive
+  // upgrade fixture bundles the candidate binaries under a newer setup version.
+  for (const [mode, setup] of [["/S", installer], ["/P", passiveUpgrade]]) {
+    console.log(`Checking NSIS ${mode} resume with setup ${setup.version}`);
+    const previous = status();
+    assert.ok(previous.backend?.instanceId, "Expected a running backend before the NSIS upgrade");
+    nsis(setup.file, `${mode} /D=${directory}`);
+    assert.equal(registryValue(uninstallKey, "DisplayVersion"), setup.version, "Setup did not register its version");
+    const current = status().backend;
+    assert.equal(current?.version, installer.version, "The installer did not start the candidate backend");
+    assert.notEqual(current.instanceId, previous.backend.instanceId, "The old backend survived installation");
+    assertPath(current.executable, path.join(directory, "private-ai-proxy-service.exe"), "The installer started a different backend");
+    checkAliases();
+    assert.equal(registryValue(runKey, product), entry, "The upgrade changed the Open at Login entry");
+    if (live) {
+      await waitFor("the installer to resume the same verified protection session", () => {
+        const gateway = status().gateway;
+        return gateway?.protection.phase === "protected" && gateway.status === "verified"
+          && gateway.sessionActive === true && gateway.sessionId === previous.gateway.sessionId;
+      }, 90_000);
+    }
+    assert.deepEqual(JSON.parse(readFileSync(opencodeConfig, "utf8")), agentConfig, "The upgrade changed the OpenCode config");
+  }
+
+  console.log("Checking that an idle NSIS install stays idle");
+  await stopBackendForUpdate(status().backend);
+  nsis(passiveUpgrade.file, `/S /D=${directory}`);
+  assert.equal(status().status, "not_running", "The installer started a previously stopped backend");
+  assert.deepEqual(JSON.parse(readFileSync(opencodeConfig, "utf8")), agentConfig, "The idle upgrade changed the OpenCode config");
+  pap(["service", "start"]);
+}
+
 async function upgradeScript() {
   const archive = artifact("zip");
   const previous = status();
@@ -459,6 +499,7 @@ try {
     if (method === "script") await upgradeScript();
     else await upgradeNsis();
   }
+  if (method === "nsis" && !tag) await checkNsisInstallerResume();
   assertLoginBackend(status());
   checkDoctor();
 } catch (error) {

@@ -873,6 +873,22 @@ jobs:
           base="private-ai-proxy-${VERSION}-windows-${{ matrix.cli_arch }}"
           cp "${installers[0]}" "release/$base.exe"
           if [[ -n "$RELEASE_CHANNEL" ]]; then cp "${installers[0]}.sig" "release/$base.exe.sig"; fi
+      - name: Bundle a newer NSIS installer for passive upgrade testing
+        if: runner.os == 'Windows' && inputs.package_only == true && env.RELEASE_CHANNEL == ''
+        working-directory: apps/desktop
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Tauri runs the old uninstaller for a /P reinstall of the same version.
+          # Reuse the candidate binaries in a newer, test-only setup bundle.
+          passive_version=$(node -p 'require("semver").inc(process.env.VERSION, "patch")')
+          config=$(mktemp --suffix=.json "$RUNNER_TEMP/pap-nsis-passive-upgrade.XXXXXX")
+          trap 'rm -- "$config"' EXIT
+          printf '{"version":"%s"}\n' "$passive_version" > "$config"
+          npm exec -- tauri bundle --bundles nsis --no-sign --no-binary-patching --config "$config"
+          installers=("$PAP_BUNDLE_DIR"/nsis/*_"$passive_version"_*-setup.exe)
+          test "${#installers[@]}" -eq 1
+          cp "${installers[0]}" "release/pap-nsis-passive-upgrade-$passive_version-${{ matrix.platform }}.exe"
       - name: Checksum package-only artifacts
         if: inputs.package_only == true && runner.os != 'macOS'
         working-directory: apps/desktop/release
@@ -891,6 +907,7 @@ jobs:
           retention-days: 14
           path: |
             apps/desktop/release/private-ai-proxy-*
+            apps/desktop/release/pap-nsis-passive-upgrade-*.exe
             apps/desktop/release/SHA256SUMS
 
       - name: Remove Apple notarization key

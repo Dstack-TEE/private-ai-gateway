@@ -589,6 +589,32 @@ fn detached_sigterm_ends_the_session_and_restores_agents() {
 
 #[cfg(unix)]
 #[test]
+fn installer_restart_marks_only_a_running_backend_and_preserves_the_session() {
+    for gate_held in [false, true] {
+        assert_session_shutdown(true, false, |backend, child| {
+            let root = backend.directory.path();
+            let marker = root.join("installer-resume");
+            let data = root.join("home/.private-ai-proxy");
+            let _gate = gate_held.then(|| desktop_core::lock::startup(&data).unwrap().unwrap());
+            let args = [
+                "service",
+                "installer-restart",
+                "--resume-marker",
+                marker.to_str().unwrap(),
+            ];
+            assert_eq!(backend.run(&args), json!({"wasRunning": true}));
+            assert!(child.try_wait().unwrap().unwrap().success());
+            assert!(marker.is_file());
+            fs::remove_file(&marker).unwrap();
+            assert_eq!(backend.run(&args), json!({"wasRunning": false}));
+            assert_eq!(backend.run(&["status"])["status"], "not_running");
+            assert!(!marker.exists());
+        });
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn replacement_after_disabling_login_stays_unprotected_despite_protect_on_launch() {
     let backend = Backend::start_with_credentials("[profiles.test]\napi-key = \"test-key\"\n");
     backend.run(&["service", "stop", "--yes"]);
@@ -1096,6 +1122,24 @@ fn assert_supervised_stop(offline_stop: bool) {
 
 #[cfg(unix)]
 fn assert_signal_shutdown(supervised: bool, offline_stop: bool) {
+    assert_session_shutdown(supervised, offline_stop, |_, child| {
+        let pid = rustix::process::Pid::from_child(child);
+        rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
+        desktop_core::launch::wait_for_exit(
+            child.id(),
+            desktop_core::launch::BACKEND_SHUTDOWN_TIMEOUT,
+        )
+        .unwrap();
+        assert!(child.wait().unwrap().success());
+    });
+}
+
+#[cfg(unix)]
+fn assert_session_shutdown(
+    supervised: bool,
+    offline_stop: bool,
+    shutdown: impl Fn(&Backend, &mut std::process::Child),
+) {
     use agent_bridge::{agents::Projector, catalog::Catalog};
     use desktop_core::agents::{Agent, ConnectOptions};
     use desktop_runtime::{local_state::LocalState, usage::UsageStore};
@@ -1178,17 +1222,7 @@ fn assert_signal_shutdown(supervised: bool, offline_stop: bool) {
             std::thread::sleep(Duration::from_millis(50));
         }
     };
-    let terminate = |child: &mut std::process::Child| {
-        let pid = rustix::process::Pid::from_child(child);
-        rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
-        desktop_core::launch::wait_for_exit(
-            child.id(),
-            desktop_core::launch::BACKEND_SHUTDOWN_TIMEOUT,
-        )
-        .unwrap();
-        assert!(child.wait().unwrap().success());
-    };
-    terminate(&mut start());
+    shutdown(&backend, &mut start());
     if !supervised {
         assert_eq!(usage.active_session().unwrap(), None);
         assert_eq!(
@@ -1205,7 +1239,7 @@ fn assert_signal_shutdown(supervised: bool, offline_stop: bool) {
 
     let mut child = start();
     if offline_stop {
-        terminate(&mut child);
+        shutdown(&backend, &mut child);
         assert_eq!(backend.run(&["status"])["status"], "not_running");
         assert!(usage.active_session().unwrap().is_some());
         assert_eq!(fs::read(&agent).unwrap(), projected);
