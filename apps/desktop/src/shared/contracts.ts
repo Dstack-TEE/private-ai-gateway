@@ -116,6 +116,8 @@ export interface DesktopApi {
   getUsageRecord(recordId: string): UiResult<"get_usage_record">;
   /** The signed receipt document a record's audit checked, exactly as the service returned it. */
   getUsageReceipt(recordId: string): UiResult<"get_usage_receipt">;
+  getUsageRetention(): UiResult<"get_usage_retention">;
+  saveUsageRetention(days: number | undefined): UiResult<"save_usage_retention">;
   listAgents(): UiResult<"list_agents">;
   getAgentAccess(): UiResult<"get_agent_access">;
   requestAgentAccess(): UiResult<"request_agent_access">;

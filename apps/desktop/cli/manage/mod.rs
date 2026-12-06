@@ -992,6 +992,18 @@ fn set_setting(
     let port = || input.parse().map_err(|_| "Expected a valid port number");
     let client_host = || (!input.is_empty()).then(|| input.to_string());
     let change = match key {
+        SettingsKey::UsageRetentionDays => {
+            let days = if input.eq_ignore_ascii_case("off") || input.eq_ignore_ascii_case("none") {
+                None
+            } else {
+                Some(
+                    input
+                        .parse::<u64>()
+                        .map_err(|_| "Expected a number of days or off")?,
+                )
+            };
+            return value(client.call(rpc::SaveUsageRetention { days })?);
+        }
         SettingsKey::AutoCliRegistration => Preference::AutoCliRegistration(parse_bool(input)?),
         SettingsKey::NotificationsEnabled
         | SettingsKey::NotificationsGateway

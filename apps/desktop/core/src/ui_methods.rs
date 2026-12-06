@@ -36,6 +36,8 @@ macro_rules! renderer_methods {
                 query_usage => QueryUsage,
                 get_usage_record => GetUsageRecord,
                 get_usage_receipt => GetUsageReceipt,
+                get_usage_retention => GetUsageRetention,
+                save_usage_retention => SaveUsageRetention,
                 list_agents => ListAgents,
                 set_agent_connection => SetAgentConnection,
                 agent_service_running => AgentServiceRunning,

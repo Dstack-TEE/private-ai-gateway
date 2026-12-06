@@ -18,6 +18,15 @@ impl DesktopRuntime {
         })
     }
 
+    pub fn save_usage_retention(&self, days: Option<u64>) -> Result<Option<u64>, Error> {
+        Ok(self
+            .update_config(|saved| {
+                saved.usage_retention_days = days;
+                Ok(())
+            })?
+            .usage_retention_days)
+    }
+
     /// Applies edits of `config.toml` or `credentials.toml` made outside the
     /// app, the way the matching management commands would. An invalid file
     /// changes nothing; its error is published with the file status.

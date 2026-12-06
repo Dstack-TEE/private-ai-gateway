@@ -40,7 +40,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     local_state::{LocalState, RetiredCredential},
     settings::{Credentials, Settings},
-    usage::UsageStore,
+    usage::{UsageStore, DEFAULT_RETENTION_DAYS},
     verifier_session::{SessionManager, VerifierLauncher},
     Error,
 };
@@ -316,6 +316,12 @@ impl DesktopRuntime {
             ),
         };
         let usage = Arc::new(usage);
+        if let Err(error) = usage.prune(
+            snapshot.config.usage_retention_days,
+            desktop_core::now_secs(),
+        ) {
+            tracing::warn!("Usage history cleanup failed at startup: {error}");
+        }
         let initial_state = AppState {
             local_api: local.config.clone(),
             config: runtime_config,
@@ -424,6 +430,28 @@ impl DesktopRuntime {
         task_runtime: &Handle,
         mut proxy_events: tokio::sync::mpsc::Receiver<ProxyEvent>,
     ) {
+        let usage = self.usage.clone();
+        let settings = self.settings.clone();
+        task_runtime.spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(24 * 60 * 60));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                let retention = settings
+                    .config()
+                    .ok()
+                    .map(|config| config.usage_retention_days)
+                    .unwrap_or(Some(DEFAULT_RETENTION_DAYS));
+                let usage = usage.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Err(error) = usage.prune(retention, desktop_core::now_secs()) {
+                        tracing::warn!("Usage history cleanup failed: {error}");
+                    }
+                })
+                .await;
+            }
+        });
         let weak = Arc::downgrade(self);
         let mut states = self.subscribe();
         let network_changed = self.recovery.changed.clone();

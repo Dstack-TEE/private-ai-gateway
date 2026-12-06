@@ -379,6 +379,8 @@ export type UiRequests = {
   query_usage: { query: UsageQuery, };
   get_usage_record: { recordId: string, };
   get_usage_receipt: { recordId: string, };
+  get_usage_retention: Record<string, never>;
+  save_usage_retention: { days?: number, };
   list_agents: Record<string, never>;
   set_agent_connection: { agentId: string, connect: boolean, };
   agent_service_running: { agentId: string, };
@@ -425,6 +427,8 @@ export type UiResponses = {
   query_usage: UsagePage;
   get_usage_record: RequestActivity;
   get_usage_receipt: string | null;
+  get_usage_retention: number | null;
+  save_usage_retention: number | null;
   list_agents: Array<AgentStatus>;
   set_agent_connection: AgentStatus;
   agent_service_running: boolean;
