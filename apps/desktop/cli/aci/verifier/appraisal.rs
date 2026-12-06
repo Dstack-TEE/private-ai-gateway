@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use super::dstack::verify_dstack_kms_receipt_custody;
 use super::policy::CustodyPolicy;
-use super::quote::{parse_quote_evidence, verify_quote_to_root, QuoteStepError, VerifiedQuote};
+use super::quote::{parse_quote_evidence, verify_quote_to_root, QuoteStepError};
 use super::{dcap_report_data, verify_dstack_event_log};
 use crate::aci::types::{AttestationReport, SourceProvenance, WorkloadKeyset};
 
@@ -76,17 +76,12 @@ impl CheckResult {
     }
 }
 
-/// `Online` verifies the quote to the vendor root, using `pccs_url` as the
-/// primary collateral service. `Offline` checks the quote's binding without
-/// verifying it to the vendor root.
+/// `Online` verifies the quote to the vendor root with collateral from
+/// `pccs_url` alone. `Offline` parses the quote and checks its binding, but never
+/// verifies it to the vendor root.
 pub enum QuoteSource<'a> {
-    Online {
-        pccs_url: &'a str,
-        deadline: tokio::time::Instant,
-    },
-    Offline {
-        reason: &'a str,
-    },
+    Online { pccs_url: &'a str },
+    Offline { reason: &'a str },
 }
 
 /// `NotConfigured` is a caller with no custody policy: §9.1(5) is recorded as
@@ -303,16 +298,23 @@ async fn appraise_quote(
         // Fail closed: verifying live and unable to reach the vendor root
         // means the quote was never checked — the one thing a forged service
         // cannot pass.
-        QuoteSource::Online { pccs_url, deadline } => online_quote_check(
-            verify_quote_to_root(
-                &raw,
-                pccs_url,
-                inputs.now_secs,
-                *deadline,
-                &inputs.report.attestation.tee_type,
-            )
-            .await,
-        ),
+        QuoteSource::Online { pccs_url } => match verify_quote_to_root(
+            &raw,
+            pccs_url,
+            inputs.now_secs,
+            &inputs.report.attestation.tee_type,
+        )
+        .await
+        {
+            Ok(verified) => pass(
+                CheckId::Quote,
+                format!(
+                    "{}. {} quote verified and binds report_data. Collateral from {}",
+                    verified.tcb_detail, verified.tee_type, pccs_url
+                ),
+            ),
+            Err(e) => failed(CheckId::Quote, e.into()),
+        },
         QuoteSource::Offline { reason } => unevaluable(
             CheckId::Quote,
             format!("the quote binds report_data, but {reason}: not checked to the vendor root"),
@@ -320,19 +322,6 @@ async fn appraise_quote(
         ),
     };
     (result.with_explain(explain), Some(quote.report))
-}
-
-pub(super) fn online_quote_check(result: Result<VerifiedQuote, QuoteStepError>) -> CheckResult {
-    match result {
-        Ok(verified) => pass(
-            CheckId::Quote,
-            format!(
-                "{}. {} quote verified and binds report_data. Collateral from {}",
-                verified.tcb_detail, verified.tee_type, verified.collateral_source
-            ),
-        ),
-        Err(error) => failed(CheckId::Quote, error.into()),
-    }
 }
 
 fn appraise_expiry(inputs: &AppraisalInputs<'_>, keyset: Option<&WorkloadKeyset>) -> CheckResult {

@@ -6,8 +6,6 @@
 
 use std::time::Duration;
 
-use tokio::time::{timeout_at, Instant};
-
 use crate::aci::types::AttestationReport;
 use crate::aci::verifier::DEFAULT_PCCS_URL;
 use crate::args::VerifyArgs;
@@ -81,10 +79,9 @@ pub(crate) async fn verify_service_with_timeout(
     explain: bool,
     timeout: Duration,
 ) -> Result<ServiceVerification, VerifyError> {
-    let deadline = Instant::now() + timeout;
-    timeout_at(
-        deadline,
-        verify_service_inner(base_url, nonce_arg, policy, explain, deadline),
+    tokio::time::timeout(
+        timeout,
+        verify_service_inner(base_url, nonce_arg, policy, explain),
     )
     .await
     .map_err(|_| ServiceError::TimedOut {
@@ -97,7 +94,6 @@ async fn verify_service_inner(
     nonce_arg: Option<&str>,
     policy: &VerifierPolicy,
     explain: bool,
-    deadline: Instant,
 ) -> Result<ServiceVerification, VerifyError> {
     let base_url = normalize_base_url(base_url);
     if base_url.is_empty() {
@@ -140,7 +136,6 @@ async fn verify_service_inner(
             expiry_skipped: false,
             quote: QuoteSource::Online {
                 pccs_url: DEFAULT_PCCS_URL,
-                deadline,
             },
             channel,
             policy,
