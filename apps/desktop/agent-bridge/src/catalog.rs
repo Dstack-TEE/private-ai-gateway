@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 
 pub(crate) const IMAGES_GENERATIONS_PATH: &str = "/v1/images/generations";
 pub(crate) const AUDIO_TRANSCRIPTIONS_PATH: &str = "/v1/audio/transcriptions";
+pub(crate) const EMBEDDINGS_PATH: &str = "/v1/embeddings";
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct RemoteModel {
@@ -35,6 +36,7 @@ pub enum Surface {
     SystemOne,
     Images,
     AudioTranscriptions,
+    Embeddings,
 }
 
 impl Surface {
@@ -46,6 +48,7 @@ impl Surface {
             Surface::SystemOne => "/v1/systemone",
             Surface::Images => IMAGES_GENERATIONS_PATH,
             Surface::AudioTranscriptions => AUDIO_TRANSCRIPTIONS_PATH,
+            Surface::Embeddings => EMBEDDINGS_PATH,
         }
     }
 
@@ -54,6 +57,7 @@ impl Surface {
             Surface::SystemOne => "decisions",
             Surface::Images => "image",
             Surface::AudioTranscriptions => "transcription",
+            Surface::Embeddings => "embeddings",
             Surface::ChatCompletions | Surface::Messages | Surface::Responses => "text",
         }
     }
@@ -79,7 +83,7 @@ impl CatalogModel {
             .extra
             .get("output_modalities")
             // Text and decisions accept legacy catalogs without modality metadata;
-            // images and transcription require an explicit advertisement.
+            // other outputs require an explicit advertisement.
             .map_or(matches!(modality, "text" | "decisions"), |modalities| {
                 modalities
                     .as_array()
@@ -272,15 +276,31 @@ pub struct Catalog {
 
 impl Catalog {
     pub fn from_remote(body: &Value, fetched_at: u64) -> Result<Self, String> {
+        let models = Self::models_from_remote(body)?;
+        if models.is_empty() {
+            return Err("the service returned no models".to_string());
+        }
+        let mut hasher = Sha256::new();
+        for model in &models {
+            let canonical = serde_json::to_vec(model).map_err(|error| error.to_string())?;
+            hasher.update((canonical.len() as u64).to_be_bytes());
+            hasher.update(&canonical);
+        }
+        let revision = hex::encode(hasher.finalize());
+        Ok(Self {
+            revision,
+            fetched_at,
+            models,
+        })
+    }
+
+    pub(crate) fn models_from_remote(body: &Value) -> Result<Vec<CatalogModel>, String> {
         let data = body
             .get("data")
             .and_then(Value::as_array)
             .ok_or_else(|| "the model list has no `data` array".to_string())?;
         let entries: Vec<RemoteModel> = serde_json::from_value(Value::Array(data.clone()))
             .map_err(|error| format!("the model list is malformed: {error}"))?;
-        if entries.is_empty() {
-            return Err("the service returned no models".to_string());
-        }
         let mut models = Vec::with_capacity(entries.len());
         for entry in entries {
             if entry.id.trim().is_empty() {
@@ -304,18 +324,7 @@ impl Catalog {
             let created = |model: &CatalogModel| model.remote.extra.get("created")?.as_u64();
             created(b).cmp(&created(a)).then_with(|| a.id().cmp(b.id()))
         });
-        let mut hasher = Sha256::new();
-        for model in &models {
-            let canonical = serde_json::to_vec(model).map_err(|error| error.to_string())?;
-            hasher.update((canonical.len() as u64).to_be_bytes());
-            hasher.update(&canonical);
-        }
-        let revision = hex::encode(hasher.finalize());
-        Ok(Self {
-            revision,
-            fetched_at,
-            models,
-        })
+        Ok(models)
     }
 
     pub fn get(&self, id: &str) -> Option<&CatalogModel> {

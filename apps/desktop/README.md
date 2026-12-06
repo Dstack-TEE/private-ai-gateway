@@ -77,15 +77,27 @@ receipt details and printed by [`pap usage show <id> --receipt`](docs/cli.md#cov
 The Local API exposes `GET /v1/models` and `GET /v1/usage`, plus
 `POST /v1/chat/completions`, `POST /v1/messages`, `POST /v1/messages/count_tokens`,
 `POST /v1/responses`, `POST /v1/responses/compact`, `POST /v1/systemone`,
-`POST /v1/images/generations`, and `POST /v1/audio/transcriptions`. System One,
-image generation, and audio transcription are available only to the local-tools
-token. All inference routes require a verified session and a model from its catalog.
+`POST /v1/embeddings`, `POST /v1/images/generations`, and
+`POST /v1/audio/transcriptions`. System One, embeddings, image generation, and
+audio transcription are available only to the local-tools token. All inference
+routes require a verified session and a model from its catalog.
 
 `GET /v1/usage` accepts any active Local API token and reads the profile key's
 usage from the verified gateway. The Local API forwards the query and returns
 the gateway's status, body, and `Cache-Control` without caching or recording
 the lookup in Usage. The response body stops streaming if credentials or the
 verified session are revoked during delivery.
+
+Embeddings use the OpenAI buffered JSON format. Choose a model from the
+gateway's `/v1/embeddings/models` catalog or one that advertises `embeddings`
+in `/v1/models` under `output_modalities`. When an embeddings request needs
+a model absent from the regular catalog, the Local API loads the separate
+embedding catalog and caches it for the verified session. Unknown embedding
+models can trigger a refresh at most once a minute. Usage records the
+gateway's reported prompt tokens and cost on responses up to 64 MiB. The
+verifier audits the signed receipt after delivery. The Local API requests
+uncompressed inference responses so it can read usage from the same bytes
+that the receipt covers.
 
 System One and image generation accept native buffered JSON.
 Image generation additionally requires the model to advertise `image` in
@@ -218,8 +230,8 @@ credential.
 
 ## Model Catalog
 
-The verified live catalog (`GET /v1/models` through the ACI verifier) is the
-only model list. Every listed model is offered on the Chat Completions,
+The verified live catalog (`GET /v1/models` through the ACI verifier) supplies
+the app's model list. Every listed model is offered on the Chat Completions,
 Messages and Responses surfaces unless its `output_modalities` excludes text;
 image and transcription surfaces require an explicit `image` or
 `transcription` output modality. Models are listed newest first (the entry's

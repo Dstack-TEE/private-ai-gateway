@@ -96,8 +96,8 @@ impl UsageCapture {
             lines: DataLines::new(),
             latest: UsageValues::default(),
             body_overflow: false,
-            max_body_bytes: if surface == Surface::Images {
-                MAX_IMAGE_USAGE_CAPTURE_BYTES
+            max_body_bytes: if matches!(surface, Surface::Images | Surface::Embeddings) {
+                MAX_BUFFERED_USAGE_CAPTURE_BYTES
             } else {
                 MAX_USAGE_CAPTURE_BYTES
             },

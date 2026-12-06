@@ -26,9 +26,13 @@ fn audio_body(part: &str) -> Bytes {
     body.into()
 }
 
-fn receipt_for_bodies(request: &[u8], response: &[u8]) -> Value {
+fn receipt_for_bodies(path: &str, request: &[u8], response: &[u8]) -> Value {
     use ed25519_dalek::Signer;
     let mut receipt = vector_receipt_envelope();
+    receipt["endpoint"] = json!(path);
+    if path != "/v1/chat/completions" {
+        receipt["chat_id"] = Value::Null;
+    }
     for event in receipt["event_log"].as_array_mut().unwrap() {
         match event["type"].as_str() {
             Some("request.received" | "request.forwarded") => {
@@ -1366,7 +1370,11 @@ async fn client_drop_after_terminal_event_preserves_full_receipt_audit() {
             }
         }),
     );
-    let receipt = receipt_for_bodies(REQUEST_BODY, &[TERMINAL, TAIL].concat());
+    let receipt = receipt_for_bodies(
+        "/v1/chat/completions",
+        REQUEST_BODY,
+        &[TERMINAL, TAIL].concat(),
+    );
     let (tx, mut outcomes) = mpsc::unbounded_channel();
     let state = state_over(
         spawn_server(with_receipt_routes(upstream, receipt)).await,
@@ -3104,7 +3112,7 @@ async fn invalid_bodies_and_multipart_carriers_never_send_inference() {
 async fn multipart_preserves_bytes_and_audits_effective_header_pins_with_local_policy_on_or_off() {
     let session_id = crate::aci::digest::sha256_bare_hex(&vector_session_bytes());
     let body = audio_body("file");
-    let receipt = receipt_for_bodies(&body, RESPONSE_BODY);
+    let receipt = receipt_for_bodies(AUDIO_PATH, &body, RESPONSE_BODY);
     for local_policy in [true, false] {
         for accepted in [session_id.clone(), "b".repeat(64)] {
             let upstream = with_receipt_routes(Router::new()
@@ -3214,7 +3222,7 @@ async fn bridge_multipart_uses_managed_constraints() {
                 }
             }),
         ),
-        receipt_for_bodies(&body, RESPONSE_BODY),
+        receipt_for_bodies(AUDIO_PATH, &body, RESPONSE_BODY),
     );
     let (tx, mut outcomes) = mpsc::unbounded_channel();
     let mut verifier = state_over(spawn_server(upstream).await, tx);
@@ -3273,5 +3281,151 @@ async fn bridge_multipart_uses_managed_constraints() {
     assert_eq!(exchange.request.sha256, BodyDigest::of(&body).sha256);
     assert!(exchange.requires_verified);
     assert!(exchange.local_policy_applied);
+    verifier.shutdown.cancel();
+}
+
+#[tokio::test]
+async fn bridge_embeddings_are_scoped_audited_and_counted_with_a_gzip_capable_gateway() {
+    use agent_bridge::{
+        proxy::{self as bridge, Session},
+        tokens::{TokenSet, LOCAL_TOOLS_AGENT},
+    };
+
+    const PATH: &str = "/v1/embeddings";
+    const REQUEST: &[u8] = br#"{"model":"embed","input":"hello"}"#;
+    const RESPONSE: &[u8] = br#"{"object":"list","data":[{"embedding":[0.5]}],"model":"embed","usage":{"prompt_tokens":3,"total_tokens":3,"cost":0.002}}"#;
+    // RESPONSE encoded by gzip with mtime=0.
+    const GZIP_RESPONSE: &[u8] = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\xff\x4d\x8c\x31\x0a\x80\x30\x10\x04\xff\xb2\x75\x90\xa0\xd8\xdc\x57\x44\x24\x9a\x43\xd4\xc4\x13\x73\x56\x21\x7f\x37\x58\x59\
+        \xee\xcc\xb0\x19\x32\xef\xbc\x28\x08\x61\x4b\x0a\x03\xef\xd4\x81\x86\x0c\x8e\x33\x7b\xbf\x9d\x6b\x5d\xb6\xe9\xc7\x32\x1a\x44\xf1\x1c\x6a\xfb\xb9\x1a\x3f\xc9\xad\
+        \x0c\xca\xb8\x6e\x89\x97\x4e\x2a\x07\x9f\x09\xd4\x19\xa8\xa8\x0b\x7f\xb0\x48\xfd\x27\xdb\x58\xdb\x96\xf2\x02\xb3\xe3\xcc\xba\x78\x00\x00\x00";
+    let session_id = crate::aci::digest::sha256_bare_hex(&vector_session_bytes());
+    let sent = serde_json::to_vec(&json!({
+        "model": "embed", "input": "hello",
+        "provider": {"aci_verified": true, "aci_session_ids": [session_id]},
+    }))
+    .unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let upstream = Router::new()
+        .route(
+            "/v1/models",
+            get(|| async { Json(json!({"data": [{"id": "chat"}]})) }),
+        )
+        .route(
+            "/v1/embeddings/models",
+            get(|headers: HeaderMap| async move {
+                assert_eq!(headers["authorization"], "Bearer test-key");
+                Json(json!({"data": [{"id": "embed", "output_modalities": ["embeddings"]}]}))
+            }),
+        )
+        .route(
+            PATH,
+            post({
+                let (calls, sent) = (calls.clone(), sent.clone());
+                move |headers: HeaderMap, body: Bytes| {
+                    let (calls, sent) = (calls.clone(), sent.clone());
+                    async move {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        assert_eq!(headers["authorization"], "Bearer test-key");
+                        assert_eq!(body.as_ref(), sent);
+                        let response = Response::builder()
+                            .header("content-type", "application/json")
+                            .header("x-receipt-id", "rcpt-0001");
+                        if header_str(&headers, "accept-encoding") == Some("gzip") {
+                            response
+                                .header("content-encoding", "gzip")
+                                .body(Body::from(GZIP_RESPONSE))
+                        } else {
+                            assert_eq!(headers["accept-encoding"], "identity");
+                            response.body(Body::from(RESPONSE))
+                        }
+                        .unwrap()
+                    }
+                }
+            }),
+        );
+    let upstream = with_receipt_routes(upstream, receipt_for_bodies(PATH, &sent, RESPONSE));
+    let (events, mut received) = mpsc::channel(16);
+    let (tx, _) = mpsc::unbounded_channel();
+    let mut verifier = state_over(spawn_server(upstream).await, tx);
+    let inner = Arc::get_mut(&mut verifier).unwrap();
+    inner.enforce_verified = true;
+    inner.fixed_pins = vec![session_id];
+    inner.reporter = managed_reporter(events.clone());
+    let local = bridge::ProxyState::new(events, Duration::ZERO).unwrap();
+    let mut tokens = TokenSet::default();
+    tokens.insert("local-token".into(), LOCAL_TOOLS_AGENT.into());
+    tokens.insert("opencode-token".into(), "opencode".into());
+    local.set_tokens(tokens);
+    local.set_api_key(Some("test-key".into()));
+    let base = spawn_server(bridge::router(local.clone())).await;
+    let client = reqwest::Client::new();
+    let send = |token: &str, body: &'static [u8]| {
+        client
+            .post(format!("{base}{PATH}"))
+            .bearer_auth(token)
+            .header("accept-encoding", "gzip")
+            .header("content-type", "application/json")
+            .body(body)
+            .send()
+    };
+    assert_eq!(
+        send("local-token", REQUEST).await.unwrap().status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let session = Session {
+        generation: 1,
+        epoch: 1,
+        session_id: Some("bridge-session".into()),
+        service: Some(verifier.clone()),
+        ..Session::default()
+    };
+    local.publish(session.clone());
+    let catalog = local.fetch_catalog(1, 1).await.unwrap();
+    local.publish(Session {
+        verified: true,
+        catalog: Some(catalog),
+        ..session
+    });
+    assert_eq!(
+        send("opencode-token", REQUEST).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        send("local-token", br#"{"model":"chat","input":"hello"}"#)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    let response = send("local-token", REQUEST).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-receipt-id"], "rcpt-0001");
+    assert_eq!(response.bytes().await.unwrap().as_ref(), RESPONSE);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let (usage, audited) = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut usage = None;
+        let mut audited = None;
+        while usage.is_none() || audited.is_none() {
+            let event = received.recv().await.unwrap();
+            if event.verified.is_some() {
+                audited = Some(event);
+            } else if event.input_tokens.is_some() {
+                usage = Some(event);
+            }
+        }
+        (usage.unwrap(), audited.unwrap())
+    })
+    .await
+    .unwrap();
+    assert_eq!(audited.verified, Some(true), "{}", audited.detail);
+    assert_eq!(usage.request_id, audited.request_id);
+    assert_eq!(usage.receipt_id.as_deref(), Some("rcpt-0001"));
+    assert_eq!(usage.agent.as_deref(), Some(LOCAL_TOOLS_AGENT));
+    assert_eq!(usage.model.as_deref(), Some("embed"));
+    assert_eq!(usage.path, PATH);
+    assert_eq!(usage.input_tokens, Some(3));
+    assert_eq!(usage.cost_usd, Some(0.002));
     verifier.shutdown.cancel();
 }

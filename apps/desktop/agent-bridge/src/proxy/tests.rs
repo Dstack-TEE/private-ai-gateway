@@ -78,6 +78,7 @@ async fn mock_upstream() -> String {
                 "anthropic-beta": header("anthropic-beta"),
                 "x-aci-tag": header("x-aci-tag"),
                 "proxy-connection": header("proxy-connection"),
+                "accept-encoding": header("accept-encoding"),
                 "content-type": header("content-type"),
                 "x-aci-provider": header("x-aci-provider"),
                 "path": uri.to_string(),
@@ -446,6 +447,164 @@ async fn an_unknown_model_reads_the_catalog_again_once() {
     assert_eq!(reads.load(Ordering::SeqCst), 1);
 }
 
+#[tokio::test]
+async fn embedding_catalog_is_loaded_once_and_refreshes_on_a_throttled_miss() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let (state, _events) = state();
+    state.set_tokens(tokens());
+    state.set_api_key(Some("sk-real".into()));
+    let reads = Arc::new(AtomicUsize::new(0));
+    let upstream = spawn(
+        Router::new()
+            .route(
+                "/v1/models",
+                get(|| async { Json(json!({"data": [{"id": "chat"}]})) }),
+            )
+            .route(
+                EMBEDDING_MODELS_PATH,
+                get({
+                    let reads = reads.clone();
+                    let state = Arc::downgrade(&state);
+                    move || {
+                        let read = reads.fetch_add(1, Ordering::SeqCst);
+                        let state = state.upgrade().unwrap();
+                        async move {
+                            // A catalog read does not take an inference slot.
+                            drop(
+                                state
+                                    .in_flight
+                                    .clone()
+                                    .try_acquire_many_owned(MAX_IN_FLIGHT as u32)
+                                    .unwrap(),
+                            );
+                            if read == 0 {
+                                Json(json!({"data": [{"id": "embed"}, {"id": "chat"}]}))
+                            } else {
+                                Json(json!({"data": [{"id": "embed"}, {"id": "new"}]}))
+                            }
+                        }
+                    }
+                }),
+            )
+            .route(
+                Surface::Embeddings.path(),
+                post(|| async { Json(json!({"data": []})) }),
+            ),
+    )
+    .await;
+    verified(&state, &upstream, 1, 1).await;
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+    let proxy = spawn(router(state.clone())).await;
+    let client = reqwest::Client::new();
+    let send = |model: &str| {
+        client
+            .post(format!("{proxy}/v1/embeddings"))
+            .bearer_auth("local-tools-token")
+            .json(&json!({"model": model, "input": "text"}))
+            .send()
+    };
+    for (model, expected) in [
+        ("embed", StatusCode::OK),
+        ("embed", StatusCode::OK),
+        // An existing model that doesn't support embeddings never falls back.
+        ("chat", StatusCode::BAD_REQUEST),
+    ] {
+        assert_eq!(send(model).await.unwrap().status(), expected);
+    }
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    let unknown = send("unknown").await.unwrap();
+    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        unknown.json::<Value>().await.unwrap()["error"]["code"],
+        MODEL_NOT_FOUND
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    tokio::time::pause();
+    tokio::time::advance(CATALOG_MISS_REFRESH).await;
+    tokio::time::resume();
+    assert_eq!(send("new").await.unwrap().status(), StatusCode::OK);
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+
+    // A new verification epoch starts with a lazy, empty cache.
+    verified(&state, &upstream, 1, 2).await;
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    assert_eq!(send("new").await.unwrap().status(), StatusCode::OK);
+    assert_eq!(reads.load(Ordering::SeqCst), 3);
+}
+
+struct CatalogFailure(StatusCode, Option<VerifierRefusal>);
+
+impl VerifiedService for CatalogFailure {
+    fn call(
+        self: Arc<Self>,
+        request: Request<Body>,
+        _: Option<ForwardContext>,
+    ) -> VerifiedResponse {
+        Box::pin(async move {
+            assert_eq!(request.method(), "GET");
+            if request.uri().path() == "/v1/models" {
+                return Json(json!({"data": [{"id": "chat"}]})).into_response();
+            }
+            assert_eq!(request.uri().path(), EMBEDDING_MODELS_PATH);
+            let mut response = self.0.into_response();
+            if let Some(refusal) = self.1 {
+                response.extensions_mut().insert(refusal);
+            }
+            response
+        })
+    }
+}
+
+#[tokio::test]
+async fn embedding_catalog_failures_keep_auth_and_verification_status() {
+    for (status, refusal, code, retry) in [
+        (StatusCode::NOT_FOUND, None, MODEL_NOT_FOUND, None),
+        (StatusCode::UNAUTHORIZED, None, "service_key_rejected", None),
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Some(VerifierRefusal::NotSent),
+            "gateway_not_verified",
+            Some(VERIFICATION_RETRY_SECS),
+        ),
+    ] {
+        let (state, _events) = state();
+        state.set_tokens(tokens());
+        state.set_api_key(Some("sk-real".into()));
+        state.publish(Session {
+            generation: 1,
+            epoch: 1,
+            service: Some(Arc::new(CatalogFailure(status, refusal))),
+            ..Session::default()
+        });
+        let catalog = state.fetch_catalog(1, 1).await.unwrap();
+        state.publish(Session {
+            verified: true,
+            catalog: Some(catalog),
+            ..state.session()
+        });
+        let proxy = spawn(router(state.clone())).await;
+        let client = reqwest::Client::new();
+        let send = || {
+            client
+                .post(format!("{proxy}/v1/embeddings"))
+                .bearer_auth("local-tools-token")
+                .json(&json!({"model": "embed", "input": "text"}))
+                .send()
+        };
+        let response = send().await.unwrap();
+        assert_eq!(response.status(), status);
+        assert_eq!(
+            response.headers().get(header::RETRY_AFTER),
+            retry.map(HeaderValue::from).as_ref()
+        );
+        assert_eq!(
+            response.json::<Value>().await.unwrap()["error"]["code"],
+            code
+        );
+    }
+}
+
 /// The service's 401 is about the key this proxy sent, not the agent's token.
 #[tokio::test]
 async fn a_rejected_service_key_is_reported_as_such() {
@@ -791,6 +950,7 @@ async fn verified_catalog_models_are_forwarded_with_the_real_key() {
         .header("anthropic-beta", "keep-me")
         .header("x-aci-tag", "client-controlled")
         .header("proxy-connection", "keep-alive")
+        .header("accept-encoding", "gzip")
         .json(&json!({ "model": "openai/gpt-oss-20b", "messages": [] }))
         .send()
         .await
@@ -803,6 +963,7 @@ async fn verified_catalog_models_are_forwarded_with_the_real_key() {
     assert_eq!(echo["anthropic-beta"], json!("keep-me"));
     assert_eq!(echo["x-aci-tag"], json!(""));
     assert_eq!(echo["proxy-connection"], json!(""));
+    assert_eq!(echo["accept-encoding"], json!("identity"));
 
     let counted = client
         .post(format!("{proxy}/v1/messages/count_tokens"))
@@ -1338,28 +1499,32 @@ fn oversized_usage_body_stays_unknown() {
 }
 
 #[test]
-fn image_usage_capture_accepts_the_response_limit_and_discards_overflow() {
-    let prefix = br#"{"data":[{"b64_json":""#;
-    let suffix = br#""}],"usage":{"cost":"0.03"}}"#;
+fn image_and_embedding_usage_capture_accepts_the_response_limit_and_discards_overflow() {
+    let suffix = br#""}],"usage":{"prompt_tokens":3,"cost":"0.03"}}"#;
     let chunk = [b'A'; 64 * 1024];
-    for overflow in [false, true] {
-        let mut capture = UsageCapture::new(false, Surface::Images);
-        capture.push(prefix);
-        let mut remaining = MAX_IMAGE_USAGE_CAPTURE_BYTES - prefix.len() - suffix.len();
-        while remaining > 0 {
-            let len = remaining.min(chunk.len());
-            capture.push(&chunk[..len]);
-            remaining -= len;
+    for (surface, prefix) in [
+        (Surface::Images, &br#"{"data":[{"b64_json":""#[..]),
+        (Surface::Embeddings, &br#"{"data":[{"embedding":""#[..]),
+    ] {
+        for overflow in [false, true] {
+            let mut capture = UsageCapture::new(false, surface);
+            capture.push(prefix);
+            let mut remaining = MAX_BUFFERED_USAGE_CAPTURE_BYTES - prefix.len() - suffix.len();
+            while remaining > 0 {
+                let len = remaining.min(chunk.len());
+                capture.push(&chunk[..len]);
+                remaining -= len;
+            }
+            capture.push(suffix);
+            if overflow {
+                capture.push(b" ");
+                assert_eq!(capture.body.capacity(), 0);
+            }
+            let usage = capture.finish();
+            assert_eq!(usage.cost_usd, if overflow { None } else { Some(0.03) });
+            assert_eq!(usage.input_tokens, if overflow { None } else { Some(3) });
+            assert_eq!(usage.output_tokens, None);
         }
-        capture.push(suffix);
-        if overflow {
-            capture.push(b" ");
-            assert_eq!(capture.body.capacity(), 0);
-        }
-        let usage = capture.finish();
-        assert_eq!(usage.cost_usd, if overflow { None } else { Some(0.03) });
-        assert_eq!(usage.input_tokens, None);
-        assert_eq!(usage.output_tokens, None);
     }
 }
 
