@@ -1458,45 +1458,54 @@ mod tests {
     }
 
     #[test]
-    fn beta_feed_carries_stable_releases_but_stable_never_carries_betas() {
-        let belongs =
-            |version: &str, feed| belongs_to_feed(&semver::Version::parse(version).unwrap(), feed);
-        assert!(belongs("0.2.0", UpdateChannel::Stable));
-        assert!(belongs("0.2.0", UpdateChannel::Beta));
-        assert!(belongs("0.2.0-beta.10", UpdateChannel::Beta));
-        assert!(!belongs("0.2.0-beta.1", UpdateChannel::Stable));
-        assert!(!belongs("0.2.0-rc.1", UpdateChannel::Beta));
+    fn shared_feed_rules() {
+        #[derive(Debug, Deserialize, PartialEq)]
+        #[serde(rename_all = "lowercase")]
+        enum Decision {
+            Advance,
+            Hold,
+            Reject,
+        }
+
+        #[derive(Debug, Deserialize)]
+        struct Case {
+            version: String,
+            channel: UpdateChannel,
+            current: String,
+            expected: Decision,
+        }
+
+        let cases: Vec<Case> =
+            serde_json::from_str(include_str!("../../tests/fixtures/release-feed-rules.json"))
+                .expect("shared feed rules fixture parses");
+        for case in cases {
+            let version = semver::Version::parse(&case.version).expect("valid candidate version");
+            let current = semver::Version::parse(&case.current).expect("valid current version");
+            assert_eq!(
+                belongs_to_feed(&version, case.channel),
+                case.expected != Decision::Reject,
+                "{case:?}"
+            );
+            assert_eq!(
+                offers_update(&current, &version, case.channel),
+                case.expected == Decision::Advance,
+                "{case:?}"
+            );
+        }
     }
 
     #[test]
-    fn only_newer_releases_of_the_feed_are_updates() {
-        let offers = |current: &str, release: &str, feed| {
+    fn switching_to_stable_waits_for_a_newer_stable_release() {
+        let current = semver::Version::parse("0.2.0-beta.8").unwrap();
+        let offers = |release: &str| {
             offers_update(
-                &semver::Version::parse(current).unwrap(),
+                &current,
                 &semver::Version::parse(release).unwrap(),
-                feed,
+                UpdateChannel::Stable,
             )
         };
-        use UpdateChannel::{Beta, Stable};
-        assert!(offers("0.2.0-beta.8", "0.2.0-beta.9", Beta));
-        assert!(
-            offers("0.2.0-beta.8", "0.2.0", Beta),
-            "beta follows a newer stable release"
-        );
-        assert!(offers("0.2.0-beta.8", "0.2.0", Stable));
-        assert!(
-            !offers("0.2.0-beta.8", "0.2.0-beta.8", Beta),
-            "no reinstall"
-        );
-        assert!(
-            !offers("0.2.0-beta.8", "0.2.0-beta.7", Beta),
-            "no downgrade"
-        );
-        assert!(
-            !offers("0.2.0-beta.8", "0.1.9", Stable),
-            "switching to stable waits for a newer stable release"
-        );
-        assert!(!offers("0.2.0", "0.2.1-beta.1", Stable));
+        assert!(offers("0.2.0"));
+        assert!(!offers("0.1.9"));
     }
 
     #[test]
