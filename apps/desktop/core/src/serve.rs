@@ -4,7 +4,11 @@
 //! set, and a cap on open connections. The loop follows axum's
 //! `serve-with-hyper` example and hyper-util's `server_graceful` example.
 
-use std::{future::Future, pin::pin, time::Duration};
+use std::{
+    future::Future,
+    pin::{pin, Pin},
+    time::Duration,
+};
 
 use axum::{extract::ConnectInfo, serve::Listener, Router};
 use hyper::{body::Incoming, server::conn::http1, Request};
@@ -94,18 +98,20 @@ where
         .timer(TokioTimer::new())
         .header_read_timeout(HEADER_READ_TIMEOUT);
     let mut connections = JoinSet::new();
-    let graceful = GracefulShutdown::new();
+    let mut graceful = Some(GracefulShutdown::new());
     let mut drain_signal = pin!(drain_signal);
     let mut close_signal = pin!(close_signal);
     let mut draining = false;
+    let mut graceful_shutdown = None;
     loop {
-        if draining && connections.is_empty() {
-            break;
-        }
         let (io, address) = if draining {
+            let shutdown = graceful_shutdown
+                .as_mut()
+                .expect("draining starts graceful shutdown");
             tokio::select! {
                 biased;
                 () = &mut close_signal => break,
+                _ = shutdown => break,
                 Some(_) = connections.join_next() => continue,
                 accepted = listener.accept(), if connections.len() < max_connections => accepted,
             }
@@ -114,6 +120,12 @@ where
                 biased;
                 () = &mut drain_signal => {
                     draining = true;
+                    graceful_shutdown = Some(tokio::spawn(
+                        graceful
+                            .take()
+                            .expect("graceful shutdown is only started once")
+                            .shutdown(),
+                    ));
                     continue;
                 }
                 () = &mut close_signal => break,
@@ -132,7 +144,18 @@ where
                 .insert(ConnectInfo(address.clone()));
             router.clone().call(request)
         });
-        let connection = graceful.watch(builder.serve_connection(TokioIo::new(io), service));
+        let connection = builder.serve_connection(TokioIo::new(io), service);
+        let connection: Pin<Box<dyn Future<Output = Result<(), hyper::Error>> + Send>> =
+            if draining {
+                Box::pin(connection)
+            } else {
+                Box::pin(
+                    graceful
+                        .as_ref()
+                        .expect("graceful shutdown is not started")
+                        .watch(connection),
+                )
+            };
         connections.spawn(async move {
             if let Err(error) = connection.await {
                 tracing::trace!("Connection closed: {error}");
@@ -141,7 +164,14 @@ where
     }
     drop(listener);
     async move {
-        graceful.shutdown().await;
+        if let Some(shutdown) = graceful_shutdown {
+            let _ = shutdown.await;
+        } else {
+            graceful
+                .expect("graceful shutdown is not started")
+                .shutdown()
+                .await;
+        }
         drop(connections);
     }
 }

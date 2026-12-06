@@ -708,11 +708,61 @@ fn local_api_drains_streams_and_releases_its_port_on_shutdown() {
         );
         return;
     }
-    assert_local_api_drain(true);
-    assert_local_api_drain(false);
+    assert_local_api_drain(true, false);
+    assert_local_api_drain(false, false);
 }
 
-fn assert_local_api_drain(finish_in_time: bool) {
+#[test]
+fn local_api_stop_releases_port_and_drains_in_flight_stream() {
+    assert_local_api_drain(true, true);
+}
+
+#[test]
+fn local_api_shutdown_closes_idle_keep_alive_connections_promptly() {
+    use desktop_core::protocol::ShutdownMode;
+
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = test_runtime(&executor, directory.path());
+    executor.block_on(async {
+        let listener = proxy::bind_std("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = listener.local_addr().unwrap();
+        runtime
+            .endpoint
+            .start(
+                runtime.manager.clone(),
+                runtime.proxy.clone(),
+                listener,
+                ListenConfig::default(),
+            )
+            .unwrap();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap();
+        let response = client
+            .get(format!("http://{address}/health"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        response.text().await.unwrap();
+
+        let deadline = Instant::now() + crate::server::LOCAL_API_DRAIN_BUDGET;
+        let started = std::time::Instant::now();
+        runtime
+            .shutdown(ShutdownMode::Quit, true, deadline)
+            .await
+            .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(proxy::bind_std(address).is_ok());
+    });
+}
+
+fn assert_local_api_drain(finish_in_time: bool, stop_endpoint: bool) {
     use axum::{
         body::{Body, Bytes},
         http::Request,
@@ -787,6 +837,15 @@ fn assert_local_api_drain(finish_in_time: bool) {
             .unwrap();
         assert_eq!(response.chunk().await.unwrap().unwrap(), "first");
 
+        if stop_endpoint {
+            runtime.endpoint.stop().await.unwrap();
+            assert!(proxy::bind_std(address).is_ok());
+            finish.send(()).unwrap();
+            assert_eq!(response.chunk().await.unwrap().unwrap(), "last");
+            assert!(response.chunk().await.unwrap().is_none());
+            return;
+        }
+
         if !finish_in_time {
             tokio::time::pause();
         }
@@ -812,6 +871,7 @@ fn assert_local_api_drain(finish_in_time: bool) {
         };
         assert_eq!(retry.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(retry.headers()[reqwest::header::RETRY_AFTER], "1");
+        assert_eq!(retry.headers()[reqwest::header::CONNECTION], "close");
         assert!(proxy::bind_std(address).is_err());
         assert!(!shutdown.is_finished());
         assert!(runtime.proxy.session().verified);
