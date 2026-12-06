@@ -22,7 +22,7 @@ lookup.
 | macOS | Separate arm64 and x64 DMG apps (only the Mac App Store build is Universal) | `Private AI Proxy.app/Contents/MacOS` | The app registers the bundled CLI automatically on startup without elevation. |
 | Linux | DEB, RPM, or Arch package | `/usr/bin` | The package manager owns all three paths; no registration command is required. |
 
-When upgrading a Windows desktop installation that supports upgrade resume,
+When updating a Windows desktop installation in place and the installed CLI supports upgrade resume,
 the installer stops the running background service in update mode and starts it
 from the upgraded installation. This preserves the protection session and agent
 settings. A stopped background service stays stopped. The standalone uninstall
@@ -34,10 +34,12 @@ provider cleanup. For an in-app update, the app stops the background service in 
 mode, keeping agents pointed at the Local API for the next background service. Tauri
 runs the installer in place with `/UPDATE`, which checks that the background service
 has exited and holds the instance lock through file replacement.
-For "Uninstall before installing" on Tauri's maintenance page, the old
-uninstaller records whether the service should resume before removing the old
-files. Older releases without upgrade resume end protection and restore agent
-settings when replaced. The installer holds the
+Silent setup (`/S`), a passive upgrade to a newer version (`/P`), and
+choosing **Do not uninstall** on the interactive maintenance page can update
+in place. **Uninstall before installing** and a same-version passive reinstall
+run the old uninstaller first. The uninstaller stops the service and restores
+agent settings. In-place replacements of older releases without upgrade resume
+also stop the service and restore agent settings. The installer holds the
 [`startup.lock` installer gate](client-architecture.md#lifecycle) through
 file replacement, including after the updater UI exits. The hooks never use
 `setx`, rewrite an unrelated PATH entry, kill processes by image name, or elevate themselves. A conflicting

@@ -1,4 +1,5 @@
 Unicode true
+!pragma warning error 6000
 Name "Private AI Proxy startup gate fixture"
 OutFile "${OUTPUT}"
 SilentInstall silent
@@ -28,13 +29,19 @@ Section
   SetErrorLevel 7
 SectionEnd
 !else
+!include "MUI2.nsh"
 !include "StrFunc.nsh"
 ${StrCase}
+!addincludedir "${HOOKS_DIR}"
+!include "windows.nsh"
+
+; Tauri declares these after loading the hooks.
 Var PassiveMode
 Var UpdateMode
 !define PRODUCTNAME "Private AI Proxy startup gate fixture"
-!addincludedir "${HOOKS_DIR}"
-!include "windows.nsh"
+!define UNINSTKEY "${MANUPRODUCTKEY}"
+!insertmacro MUI_PAGE_INSTFILES
+!insertmacro MUI_LANGUAGE "English"
 
 Section
   StrCpy $PassiveMode 0

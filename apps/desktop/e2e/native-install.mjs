@@ -30,6 +30,7 @@ const launchdPlist = path.join(home, `Library/LaunchAgents/${launchdLabel}.plist
 const formula = "dstack-tee/private-ai/private-ai-proxy";
 const runKey = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const product = "Private AI Proxy";
+const uninstallKey = `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${product}`;
 const originalPath = env.PATH;
 const opencodeConfig = path.join(home, ".config/opencode/opencode.json");
 const originalConfig = {
@@ -83,9 +84,9 @@ function nsis(executable, argumentsText, expectedExitCode = 0, extraEnv = {}) {
   ].join("; ")], { expectedExitCode, env: { ...env, ...extraEnv, PAP_NSIS_EXE: executable, PAP_NSIS_ARGS: argumentsText } });
 }
 
-function artifact(suffix, expectedTag = tag, packageDir = "pap-packages") {
+function artifact(suffix, expectedTag = tag, packageDir = "pap-packages",
+  prefix = suffix === "zip" ? "private-ai-proxy-cli" : "private-ai-proxy") {
   const packages = path.join(RUNNER_TEMP, packageDir);
-  const prefix = suffix === "zip" ? "private-ai-proxy-cli" : "private-ai-proxy";
   const pattern = new RegExp(`^${prefix}-(\\d+\\.\\d+\\.\\d+(?:-beta\\.\\d+)?)-${platform}\\.${suffix}$`);
   const files = readdirSync(packages).filter((file) => pattern.test(file));
   assert.equal(files.length, 1, `Expected exactly one ${platform} ${suffix} installer`);
@@ -304,25 +305,19 @@ async function failUpdateBeforeInstall(installer, previous, expectedAgentConfig)
 
 async function checkNsisInstallerResume() {
   const installer = artifact("exe");
-  const installArgs = `/S /D=${directory}`;
-  const marker = path.join(scratch, "pap-resume");
-  const handoff = { PAP_INSTALLER_RESUME_MARKER: marker };
+  const passiveUpgrade = artifact("exe", undefined, "pap-packages", "pap-nsis-passive-upgrade");
   const entry = registryValue(runKey, product);
   const agentConfig = JSON.parse(readFileSync(opencodeConfig, "utf8"));
   await stopApp();
 
-  // Both sides of the maintenance-page handoff need the candidate hooks.
-  for (const uninstallFirst of [false, true]) {
-    console.log(`Checking NSIS resume ${uninstallFirst ? "after the maintenance-page uninstall" : "after an in-place silent install"}`);
+  // Tauri uninstalls first on a passive same-version reinstall. The passive
+  // upgrade fixture bundles the candidate binaries under a newer setup version.
+  for (const [mode, setup] of [["/S", installer], ["/P", passiveUpgrade]]) {
+    console.log(`Checking NSIS ${mode} resume with setup ${setup.version}`);
     const previous = status();
     assert.ok(previous.backend?.instanceId, "Expected a running backend before the NSIS upgrade");
-    if (uninstallFirst) {
-      const uninstaller = path.join(directory, "uninstall.exe");
-      nsis(uninstaller, `/S _?=${directory}`, 0, handoff);
-      assert.ok(exists(marker), "The upgrade uninstaller did not record the running backend");
-    }
-    nsis(installer.file, installArgs, 0, uninstallFirst ? handoff : {});
-    assert.ok(!exists(marker), "The installer left the maintenance-page resume marker");
+    nsis(setup.file, `${mode} /D=${directory}`);
+    assert.equal(registryValue(uninstallKey, "DisplayVersion"), setup.version, "Setup did not register its version");
     const current = status().backend;
     assert.equal(current?.version, installer.version, "The installer did not start the candidate backend");
     assert.notEqual(current.instanceId, previous.backend.instanceId, "The old backend survived installation");
@@ -341,7 +336,7 @@ async function checkNsisInstallerResume() {
 
   console.log("Checking that an idle NSIS install stays idle");
   await stopBackendForUpdate(status().backend);
-  nsis(installer.file, installArgs);
+  nsis(passiveUpgrade.file, `/S /D=${directory}`);
   assert.equal(status().status, "not_running", "The installer started a previously stopped backend");
   assert.deepEqual(JSON.parse(readFileSync(opencodeConfig, "utf8")), agentConfig, "The idle upgrade changed the OpenCode config");
   pap(["service", "start"]);
