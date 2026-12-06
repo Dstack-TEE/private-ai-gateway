@@ -306,6 +306,8 @@ lists only the commits since the last beta, so curate the notes before merging.
    gh workflow run desktop-release-please.yml --ref main
    ```
 
+   For a PR-based promotion, squash-merge a PR that touches `apps/desktop` with `gh pr merge <number> --squash --body 'Release-As: <version>'`, then dispatch `Desktop release PR` if needed.
+
 4. Curate the release PR (`gh pr list --label "autorelease: pending"`) so that
    it covers every change since the previous stable release, using the beta sections of
    `CHANGELOG.md`:

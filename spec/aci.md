@@ -941,6 +941,12 @@ acceptable only when NVLink traffic between the attested GPUs is encrypted,
 as in Blackwell multi-GPU confidential-computing mode. NVSwitches passed into
 the TEE must themselves be attested, as in Protected PCIe mode.
 
+A verified attestation means the accelerator runs in production
+confidential-computing mode and every measurement matches the vendor's
+reference values. NVIDIA DevTools mode keeps bus encryption on but opens
+profiling and debug access and marks the GPU ready without attestation, so a
+GPU in DevTools mode does not count as attested.
+
 How a verifier establishes that accelerator evidence is fresh, covers every
 attached accelerator, and belongs to this channel is its own policy (§1.3).
 The strongest evidence is a boot-time attestation: measured code inside

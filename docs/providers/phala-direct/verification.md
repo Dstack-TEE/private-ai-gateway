@@ -93,6 +93,8 @@ A CVM with GPUs must carry dstack OS's boot-time GPU attestation. dstack OS atte
 
 The adapter takes the first such event before `system-ready`, which apps cannot emit; the dstack verifier has replayed its payload into RTMR3. It requires `provider` `nvidia`, `devices` equal to `num_gpus`, `cc_mode` `on` or `ppcie`, `devtools` `false`, `dbgstat` `disabled`, and `secboot` `true`. A missing event fails verification, which covers `requirements.gpu_policy.attest_gpu: false` and a dstack OS too old to record it.
 
+dstack OS writes the event only when every GPU's measurements match NVIDIA's reference values, and no app `gpu_policy` setting can relax that. This is what excludes DevTools mode: it changes the GPU's signed measurements. The event's `devtools` field is the driver's reading, which the adapter also requires to be `false`.
+
 `cc_mode` `ppcie` is an HGX Hopper fabric in Protected PCIe mode: per-GPU CC is off, and dstack records the event (version 4) only after every GPU signs mode `ppcie`, every NVSwitch signs a locked status, and the devices form one full 8-GPU, 4-NVSwitch fabric. In this mode NVIDIA trusts NVLink, so GPU-to-GPU traffic is not encrypted; `gpu_boot_attestation.cc_mode` tells the two modes apart.
 
 The quote also binds `num_nvswitches` and `hotplug_off` from `vm_config`. The released boot-time attestation covers GPUs only; NVSwitch attestation in Protected PCIe mode is [dstack#1643](https://github.com/Dstack-TEE/dstack/pull/1643), still open. A CVM with NVSwitches passed in, or with hotplug on, verifies but leaves `no_unattested_accelerators` unknown.
