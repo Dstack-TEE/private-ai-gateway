@@ -39,7 +39,7 @@ adapter runs these checks.
 4. Fetches DCAP collateral and verifies the quote with `dcap_qvl`.
 5. Requires the verified MRTD and RTMR0-3 to match one of the fetched measurement profiles, and keeps that profile's `gpu_count` and `expected_gpus`. If several profiles match and disagree on these values, they stay unknown.
 6. Records the TCB status returned by the quote verifier.
-7. Checks the signed attestation body. Chutes' attestation proxy inside the VM signs the instance's evidence response with an RSA key created in the VM at boot, and returns the body as `attested_body` with `signature` and `certificate`. The adapter verifies the RSA-PKCS1v15-SHA256 signature over the decoded body, and requires SHA-256 of the certificate's public key (DER SPKI) to equal bytes 32-63 of `report_data`. The body's quote must equal the verified quote, and its `nonce` must equal the request nonce. sek8s names the quote field `quote`; releases before October 2026 name it `tdx_quote`. The GPU evidence comes from the body's `nvtrust_evidence`. The top-level `gpu_evidence` field is not signed, and the adapter never sends it to NVIDIA. [Proxy signing source](https://github.com/chutesai/sek8s/blob/3a74f23/src/attestation-proxy/attestation_proxy/signing.py#L69-L76), [evidence schema](https://github.com/chutesai/chutes-api/blob/3b5609f4/api/server/schemas.py#L55-L75)
+7. Checks the signed attestation body. The chute pod assembles the instance's evidence response. Chutes' attestation proxy inside the VM relays it, signs it with an RSA key created in the VM at boot, and returns the body as `attested_body` with `signature` and `certificate`. The adapter verifies the RSA-PKCS1v15-SHA256 signature over the decoded body, and requires SHA-256 of the certificate's public key (DER SPKI) to equal bytes 32-63 of `report_data`. The body's quote must equal the verified quote, and its `nonce` must equal the request nonce. sek8s names the quote field `quote`; releases before October 2026 name it `tdx_quote`. The GPU evidence comes from the body's `nvtrust_evidence`. The top-level `gpu_evidence` field is not signed, and the adapter never sends it to NVIDIA. [Proxy signing source](https://github.com/chutesai/sek8s/blob/3a74f23/src/attestation-proxy/attestation_proxy/signing.py#L69-L76), [evidence schema](https://github.com/chutesai/chutes-api/blob/3b5609f4/api/server/schemas.py#L55-L75)
 8. Posts the signed GPU evidence to NVIDIA NRAS with `expected` as the nonce. The platform token must carry a valid ES384 signature from NVIDIA's published JWKS, the NRAS issuer, the platform subject, an unexpired time, `eat_nonce` equal to `expected`, and a true `x-nvidia-overall-att-result`. It lists a SHA-256 digest of each per-GPU token. The adapter requires one per-GPU token for each GPU in the evidence, each matching its digest and signed by NVIDIA. Each GPU must pass on its own: `eat_nonce` equals `expected`, `measres` is `success`, the report signature and report nonce checks are true, the architecture check is true, secure boot is on, debug is disabled, and its device ID (`ueid`) differs from every other GPU's. [NVIDIA NRAS JWKS](https://docs.api.nvidia.com/attestation/reference/nras-jwks-api)
 9. Reads each GPU's confidential-computing mode from its SPDM measurement response. These are the same bytes whose GPU signature NRAS verified in step 8. Following NVIDIA's verifier, opaque-data field 36 holds the mode: `0` single-GPU passthrough (`spt`), `1` multi-GPU passthrough (`mpt`), `2` Protected PCIe (`ppcie`). A report with opaque-data version 0 has no mode field, so the mode stays unread. [NVIDIA opaque-data parser](https://github.com/NVIDIA/nvtrust/blob/78e7aa5/guest_tools/gpu_verifiers/local_gpu_verifier/src/verifier/attestation/spdm_msrt_resp_msg.py#L258-L377)
 
@@ -94,7 +94,7 @@ The gateway decrypts before receipt finalization, so the receipt's response hash
 | --- | --- |
 | `tee_attested` | Asserted as hardware-proven from the verified TDX quote and bound E2EE channel. |
 | `tcb_up_to_date` | Hardware-proven from the instance's TCB status: asserted for `UpToDate`, refuted for any other reported status, unknown when absent. |
-| `no_unattested_accelerators` | Verifier-derived, per instance, from the signed GPU evidence. Asserted for 8×B200 and 8×B300, refuted for 8×H200, unknown for 8×RTX PRO 6000. See [Accelerators](#accelerators). |
+| `no_unattested_accelerators` | Never asserted. Refuted as verifier-derived for 8×H200, whose GPUs report Protected PCIe mode. Unknown otherwise, including 8×B200, 8×B300, and 8×RTX PRO 6000. See [Accelerators](#accelerators). |
 | `os_known_good` | Unknown. The verifier does not classify the OS image. |
 | `serving_software_known_good` | Unknown. |
 | `model_weights_provenance` | Unknown. |
@@ -107,17 +107,20 @@ The claim follows each instance's own GPU facts:
 
 | Result | When | Hardware seen in live checks, 2026-12-06 |
 | --- | --- | --- |
-| Asserted | The evidence is signed and bound, NRAS passed every GPU, the evidence covers the profile's `gpu_count`, and every GPU reports multi-GPU mode. That mode encrypts NVLink traffic between the VM's GPUs. A VM with one GPU in single-GPU mode also asserts. | 8×B200, 8×B300 |
-| Refuted | The evidence is signed and bound, NRAS passed every GPU, and they report Protected PCIe mode. In that mode NVLink traffic between GPUs is not encrypted and passes through NVSwitches, and Chutes serves no NVSwitch evidence. | 8×H200 |
-| Unknown | Anything else: unsigned or unbound evidence, an NRAS failure, evidence covering fewer or more GPUs than the profile, single-GPU mode in a VM with more than one GPU, mixed or unread modes, or no profile GPU count. | 8×RTX PRO 6000: each instance's evidence covers only its own GPU, 1 of the VM's 8 |
+| Refuted | The evidence is signed and bound, NRAS passed every GPU, and they report Protected PCIe mode. In that mode NVLink traffic between GPUs is not encrypted and passes through NVSwitches. Chutes' VM launcher passes those NVSwitches into the VM, and Chutes serves no NVSwitch evidence. | 8×H200 |
+| Unknown | Everything else. | 8×B200 and 8×B300: all 8 GPUs pass in multi-GPU mode. 8×RTX PRO 6000: each instance's evidence covers only its own GPU, 1 of the VM's 8. |
 
-NVIDIA supports single-GPU mode with one GPU per VM, multi-GPU mode on Blackwell with encrypted NVLink, and Protected PCIe on Hopper with unencrypted NVLink. [NVIDIA confidential computing release notes](https://docs.nvidia.com/confidential-computing/release-notes/r595-trd1.md)
+NVIDIA supports single-GPU mode with one GPU per VM, multi-GPU mode on Blackwell with encrypted NVLink, and Protected PCIe on Hopper with unencrypted NVLink. [NVIDIA confidential computing release notes](https://docs.nvidia.com/confidential-computing/release-notes/r595-trd1.md), [sek8s GPU profiles](https://github.com/chutesai/sek8s/blob/3a74f23/src/chutes-cvm/chutes_cvm/guest/gpu/profiles.py#L172-L316)
 
-An assertion rests on three things the evidence does not prove by itself:
+8×B200 and 8×B300 stay unknown even when the evidence covers every GPU in multi-GPU mode. Nothing in the attested VM shows that the evidence comes from the VM's own GPUs, or that the GPU set stays fixed:
 
-- **The attached GPU count.** RTMR0 covers the VM's PCI layout, including GPU and switch root ports. Chutes' measurement feed maps each measurement to a `gpu_count`. The feed is not signed, so the count is Chutes' published statement about the layout behind the measurement. [sek8s measurement guide](https://github.com/chutesai/sek8s/blob/v1.5.0/docs/reproducing-measurements.md)
-- **Where the NVSwitches are.** Chutes' VM launcher keeps NVSwitches on the host for B200 and B300 and passes them into the VM only for 8×H200. NVSwitches on the host see only encrypted NVLink traffic in multi-GPU mode. [sek8s GPU profiles](https://github.com/chutesai/sek8s/blob/3a74f23/src/chutes-cvm/chutes_cvm/guest/gpu/profiles.py#L172-L316)
-- **Which GPUs the evidence came from.** The signature shows the attested VM produced the body for this request. That its GPU evidence comes from the VM's own GPUs rests on Chutes' measured software inside the VM.
+- **The chute pod assembles the GPU evidence.** The attestation proxy signs whatever the chute's evidence endpoint returns. The signature shows the attested VM relayed the body for this request, not which GPUs produced it. The running pod image is not in the quote. The measured VM only requires a cosign signature from Chutes' own key, and Chutes builds the images, so only Chutes can vouch for the pod. A pod could return another machine's GPU evidence. [Proxy relay source](https://github.com/chutesai/sek8s/blob/3a74f23/src/attestation-proxy/attestation_proxy/service.py#L370-L395)
+- **No boot-time GPU gate.** The VM sets the GPUs ready for confidential work at boot without attesting them first. [nvidia-tee unit](https://github.com/chutesai/sek8s/blob/3a74f23/ansible/guest/roles/gpu/tasks/device-setup.yml#L510-L525)
+- **PCI hotplug is on.** The guest kernel and the VM's PCIe root ports keep hotplug enabled. NVIDIA's driver lets a GPU added after boot inherit the ready state without attestation.
+
+Two changes on Chutes' side would let the claim be asserted. Measured code in the VM must bind the GPU evidence to the quote, for example a digest of the evidence in `report_data`, or attest every GPU in a measured boot gate as Tinfoil and dstack do. The measured VM configuration must also turn PCI hotplug off.
+
+The GPU count the adapter records comes from Chutes' measurement feed. RTMR0 covers the VM's PCI layout, including GPU and switch root ports, and the feed maps each measurement to a `gpu_count`. The feed is not signed, so the count is Chutes' published statement about the layout behind the measurement. [sek8s measurement guide](https://github.com/chutesai/sek8s/blob/v1.5.0/docs/reproducing-measurements.md)
 
 ## Limitations
 
@@ -128,14 +131,11 @@ An assertion rests on three things the evidence does not prove by itself:
   five-second limit and shares it across the instance checks. The whole GPU
   step gets up to ten seconds and stops sooner if needed to leave two seconds
   for the verifier to exit. Failed, missing, unsigned, and timed-out GPU
-  results leave `gpu_verified` false and `no_unattested_accelerators` unknown.
-  A verified CPU and E2EE-key binding remains eligible.
-- The signed body binds GPU evidence to the attested VM through the proxy key
-  in `report_data`, not through a hardware measurement of the GPUs at boot. A
-  passing result shows the VM returned genuine confidential-computing GPU
-  evidence for this nonce, not that those GPUs served the request.
-- The evidence endpoint serves no NVSwitch evidence, so 8×H200 instances in
-  Protected PCIe mode cannot assert `no_unattested_accelerators`.
+  results leave `gpu_verified` false. A verified CPU and E2EE-key binding
+  remains eligible.
+- A passing GPU result shows the attested VM relayed genuine
+  confidential-computing GPU evidence for this nonce. It does not show which
+  machine's GPUs produced it, or that those GPUs served the request.
 - Measurement matching does not prove which model weights are loaded.
 - Instance discovery and evidence endpoints are provider-controlled and rate-limited. `/e2e/instances` limits aggressively: the default three discovery rounds can trigger a `429` on a cold chute, and `chutes_e2ee_discovery_rounds: "1"` is gentler.
 

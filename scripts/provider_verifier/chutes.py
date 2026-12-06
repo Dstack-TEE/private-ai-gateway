@@ -196,10 +196,11 @@ def chutes_signed_gpu_evidence(
 ) -> list[dict[str, Any]]:
     """The GPU evidence list from the instance's signed attestation body.
 
-    Chutes' in-VM attestation proxy signs the instance's evidence response with
-    an RSA key created inside the VM, and the quote's report_data[32:64] is
-    SHA256 of that key (DER SPKI). The top-level `gpu_evidence` is unsigned.
-    Raises ValueError when any check fails.
+    The chute pod assembles the evidence response, and Chutes' in-VM
+    attestation proxy signs it with an RSA key created inside the VM; the
+    quote's report_data[32:64] is SHA256 of that key (DER SPKI). The signature
+    shows the attested VM relayed the body, not which GPUs produced it. The
+    top-level `gpu_evidence` is unsigned. Raises ValueError when any check fails.
     """
     certificate = evidence.get("certificate")
     signature = evidence.get("signature")
