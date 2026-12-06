@@ -230,13 +230,21 @@ Global Options:
     let script = pap().args(["completions", "bash"]).output().unwrap().stdout;
     snapbox::assert_data_eq!(
         hex::encode(Sha256::digest(&script)),
-        str!["926fee91cf7368af07c4e09b2915ecba55ffcf60a8744f19bba8b93be19ab652"]
+        str!["c1e4da112665c5dd0dfd97aa7e6528ad7a9ab1833d4a0bcdf8526015d3536f35"]
     );
     let service_help = pap().args(["service", "--help"]).output().unwrap();
     assert!(service_help.status.success());
     let help = String::from_utf8(service_help.stdout).unwrap();
     assert!(!help.contains("installer-restart"));
     assert!(!help.contains("--install-dir"));
+    let restart_help = pap()
+        .args(["service", "installer-restart", "--help"])
+        .output()
+        .unwrap();
+    assert!(restart_help.status.success());
+    assert!(!String::from_utf8(restart_help.stdout)
+        .unwrap()
+        .contains("--resume-marker"));
 }
 
 #[test]
