@@ -90,11 +90,12 @@ verified session are revoked during delivery.
 
 Embeddings use the OpenAI buffered JSON format. Choose a model from the
 gateway's `/v1/embeddings/models` catalog or one that advertises `embeddings`
-in `/v1/models` under `output_modalities`. The Local API reads the separate
-embedding catalog through the verified connection when the regular catalog
-doesn't advertise the requested model for embeddings. Usage records the
-gateway's reported prompt tokens and cost. The verifier audits the signed
-receipt after delivery. The Local API requests uncompressed inference
+in `/v1/models` under `output_modalities`. The Local API caches both lists
+with the verified session. A model absent from the regular catalog can be
+admitted through the embedding catalog. Both lists share the same refresh
+schedule and model-miss throttle. Usage records the gateway's reported
+prompt tokens and cost on responses up to 64 MiB. The verifier audits the
+signed receipt after delivery. The Local API requests uncompressed inference
 responses so it can read usage from the same bytes that the receipt covers.
 
 System One and image generation accept native buffered JSON.

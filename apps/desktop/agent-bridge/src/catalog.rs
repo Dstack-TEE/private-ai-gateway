@@ -5,6 +5,7 @@
 //! catalog revision, so connected agents pick up a new name like any other
 //! catalog update.
 
+use crate::proxy::Rejection;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -272,19 +273,42 @@ pub struct Catalog {
     pub revision: String,
     pub fetched_at: u64,
     pub models: Vec<CatalogModel>,
+    // The separate embedding list is only used for Local API admission.
+    #[serde(skip)]
+    pub(crate) embeddings: Vec<CatalogModel>,
+    #[serde(skip)]
+    pub(crate) embedding_error: Option<Rejection>,
 }
 
 impl Catalog {
     pub fn from_remote(body: &Value, fetched_at: u64) -> Result<Self, String> {
+        let models = Self::models_from_remote(body)?;
+        if models.is_empty() {
+            return Err("the service returned no models".to_string());
+        }
+        let mut hasher = Sha256::new();
+        for model in &models {
+            let canonical = serde_json::to_vec(model).map_err(|error| error.to_string())?;
+            hasher.update((canonical.len() as u64).to_be_bytes());
+            hasher.update(&canonical);
+        }
+        let revision = hex::encode(hasher.finalize());
+        Ok(Self {
+            revision,
+            fetched_at,
+            models,
+            embeddings: Vec::new(),
+            embedding_error: None,
+        })
+    }
+
+    pub(crate) fn models_from_remote(body: &Value) -> Result<Vec<CatalogModel>, String> {
         let data = body
             .get("data")
             .and_then(Value::as_array)
             .ok_or_else(|| "the model list has no `data` array".to_string())?;
         let entries: Vec<RemoteModel> = serde_json::from_value(Value::Array(data.clone()))
             .map_err(|error| format!("the model list is malformed: {error}"))?;
-        if entries.is_empty() {
-            return Err("the service returned no models".to_string());
-        }
         let mut models = Vec::with_capacity(entries.len());
         for entry in entries {
             if entry.id.trim().is_empty() {
@@ -308,18 +332,7 @@ impl Catalog {
             let created = |model: &CatalogModel| model.remote.extra.get("created")?.as_u64();
             created(b).cmp(&created(a)).then_with(|| a.id().cmp(b.id()))
         });
-        let mut hasher = Sha256::new();
-        for model in &models {
-            let canonical = serde_json::to_vec(model).map_err(|error| error.to_string())?;
-            hasher.update((canonical.len() as u64).to_be_bytes());
-            hasher.update(&canonical);
-        }
-        let revision = hex::encode(hasher.finalize());
-        Ok(Self {
-            revision,
-            fetched_at,
-            models,
-        })
+        Ok(models)
     }
 
     pub fn get(&self, id: &str) -> Option<&CatalogModel> {

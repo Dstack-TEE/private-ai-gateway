@@ -332,12 +332,13 @@ impl DesktopRuntime {
             initial_state,
         ));
         let weak = Arc::downgrade(&manager);
-        proxy.set_catalog_refresher(Box::new(move || {
+        proxy.set_catalog_refresher(Box::new(move |generation, epoch| {
             let manager = weak.upgrade();
             Box::pin(async move {
                 if let Some(manager) = manager {
-                    let _ = manager.refresh_catalog().await;
+                    return manager.load_catalog(generation, epoch).await;
                 }
+                Ok(())
             })
         }));
         let runtime = Arc::new(Self {

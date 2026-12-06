@@ -57,7 +57,7 @@ use desktop_core::{
 
 use crate::{
     agents::AgentIntegration,
-    catalog::{Catalog, RemoteModel, Surface},
+    catalog::{Catalog, Surface},
     tokens::{agent_allows, TokenSet},
 };
 
@@ -79,13 +79,14 @@ pub const VERIFICATION_WAIT: Duration = Duration::from_secs(30);
 const VERIFICATION_RETRY_SECS: u64 = 5;
 /// The error code for a model the catalog lacks.
 const MODEL_NOT_FOUND: &str = "model_not_found";
+const EMBEDDING_MODELS_PATH: &str = "/v1/embeddings/models";
 /// An unknown model reads the catalog again at most this often, so a model
 /// the service just added works at once and a misspelled one costs one read.
 const CATALOG_MISS_REFRESH: Duration = Duration::from_secs(60);
 // Match the gateway's SSE limit: Responses terminal events repeat the full output.
 const MAX_USAGE_CAPTURE_BYTES: usize = desktop_core::sse::MAX_LINE_BYTES;
-// Image JSON includes base64 output; match the gateway's buffered response cap.
-const MAX_IMAGE_USAGE_CAPTURE_BYTES: usize = 64 * 1024 * 1024;
+// Image and embedding JSON can fill the gateway's buffered response cap.
+const MAX_BUFFERED_USAGE_CAPTURE_BYTES: usize = 64 * 1024 * 1024;
 const HOP_BY_HOP: [&str; 9] = [
     "connection",
     "proxy-connection",
@@ -137,8 +138,11 @@ pub enum VerifierRefusal {
     /// request may have reached it.
     Unreachable,
 }
-pub type CatalogRefresher =
-    Box<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> + Send + Sync>;
+pub type CatalogRefresher = Box<
+    dyn Fn(u64, u64) -> Pin<Box<dyn Future<Output = Result<(), Rejection>> + Send + 'static>>
+        + Send
+        + Sync,
+>;
 
 /// An already-attested forwarding service. Implementations must retain the
 /// verifier's TLS pinning, policy and receipt-audit behavior.
@@ -216,9 +220,16 @@ pub struct ProxyState {
     /// Reads and publishes the catalog again; set by the session's owner.
     catalog_refresher: std::sync::OnceLock<CatalogRefresher>,
     /// When an unknown model last made the catalog be read again.
-    catalog_miss: tokio::sync::Mutex<Option<tokio::time::Instant>>,
+    catalog_miss: tokio::sync::Mutex<Option<CatalogMiss>>,
     #[cfg(test)]
     pause: std::sync::Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
+}
+
+struct CatalogMiss {
+    generation: u64,
+    epoch: u64,
+    completed_at: tokio::time::Instant,
+    result: Result<(), Rejection>,
 }
 
 impl ProxyState {
@@ -252,16 +263,26 @@ impl ProxyState {
 
     /// Reads the catalog again for an unknown model, unless one just did.
     /// Requests that arrive meanwhile wait for that read and share it.
-    async fn refresh_catalog_for_miss(&self) {
+    async fn refresh_catalog_for_miss(&self, lease: &Lease) -> Result<(), Rejection> {
         let Some(refresh) = self.catalog_refresher.get() else {
-            return;
+            return Ok(());
         };
         let mut last = self.catalog_miss.lock().await;
-        if last.is_some_and(|last| last.elapsed() < CATALOG_MISS_REFRESH) {
-            return;
+        if let Some(last) = last.as_ref().filter(|last| {
+            last.generation == lease.generation
+                && last.epoch == lease.epoch
+                && last.completed_at.elapsed() < CATALOG_MISS_REFRESH
+        }) {
+            return last.result.clone();
         }
-        refresh().await;
-        *last = Some(tokio::time::Instant::now());
+        let result = refresh(lease.generation, lease.epoch).await;
+        *last = Some(CatalogMiss {
+            generation: lease.generation,
+            epoch: lease.epoch,
+            completed_at: tokio::time::Instant::now(),
+            result: result.clone(),
+        });
+        result
     }
 
     /// Cancel every delivery admitted so far; called after any state change
@@ -349,46 +370,48 @@ impl ProxyState {
     /// Read the model list through the verifier of `generation`; the caller
     /// publishes it under `epoch`. A result for another generation or a newer
     /// epoch is refused here so it can never be published stale.
-    pub async fn fetch_catalog(&self, generation: u64, epoch: u64) -> Result<Catalog, String> {
+    pub async fn fetch_catalog(&self, generation: u64, epoch: u64) -> Result<Catalog, Rejection> {
         let service = {
             let session = read(&self.session);
             if session.generation != generation || session.epoch != epoch {
-                return Err(
-                    "The gateway's identity changed while reading the model list".to_string(),
-                );
+                return Err(verification_changed());
             }
-            session
-                .service
-                .clone()
-                .ok_or_else(|| "Protection is not running".to_string())?
+            session.service.clone().ok_or_else(verification_changed)?
         };
-        let mut request = Request::builder().method("GET").uri("/v1/models");
-        if let Some(key) = read(&self.credentials).api_key.as_deref() {
-            request = request.header(header::AUTHORIZATION, format!("Bearer {key}"));
-        }
-        let request = request
-            .body(Body::empty())
-            .map_err(|_| "Cannot build the model list request".to_string())?;
-        let bytes = tokio::time::timeout(Duration::from_secs(30), async {
-            let response = service.clone().call(request, None).await;
-            if !response.status().is_success() {
-                return Err(format!(
-                    "The model list request failed with HTTP {}",
-                    response.status().as_u16()
-                ));
-            }
-            to_bytes(response.into_body(), MAX_BODY_BYTES)
-                .await
-                .map_err(|_| "The model list could not be read".to_string())
-        })
-        .await
-        .map_err(|_| "The verified gateway did not answer the model list request".to_string())??;
-        let body: Value = serde_json::from_slice(&bytes)
-            .map_err(|_| "The model list is not valid JSON".to_string())?;
-        let catalog = Catalog::from_remote(&body, now_secs())?;
+        let key = read(&self.credentials).api_key.clone();
+        let result = tokio::try_join!(
+            async {
+                let body = fetch_model_list(service.clone(), key.as_deref(), "/v1/models").await?;
+                Catalog::from_remote(&body, now_secs()).map_err(Rejection::catalog_unavailable)
+            },
+            async {
+                let embeddings =
+                    match fetch_model_list(service.clone(), key.as_deref(), EMBEDDING_MODELS_PATH)
+                        .await
+                    {
+                        Ok(body) => Catalog::models_from_remote(&body)
+                            .map_err(Rejection::catalog_unavailable),
+                        // Direct-upstream gateways do not expose the separate catalog.
+                        Err(error) if error.status == StatusCode::NOT_FOUND => Ok(Vec::new()),
+                        Err(error) => Err(error),
+                    };
+                Ok(embeddings)
+            },
+        );
         let session = read(&self.session);
         if session.generation != generation || session.epoch != epoch {
-            return Err("The gateway's identity changed while reading the model list".to_string());
+            return Err(verification_changed());
+        }
+        let (mut catalog, embeddings) = result?;
+        match embeddings {
+            Ok(models) => catalog.embeddings = models,
+            Err(error) => {
+                // Like the main catalog, keep the previous list on a failed refresh.
+                if let Some(previous) = &session.catalog {
+                    catalog.embeddings.clone_from(&previous.embeddings);
+                }
+                catalog.embedding_error = Some(error);
+            }
         }
         Ok(catalog)
     }
@@ -528,12 +551,19 @@ fn write<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
     lock.write().unwrap_or_else(PoisonError::into_inner)
 }
 
-struct Rejection {
+#[derive(Clone, Debug)]
+pub struct Rejection {
     status: StatusCode,
     code: &'static str,
     message: String,
     /// Seconds after which the same request may succeed.
     retry_after: Option<u64>,
+}
+
+impl std::fmt::Display for Rejection {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
 }
 
 impl Rejection {
@@ -544,6 +574,14 @@ impl Rejection {
             message: message.into(),
             retry_after: None,
         }
+    }
+
+    pub fn catalog_unavailable(message: impl Into<String>) -> Self {
+        Self::new(
+            StatusCode::BAD_GATEWAY,
+            "model_catalog_unavailable",
+            message,
+        )
     }
 
     fn retry_after(mut self, seconds: Option<u64>) -> Self {
@@ -560,6 +598,15 @@ impl Rejection {
         }
         response
     }
+}
+
+fn verification_changed() -> Rejection {
+    Rejection::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "gateway_not_verified",
+        "The gateway's verification changed while the request was being read",
+    )
+    .retry_after(Some(VERIFICATION_RETRY_SECS))
 }
 
 /// Bind the local endpoint synchronously and exclusively. A busy port surfaces
@@ -654,14 +701,14 @@ async fn relay(
         }
     };
     let mut admitted = check_catalog(&state, model.as_deref(), surface);
-    if surface != Surface::Embeddings
-        && admitted
-            .as_ref()
-            .is_err_and(|rejection| rejection.code == MODEL_NOT_FOUND)
+    let mut refresh_error = None;
+    if admitted
+        .as_ref()
+        .is_err_and(|rejection| rejection.code == MODEL_NOT_FOUND)
     {
         // The read may take a while and must not hold a place in flight.
         drop(permit);
-        state.refresh_catalog_for_miss().await;
+        refresh_error = state.refresh_catalog_for_miss(&lease).await.err();
         admitted = check_catalog(&state, model.as_deref(), surface);
         permit = match state.in_flight.clone().try_acquire_owned() {
             Ok(permit) => permit,
@@ -677,23 +724,34 @@ async fn relay(
         };
     }
     let _permit = permit;
-    let embedding_model = match (admitted, model.as_deref()) {
-        (Ok(()), _) => None,
-        (Err(_), Some(id)) if surface == Surface::Embeddings => Some(id),
-        (Err(rejection), _) => {
-            return reject(&state, Some(agent), "POST", path, model, surface, rejection)
-        }
-    };
     // Take the delivery token first, then re-validate session and credentials:
     // a revocation after this point cancels the token, and the send below is
     // raced against it, so nothing admitted here can leave once revoked.
     let delivery = read(&state.gate).clone();
     if !state.lease_valid(&lease) {
-        let rejection = Rejection::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "gateway_not_verified",
-            "The gateway's verification changed while the request was being read",
+        return reject(
+            &state,
+            Some(agent),
+            "POST",
+            path,
+            model,
+            surface,
+            verification_changed(),
         );
+    }
+    if let Err(rejection) = admitted {
+        let rejection = if surface == Surface::Embeddings && rejection.code == MODEL_NOT_FOUND {
+            let session = read(&state.session);
+            let embedding_error = session
+                .catalog
+                .as_ref()
+                .and_then(|catalog| catalog.embedding_error.as_ref());
+            refresh_error
+                .or_else(|| embedding_error.cloned())
+                .unwrap_or(rejection)
+        } else {
+            rejection
+        };
         return reject(&state, Some(agent), "POST", path, model, surface, rejection);
     }
     let key = match state.current_key(&auth) {
@@ -702,11 +760,6 @@ async fn relay(
             return reject(&state, Some(agent), "POST", path, model, surface, rejection)
         }
     };
-    if let Some(id) = embedding_model {
-        if let Err(rejection) = check_embedding_catalog(&lease, &key, id, &delivery).await {
-            return reject(&state, Some(agent), "POST", path, model, surface, rejection);
-        }
-    }
     #[cfg(test)]
     {
         let pause = state.pause.lock().ok().and_then(|slot| slot.clone());
@@ -755,13 +808,21 @@ fn check_catalog(
             "The verified model list is not available",
         )
     })?;
-    let entry = catalog.get(model).ok_or_else(|| {
-        Rejection::new(
+    let Some(entry) = catalog.get(model) else {
+        let message = if surface == Surface::Embeddings {
+            if catalog.embeddings.iter().any(|entry| entry.id() == model) {
+                return Ok(());
+            }
+            format!("`{model}` is not in the verified embedding model catalog")
+        } else {
+            format!("`{model}` is not in the verified model list; `pap models list` shows the available ones")
+        };
+        return Err(Rejection::new(
             StatusCode::NOT_FOUND,
             MODEL_NOT_FOUND,
-            format!("`{model}` is not in the verified model list; `pap models list` shows the available ones"),
-        )
-    })?;
+            message,
+        ));
+    };
     if !entry.supports(surface) {
         return Err(Rejection::new(
             StatusCode::BAD_REQUEST,
@@ -775,60 +836,56 @@ fn check_catalog(
     Ok(())
 }
 
-/// Some gateways publish embedding-only models in a separate catalog. Read
-/// it through the same verifier and credentials as the inference request.
-async fn check_embedding_catalog(
-    lease: &Lease,
-    key: &str,
-    model: &str,
-    delivery: &CancellationToken,
-) -> Result<(), Rejection> {
-    #[derive(Deserialize)]
-    struct EmbeddingCatalog {
-        data: Vec<RemoteModel>,
+async fn fetch_model_list(
+    service: Arc<dyn VerifiedService>,
+    key: Option<&str>,
+    path: &'static str,
+) -> Result<Value, Rejection> {
+    let mut request = Request::get(path).header(header::ACCEPT_ENCODING, "identity");
+    if let Some(key) = key {
+        request = request.header(header::AUTHORIZATION, format!("Bearer {key}"));
     }
-
-    let unavailable = || {
-        Rejection::new(
-            StatusCode::BAD_GATEWAY,
-            "embedding_catalog_unavailable",
-            "The verified gateway's embedding model list could not be read",
-        )
-    };
-    let request = Request::get("/v1/embeddings/models")
-        .header(header::AUTHORIZATION, format!("Bearer {key}"))
-        .header(header::ACCEPT_ENCODING, "identity")
+    let request = request
         .body(Body::empty())
-        .map_err(|_| unavailable())?;
-    let listed = tokio::time::timeout(Duration::from_secs(30), async {
-        let response = call_verified(lease.service.clone(), request, None, delivery).await?;
-        if response.status() == StatusCode::NOT_FOUND {
-            return Ok(false);
+        .map_err(|_| Rejection::catalog_unavailable("Cannot build the model list request"))?;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let response = service.call(request, None).await;
+        if let Some(refusal) = response.extensions().get::<VerifierRefusal>().copied() {
+            let rejection = verifier_rejection(response, refusal).await;
+            return Err(if rejection.status == StatusCode::SERVICE_UNAVAILABLE {
+                // Only the catalog read could have left; inference is safe to retry.
+                rejection.retry_after(Some(VERIFICATION_RETRY_SECS))
+            } else {
+                rejection
+            });
+        }
+        if response.status() == StatusCode::UNAUTHORIZED {
+            return Err(service_key_rejection(response).await);
         }
         if !response.status().is_success() {
-            return Err(unavailable());
+            return Err(Rejection::new(
+                response.status(),
+                "model_catalog_unavailable",
+                format!(
+                    "The model list request failed with HTTP {}",
+                    response.status().as_u16()
+                ),
+            ));
         }
-        let body = deliver_body(response.into_body(), delivery.clone(), || None);
-        let bytes = to_bytes(body, MAX_BODY_BYTES)
+        let bytes = to_bytes(response.into_body(), MAX_BODY_BYTES)
             .await
-            .map_err(|_| unavailable())?;
-        let catalog: EmbeddingCatalog =
-            serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
-        Ok(catalog
-            .data
-            .iter()
-            .any(|entry| entry.id == model && !entry.id.trim().is_empty()))
+            .map_err(|_| Rejection::catalog_unavailable("The model list could not be read"))?;
+        serde_json::from_slice(&bytes)
+            .map_err(|_| Rejection::catalog_unavailable("The model list is not valid JSON"))
     })
     .await
-    .map_err(|_| unavailable())??;
-    if !listed {
-        return Err(Rejection::new(
-            StatusCode::NOT_FOUND,
-            MODEL_NOT_FOUND,
-            format!("`{model}` is not in the verified embedding model catalog"),
-        ));
-    }
-    Ok(())
+    .map_err(|_| {
+        Rejection::new(
+            StatusCode::GATEWAY_TIMEOUT,
+            "upstream_timeout",
+            "The verified gateway did not answer the model list request",
+        )
+    })?
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -925,35 +982,7 @@ async fn forward(
         }
     };
     if let Some(refusal) = upstream.extensions().get::<VerifierRefusal>().copied() {
-        // Agents parse the provider's error envelope, not plain text.
-        let status = upstream.status();
-        let reason = to_bytes(upstream.into_body(), 4096)
-            .await
-            .map(|body| String::from_utf8_lossy(&body).trim().to_string())
-            .unwrap_or_default();
-        let (code, message, retry) = match status {
-            StatusCode::BAD_GATEWAY => (
-                "upstream_unreachable",
-                format!(
-                    "{PRODUCT_NAME} could not reach the service ({reason}); check the network. \
-                     `pap status` shows details"
-                ),
-                None,
-            ),
-            // Only a request that provably never left is safe to send again.
-            StatusCode::SERVICE_UNAVAILABLE if refusal == VerifierRefusal::Interrupted => (
-                "revoked",
-                format!("{PRODUCT_NAME} stopped the request: {reason}"),
-                None,
-            ),
-            StatusCode::SERVICE_UNAVAILABLE => (
-                "gateway_not_verified",
-                format!("{PRODUCT_NAME} did not send the request: {reason}"),
-                Some(VERIFICATION_RETRY_SECS),
-            ),
-            _ => ("invalid_request_error", reason, None),
-        };
-        let rejection = Rejection::new(status, code, message).retry_after(retry);
+        let rejection = verifier_rejection(upstream, refusal).await;
         return reject_with_context(
             &state,
             generation,
@@ -969,23 +998,7 @@ async fn forward(
         );
     }
     if upstream.status() == StatusCode::UNAUTHORIZED {
-        // The agent's token was exchanged for the saved key, so the service
-        // refused that key. Its own wording alone reads as the agent's fault.
-        let reason = to_bytes(upstream.into_body(), 4096)
-            .await
-            .ok()
-            .and_then(|body| serde_json::from_slice::<Value>(&body).ok())
-            .and_then(|body| Some(format!(" ({})", body["error"]["message"].as_str()?)))
-            .unwrap_or_default();
-        let rejection = Rejection::new(
-            StatusCode::UNAUTHORIZED,
-            "service_key_rejected",
-            format!(
-                "The provider rejected the API key saved in {PRODUCT_NAME}{reason}; the agent's \
-                 token is fine. Replace the key (`pap profiles verify <profile> --replace-key`) \
-                 or sign in again (`pap profiles login <profile>`)"
-            ),
-        );
+        let rejection = service_key_rejection(upstream).await;
         return reject_after_send(
             &state, generation, request_id, session_id, agent, path, model, surface, rejection,
         );
@@ -1079,6 +1092,57 @@ async fn forward(
             "The verified gateway returned an unusable response",
         )
     })
+}
+
+async fn verifier_rejection(response: Response, refusal: VerifierRefusal) -> Rejection {
+    // Agents parse the provider's error envelope, not plain text.
+    let status = response.status();
+    let reason = to_bytes(response.into_body(), 4096)
+        .await
+        .map(|body| String::from_utf8_lossy(&body).trim().to_string())
+        .unwrap_or_default();
+    let (code, message, retry) = match status {
+        StatusCode::BAD_GATEWAY => (
+            "upstream_unreachable",
+            format!(
+                "{PRODUCT_NAME} could not reach the service ({reason}); check the network. \
+                 `pap status` shows details"
+            ),
+            None,
+        ),
+        // Only a request that provably never left is safe to send again.
+        StatusCode::SERVICE_UNAVAILABLE if refusal == VerifierRefusal::Interrupted => (
+            "revoked",
+            format!("{PRODUCT_NAME} stopped the request: {reason}"),
+            None,
+        ),
+        StatusCode::SERVICE_UNAVAILABLE => (
+            "gateway_not_verified",
+            format!("{PRODUCT_NAME} did not send the request: {reason}"),
+            Some(VERIFICATION_RETRY_SECS),
+        ),
+        _ => ("invalid_request_error", reason, None),
+    };
+    Rejection::new(status, code, message).retry_after(retry)
+}
+
+async fn service_key_rejection(response: Response) -> Rejection {
+    // The service refused the profile key sent by the Local API.
+    let reason = to_bytes(response.into_body(), 4096)
+        .await
+        .ok()
+        .and_then(|body| serde_json::from_slice::<Value>(&body).ok())
+        .and_then(|body| Some(format!(" ({})", body["error"]["message"].as_str()?)))
+        .unwrap_or_default();
+    Rejection::new(
+        StatusCode::UNAUTHORIZED,
+        "service_key_rejected",
+        format!(
+            "The provider rejected the API key saved in {PRODUCT_NAME}{reason}; the agent's \
+             token is fine. Replace the key (`pap profiles verify <profile> --replace-key`) \
+             or sign in again (`pap profiles login <profile>`)"
+        ),
+    )
 }
 
 fn deliver_body(

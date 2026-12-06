@@ -3287,7 +3287,6 @@ async fn bridge_multipart_uses_managed_constraints() {
 #[tokio::test]
 async fn bridge_embeddings_are_scoped_audited_and_counted_with_a_gzip_capable_gateway() {
     use agent_bridge::{
-        catalog::Catalog,
         proxy::{self as bridge, Session},
         tokens::{TokenSet, LOCAL_TOOLS_AGENT},
     };
@@ -3307,6 +3306,10 @@ async fn bridge_embeddings_are_scoped_audited_and_counted_with_a_gzip_capable_ga
     .unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
     let upstream = Router::new()
+        .route(
+            "/v1/models",
+            get(|| async { Json(json!({"data": [{"id": "chat"}]})) }),
+        )
         .route(
             "/v1/embeddings/models",
             get(|headers: HeaderMap| async move {
@@ -3369,13 +3372,19 @@ async fn bridge_embeddings_are_scoped_audited_and_counted_with_a_gzip_capable_ga
         send("local-token", REQUEST).await.unwrap().status(),
         StatusCode::SERVICE_UNAVAILABLE
     );
-    local.publish(Session {
+    let session = Session {
         generation: 1,
         epoch: 1,
         session_id: Some("bridge-session".into()),
         service: Some(verifier.clone()),
+        ..Session::default()
+    };
+    local.publish(session.clone());
+    let catalog = local.fetch_catalog(1, 1).await.unwrap();
+    local.publish(Session {
         verified: true,
-        catalog: Some(Catalog::from_remote(&json!({"data": [{"id": "chat"}]}), 1).unwrap()),
+        catalog: Some(catalog),
+        ..session
     });
     assert_eq!(
         send("opencode-token", REQUEST).await.unwrap().status(),
@@ -3386,7 +3395,7 @@ async fn bridge_embeddings_are_scoped_audited_and_counted_with_a_gzip_capable_ga
             .await
             .unwrap()
             .status(),
-        StatusCode::NOT_FOUND
+        StatusCode::BAD_REQUEST
     );
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 

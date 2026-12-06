@@ -417,20 +417,21 @@ async fn an_unknown_model_reads_the_catalog_again_once() {
     let reads = Arc::new(AtomicUsize::new(0));
     state.set_catalog_refresher(Box::new({
         let (state, upstream, reads) = (state.clone(), upstream.clone(), reads.clone());
-        move || {
+        move |generation, epoch| {
             let (state, upstream, reads) = (state.clone(), upstream.clone(), reads.clone());
             Box::pin(async move {
                 reads.fetch_add(1, Ordering::SeqCst);
                 let catalog =
                     Catalog::from_remote(&json!({"data": [{"id": "new-model"}]}), 2).unwrap();
                 state.publish(Session {
-                    generation: 1,
-                    epoch: 1,
+                    generation,
+                    epoch,
                     session_id: Some("test-session".to_string()),
                     service: Some(http_service(&upstream)),
                     verified: true,
                     catalog: Some(catalog),
                 });
+                Ok(())
             })
         }
     }));
@@ -445,6 +446,182 @@ async fn an_unknown_model_reads_the_catalog_again_once() {
     assert_eq!(status("new-model").await, 200);
     assert_eq!(status("misspelled").await, 404);
     assert_eq!(reads.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn embeddings_share_the_verified_catalog_and_model_miss_refresh() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let (state, _events) = state();
+    state.set_tokens(tokens());
+    state.set_api_key(Some("sk-real".into()));
+    let reads = Arc::new(AtomicUsize::new(0));
+    let upstream = spawn(
+        Router::new()
+            .route(
+                "/v1/models",
+                get(|| async { Json(json!({"data": [{"id": "chat"}]})) }),
+            )
+            .route(
+                EMBEDDING_MODELS_PATH,
+                get({
+                    let reads = reads.clone();
+                    move || {
+                        let read = reads.fetch_add(1, Ordering::SeqCst);
+                        async move {
+                            if read == 0 {
+                                Json(json!({"data": [{"id": "embed"}, {"id": "chat"}]}))
+                            } else {
+                                Json(json!({"data": [{"id": "embed"}, {"id": "new"}]}))
+                            }
+                        }
+                    }
+                }),
+            )
+            .route(
+                Surface::Embeddings.path(),
+                post(|| async { Json(json!({"data": []})) }),
+            ),
+    )
+    .await;
+    verified(&state, &upstream, 1, 1).await;
+    state.set_catalog_refresher(Box::new({
+        let state = Arc::downgrade(&state);
+        move |generation, epoch| {
+            let state = state.upgrade().unwrap();
+            Box::pin(async move {
+                let all_permits = state
+                    .in_flight
+                    .clone()
+                    .try_acquire_many_owned(MAX_IN_FLIGHT as u32)
+                    .unwrap();
+                let catalog = state.fetch_catalog(generation, epoch).await?;
+                drop(all_permits);
+                state.publish(Session {
+                    catalog: Some(catalog),
+                    ..state.session()
+                });
+                Ok(())
+            })
+        }
+    }));
+    let proxy = spawn(router(state.clone())).await;
+    let client = reqwest::Client::new();
+    let send = |model: &str| {
+        client
+            .post(format!("{proxy}/v1/embeddings"))
+            .bearer_auth("local-tools-token")
+            .json(&json!({"model": model, "input": "text"}))
+            .send()
+    };
+    for (model, expected) in [
+        ("embed", StatusCode::OK),
+        ("embed", StatusCode::OK),
+        // An existing model that doesn't support embeddings never falls back.
+        ("chat", StatusCode::BAD_REQUEST),
+    ] {
+        assert_eq!(send(model).await.unwrap().status(), expected);
+    }
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    assert_eq!(send("new").await.unwrap().status(), StatusCode::OK);
+    let unknown = send("unknown").await.unwrap();
+    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        unknown.json::<Value>().await.unwrap()["error"]["code"],
+        MODEL_NOT_FOUND
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+}
+
+struct CatalogFailure(StatusCode, Option<VerifierRefusal>);
+
+impl VerifiedService for CatalogFailure {
+    fn call(
+        self: Arc<Self>,
+        request: Request<Body>,
+        _: Option<ForwardContext>,
+    ) -> VerifiedResponse {
+        Box::pin(async move {
+            assert_eq!(request.method(), "GET");
+            if request.uri().path() == "/v1/models" {
+                return Json(json!({"data": [{"id": "chat"}]})).into_response();
+            }
+            assert_eq!(request.uri().path(), EMBEDDING_MODELS_PATH);
+            let mut response = self.0.into_response();
+            if let Some(refusal) = self.1 {
+                response.extensions_mut().insert(refusal);
+            }
+            response
+        })
+    }
+}
+
+#[tokio::test]
+async fn embedding_catalog_failures_keep_auth_and_verification_status() {
+    for (status, refusal, code, retry) in [
+        (StatusCode::UNAUTHORIZED, None, "service_key_rejected", None),
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Some(VerifierRefusal::NotSent),
+            "gateway_not_verified",
+            Some(VERIFICATION_RETRY_SECS),
+        ),
+    ] {
+        let (state, _events) = state();
+        state.set_tokens(tokens());
+        state.set_api_key(Some("sk-real".into()));
+        state.publish(Session {
+            generation: 1,
+            epoch: 1,
+            service: Some(Arc::new(CatalogFailure(status, refusal))),
+            ..Session::default()
+        });
+        let catalog = state.fetch_catalog(1, 1).await.unwrap();
+        state.publish(Session {
+            verified: true,
+            catalog: Some(catalog),
+            ..state.session()
+        });
+        let proxy = spawn(router(state.clone())).await;
+        let client = reqwest::Client::new();
+        let send = || {
+            client
+                .post(format!("{proxy}/v1/embeddings"))
+                .bearer_auth("local-tools-token")
+                .json(&json!({"model": "embed", "input": "text"}))
+                .send()
+        };
+        let response = send().await.unwrap();
+        assert_eq!(response.status(), status);
+        assert_eq!(
+            response.headers().get(header::RETRY_AFTER),
+            retry.map(HeaderValue::from).as_ref()
+        );
+        assert_eq!(
+            response.json::<Value>().await.unwrap()["error"]["code"],
+            code
+        );
+
+        state.set_catalog_refresher(Box::new({
+            let state = Arc::downgrade(&state);
+            move |_, epoch| {
+                let state = state.upgrade().unwrap();
+                Box::pin(async move {
+                    state.publish(Session {
+                        epoch: epoch + 1,
+                        ..state.session()
+                    });
+                    Ok(())
+                })
+            }
+        }));
+        let changed = send().await.unwrap();
+        assert_eq!(changed.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            changed.headers()[header::RETRY_AFTER],
+            HeaderValue::from(VERIFICATION_RETRY_SECS)
+        );
+    }
 }
 
 /// The service's 401 is about the key this proxy sent, not the agent's token.
@@ -1341,28 +1518,32 @@ fn oversized_usage_body_stays_unknown() {
 }
 
 #[test]
-fn image_usage_capture_accepts_the_response_limit_and_discards_overflow() {
-    let prefix = br#"{"data":[{"b64_json":""#;
-    let suffix = br#""}],"usage":{"cost":"0.03"}}"#;
+fn image_and_embedding_usage_capture_accepts_the_response_limit_and_discards_overflow() {
+    let suffix = br#""}],"usage":{"prompt_tokens":3,"cost":"0.03"}}"#;
     let chunk = [b'A'; 64 * 1024];
-    for overflow in [false, true] {
-        let mut capture = UsageCapture::new(false, Surface::Images);
-        capture.push(prefix);
-        let mut remaining = MAX_IMAGE_USAGE_CAPTURE_BYTES - prefix.len() - suffix.len();
-        while remaining > 0 {
-            let len = remaining.min(chunk.len());
-            capture.push(&chunk[..len]);
-            remaining -= len;
+    for (surface, prefix) in [
+        (Surface::Images, &br#"{"data":[{"b64_json":""#[..]),
+        (Surface::Embeddings, &br#"{"data":[{"embedding":""#[..]),
+    ] {
+        for overflow in [false, true] {
+            let mut capture = UsageCapture::new(false, surface);
+            capture.push(prefix);
+            let mut remaining = MAX_BUFFERED_USAGE_CAPTURE_BYTES - prefix.len() - suffix.len();
+            while remaining > 0 {
+                let len = remaining.min(chunk.len());
+                capture.push(&chunk[..len]);
+                remaining -= len;
+            }
+            capture.push(suffix);
+            if overflow {
+                capture.push(b" ");
+                assert_eq!(capture.body.capacity(), 0);
+            }
+            let usage = capture.finish();
+            assert_eq!(usage.cost_usd, if overflow { None } else { Some(0.03) });
+            assert_eq!(usage.input_tokens, if overflow { None } else { Some(3) });
+            assert_eq!(usage.output_tokens, None);
         }
-        capture.push(suffix);
-        if overflow {
-            capture.push(b" ");
-            assert_eq!(capture.body.capacity(), 0);
-        }
-        let usage = capture.finish();
-        assert_eq!(usage.cost_usd, if overflow { None } else { Some(0.03) });
-        assert_eq!(usage.input_tokens, None);
-        assert_eq!(usage.output_tokens, None);
     }
 }
 
