@@ -67,6 +67,8 @@ beside it, it must not be copied to another device.
 
 `usage-retention-days` controls automatic cleanup of completed usage rows and
 their receipts. It defaults to 90 days and runs at startup and once a day.
+The first start after upgrading deletes completed usage history older than 90
+days.
 Set it to `off` with `pap settings set usage-retention-days off`, or leave the
 setting empty in the desktop Settings page, to keep history indefinitely.
 Requests still in flight are retained until they finish.
@@ -100,7 +102,7 @@ other variable. When neither is set, it uses the operating system's user
 profile or account database. Service logs stay in the app data directory's
 `logs` subdirectory.
 
-Set `PAP_DEBUG=1` for application debug events in the CLI, desktop shell and
+Set `PRIVATE_AI_PROXY_DEBUG=1` for application debug events in the CLI, desktop shell and
 service log. Debug events contain diagnostics only and never request bodies,
 prompts, responses, keys or tokens.
 

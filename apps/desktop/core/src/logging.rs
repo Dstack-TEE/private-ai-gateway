@@ -53,12 +53,12 @@ fn app_events_at(level: LevelFilter) -> Targets {
     )
 }
 
-/// `PAP_DEBUG=1` (or `true`) enables application debug events. Events at this
+/// `PRIVATE_AI_PROXY_DEBUG=1` (or `true`) enables application debug events. Events at this
 /// level are authored without request bodies, prompts, responses, keys or
 /// tokens, and that rule applies to new debug instrumentation as well.
 fn debug_enabled() -> bool {
     matches!(
-        std::env::var("PAP_DEBUG").as_deref(),
+        std::env::var("PRIVATE_AI_PROXY_DEBUG").as_deref(),
         Ok("1") | Ok("true") | Ok("TRUE") | Ok("yes") | Ok("on")
     )
 }

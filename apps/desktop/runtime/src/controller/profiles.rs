@@ -179,6 +179,7 @@ impl DesktopRuntime {
                 provider: old.provider,
                 key: old_key.clone(),
                 revoke: old_key != &candidate_key && account_key(old.provider, &old.auth),
+                extra: Default::default(),
             })
             .map_err(rollback)?;
         }
@@ -193,6 +194,7 @@ impl DesktopRuntime {
                 provider: candidate.provider,
                 key: candidate_key.clone(),
                 revoke: true,
+                extra: Default::default(),
             }) {
                 let restore = self.set_profile_key(&id, stored_key.as_deref());
                 return Err(rollback(restore.err().unwrap_or(error)));
@@ -365,6 +367,7 @@ impl DesktopRuntime {
                 provider,
                 key: key.to_string(),
                 revoke: true,
+                extra: Default::default(),
             }),
             _ => Ok(()),
         }

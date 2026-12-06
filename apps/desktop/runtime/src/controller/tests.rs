@@ -291,6 +291,7 @@ fn offline_removal_queues_cleanup_and_uncommitted_retirement_preserves_active_ke
         provider: ServiceProvider::Redpill,
         key: key.into(),
         revoke: true,
+        extra: Default::default(),
     };
     runtime.queue_retired(retired("old-secret")).unwrap();
     runtime.queue_retired(retired("old-secret")).unwrap();
@@ -1737,6 +1738,7 @@ fn clearing_an_account_key_queues_its_revocation() {
             provider: ServiceProvider::Redpill,
             key: "account-secret".into(),
             revoke: true,
+            extra: Default::default(),
         }]
     );
 

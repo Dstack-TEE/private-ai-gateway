@@ -58,6 +58,9 @@ pub struct RetiredCredential {
     pub provider: ServiceProvider,
     pub key: String,
     pub revoke: bool,
+    /// Fields from newer versions, retained when this credential is rewritten.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
 }
 
 /// Reads the file; a missing file is empty state.
@@ -186,7 +189,10 @@ mod tests {
             &path,
             r#"{
               "agentRestore": {"restore:codex:1": "sk-previous"},
-              "accountCleanup": {},
+              "accountCleanup": {"retired": {
+                "profileId": "work", "action": "revoke", "provider": "redpill",
+                "key": "sk-old", "revoke": true, "futureCredentialField": "kept"
+              }},
               "futureField": {"enabled": true}
             }"#,
         )
@@ -199,5 +205,9 @@ mod tests {
         assert_eq!(json["version"], CURRENT_VERSION);
         assert_eq!(json["futureField"]["enabled"], true);
         assert_eq!(json["agentRestore"]["restore:codex:1"], "sk-previous");
+        assert_eq!(
+            json["accountCleanup"]["retired"]["futureCredentialField"],
+            "kept"
+        );
     }
 }
