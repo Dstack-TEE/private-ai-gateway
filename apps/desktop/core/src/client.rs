@@ -210,13 +210,13 @@ impl Client {
                 return Ok((connection.version.instance_id, false));
             }
             Ok(connection) => {
+                // Never replace a newer backend with this older build.
+                if let Some(error) = newer_backend(&connection.version) {
+                    return Err(error.into());
+                }
                 let expected = installed_backend()?;
                 if !executable_matches(&connection.version.executable, &expected)? {
                     return Err(OTHER_INSTALLATION.into());
-                }
-                // Never replace a newer backend with this older build.
-                if newer_than_this_build(&connection.version.version) {
-                    return Err(APP_UPDATED.into());
                 }
                 drop(connection);
                 Client::new().shutdown_owned(Some(&expected), ShutdownMode::UpdateRestart)?;
@@ -260,11 +260,11 @@ impl Client {
                 }
                 // The installation was updated after this client started: the
                 // newer backend is the one to keep.
-                Ok(connection) if newer_than_this_build(&connection.version.version) => {
-                    reap(child);
-                    return Err(APP_UPDATED.into());
-                }
-                Ok(_) => {
+                Ok(connection) => {
+                    if let Some(error) = newer_backend(&connection.version) {
+                        reap(child);
+                        return Err(error.into());
+                    }
                     if let Some(mut child) = child {
                         let _ = child.kill();
                         let _ = child.wait();
@@ -762,6 +762,7 @@ impl Client {
     pub fn disable_login_service(&self) -> Result<(), String> {
         let data = crate::paths::app_data_dir()?;
         let _startup = acquire_startup(&data, STARTUP_GATE_WAIT, crate::lock::startup)?;
+        refuse_newer_backend()?;
         self.shutdown_installed()?;
         crate::supervisor::disable()?;
         Self::ensure_service_locked(StartMode::AfterDisablingLogin).map(|_| ())
@@ -816,6 +817,9 @@ impl Client {
             Err(error) if absent(&error) => return Ok(false),
             Err(error) => return Err(connection_error(error)),
         };
+        if let Some(error) = newer_backend(&instance) {
+            return Err(error.into());
+        }
         let Some(supervisor_pid) = crate::supervisor::running_pid()? else {
             return Ok(false);
         };
@@ -1073,10 +1077,9 @@ async fn open_at(endpoint: &Path, timeout: Duration) -> io::Result<Connection> {
 async fn open_current() -> Result<Connection, String> {
     match open().await {
         Ok(connection) if connection.version.version == protocol::BUILD_VERSION => Ok(connection),
-        Ok(connection) if newer_than_this_build(&connection.version.version) => {
-            Err(APP_UPDATED.into())
-        }
-        Ok(_) => Err(OTHER_BUILD.into()),
+        Ok(connection) => Err(newer_backend(&connection.version)
+            .unwrap_or(OTHER_BUILD)
+            .into()),
         Err(error) => Err(connection_error(error)),
     }
 }
@@ -1139,12 +1142,46 @@ pub fn agent_environment_hint(name: &str, supervised: bool) -> String {
     }
 }
 
-/// Whether a backend reporting `running` is a newer release than this
-/// client. An unparsable version is not known to be newer.
-fn newer_than_this_build(running: &str) -> bool {
-    is_newer(running, protocol::BUILD_VERSION)
+/// Why this client leaves a newer backend running, or `None` when the
+/// backend is not newer. A package manager that replaced this installation
+/// also replaced the running client's executable, which then no longer
+/// resolves (Linux reports it as "… (deleted)"), so only a backend positively
+/// identified as another installation's is reported as one.
+fn newer_backend(running: &Version) -> Option<&'static str> {
+    newer_backend_of(running, protocol::BUILD_VERSION, installed_backend())
 }
 
+fn newer_backend_of(
+    running: &Version,
+    current: &str,
+    installed: Result<PathBuf, String>,
+) -> Option<&'static str> {
+    if !is_newer(&running.version, current) {
+        return None;
+    }
+    let other = installed
+        .and_then(|expected| executable_matches(&running.executable, &expected))
+        .is_ok_and(|matches| !matches);
+    Some(if other {
+        OTHER_INSTALLATION
+    } else {
+        APP_UPDATED
+    })
+}
+
+/// Refuses to stop a newer backend, as [`newer_backend`] reports it.
+fn refuse_newer_backend() -> Result<(), String> {
+    match block_on(open())? {
+        Ok(connection) => match newer_backend(&connection.version) {
+            Some(error) => Err(error.into()),
+            None => Ok(()),
+        },
+        Err(_) => Ok(()),
+    }
+}
+
+/// Whether a backend reporting `running` is a newer release than `current`.
+/// An unparsable version is not known to be newer.
 fn is_newer(running: &str, current: &str) -> bool {
     match (
         semver::Version::parse(running),
@@ -1414,6 +1451,76 @@ mod tests {
         // Unknown versions keep the replacement of another build.
         assert!(!super::is_newer("dev", "0.13.0"));
         assert!(!super::is_newer("0.14.0", "dev"));
+    }
+
+    fn backend(version: &str, executable: &std::path::Path) -> crate::protocol::Version {
+        crate::protocol::Version {
+            api_version: crate::protocol::API_VERSION,
+            product: crate::brand::APP_IDENTIFIER.into(),
+            version: version.into(),
+            instance_id: "instance".into(),
+            process_id: 1,
+            executable: executable.display().to_string(),
+            agent_path_overrides: None,
+            agent_validation_overrides: None,
+            accepts_agent_environment: None,
+            supervised: None,
+        }
+    }
+
+    #[test]
+    fn a_newer_backend_is_kept_and_named_by_its_installation() {
+        use super::{newer_backend_of, APP_UPDATED, OTHER_INSTALLATION};
+        let root = tempfile::tempdir().unwrap();
+        let ours = root.path().join("pap-service");
+        let theirs = root.path().join("other").join("pap-service");
+        std::fs::create_dir_all(theirs.parent().unwrap()).unwrap();
+        std::fs::write(&ours, "").unwrap();
+        std::fs::write(&theirs, "").unwrap();
+        let installed = || Ok(ours.canonicalize().unwrap());
+        // Older or equal backends keep the existing replacement path.
+        assert_eq!(
+            newer_backend_of(&backend("0.13.0", &ours), "0.13.0", installed()),
+            None
+        );
+        assert_eq!(
+            newer_backend_of(&backend("0.12.0", &theirs), "0.13.0", installed()),
+            None
+        );
+        // A newer backend of this installation: restart the client.
+        assert_eq!(
+            newer_backend_of(&backend("0.14.0", &ours), "0.13.0", installed()),
+            Some(APP_UPDATED)
+        );
+        // A newer backend positively identified as another installation's.
+        assert_eq!(
+            newer_backend_of(&backend("0.14.0", &theirs), "0.13.0", installed()),
+            Some(OTHER_INSTALLATION)
+        );
+        // The package manager replaced this client's executable, so Linux
+        // reports it "(deleted)" and the installed backend cannot be resolved.
+        let replaced = root.path().join("pap-desktop (deleted)");
+        let unresolved = replaced
+            .canonicalize()
+            .map_err(|_| "Cannot identify the installed background service".to_string());
+        assert_eq!(
+            newer_backend_of(&backend("0.14.0", &ours), "0.13.0", unresolved),
+            Some(APP_UPDATED)
+        );
+    }
+
+    #[test]
+    fn another_installation_is_not_reported_as_an_update() {
+        let client = super::Client::new();
+        client.report_disconnect(super::OTHER_INSTALLATION.into());
+        client.report_disconnect(super::OTHER_INSTALLATION.into());
+        let state = client.cached_state();
+        assert_eq!(state.app_outdated, None);
+        assert_eq!(state.error.as_deref(), Some(super::OTHER_INSTALLATION));
+        assert_ne!(
+            state.protection().phase,
+            crate::protection::ProtectionPhase::AppUpdated
+        );
     }
 
     #[test]
