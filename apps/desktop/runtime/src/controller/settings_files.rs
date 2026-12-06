@@ -19,12 +19,13 @@ impl DesktopRuntime {
     }
 
     pub fn save_usage_retention(&self, days: Option<u64>) -> Result<Option<u64>, Error> {
-        Ok(self
+        let saved = self
             .update_config(|saved| {
-                saved.usage_retention_days = days;
+                saved.usage_retention_days = days.unwrap_or(0);
                 Ok(())
             })?
-            .usage_retention_days)
+            .usage_retention_days;
+        Ok((saved > 0).then_some(saved))
     }
 
     /// Applies edits of `config.toml` or `credentials.toml` made outside the

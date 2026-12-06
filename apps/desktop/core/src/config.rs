@@ -60,9 +60,9 @@ pub struct Config {
     /// Protect on launch: start protection when the backend starts.
     pub connect_on_launch: bool,
     pub appearance: Appearance,
-    /// Number of days to retain completed usage rows and receipts. `None`
-    /// keeps history indefinitely.
-    pub usage_retention_days: Option<u64>,
+    /// Number of days to retain completed usage rows and receipts. Zero keeps
+    /// history indefinitely.
+    pub usage_retention_days: u64,
     /// Release channel for update checks. Defaults to the channel of the running build.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub update_channel: Option<UpdateChannel>,
@@ -88,7 +88,7 @@ impl Default for Config {
             active_profile: String::new(),
             connect_on_launch: false,
             appearance: Appearance::default(),
-            usage_retention_days: Some(90),
+            usage_retention_days: 90,
             update_channel: None,
             auto_cli_registration: None,
             notifications: NotificationPreferences::default(),
@@ -553,10 +553,7 @@ pub fn line_column(text: &str, offset: usize) -> (usize, usize) {
 
 /// Checks and normalizes the settings the way the management commands do.
 pub fn validate(config: &mut Config) -> Result<(), Invalid> {
-    if config
-        .usage_retention_days
-        .is_some_and(|days| days == 0 || days > 36500)
-    {
+    if config.usage_retention_days > 36500 {
         return Err(Invalid::at(
             &["usage-retention-days"],
             "Usage retention must be between 1 and 36500 days, or disabled",
@@ -947,7 +944,7 @@ auth = { kind = "oauth", account-id = "user_1", scope = { organization-id = "org
             active_profile: "work".into(),
             connect_on_launch: true,
             appearance: Appearance::Dark,
-            usage_retention_days: None,
+            usage_retention_days: 123,
             update_channel: Some(UpdateChannel::Beta),
             auto_cli_registration: Some(false),
             notifications: NotificationPreferences {

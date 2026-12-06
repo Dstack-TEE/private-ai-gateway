@@ -99,9 +99,11 @@ pub(crate) async fn dispatch(
             respond::<rpc::ExportUsage, _>(runtime.export_usage_csv(query, absolute(path)?))
         }
         Command::ClearUsage {} => respond::<rpc::ClearUsage, _>(runtime.clear_usage()),
-        Command::GetUsageRetention {} => respond::<rpc::GetUsageRetention, _>(
-            runtime.settings().map(|config| config.usage_retention_days),
-        ),
+        Command::GetUsageRetention {} => {
+            respond::<rpc::GetUsageRetention, _>(runtime.settings().map(|config| {
+                (config.usage_retention_days > 0).then_some(config.usage_retention_days)
+            }))
+        }
         Command::SaveUsageRetention { days } => {
             respond::<rpc::SaveUsageRetention, _>(runtime.save_usage_retention(days))
         }

@@ -338,7 +338,7 @@ impl Preference {
             Self::ConnectOnLaunch(enabled) => saved.connect_on_launch = enabled,
             Self::Appearance(appearance) => saved.appearance = appearance,
             Self::UpdateChannel(channel) => saved.update_channel = Some(channel),
-            Self::UsageRetention(days) => saved.usage_retention_days = days,
+            Self::UsageRetention(days) => saved.usage_retention_days = days.unwrap_or(0),
         }
     }
 }

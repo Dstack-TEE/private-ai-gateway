@@ -317,7 +317,8 @@ impl DesktopRuntime {
         };
         let usage = Arc::new(usage);
         if let Err(error) = usage.prune(
-            snapshot.config.usage_retention_days,
+            (snapshot.config.usage_retention_days > 0)
+                .then_some(snapshot.config.usage_retention_days),
             desktop_core::now_secs(),
         ) {
             tracing::warn!("Usage history cleanup failed at startup: {error}");
@@ -441,7 +442,9 @@ impl DesktopRuntime {
                 let retention = settings
                     .config()
                     .ok()
-                    .map(|config| config.usage_retention_days)
+                    .map(|config| {
+                        (config.usage_retention_days > 0).then_some(config.usage_retention_days)
+                    })
                     .unwrap_or(Some(DEFAULT_RETENTION_DAYS));
                 let usage = usage.clone();
                 let _ = tokio::task::spawn_blocking(move || {
