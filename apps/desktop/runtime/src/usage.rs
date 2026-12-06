@@ -23,6 +23,7 @@ const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 
 pub struct UsageStore {
     connection: Mutex<Connection>,
+    database_path: Option<PathBuf>,
 }
 
 impl UsageStore {
@@ -71,6 +72,7 @@ impl UsageStore {
         let store = Self::new(
             Connection::open(&path)
                 .map_err(|error| format!("Cannot open the usage database: {error}"))?,
+            Some(path.clone()),
         )?;
         secure_file(&path)?;
         Ok(store)
@@ -80,11 +82,12 @@ impl UsageStore {
         Self::new(
             Connection::open_in_memory()
                 .map_err(|error| format!("Cannot open the fallback usage database: {error}"))?,
+            None,
         )
     }
 
     /// Brings the schema up to date; see [`MIGRATIONS`].
-    fn new(mut connection: Connection) -> Result<Self, String> {
+    fn new(mut connection: Connection, database_path: Option<PathBuf>) -> Result<Self, String> {
         connection
             .execute_batch(
                 "PRAGMA journal_mode = WAL;
@@ -97,6 +100,7 @@ impl UsageStore {
             .map_err(|error| format!("Cannot upgrade the usage database: {error}"))?;
         Ok(Self {
             connection: Mutex::new(connection),
+            database_path,
         })
     }
 
@@ -333,13 +337,24 @@ impl UsageStore {
             return Ok(0);
         };
         let cutoff = now.saturating_sub(days.saturating_mul(SECONDS_PER_DAY));
-        self.lock()?
-            .execute(
-                "DELETE FROM usage_records WHERE at < ?1 AND status != 0",
-                [to_i64(cutoff)?],
-            )
-            .map(|changed| changed as u64)
-            .map_err(db_error)
+        if let Some(path) = &self.database_path {
+            let connection = Connection::open(path).map_err(db_error)?;
+            connection
+                .execute(
+                    "DELETE FROM usage_records WHERE at < ?1 AND status != 0",
+                    [to_i64(cutoff)?],
+                )
+                .map(|changed| changed as u64)
+                .map_err(db_error)
+        } else {
+            self.lock()?
+                .execute(
+                    "DELETE FROM usage_records WHERE at < ?1 AND status != 0",
+                    [to_i64(cutoff)?],
+                )
+                .map(|changed| changed as u64)
+                .map_err(db_error)
+        }
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, Connection>, String> {
