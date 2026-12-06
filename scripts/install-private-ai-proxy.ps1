@@ -25,12 +25,10 @@ if ([string]::IsNullOrWhiteSpace($InstallParent)) {
 
 function Assert-ReleaseVersion {
     param([string]$Value, [string]$ExpectedChannel)
-    if ($ExpectedChannel -eq "stable") {
-        if ($Value -notmatch '\A[0-9]+\.[0-9]+\.[0-9]+\z') {
-            throw "Version $Value does not match the stable channel"
-        }
-    } elseif ($Value -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]*)?\z') {
-        throw "Version $Value does not match the beta channel"
+    $Pattern = '\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
+    if ($ExpectedChannel -eq 'beta') { $Pattern += '(-beta\.[1-9][0-9]*)?' }
+    if ($Value -cnotmatch ($Pattern + '\z')) {
+        throw "Invalid version for the $ExpectedChannel channel"
     }
 }
 
@@ -49,24 +47,14 @@ function Start-InstalledBackend {
 }
 
 if ([string]::IsNullOrWhiteSpace($Version)) {
-    if ($Channel -eq 'stable') {
-        $Latest = Invoke-WebRequest -UseBasicParsing -Method Head -Uri "https://github.com/$Repository/releases/latest" -TimeoutSec $RequestTimeoutSeconds
-        $ReleaseUri = if ($PSVersionTable.PSVersion.Major -ge 6) {
-            $Latest.BaseResponse.RequestMessage.RequestUri
-        } else {
-            $Latest.BaseResponse.ResponseUri
-        }
-        $TagPrefix = "https://github.com/$Repository/releases/tag/desktop-v"
-        if (!$ReleaseUri.AbsoluteUri.StartsWith($TagPrefix, [StringComparison]::OrdinalIgnoreCase)) {
-            throw 'Cannot resolve the latest stable Private AI Proxy release'
-        }
-        $Version = $ReleaseUri.AbsoluteUri.Substring($TagPrefix.Length)
-    } else {
-        $FeedUrl = "https://pkg.redpill.ai/desktop/beta/latest-version"
+    $FeedUrl = "https://pkg.redpill.ai/desktop/$($Channel.ToLowerInvariant())/latest-version"
+    try {
         $Feed = Invoke-WebRequest -UseBasicParsing -Uri $FeedUrl -TimeoutSec $RequestTimeoutSeconds
-        $Reader = [IO.StreamReader]::new($Feed.RawContentStream)
-        try { $Version = $Reader.ReadToEnd().Trim() } finally { $Reader.Dispose() }
+    } catch {
+        throw "Cannot read the $Channel release feed. Use -Version to select a published release."
     }
+    $Reader = [IO.StreamReader]::new($Feed.RawContentStream)
+    try { $Version = $Reader.ReadToEnd().TrimEnd([char]10) } finally { $Reader.Dispose() }
 }
 Assert-ReleaseVersion -Value $Version -ExpectedChannel $Channel
 

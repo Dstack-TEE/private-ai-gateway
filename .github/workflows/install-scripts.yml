@@ -49,11 +49,12 @@ jobs:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          latest="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)"
-          [[ "$latest" =~ ^desktop-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          version_pattern='(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
+          latest="$(curl -fsSL https://pkg.redpill.ai/desktop/stable/latest-version)"
+          [[ "$latest" =~ ^$version_pattern$ ]]
           previous="$(gh release list --exclude-drafts --exclude-pre-releases --limit 100 \
             --json tagName --jq '.[].tagName | select(test("^desktop-v[0-9]+\\.[0-9]+\\.[0-9]+$"))' \
-            | sort -V | awk -v latest="$latest" '{ if ($0 == latest) { print previous; exit } previous = $0 }')"
+            | sort -V | awk -v latest="desktop-v$latest" '{ if ($0 == latest) { print previous; exit } previous = $0 }')"
           test -n "$previous"
           beta_file="$RUNNER_TEMP/beta-latest-version"
           status="$(curl -sSL -o "$beta_file" -w '%{http_code}' https://pkg.redpill.ai/desktop/beta/latest-version)"
@@ -62,12 +63,12 @@ jobs:
             beta=''
           elif [[ "$status" == 200 ]]; then
             beta="$(cat "$beta_file")"
-            [[ "$beta" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]*)?$ ]]
+            [[ "$beta" =~ ^$version_pattern(-beta\.[1-9][0-9]*)?$ ]]
           else
             echo "::error::Beta update feed returned HTTP $status"
             exit 1
           fi
-          printf 'latest=%s\nprevious=%s\nbeta=%s\n' "${latest#desktop-v}" "${previous#desktop-v}" "$beta" >> "$GITHUB_OUTPUT"
+          printf 'latest=%s\nprevious=%s\nbeta=%s\n' "$latest" "${previous#desktop-v}" "$beta" >> "$GITHUB_OUTPUT"
 
   unix:
     needs: releases

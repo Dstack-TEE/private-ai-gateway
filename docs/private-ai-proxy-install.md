@@ -56,9 +56,11 @@ Options:
 The defaults are `${XDG_DATA_HOME:-$HOME/.local/share}/private-ai-proxy` for
 versioned files and `$HOME/.local/bin` for commands.
 
-Running either installer without a version uses the latest stable desktop
-release on GitHub. The beta channel follows the beta feed, which can also
-carry a newer stable version. Use an explicit version to pin an install.
+Running either installer without a version reads
+`https://pkg.redpill.ai/desktop/<channel>/latest-version`, with `stable` as the
+default channel. The beta feed can also carry a newer stable version. The
+installers download the selected version from its `desktop-v` release on
+GitHub. Use an explicit version to pin an install.
 
 ### Windows
 
