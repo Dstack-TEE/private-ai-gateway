@@ -621,7 +621,30 @@ fn icon_image((protected, dark): (bool, bool)) -> tauri::Result<Image<'static>> 
         (true, true) => include_bytes!("../../assets/tray/protected-dark.png"),
         (false, true) => include_bytes!("../../assets/tray/unprotected-dark.png"),
     };
-    Image::from_bytes(bytes)
+    let image = Image::from_bytes(bytes)?;
+    #[cfg(target_os = "macos")]
+    let image = centered(&image, MACOS_ICON_SIZE);
+    Ok(image)
+}
+
+/// tray-icon 0.27 sizes a macOS icon by its pixels (Tauri gives it no scale),
+/// capped at 22pt, where 0.25 drew every icon 18pt tall. On a 44 px canvas the
+/// 36 px artwork keeps its 18pt size at the 22pt cap, at 2 px per point.
+#[cfg(any(target_os = "macos", test))]
+const MACOS_ICON_SIZE: u32 = 44;
+
+/// `image` centered on a transparent `size` × `size` canvas.
+#[cfg(any(target_os = "macos", test))]
+fn centered(image: &Image<'_>, size: u32) -> Image<'static> {
+    let (canvas, width) = (size as usize * 4, image.width() as usize * 4);
+    let left = (size - image.width()) as usize / 2 * 4;
+    let top = (size - image.height()) as usize / 2;
+    let mut rgba = vec![0; canvas * size as usize];
+    for (y, row) in image.rgba().chunks_exact(width).enumerate() {
+        let start = (top + y) * canvas + left;
+        rgba[start..start + width].copy_from_slice(row);
+    }
+    Image::new_owned(rgba, size, size)
 }
 
 #[cfg(test)]
@@ -675,6 +698,28 @@ mod tests {
             ),
         ] {
             assert_eq!(task.failure(), failure);
+        }
+    }
+
+    #[test]
+    fn macos_icon_centers_the_artwork_on_a_transparent_canvas() {
+        let artwork = Image::from_bytes(include_bytes!("../../assets/tray/protected.png")).unwrap();
+        let icon = centered(&artwork, MACOS_ICON_SIZE);
+        assert_eq!((icon.width(), icon.height()), (44, 44));
+        let margin = (44 - artwork.width()) / 2;
+        for y in 0..44 {
+            for x in 0..44 {
+                let pixel = &icon.rgba()[((y * 44 + x) * 4) as usize..][..4];
+                let inside = (margin..margin + artwork.width()).contains(&x)
+                    && (margin..margin + artwork.height()).contains(&y);
+                let expected: &[u8] = if inside {
+                    let (x, y) = (x - margin, y - margin);
+                    &artwork.rgba()[((y * artwork.width() + x) * 4) as usize..][..4]
+                } else {
+                    &[0; 4]
+                };
+                assert_eq!(pixel, expected, "({x}, {y})");
+            }
         }
     }
 }
