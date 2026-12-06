@@ -6,6 +6,11 @@ on:
       tag:
         required: true
         type: string
+      mode:
+        description: Publish the authoritative R2 feed or the legacy bridge
+        required: false
+        default: r2
+        type: string
     secrets:
       PKG_REPO_R2_ACCESS_KEY_ID:
         required: true
@@ -17,6 +22,14 @@ on:
         description: Published desktop release tag to promote
         required: true
         type: string
+      mode:
+        description: Publish the authoritative R2 feed or the legacy bridge
+        required: true
+        default: r2
+        type: choice
+        options:
+          - r2
+          - bridge
 
 permissions:
   contents: write
@@ -29,6 +42,7 @@ concurrency:
 
 jobs:
   publish:
+    name: ${{ inputs.mode == 'bridge' && 'Legacy GitHub feed bridge' || 'Publish R2 update feed' }}
     environment: desktop-release
     runs-on: ubuntu-24.04
     env:
@@ -41,11 +55,9 @@ jobs:
       - uses: ./.github/actions/desktop-node
         with:
           ignore-scripts: true
-      # The script is idempotent: it re-reads both feeds and uploads only what
-      # is still behind. After a transient GitHub or R2 failure,
-      # use "Re-run failed jobs" on the release run, which also runs the npm
-      # publish that was skipped (see distribution.md).
-      - name: Validate and advance the selected channel
+      # The R2 mode is authoritative. The bridge is invoked separately by the
+      # release workflow, after this job succeeds.
+      - name: Validate and publish the selected feed
         timeout-minutes: 10
         env:
           GH_TOKEN: ${{ github.token }}
@@ -56,4 +68,4 @@ jobs:
           AWS_DEFAULT_REGION: auto
           AWS_REQUEST_CHECKSUM_CALCULATION: when_required
           AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
-        run: node apps/desktop/scripts/publish-update-feed.mjs
+        run: node apps/desktop/scripts/publish-update-feed.mjs ${{ inputs.mode == 'bridge' && '--bridge' || '' }}

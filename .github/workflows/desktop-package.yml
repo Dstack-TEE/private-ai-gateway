@@ -695,6 +695,33 @@ jobs:
             }
           }
 
+      - name: Fetch stable R2 update feed
+        if: runner.os == 'Linux'
+        id: stable_r2_feed
+        working-directory: apps/desktop
+        shell: bash
+        run: |
+          set -euo pipefail
+          feed="$RUNNER_TEMP/desktop-stable-feed.json"
+          pkg="$(cat packaging/linux-repository-url.txt)"
+          status="$(curl -sSL -o "$feed" -w '%{http_code}' "$pkg/desktop/stable/latest.json")"
+          if [[ "$status" == 200 ]]; then
+            echo 'source=r2' >> "$GITHUB_OUTPUT"
+          elif [[ "$status" == 404 && "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            echo 'source=legacy' >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Stable R2 update feed returned HTTP $status"
+            exit 1
+          fi
+
+      - name: Fetch legacy stable bridge feed
+        if: runner.os == 'Linux' && steps.stable_r2_feed.outputs.source == 'legacy'
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo '::notice::Using the legacy stable bridge feed until the R2 feed is seeded'
+          curl -fsSL -o "$RUNNER_TEMP/desktop-stable-feed.json" https://github.com/Dstack-TEE/private-ai-gateway/releases/download/desktop-updates-stable/latest.json
+
       - name: Check installed Linux sidecars without UI
         if: runner.os == 'Linux'
         working-directory: apps/desktop
@@ -725,15 +752,7 @@ jobs:
           # Replay the in-app updater's transaction over the published stable
           # package. The updater stops its own backend first: packages up to
           # 0.1.7-beta.n refuse to upgrade while another of their processes runs.
-          pkg="$(cat packaging/linux-repository-url.txt)"
-          status="$(curl -sSL -o "$scratch/latest.json" -w '%{http_code}' "$pkg/desktop/stable/latest.json")"
-          if [[ "$status" == 404 && "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            echo "::notice::Using the legacy stable feed until the package-host feed is seeded"
-            curl -fsSL -o "$scratch/latest.json" https://github.com/Dstack-TEE/private-ai-gateway/releases/download/desktop-updates-stable/latest.json
-          elif [[ "$status" != 200 ]]; then
-            echo "::error::Stable update feed returned HTTP $status"
-            exit 1
-          fi
+          cp "$RUNNER_TEMP/desktop-stable-feed.json" "$scratch/latest.json"
           stable_url="$(jq -er --arg target "linux-$(uname -m)-deb" '.platforms[$target].url' "$scratch/latest.json")"
           curl -fsSL -o "$scratch/stable.deb" "$stable_url"
           sudo apt-get install -y "$scratch/stable.deb"
