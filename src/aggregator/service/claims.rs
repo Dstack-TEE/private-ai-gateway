@@ -184,6 +184,7 @@ fn per_instance_provider_claims(full: Option<&Value>, instance_id: &str) -> Valu
     {
         for key in [
             "gpu_verified",
+            "gpu_evidence_machine_bound",
             "gpu_arch",
             "gpu_evidence_present",
             "gpu_evidence_nonce_matched",
@@ -748,8 +749,9 @@ mod claim_mapping_tests {
             "instance_tdx_report_sha256": {"instance-a": own["tdx_report_sha256"]},
             "instance_advisory_ids": {"instance-a": own["advisory_ids"]},
             "instance_gpu": {"instance-a": {
-                "gpu_verified": false, "gpu_arch": null, "gpu_evidence_present": false,
-                "gpu_evidence_nonce_matched": null, "gpu_evidence_signed": false,
+                "gpu_verified": false, "gpu_evidence_machine_bound": false, "gpu_arch": null,
+                "gpu_evidence_present": false, "gpu_evidence_nonce_matched": null,
+                "gpu_evidence_signed": false,
                 "gpu_evidence_count": null, "gpu_multi_gpu_mode": null,
                 "profile_gpu_count": own["profile_gpu_count"],
                 "profile_expected_gpus": own["profile_expected_gpus"],
@@ -773,6 +775,11 @@ mod claim_mapping_tests {
                 json!("ff".repeat(48)),
             ),
             ("instance_gpu", Some("gpu_verified"), json!(true)),
+            (
+                "instance_gpu",
+                Some("gpu_evidence_machine_bound"),
+                json!(true),
+            ),
             (
                 "instance_gpu",
                 Some("gpu_evidence_nonce_matched"),

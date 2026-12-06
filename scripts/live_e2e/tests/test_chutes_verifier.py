@@ -367,6 +367,8 @@ class NrasTests(unittest.TestCase):
                     result = chutes.chutes_verify_gpu(gpus, NONCE, self.signing_keys, metadata)
                 self.assertEqual(post.call_args.kwargs["json"]["evidence_list"], gpus)
                 self.assertIs(result["gpu_verified"], verified)
+                # A passing NRAS check does not show which machine's GPUs these are.
+                self.assertIs(result["gpu_evidence_machine_bound"], False)
                 self.assertTrue(result["gpu_evidence_nonce_matched"])
                 self.assertEqual(result["gpu_multi_gpu_mode"], mode)
                 self.assertEqual(result["gpu_evidence_count"], 2)
@@ -383,6 +385,7 @@ class NrasTests(unittest.TestCase):
         self.assertIsNone(metadata["gpu_evidence_count"])
         self.assertIsNone(metadata["gpu_arch"])
         self.assertFalse(metadata["gpu_verified"])
+        self.assertIs(metadata["gpu_evidence_machine_bound"], False)
         self.assertEqual(metadata["profile_gpu_count"], 8)
 
 

@@ -9,6 +9,7 @@
     "evidence_scope": "model_instance",
     "gpu_arch": null,
     "gpu_evidence_count": null,
+    "gpu_evidence_machine_bound": false,
     "gpu_evidence_nonce_matched": null,
     "gpu_evidence_present": false,
     "gpu_evidence_signed": false,

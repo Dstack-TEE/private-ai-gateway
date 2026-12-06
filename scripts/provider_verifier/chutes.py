@@ -342,6 +342,9 @@ def chutes_gpu_metadata(
         "gpu_evidence_signed": signed_evidence is not None,
         "gpu_evidence_count": len(signed_evidence) if signed_evidence is not None else None,
         "gpu_verified": False,
+        # The chute pod assembles the evidence, so it could come from another
+        # machine's GPU.
+        "gpu_evidence_machine_bound": False,
         "gpu_evidence_nonce_matched": None,
         "gpu_arch": first.get("arch") if isinstance(first, dict) else None,
         "gpu_multi_gpu_mode": None,
@@ -796,6 +799,7 @@ async def _verify_chutes(request: dict[str, Any]) -> None:
         "instance_tcb_statuses": instance_tcb_statuses,
         "instance_measurements": instance_measurements,
         "gpu_verified": bool(gpus) and all(g.get("gpu_verified") for g in gpus),
+        "gpu_evidence_machine_bound": False,
         "gpu_evidence_present": any(g.get("gpu_evidence_present") for g in gpus),
         "instance_gpu": instance_gpu,
     }

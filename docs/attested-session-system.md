@@ -330,6 +330,14 @@ Every other provider and case leaves it `unknown`. GPU results such as
 | [Privatemode](providers/privatemode/verification.md) | Workers gate on in-VM GPU attestation, but the proxy runs in dynamic manifest mode, so the manifest in effect is not bound to the session, and no GPU evidence reaches the gateway. |
 | [0G](providers/0g-private-computer/verification.md) | Brokers run dstack 0.5.15 with 8 GPUs and 4 NVSwitches and no boot-time GPU gate, and the adapter does not verify the VM configuration. |
 
+`gpu_verified` means NVIDIA accepted the GPU evidence the provider presented.
+An NVIDIA report proves that a genuine confidential-computing GPU signed the
+nonce, not which machine the GPU is attached to. When the provider's workload,
+rather than measured code reading the local GPUs, supplies that evidence, it
+could come from another machine's GPU, and the adapter reports
+`gpu_evidence_machine_bound: false` next to `gpu_verified`. Use
+`no_unattested_accelerators` to require that the GPUs are attested.
+
 ## Session scope
 
 A provider's attestation scope decides what one session covers:

@@ -323,6 +323,8 @@ struct ChutesMaterial {
     advisory_ids: Vec<String>,
     #[serde(rename = "gpu_verified")]
     _gpu_verified: bool,
+    #[serde(rename = "gpu_evidence_machine_bound")]
+    _gpu_evidence_machine_bound: bool,
     #[serde(rename = "gpu_evidence_present")]
     _gpu_evidence_present: bool,
     #[serde(rename = "gpu_arch")]

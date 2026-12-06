@@ -563,6 +563,9 @@ class SessionMaterialTests(unittest.TestCase):
         self.assertEqual([binding["key_id"] for binding in result["channel_bindings"]], accepted)
         claims = result["provider_claims"]
         self.assertEqual(claims["session_material_version"], "chutes/1")
+        self.assertIs(claims["gpu_evidence_machine_bound"], False)
+        for instance_id in accepted:
+            self.assertIs(gpus[instance_id]["gpu_evidence_machine_bound"], False)
         for instance_id in accepted:
             self.assertEqual(claims["instance_tdx_reports"][instance_id], material["tdx_report"])
             self.assertEqual(claims["instance_tdx_report_sha256"][instance_id], material["tdx_report_sha256"])

@@ -53,6 +53,7 @@ Steps 7 to 9 are supplemental. A failure leaves the instance's GPU facts unverif
 | `gpu_evidence_signed` | Step 7 passed. |
 | `gpu_evidence_count` | Number of GPUs in the signed evidence, or `null` without it. |
 | `gpu_verified` | Step 8 passed for every GPU in the signed evidence. |
+| `gpu_evidence_machine_bound` | Always `false`. The chute pod assembles the evidence, so a pass does not show the GPUs are attached to this VM. See [Accelerators](#accelerators). |
 | `gpu_evidence_nonce_matched` | The NRAS platform token's nonce equals `expected`, or `null` without a signed NRAS answer. |
 | `gpu_arch` | Architecture named in the signed evidence. |
 | `gpu_multi_gpu_mode` | The mode from step 9 when every GPU reports the same one: `spt`, `mpt`, or `ppcie`. `mixed` when they differ, `null` when step 8 failed or any mode is unread. |
@@ -60,6 +61,7 @@ Steps 7 to 9 are supplemental. A failure leaves the instance's GPU facts unverif
 | `profile_expected_gpus` | `expected_gpus` of the matched profile, or `null`. |
 
 The fleet-level `gpu_verified` is true only when every verified instance's is.
+The fleet-level `gpu_evidence_machine_bound` is always `false`.
 
 ## Channel binding and forwarding
 
@@ -136,6 +138,8 @@ The GPU count the adapter records comes from Chutes' measurement feed. RTMR0 cov
 - A passing GPU result shows the attested VM relayed genuine
   confidential-computing GPU evidence for this nonce. It does not show which
   machine's GPUs produced it, or that those GPUs served the request.
+  `gpu_evidence_machine_bound: false` says so explicitly. To know that every
+  GPU seeing the plaintext is attested, rely on `no_unattested_accelerators`.
 - Measurement matching does not prove which model weights are loaded.
 - Instance discovery and evidence endpoints are provider-controlled and rate-limited. `/e2e/instances` limits aggressively: the default three discovery rounds can trigger a `429` on a cold chute, and `chutes_e2ee_discovery_rounds: "1"` is gentler.
 
