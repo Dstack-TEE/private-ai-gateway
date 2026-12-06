@@ -533,6 +533,82 @@ async fn embedding_catalog_is_loaded_once_and_refreshes_on_a_throttled_miss() {
     assert_eq!(reads.load(Ordering::SeqCst), 3);
 }
 
+#[tokio::test]
+async fn embedding_catalog_refetches_after_api_key_changes() {
+    let (state, _events) = state();
+    state.set_tokens(tokens());
+    state.set_api_key(Some("first-key".into()));
+    let catalog_auth = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let upstream = spawn(
+        Router::new()
+            .route(
+                "/v1/models",
+                get(|| async { Json(json!({"data": [{"id": "chat"}]})) }),
+            )
+            .route(
+                EMBEDDING_MODELS_PATH,
+                get({
+                    let catalog_auth = catalog_auth.clone();
+                    move |headers: HeaderMap| {
+                        let catalog_auth = catalog_auth.clone();
+                        async move {
+                            let auth = headers[header::AUTHORIZATION].to_str().unwrap();
+                            catalog_auth.lock().unwrap().push(auth.to_string());
+                            match auth {
+                                "Bearer first-key" | "Bearer replacement-key" => {
+                                    Json(json!({"data": [{"id": "embed"}]})).into_response()
+                                }
+                                _ => StatusCode::UNAUTHORIZED.into_response(),
+                            }
+                        }
+                    }
+                }),
+            )
+            .route(
+                Surface::Embeddings.path(),
+                post(|| async { Json(json!({"data": []})) }),
+            ),
+    )
+    .await;
+    verified(&state, &upstream, 1, 1).await;
+    let proxy = spawn(router(state.clone())).await;
+    let client = reqwest::Client::new();
+    let status = || async {
+        client
+            .post(format!("{proxy}/v1/embeddings"))
+            .bearer_auth("local-tools-token")
+            .json(&json!({"model": "embed", "input": "text"}))
+            .send()
+            .await
+            .unwrap()
+            .status()
+    };
+
+    assert_eq!(status().await, StatusCode::OK);
+
+    // Keep the verified session while changing the key. The cached model
+    // would admit this same request if the catalog were not refetched.
+    state.set_api_key(Some("rejected-key".into()));
+    assert_eq!(status().await, StatusCode::UNAUTHORIZED);
+    assert_eq!(status().await, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        *catalog_auth.lock().unwrap(),
+        ["Bearer first-key", "Bearer rejected-key"]
+    );
+
+    // A valid replacement key bypasses the cached error's retry throttle.
+    state.set_api_key(Some("replacement-key".into()));
+    assert_eq!(status().await, StatusCode::OK);
+    assert_eq!(
+        *catalog_auth.lock().unwrap(),
+        [
+            "Bearer first-key",
+            "Bearer rejected-key",
+            "Bearer replacement-key"
+        ]
+    );
+}
+
 struct CatalogFailure(StatusCode, Option<VerifierRefusal>);
 
 impl VerifiedService for CatalogFailure {
