@@ -1002,6 +1002,15 @@ auth = { kind = "oauth", account-id = "user_1", scope = { organization-id = "org
     }
 
     #[test]
+    fn zero_usage_retention_round_trips_as_disabled() {
+        let parsed = parse("usage-retention-days = 0\n").unwrap();
+        assert_eq!(parsed.value.usage_retention_days, 0);
+        assert!(toml_edit::ser::to_string(&parsed.value)
+            .unwrap()
+            .contains("usage-retention-days = 0"));
+    }
+
+    #[test]
     fn unknown_keys_are_reported_but_never_reject_the_file() {
         // A typo, a key from a newer version and the 0.2 pre-release camelCase
         // names load with the defaults for those keys, each reported where it is.
