@@ -55,12 +55,13 @@ if [[ "$target" == winget ]]; then
   image="$("${build[@]}" --target winget "$desktop")"
   owner="${WINGET_FORK_OWNER:-redpill-ai}"
   "${run[@]}" --env GH_TOKEN "$image" node scripts/package-winget.mjs /work/winget "$repository" "$tag"
-  GITHUB_TOKEN="$GH_TOKEN" "${run[@]}" --env GITHUB_TOKEN "$image" \
-    bash scripts/submit-winget.sh /work/winget "$owner" --dry-run
+  release_token="$GH_TOKEN"
+  submission_token="$release_token"
   if [[ "$mode" == --submit ]]; then
-    GH_TOKEN="${WINGET_TOKEN:-$GH_TOKEN}" "${run[@]}" --env GH_TOKEN "$image" \
-      bash scripts/submit-winget.sh /work/winget "$owner" --submit
+    submission_token="${WINGET_TOKEN:-$release_token}"
   fi
+  GITHUB_TOKEN="$release_token" GH_TOKEN="$submission_token" "${run[@]}" --env GITHUB_TOKEN --env GH_TOKEN "$image" \
+    bash scripts/submit-winget.sh /work/winget "$owner" "$mode"
 else
   image="$("${build[@]}" --target release "$desktop")"
   "${run[@]}" --env GH_TOKEN "$image" node scripts/package-aur.mjs /work/aur "$repository" "$tag" "${pkgrel:-1}"
