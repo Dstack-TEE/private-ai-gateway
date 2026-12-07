@@ -60,3 +60,12 @@ export function checkSubject(check: VerificationCheck): string {
 export function checkTitle(check: VerificationCheck): string {
   return CHECK_TITLES[check.id] ?? check.title;
 }
+
+/**
+ * A check's detail without the sentence that repeats its warning, for a view
+ * that shows the warning on its own line. The detail joins its sentences with
+ * ". " ("WARNING: TCB status … requires attention. TDX quote verified …").
+ */
+export function detailWithoutWarning(detail: string, warning: string): string {
+  return detail.split(". ").filter((sentence) => !sentence.includes(warning)).join(". ");
+}

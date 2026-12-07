@@ -3,7 +3,7 @@ import { Check, LockOpen, RefreshCw, ShieldCheck, ShieldX, TriangleAlert } from 
 import { AppDialog, AppDialogBody, DoneFooter, type DialogControl } from "../components/app-dialog";
 import { Alert, AlertDescription, AlertTitle } from "../components/ui/alert";
 import type { AppState, Tone, VerificationCheck } from "../../shared/contracts";
-import { checkTitle, hasLiveVerification } from "../lib/protection";
+import { checkTitle, detailWithoutWarning, hasLiveVerification } from "../lib/protection";
 import { useShell } from "../lib/shell";
 import { formatTimestamp, hardwareName, shorten, trustName } from "../lib/format";
 import { Detail } from "../components/detail";
@@ -120,9 +120,7 @@ function CheckRow({ check }: { check: VerificationCheck }): React.JSX.Element {
   // A passed check with a caveat keeps its status and takes the warning tone.
   const warning = check.status === "pass" ? check.warning : undefined;
   const presentation = warning ? WARNED_PASS : CHECK_PRESENTATION[check.status];
-  // The detail repeats the warning for readers of the transcript alone; here
-  // the warning line says it, so its sentence is left out of the detail.
-  const detail = warning ? check.detail.split(/(?<=\.)\s+/).filter((sentence) => !sentence.includes(warning)).join(" ") : check.detail;
+  const detail = warning ? detailWithoutWarning(check.detail, warning) : check.detail;
   return (
     <div className="grid min-h-9 grid-cols-[18px_minmax(0,_1fr)_auto] items-start gap-3 border-b border-border px-3.5 py-3 last:border-b-0">
       <span className={cn(CHECK_ICON_CLASS, presentation.iconClass)} aria-hidden="true">

@@ -94,6 +94,16 @@ jobs:
           npm run check
           npm run build:web
           npm run test:release
+      # The macOS 13.0 minimum runs the renderer in Safari 16.0's WebKit, which
+      # rejects newer syntax (such as RegExp lookbehind) and leaves the window
+      # blank. Playwright 1.27 ships WebKit 16.0; the web build shares the
+      # desktop build's sources and target.
+      - name: Check the renderer in WebKit 16.0
+        run: |
+          docker run --rm --volume "$GITHUB_WORKSPACE/apps/desktop:/app:ro" --workdir /app \
+            mcr.microsoft.com/playwright:v1.27.1-focal@sha256:76a5b662f8664eddebe89383e920af4fc3d4ac0b62f0ff94281dbc337d0a9dd6 \
+            bash -ec 'npm install --silent --no-save --prefix /tmp/pw playwright-core@1.27.1
+              PLAYWRIGHT_CORE=/tmp/pw/node_modules/playwright-core/index.mjs node scripts/check-webkit-baseline.mjs runtime/web-dist'
       - name: Stage Tauri sidecars
         working-directory: apps/desktop
         run: npm run build:sidecars:debug
