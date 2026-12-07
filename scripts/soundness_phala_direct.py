@@ -71,7 +71,8 @@ MEASURED_COMPOSE_HASH = hashlib.sha256(APP_COMPOSE.encode()).hexdigest()
 PHALA_KMS_CA = "3059301306072a8648ce3d020106082a8648ce3d03010703420004e8e325a477b0bf22800dc927a46c68638938d283fe73d1f9028eeac7028193f3470122193875f598b7addc503e534712ab437b4120776bbac32ddf8897f844ee"
 BASE_KMS_CA = "3059301306072a8648ce3d020106082a8648ce3d030107034200048bf84f52911056474c207cb50b4e8010d984f8975ea57b8f0c8b17502181c283e93a68a9864ad19f629508cc699f125be3871ec2e26ab0597e5bca4e29b7425f"
 ETHEREUM_KMS_CA = "3059301306072a8648ce3d020106082a8648ce3d03010703420004daad2c8833eae6d5912fdc9b1d088caa771120fab387a019acced35f40951561a97621078a66008aaa15c51420086960be14b24dc326b5c012038fdd68812710"
-PUBLISHED_KMS_CAS = (PHALA_KMS_CA, BASE_KMS_CA, ETHEREUM_KMS_CA)
+FAST_ETHEREUM_KMS_CA = "3059301306072a8648ce3d020106082a8648ce3d03010703420004ea1c6e8bc884ba04d64ca8ffe6ceb7d9e23d8e85fb261f31e31dd60bde7a28181ce327c6989d3263a2ca9abbe81dfa218dd7027df22eab479176396b0f4c637e"
+PUBLISHED_KMS_CAS = (PHALA_KMS_CA, BASE_KMS_CA, ETHEREUM_KMS_CA, FAST_ETHEREUM_KMS_CA)
 # app_info.key_provider_info as dstack-verifier 0.6.3 returned it for a live
 # Phala model CVM: hex of the measured key-provider event payload.
 PHALA_KEY_PROVIDER_INFO = "7b226e616d65223a226b6d73222c226964223a223330353933303133303630373261383634386365336430323031303630383261383634386365336430333031303730333432303030346538653332356134373762306266323238303064633932376134366336383633383933386432383366653733643166393032386565616337303238313933663334373031323231393338373566353938623761646463353033653533343731326162343337623431323037373662626163333264646638383937663834346565227d"
@@ -447,7 +448,8 @@ def check() -> list[str]:
             f.append(f"{label}: expected verified with tcb_status {recorded!r}, got {out!r}")
 
     # --- each published KMS passes when listed; anything else is rejected ---
-    for label, root_ca in [("kms-phala", PHALA_KMS_CA), ("kms-base", BASE_KMS_CA), ("kms-ethereum", ETHEREUM_KMS_CA)]:
+    for label, root_ca in [("kms-phala", PHALA_KMS_CA), ("kms-base", BASE_KMS_CA), ("kms-ethereum", ETHEREUM_KMS_CA),
+                           ("kms-fast-ethereum", FAST_ETHEREUM_KMS_CA)]:
         out = _run(report_builder=lambda n: _report(n), key_provider_info=_key_provider_info("kms", root_ca))
         if out.get("result") != "verified" or (out.get("provider_claims") or {}).get("kms_root_ca_public_key") != root_ca:
             f.append(f"{label}: expected verified with kms_root_ca_public_key {root_ca!r}, got {out!r}")
