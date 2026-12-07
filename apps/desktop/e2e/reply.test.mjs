@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { classifyReplyFailure, latestReplyUsage, repeatedOutput } from "./reply-failure.mjs";
+import {
+  assertVerifiedUsage, classifyReplyFailure, latestReplyUsage, newUsageForVerification, repeatedOutput,
+} from "./reply-failure.mjs";
 
 test("repetition diagnostics report the full longest run, counting Unicode characters", () => {
   assert.deepEqual(repeatedOutput(`reasoning: ${"!".repeat(3_412)}\nfinished`), { character: "!", length: 3_412 });
@@ -77,4 +79,37 @@ test("a pre-existing same-second pending record cannot classify a reply timeout 
 
   const settled = { ...fresh, verified: true };
   assert.equal(classifyReplyFailure({ ...timeout, record: latestReplyUsage([settled, old], previousIds) }).upstream, false);
+});
+
+test("a cancelled title request cannot block or satisfy reply verification", () => {
+  const main = { id: "main", status: 200, verified: true };
+  const title = { id: "title", status: 200, verified: null, responseInterruption: "clientCancelled" };
+  const old = { id: "old", status: 200, verified: null };
+  const previousIds = new Set([old.id]);
+
+  const records = newUsageForVerification([title, main, old], previousIds);
+  assert.deepEqual(records, [main]);
+  assertVerifiedUsage(records, "The resumed request");
+  assert.throws(() => assertVerifiedUsage(newUsageForVerification([title, old], previousIds), "The resumed request"),
+    /The resumed request has no usage record/);
+});
+
+test("other receipt and HTTP failures remain visible when a reply verifies", () => {
+  const main = { id: "main", path: "/v1/chat/completions", status: 200, verified: true, detail: "Receipt verified" };
+  for (const record of [
+    { status: 200, verified: false, detail: "Receipt mismatch" },
+    { status: 200, verified: null, detail: "Receipt audit timed out" },
+    { status: 200, verified: null, detail: "Protection stopped", responseInterruption: "protectionRevoked" },
+    { status: 502, verified: true, detail: "Bad gateway" },
+  ]) {
+    const other = { ...record, id: "other", path: "/v1/responses" };
+    const records = newUsageForVerification([main, other], new Set());
+    assert.throws(() => assertVerifiedUsage(records, "The resumed request"), {
+      message: [
+        "The resumed request did not verify",
+        "/v1/chat/completions: HTTP 200, verified true: Receipt verified",
+        `${other.path}: HTTP ${other.status}, verified ${other.verified}: ${other.detail}`,
+      ].join("\n"),
+    });
+  }
 });
