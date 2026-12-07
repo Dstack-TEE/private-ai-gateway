@@ -1,5 +1,6 @@
 //! Backend/verifier construction from upstream config.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -7,7 +8,7 @@ use super::dynamic::EmptyUpstreamBackend;
 use super::validation::{validate_config, verification_refresh_seconds};
 use super::{
     ConfiguredUpstreams, ProviderSessionRegistry, UpstreamConfig, UpstreamConfigError,
-    UpstreamProvider, UpstreamRuntimeOptions, UpstreamVerifierMode,
+    UpstreamProvider, UpstreamRuntimeOptions, UpstreamVerifierMode, UpstreamVerifiers,
 };
 use crate::aci::digest;
 use crate::aci::upstream::{
@@ -26,21 +27,47 @@ use crate::aggregator::service::UpstreamVerifier;
 pub(super) fn build_state(
     config: &[UpstreamConfig],
     options: &UpstreamRuntimeOptions,
+    previous: Option<&ConfiguredUpstreams>,
 ) -> Result<ConfiguredUpstreams, UpstreamConfigError> {
     validate_config(config)?;
-    let sessions = Arc::new(ProviderSessionRegistry::new(config));
+    let reusable = previous.map_or_else(HashMap::new, |previous| {
+        config
+            .iter()
+            .filter_map(|cfg| {
+                let previous_cfg = previous.config.iter().find(|old| old.name == cfg.name)?;
+                let verifier = previous.verifiers.get(&cfg.name)?;
+                // Runtime options are fixed for the process lifetime.
+                (cfg == previous_cfg && has_verifier_route(cfg, config, options))
+                    .then(|| (cfg.name.clone(), verifier.clone()))
+            })
+            .collect()
+    });
+    let sessions = Arc::new(ProviderSessionRegistry::new(
+        config,
+        previous.map(|state| state.sessions.as_ref()),
+        &reusable,
+    ));
     let backend: Arc<dyn UpstreamBackend> = if config.is_empty() {
         Arc::new(EmptyUpstreamBackend)
     } else {
         Arc::new(build_model_router(config, options, sessions.as_ref())?)
     };
-    let verifier = build_verifier(config, options, sessions.as_ref())?;
+    let (verifier, verifiers) =
+        build_verifier_with_reuse(config, options, sessions.as_ref(), &reusable)?;
+    if previous.is_some() {
+        tracing::info!(
+            reused_verifiers = reusable.len(),
+            rebuilt_verifiers = verifiers.len() - reusable.len(),
+            "built upstream configuration for install"
+        );
+    }
     Ok(ConfiguredUpstreams {
         config: config.to_vec(),
         config_digest: config_digest(config)?,
         backend,
         verifier,
         sessions,
+        verifiers,
     })
 }
 
@@ -254,154 +281,166 @@ pub(super) fn build_chutes_provider_backend(
     Ok(backend)
 }
 
-pub(super) fn build_verifier(
+fn build_verifier_with_reuse(
     config: &[UpstreamConfig],
     options: &UpstreamRuntimeOptions,
     sessions: &ProviderSessionRegistry,
-) -> Result<Option<Arc<dyn UpstreamVerifier>>, UpstreamConfigError> {
+    reused: &UpstreamVerifiers,
+) -> Result<(Option<Arc<dyn UpstreamVerifier>>, UpstreamVerifiers), UpstreamConfigError> {
     let mut router = RoutingUpstreamVerifier::new();
-    let mut has_routes = false;
+    let mut verifiers = HashMap::new();
     for cfg in config {
         if !has_verifier_route(cfg, config, options) {
             continue;
         }
-        let cache_seconds = cfg
-            .verifier_cache_seconds
-            .unwrap_or(options.verifier_cache_seconds);
-        let request_timeout_seconds = cfg
-            .verifier_request_timeout_seconds
-            .unwrap_or(options.verifier_request_timeout_seconds);
-        let verifier: Arc<dyn UpstreamVerifier> = match cfg.provider {
-            UpstreamProvider::OpenAiCompatible | UpstreamProvider::Anthropic => {
-                match options.verifier_mode {
-                    UpstreamVerifierMode::None => continue,
-                    UpstreamVerifierMode::Preverified => Arc::new(
-                        PreverifiedUpstreamVerifier::new("preverified/out-of-band/v1"),
-                    ),
-                    UpstreamVerifierMode::AciService => build_aci_service_verifier(cfg, options)?,
-                }
-            }
-            UpstreamProvider::AciService => build_aci_service_verifier(cfg, options)?,
-            UpstreamProvider::Chutes => {
-                let session_store = sessions.chutes(&cfg.name).ok_or_else(|| {
-                    UpstreamConfigError::InvalidConfig(format!(
-                        "missing Chutes provider session store for upstream {:?}",
-                        cfg.name
-                    ))
-                })?;
-                let mut verifier = ChutesProviderVerifier::new_with_cache_and_session_store(
-                    request_timeout_seconds,
-                    cache_seconds,
-                    session_store,
-                );
-                if let Some(token) = &cfg.bearer_token {
-                    verifier = verifier.with_api_key(token.clone());
-                }
-                verifier = verifier.with_basic_auth(cfg.basic_auth);
-                if let Some(base_url) = &cfg.chutes_e2ee_api_base {
-                    verifier = verifier.with_e2ee_api_base(base_url.clone());
-                }
-                if let Some(chute_ids) = &cfg.chutes_chute_ids {
-                    verifier = verifier.with_chute_ids(chute_ids.clone());
-                }
-                if let Some(rounds) = cfg.chutes_e2ee_discovery_rounds {
-                    verifier = verifier.with_discovery_rounds(rounds);
-                }
-                if let Some(interval) = cfg.chutes_e2ee_discovery_interval_seconds {
-                    verifier = verifier.with_discovery_interval_seconds(interval);
-                }
-                Arc::new(verifier)
-            }
-            UpstreamProvider::Tinfoil => Arc::new(
-                TinfoilProviderVerifier::new_with_cache(request_timeout_seconds, cache_seconds)
-                    .with_accepted_subjects(cfg.accepted_subjects.as_deref().unwrap_or_default()),
-            ),
-            UpstreamProvider::NearAi => {
-                let mut verifier =
-                    NearAiProviderVerifier::new_with_cache(request_timeout_seconds, cache_seconds);
-                if let Some(period) = verification_refresh_seconds(cfg, options) {
-                    verifier = verifier.with_refresh_lead(Duration::from_secs(
-                        cache_seconds.saturating_sub(period),
-                    ));
-                }
-                if let Some(token) = &cfg.bearer_token {
-                    verifier = verifier.with_api_key(token.clone());
-                }
-                Arc::new(verifier)
-            }
-            UpstreamProvider::SecretAi => {
-                let accepted_subjects = cfg.accepted_subjects.as_deref().unwrap_or_default();
-                if accepted_subjects.is_empty() {
-                    tracing::warn!(upstream = %cfg.name, "SecretAI has no accepted_subjects workload pin configured");
-                }
-                let verifier = SecretAiProviderVerifier::new_with_cache(
-                    request_timeout_seconds,
-                    cache_seconds,
-                )
-                .with_accepted_subjects(accepted_subjects.iter().cloned());
-                Arc::new(verifier)
-            }
-            UpstreamProvider::Privatemode => Arc::new(
-                PrivatemodeProviderVerifier::new(
-                    privatemode_deployment(cfg, options)?,
-                    cfg.connect_timeout_seconds
-                        .unwrap_or(options.connect_timeout_seconds),
-                    request_timeout_seconds,
-                    cache_seconds,
-                )
-                .map_err(|err| UpstreamConfigError::InvalidConfig(err.to_string()))?,
-            ),
-            UpstreamProvider::PhalaDirect => {
-                let mut verifier = PhalaDirectProviderVerifier::new_with_cache(
-                    request_timeout_seconds,
-                    cache_seconds,
-                )
-                .with_accepted_subjects(cfg.accepted_subjects.clone().unwrap_or_default())
-                .with_allow_stale_tcb(options.allow_stale_tcb)
-                .with_accepted_kms_root_ca_public_keys(
-                    options
-                        .accepted_dstack_kms_root_ca_public_keys
-                        .iter()
-                        .cloned(),
-                )
-                .with_accepted_app_ids(options.accepted_dstack_app_ids.as_ref());
-                if let Some(token) = &cfg.bearer_token {
-                    verifier = verifier.with_bearer_token(token.clone());
-                }
-                Arc::new(verifier)
-            }
-            // Validation guarantees the token, RPC, contract and subjects are present.
-            UpstreamProvider::ZeroGPrivateComputer => Arc::new(
-                ZeroGProviderVerifier::new(
-                    cfg.base_url.clone(),
-                    cfg.bearer_token.clone().unwrap_or_default(),
-                    cfg.zg_chain_rpc_url.clone().unwrap_or_default(),
-                    cfg.zg_serving_contract.clone().unwrap_or_default(),
-                    cfg.pccs_url.clone().or_else(|| options.pccs_url.clone()),
-                    request_timeout_seconds,
-                    cache_seconds,
-                )
-                .map_err(|e| UpstreamConfigError::InvalidConfig(e.to_string()))?
-                .with_accepted_subjects(cfg.accepted_subjects.clone().unwrap_or_default()),
-            ),
-            UpstreamProvider::ArmetAi => {
-                let mut verifier =
-                    ArmetAiProviderVerifier::new_with_cache(request_timeout_seconds, cache_seconds)
-                        .with_accepted_subjects(cfg.accepted_subjects.clone().unwrap_or_default());
-                if let Some(token) = &cfg.bearer_token {
-                    verifier = verifier.with_bearer_token(token.clone());
-                }
-                Arc::new(verifier)
-            }
+        let verifier = match reused.get(&cfg.name) {
+            Some(verifier) => verifier.clone(),
+            None => match build_upstream_verifier(cfg, options, sessions)? {
+                Some(verifier) => verifier,
+                None => continue,
+            },
         };
         router = router.add_route(
             cfg.name.clone(),
             cfg.base_url.trim_end_matches('/').to_string(),
-            verifier,
+            verifier.clone(),
         );
-        has_routes = true;
+        verifiers.insert(cfg.name.clone(), verifier);
     }
-    Ok(has_routes.then(|| Arc::new(router) as Arc<dyn UpstreamVerifier>))
+    let verifier = (!verifiers.is_empty()).then(|| Arc::new(router) as Arc<dyn UpstreamVerifier>);
+    Ok((verifier, verifiers))
+}
+
+fn build_upstream_verifier(
+    cfg: &UpstreamConfig,
+    options: &UpstreamRuntimeOptions,
+    sessions: &ProviderSessionRegistry,
+) -> Result<Option<Arc<dyn UpstreamVerifier>>, UpstreamConfigError> {
+    let cache_seconds = cfg
+        .verifier_cache_seconds
+        .unwrap_or(options.verifier_cache_seconds);
+    let request_timeout_seconds = cfg
+        .verifier_request_timeout_seconds
+        .unwrap_or(options.verifier_request_timeout_seconds);
+    let verifier: Arc<dyn UpstreamVerifier> = match cfg.provider {
+        UpstreamProvider::OpenAiCompatible | UpstreamProvider::Anthropic => {
+            match options.verifier_mode {
+                UpstreamVerifierMode::None => return Ok(None),
+                UpstreamVerifierMode::Preverified => Arc::new(PreverifiedUpstreamVerifier::new(
+                    "preverified/out-of-band/v1",
+                )),
+                UpstreamVerifierMode::AciService => build_aci_service_verifier(cfg, options)?,
+            }
+        }
+        UpstreamProvider::AciService => build_aci_service_verifier(cfg, options)?,
+        UpstreamProvider::Chutes => {
+            let session_store = sessions.chutes(&cfg.name).ok_or_else(|| {
+                UpstreamConfigError::InvalidConfig(format!(
+                    "missing Chutes provider session store for upstream {:?}",
+                    cfg.name
+                ))
+            })?;
+            let mut verifier = ChutesProviderVerifier::new_with_cache_and_session_store(
+                request_timeout_seconds,
+                cache_seconds,
+                session_store,
+            );
+            if let Some(token) = &cfg.bearer_token {
+                verifier = verifier.with_api_key(token.clone());
+            }
+            verifier = verifier.with_basic_auth(cfg.basic_auth);
+            if let Some(base_url) = &cfg.chutes_e2ee_api_base {
+                verifier = verifier.with_e2ee_api_base(base_url.clone());
+            }
+            if let Some(chute_ids) = &cfg.chutes_chute_ids {
+                verifier = verifier.with_chute_ids(chute_ids.clone());
+            }
+            if let Some(rounds) = cfg.chutes_e2ee_discovery_rounds {
+                verifier = verifier.with_discovery_rounds(rounds);
+            }
+            if let Some(interval) = cfg.chutes_e2ee_discovery_interval_seconds {
+                verifier = verifier.with_discovery_interval_seconds(interval);
+            }
+            Arc::new(verifier)
+        }
+        UpstreamProvider::Tinfoil => Arc::new(
+            TinfoilProviderVerifier::new_with_cache(request_timeout_seconds, cache_seconds)
+                .with_accepted_subjects(cfg.accepted_subjects.as_deref().unwrap_or_default()),
+        ),
+        UpstreamProvider::NearAi => {
+            let mut verifier =
+                NearAiProviderVerifier::new_with_cache(request_timeout_seconds, cache_seconds);
+            if let Some(period) = verification_refresh_seconds(cfg, options) {
+                verifier = verifier
+                    .with_refresh_lead(Duration::from_secs(cache_seconds.saturating_sub(period)));
+            }
+            if let Some(token) = &cfg.bearer_token {
+                verifier = verifier.with_api_key(token.clone());
+            }
+            Arc::new(verifier)
+        }
+        UpstreamProvider::SecretAi => {
+            let accepted_subjects = cfg.accepted_subjects.as_deref().unwrap_or_default();
+            if accepted_subjects.is_empty() {
+                tracing::warn!(upstream = %cfg.name, "SecretAI has no accepted_subjects workload pin configured");
+            }
+            let verifier =
+                SecretAiProviderVerifier::new_with_cache(request_timeout_seconds, cache_seconds)
+                    .with_accepted_subjects(accepted_subjects.iter().cloned());
+            Arc::new(verifier)
+        }
+        UpstreamProvider::Privatemode => Arc::new(
+            PrivatemodeProviderVerifier::new(
+                privatemode_deployment(cfg, options)?,
+                cfg.connect_timeout_seconds
+                    .unwrap_or(options.connect_timeout_seconds),
+                request_timeout_seconds,
+                cache_seconds,
+            )
+            .map_err(|err| UpstreamConfigError::InvalidConfig(err.to_string()))?,
+        ),
+        UpstreamProvider::PhalaDirect => {
+            let mut verifier =
+                PhalaDirectProviderVerifier::new_with_cache(request_timeout_seconds, cache_seconds)
+                    .with_accepted_subjects(cfg.accepted_subjects.clone().unwrap_or_default())
+                    .with_allow_stale_tcb(options.allow_stale_tcb)
+                    .with_accepted_kms_root_ca_public_keys(
+                        options
+                            .accepted_dstack_kms_root_ca_public_keys
+                            .iter()
+                            .cloned(),
+                    )
+                    .with_accepted_app_ids(options.accepted_dstack_app_ids.as_ref());
+            if let Some(token) = &cfg.bearer_token {
+                verifier = verifier.with_bearer_token(token.clone());
+            }
+            Arc::new(verifier)
+        }
+        // Validation guarantees the token, RPC, contract and subjects are present.
+        UpstreamProvider::ZeroGPrivateComputer => Arc::new(
+            ZeroGProviderVerifier::new(
+                cfg.base_url.clone(),
+                cfg.bearer_token.clone().unwrap_or_default(),
+                cfg.zg_chain_rpc_url.clone().unwrap_or_default(),
+                cfg.zg_serving_contract.clone().unwrap_or_default(),
+                cfg.pccs_url.clone().or_else(|| options.pccs_url.clone()),
+                request_timeout_seconds,
+                cache_seconds,
+            )
+            .map_err(|e| UpstreamConfigError::InvalidConfig(e.to_string()))?
+            .with_accepted_subjects(cfg.accepted_subjects.clone().unwrap_or_default()),
+        ),
+        UpstreamProvider::ArmetAi => {
+            let mut verifier =
+                ArmetAiProviderVerifier::new_with_cache(request_timeout_seconds, cache_seconds)
+                    .with_accepted_subjects(cfg.accepted_subjects.clone().unwrap_or_default());
+            if let Some(token) = &cfg.bearer_token {
+                verifier = verifier.with_bearer_token(token.clone());
+            }
+            Arc::new(verifier)
+        }
+    };
+    Ok(Some(verifier))
 }
 
 /// The static, measured sidecar a Privatemode route may select. Mutable route

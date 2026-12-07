@@ -63,16 +63,24 @@ when background refresh is enabled.
 ## Cache and background refresh
 
 The manager runs one sequential task per upstream with a verifier route and
-refresh enabled. Startup verification uses this task; hot reload cancels old
-tasks and starts fresh verifiers. Startup and admin responses do not wait for it.
+refresh enabled. Startup verification uses this task. A hot reload cancels the
+old tasks and rebuilds the routing layer, while an unchanged upstream keeps its
+verifier instance, cache, single-flight locks, and Chutes session store. Reuse
+requires a verifier route under the same name and equality across the entire
+upstream configuration, including credentials, models, and routing fields.
+Added or edited upstreams with verifier routes start with new verifiers and
+empty caches.
+Startup and admin responses do not wait for background verification.
 Most router-scoped upstreams and ACI-service upstreams refresh one
 representative model. NEAR AI and other providers refresh each distinct
 upstream model.
 
-Never-attempted targets run first in stable order. Due warm targets whose last
-attempt succeeded run next, ordered by earliest expiry. Due cold or failing
-targets run last, ordered by oldest attempt. Targets are re-selected after
-waiting for a background permit, since caches and deadlines can change.
+Never-attempted cold targets run first in stable order. A target that was
+already warm before the refresh task started is scheduled at expiry minus the
+refresh lead, preserving the previous schedule across reloads. Due warm targets
+whose last attempt succeeded run next, ordered by earliest expiry. Due cold or
+failing targets run last, ordered by oldest attempt. Targets are re-selected
+after waiting for a background permit, since caches and deadlines can change.
 The period p is a positive `verification_refresh_seconds`, or
 `max(verifier_cache_seconds - verifier_request_timeout_seconds,
 verifier_cache_seconds / 2, 1)` by default (240 seconds with defaults). The
@@ -148,6 +156,9 @@ Chutes has a second lifecycle because its router discovers a changing set of att
 The refresh job obtains the verified provider event, refreshes model session nonces through the Chutes backend, and logs one `upstream provider session refresh finished` line per model. If the backend finds a channel-binding mismatch, the manager forces a verifier refresh before it counts the session as refreshed. That result is `refreshed_via_verifier`, and it always reports `refreshed_nonces: 0`, even when the verifier recorded fresh nonces.
 
 This provider-session refresh is separate from the general verifier cache refresh. One maintains instance discovery and nonces; the other renews the attestation result used to authorize those instances.
+
+The Chutes chute-id cache and nonce pool survive a reload when the upstream's
+entire configuration is unchanged. Changing any field creates a new store.
 
 Provider-session material is subordinate to the verification result. A pooled
 nonce cannot extend trust after verification expires, and every selected
