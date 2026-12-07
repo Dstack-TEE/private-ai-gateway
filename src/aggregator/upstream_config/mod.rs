@@ -361,13 +361,15 @@ pub enum UpstreamConfigError {
     InvalidConfig(String),
 }
 
+type UpstreamVerifiers = HashMap<String, Arc<dyn UpstreamVerifier>>;
+
 struct ConfiguredUpstreams {
     config: Vec<UpstreamConfig>,
     config_digest: String,
     backend: Arc<dyn UpstreamBackend>,
     verifier: Option<Arc<dyn UpstreamVerifier>>,
     sessions: Arc<ProviderSessionRegistry>,
-    verifiers: HashMap<String, Arc<dyn UpstreamVerifier>>,
+    verifiers: UpstreamVerifiers,
 }
 
 #[derive(Clone)]
@@ -750,7 +752,7 @@ impl ProviderSessionRegistry {
     fn new(
         config: &[UpstreamConfig],
         previous: Option<&ProviderSessionRegistry>,
-        reused: &HashMap<String, Arc<dyn UpstreamVerifier>>,
+        reused: &UpstreamVerifiers,
     ) -> Self {
         let chutes = config
             .iter()

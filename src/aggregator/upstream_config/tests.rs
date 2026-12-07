@@ -1,4 +1,4 @@
-use super::builders::{build_state, build_verifier};
+use super::builders::build_state;
 use super::dynamic::{DynamicUpstreamVerifier, EmptyUpstreamBackend};
 use super::*;
 use crate::aci::receipt::{UpstreamVerifiedEvent, VerificationResult};
@@ -779,10 +779,10 @@ fn global_aci_service_does_not_require_policy_for_plain_openai_compatible_upstre
     ];
     let options = runtime_options(UpstreamVerifierMode::AciService);
 
-    let verifier = build_verifier(&config, &options, &ProviderSessionRegistry::default())
+    let state = build_state(&config, &options, None)
         .expect("plain OpenAI-compatible upstreams should not require ACI service policy");
 
-    assert!(verifier.is_some());
+    assert!(state.verifier.is_some());
 }
 
 #[test]
