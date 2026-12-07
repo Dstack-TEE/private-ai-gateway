@@ -367,6 +367,9 @@ struct ConfiguredUpstreams {
     backend: Arc<dyn UpstreamBackend>,
     verifier: Option<Arc<dyn UpstreamVerifier>>,
     sessions: Arc<ProviderSessionRegistry>,
+    verifiers: HashMap<String, Arc<dyn UpstreamVerifier>>,
+    reused_verifier_count: usize,
+    rebuilt_verifier_count: usize,
 }
 
 #[derive(Clone)]
@@ -385,7 +388,7 @@ impl UpstreamConfigManager {
     ) -> Result<Self, UpstreamConfigError> {
         let path = path.into();
         let config = read_config_file(&path)?;
-        let state = Arc::new(build_state(&config, &options)?);
+        let state = Arc::new(build_state(&config, &options, None)?);
         Ok(Self {
             path,
             options,
@@ -488,13 +491,23 @@ impl UpstreamConfigManager {
                 return Ok(None);
             }
         }
-        let next = Arc::new(build_state(&config, &self.options)?);
+        let current = self
+            .state
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let next = Arc::new(build_state(&config, &self.options, Some(&current))?);
         write_config_file(&self.path, &config)?;
         self.install_state(next.clone());
         Ok(Some(snapshot_for(&self.path, &next)))
     }
 
     fn install_state(&self, state: Arc<ConfiguredUpstreams>) {
+        tracing::info!(
+            reused_verifiers = state.reused_verifier_count,
+            rebuilt_verifiers = state.rebuilt_verifier_count,
+            "installed upstream configuration"
+        );
         *self.state.write().unwrap_or_else(|p| p.into_inner()) = state;
         self.reload.send_replace(());
     }
@@ -741,11 +754,22 @@ struct ProviderSessionRegistry {
 }
 
 impl ProviderSessionRegistry {
-    fn new(config: &[UpstreamConfig]) -> Self {
+    fn new(
+        config: &[UpstreamConfig],
+        previous: Option<&ProviderSessionRegistry>,
+        reused: &HashMap<String, Arc<dyn UpstreamVerifier>>,
+    ) -> Self {
         let chutes = config
             .iter()
             .filter(|cfg| cfg.provider == UpstreamProvider::Chutes)
-            .map(|cfg| (cfg.name.clone(), Arc::new(ChutesSessionStore::new())))
+            .map(|cfg| {
+                let store = reused
+                    .contains_key(&cfg.name)
+                    .then(|| previous.and_then(|previous| previous.chutes(&cfg.name)))
+                    .flatten()
+                    .unwrap_or_else(|| Arc::new(ChutesSessionStore::new()));
+                (cfg.name.clone(), store)
+            })
             .collect();
         Self { chutes }
     }
@@ -790,10 +814,17 @@ async fn refresh_upstream(
             let expiry = verifier
                 .cache_remaining(&state.target.request())
                 .map(|remaining| now + remaining);
-            // Never-attempted targets come first, followed by healthy warm targets by
-            // earliest expiry, then cold or failing targets by oldest attempt.
+            // Never-attempted cold targets come first. Warm targets that were
+            // verified before this task started keep their cache-driven schedule.
             let (priority, due) = match (state.last_start, expiry) {
-                (None, _) => ((0, None), state.not_before),
+                (None, Some(expiry)) => {
+                    let due = expiry
+                        .checked_sub(lead)
+                        .unwrap_or(expiry)
+                        .max(state.not_before);
+                    ((1, Some(expiry)), due)
+                }
+                (None, None) => ((0, None), state.not_before),
                 (Some(last_start), Some(expiry)) => {
                     let priority = if state.failing {
                         (2, Some(last_start))

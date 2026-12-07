@@ -1,5 +1,6 @@
 //! Backend/verifier construction from upstream config.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -26,22 +27,58 @@ use crate::aggregator::service::UpstreamVerifier;
 pub(super) fn build_state(
     config: &[UpstreamConfig],
     options: &UpstreamRuntimeOptions,
+    previous: Option<&ConfiguredUpstreams>,
 ) -> Result<ConfiguredUpstreams, UpstreamConfigError> {
     validate_config(config)?;
-    let sessions = Arc::new(ProviderSessionRegistry::new(config));
+    let reusable = previous.map_or_else(HashMap::new, |previous| {
+        config
+            .iter()
+            .filter_map(|cfg| {
+                let previous_cfg = previous.config.iter().find(|old| old.name == cfg.name)?;
+                let verifier = previous.verifiers.get(&cfg.name)?;
+                (has_verifier_route(cfg, config, options)
+                    && has_verifier_route(previous_cfg, &previous.config, options)
+                    && verifier_identity(cfg) == verifier_identity(previous_cfg))
+                .then(|| (cfg.name.clone(), verifier.clone()))
+            })
+            .collect()
+    });
+    let sessions = Arc::new(ProviderSessionRegistry::new(
+        config,
+        previous.map(|state| state.sessions.as_ref()),
+        &reusable,
+    ));
     let backend: Arc<dyn UpstreamBackend> = if config.is_empty() {
         Arc::new(EmptyUpstreamBackend)
     } else {
         Arc::new(build_model_router(config, options, sessions.as_ref())?)
     };
-    let verifier = build_verifier(config, options, sessions.as_ref())?;
+    let (verifier, verifiers, rebuilt_verifier_count) =
+        build_verifier_with_reuse(config, options, sessions.as_ref(), &reusable)?;
     Ok(ConfiguredUpstreams {
         config: config.to_vec(),
         config_digest: config_digest(config)?,
         backend,
         verifier,
         sessions,
+        verifiers,
+        reused_verifier_count: reusable.len(),
+        rebuilt_verifier_count,
     })
+}
+
+/// The runtime options are immutable for the process lifetime, so they do not
+/// participate in this identity. Any new config field defaults to being part
+/// of the identity unless it is explicitly cleared here because verifiers do
+/// not read it.
+fn verifier_identity(cfg: &UpstreamConfig) -> UpstreamConfig {
+    let mut identity = cfg.clone();
+    identity.models.clear();
+    identity.path = None;
+    identity.streaming_usage = None;
+    identity.read_timeout_seconds = None;
+    identity.session_refresh_seconds = None;
+    identity
 }
 
 fn build_model_router(
@@ -254,15 +291,44 @@ pub(super) fn build_chutes_provider_backend(
     Ok(backend)
 }
 
+#[cfg(test)]
 pub(super) fn build_verifier(
     config: &[UpstreamConfig],
     options: &UpstreamRuntimeOptions,
     sessions: &ProviderSessionRegistry,
 ) -> Result<Option<Arc<dyn UpstreamVerifier>>, UpstreamConfigError> {
+    build_verifier_with_reuse(config, options, sessions, &HashMap::new())
+        .map(|(verifier, _, _)| verifier)
+}
+
+type VerifierBuild = (
+    Option<Arc<dyn UpstreamVerifier>>,
+    HashMap<String, Arc<dyn UpstreamVerifier>>,
+    usize,
+);
+
+fn build_verifier_with_reuse(
+    config: &[UpstreamConfig],
+    options: &UpstreamRuntimeOptions,
+    sessions: &ProviderSessionRegistry,
+    reused: &HashMap<String, Arc<dyn UpstreamVerifier>>,
+) -> Result<VerifierBuild, UpstreamConfigError> {
     let mut router = RoutingUpstreamVerifier::new();
+    let mut verifiers = HashMap::new();
+    let mut rebuilt_verifier_count = 0;
     let mut has_routes = false;
     for cfg in config {
         if !has_verifier_route(cfg, config, options) {
+            continue;
+        }
+        if let Some(verifier) = reused.get(&cfg.name) {
+            router = router.add_route(
+                cfg.name.clone(),
+                cfg.base_url.trim_end_matches('/').to_string(),
+                verifier.clone(),
+            );
+            verifiers.insert(cfg.name.clone(), verifier.clone());
+            has_routes = true;
             continue;
         }
         let cache_seconds = cfg
@@ -397,11 +463,17 @@ pub(super) fn build_verifier(
         router = router.add_route(
             cfg.name.clone(),
             cfg.base_url.trim_end_matches('/').to_string(),
-            verifier,
+            verifier.clone(),
         );
+        verifiers.insert(cfg.name.clone(), verifier);
+        rebuilt_verifier_count += 1;
         has_routes = true;
     }
-    Ok(has_routes.then(|| Arc::new(router) as Arc<dyn UpstreamVerifier>))
+    Ok((
+        has_routes.then(|| Arc::new(router) as Arc<dyn UpstreamVerifier>),
+        verifiers,
+        rebuilt_verifier_count,
+    ))
 }
 
 /// The static, measured sidecar a Privatemode route may select. Mutable route
