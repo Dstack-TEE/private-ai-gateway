@@ -8,4 +8,3 @@ The TLS record stream behind the protected status moves again, and stays still w
 Usage history keeps Cost and Result in view in a narrow window, and the session timer shows days from 24 hours on.
 Agents shows "Detecting agents…" until the first scan finishes, and a check that did not pass shows its full reason.
 Keyboard focus, tab order and screen reader labels are improved.
-This update installs through the App Store. Your usage history is upgraded the first time this version opens, and no action is needed.
