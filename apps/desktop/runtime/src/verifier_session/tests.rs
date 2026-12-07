@@ -1495,6 +1495,7 @@ fn a_stop_keeps_the_session_and_settings_but_not_the_verification() {
             title: "Hardware quote".into(),
             status: "pass".into(),
             detail: "TDX quote verified".into(),
+            warning: None,
         }],
         activity: vec![receipt_activity("request", "session", 200, "verified")],
         session_id: Some("session".into()),
@@ -1601,4 +1602,19 @@ fn catalog_summary_gates_chat_endpoints_by_output_modality() {
     assert_eq!(endpoints("kev-4b"), Some(Vec::new()));
     assert_eq!(endpoints("chat"), None);
     assert_eq!(endpoints("legacy"), None);
+}
+
+#[test]
+fn parsed_checks_keep_a_passed_check_warning() {
+    let checks = events::parse_checks(Some(&serde_json::json!({"checks": [
+        {"id": "id-1", "section": "9.1(1)", "title": "Quote", "status": "pass",
+         "detail": "WARNING: TCB status OutOfDate requires attention",
+         "warning": "TCB status OutOfDate requires attention"},
+        {"id": "id-2", "section": "9.1(2)", "title": "Nonce", "status": "pass", "detail": "ok"},
+    ]})));
+    assert_eq!(
+        checks[0].warning.as_deref(),
+        Some("TCB status OutOfDate requires attention")
+    );
+    assert_eq!(checks[1].warning, None);
 }

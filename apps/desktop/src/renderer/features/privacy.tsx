@@ -1,5 +1,5 @@
 import React from "react";
-import { Check, LockOpen, RefreshCw, ShieldCheck, ShieldX } from "lucide-react";
+import { Check, LockOpen, RefreshCw, ShieldCheck, ShieldX, TriangleAlert } from "lucide-react";
 import { AppDialog, AppDialogBody, DoneFooter, type DialogControl } from "../components/app-dialog";
 import { Alert, AlertDescription, AlertTitle } from "../components/ui/alert";
 import type { AppState, Tone, VerificationCheck } from "../../shared/contracts";
@@ -18,6 +18,7 @@ const CHECK_PRESENTATION: Record<VerificationCheck["status"], { iconClass: strin
   skip: { iconClass: "bg-warning/10 text-warning", tone: "warning" },
   info: { iconClass: "bg-warning/10 text-warning", tone: "warning" },
 };
+const WARNED_PASS: { iconClass: string; tone: Tone } = { iconClass: "bg-warning/10 text-warning", tone: "warning" };
 
 export function PrivacyDialog(control: DialogControl): React.JSX.Element {
   const { state } = useShell();
@@ -116,14 +117,20 @@ function PrivacyVerification({ state }: { state: AppState }): React.JSX.Element 
 
 function CheckRow({ check }: { check: VerificationCheck }): React.JSX.Element {
   const title = checkTitle(check);
-  const presentation = CHECK_PRESENTATION[check.status];
+  // A passed check with a caveat keeps its status and takes the warning tone.
+  const warning = check.status === "pass" ? check.warning : undefined;
+  const presentation = warning ? WARNED_PASS : CHECK_PRESENTATION[check.status];
   return (
     <div className="grid min-h-9 grid-cols-[18px_minmax(0,_1fr)_auto] items-start gap-3 border-b border-border px-3.5 py-3 last:border-b-0">
       <span className={cn(CHECK_ICON_CLASS, presentation.iconClass)} aria-hidden="true">
-        {check.status === "pass" && <Check size={12} />}
+        {warning ? <TriangleAlert size={11} /> : check.status === "pass" && <Check size={12} />}
       </span>
-      <span className="grid min-w-0 gap-1.25"><span className="font-medium">{title}</span><span className="select-text text-xs text-muted-foreground wrap-anywhere">{check.detail}</span></span>
-      <span className={cn("flex-none text-xs font-semibold", toneTextClass[presentation.tone])}>{checkStatusLabel(check.status)}</span>
+      <span className="grid min-w-0 gap-1.25">
+        <span className="font-medium">{title}</span>
+        {warning && <span className="select-text text-xs font-medium text-warning wrap-anywhere">Warning: {warning}</span>}
+        <span className="select-text text-xs text-muted-foreground wrap-anywhere">{check.detail}</span>
+      </span>
+      <span className={cn("flex-none text-xs font-semibold", toneTextClass[presentation.tone])}>{warning ? "Pass with warning" : checkStatusLabel(check.status)}</span>
     </div>
   );
 }

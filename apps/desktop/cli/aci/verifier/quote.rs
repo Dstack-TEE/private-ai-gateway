@@ -25,6 +25,8 @@ const TCB_STATUSES_WITHOUT_WARNING: &[&str] = &["UpToDate", "SWHardeningNeeded"]
 
 pub(super) struct VerifiedQuote {
     pub tcb_detail: String,
+    /// Set when the TCB status needs attention even though the quote verified.
+    pub tcb_warning: Option<String>,
     pub tee_type: &'static str,
 }
 
@@ -71,21 +73,35 @@ pub(super) async fn verify_quote_to_root(
     }
     Ok(VerifiedQuote {
         tcb_detail: tcb_detail(&verified.status, &verified.advisory_ids),
+        tcb_warning: tcb_warning(&verified.status, &verified.advisory_ids),
         tee_type,
     })
 }
 
 fn tcb_detail(status: &str, advisory_ids: &[String]) -> String {
-    let mut detail = if TCB_STATUSES_WITHOUT_WARNING.contains(&status) {
-        format!("TCB status {status}")
-    } else {
-        format!("WARNING: TCB status {status} requires attention")
-    };
-    if !advisory_ids.is_empty() {
-        detail.push_str(", advisories ");
-        detail.push_str(&advisory_ids.join(", "));
+    match tcb_warning(status, advisory_ids) {
+        Some(warning) => format!("WARNING: {warning}"),
+        None => with_advisories(format!("TCB status {status}"), advisory_ids),
     }
-    detail
+}
+
+/// The structured form of the detail's warning, for callers that show it
+/// apart from the detail text.
+fn tcb_warning(status: &str, advisory_ids: &[String]) -> Option<String> {
+    (!TCB_STATUSES_WITHOUT_WARNING.contains(&status)).then(|| {
+        with_advisories(
+            format!("TCB status {status} requires attention"),
+            advisory_ids,
+        )
+    })
+}
+
+fn with_advisories(mut text: String, advisory_ids: &[String]) -> String {
+    if !advisory_ids.is_empty() {
+        text.push_str(", advisories ");
+        text.push_str(&advisory_ids.join(", "));
+    }
+    text
 }
 
 /// The collateral services' transport: [`webpki_client`] rather than
@@ -144,6 +160,11 @@ mod tests {
             tcb_detail("SWHardeningNeeded", &["INTEL-SA-00289".into()]),
             "TCB status SWHardeningNeeded, advisories INTEL-SA-00289"
         );
+        assert_eq!(tcb_warning(&report.status, &report.advisory_ids), None);
+        assert_eq!(
+            tcb_warning("SWHardeningNeeded", &["INTEL-SA-00289".into()]),
+            None
+        );
     }
 
     #[test]
@@ -157,6 +178,9 @@ mod tests {
         let detail = tcb_detail(&report.status, &report.advisory_ids);
         assert!(detail.starts_with("WARNING: TCB status OutOfDate requires attention"));
         assert!(detail.contains("INTEL-SA-01439"), "{detail}");
+        let warning = tcb_warning(&report.status, &report.advisory_ids).unwrap();
+        assert!(warning.starts_with("TCB status OutOfDate requires attention"));
+        assert_eq!(detail, format!("WARNING: {warning}"));
     }
 
     #[tokio::test]

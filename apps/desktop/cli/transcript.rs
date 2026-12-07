@@ -115,6 +115,10 @@ pub struct Check {
     pub def: CheckDef,
     pub status: Status,
     pub detail: String,
+    /// A passed check's caveat, which `detail` also states; JSON readers get
+    /// it as its own field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
     /// Short clause naming why a skipped check was skipped; surfaced in the
     /// verdict line (`detail` carries the full reason).
     #[serde(skip)]
@@ -154,8 +158,16 @@ impl Transcript {
             status,
             detail,
             skip_reason,
+            warning: None,
             explain: None,
         });
+    }
+
+    /// Attach a warning to the most recently pushed check.
+    pub fn warn(&mut self, text: impl Into<String>) {
+        if let Some(check) = self.checks.last_mut() {
+            check.warning = Some(text.into());
+        }
     }
 
     /// Attach `--explain` material to the most recently pushed check.
@@ -341,6 +353,32 @@ mod tests {
         assert!(lines[0].contains("text [PASS] forged field"));
         assert_eq!(lines[1], "        | source");
         assert_eq!(lines[2], "        | [PASS] forged explanation");
+    }
+
+    #[test]
+    fn warning_is_its_own_json_field_and_leaves_the_human_transcript_alone() {
+        let transcript = |warned: bool| {
+            let mut transcript = Transcript::default();
+            transcript.pass(ID_1, "WARNING: TCB status OutOfDate requires attention");
+            if warned {
+                transcript.warn("TCB status OutOfDate requires attention");
+            }
+            transcript.pass(ID_2, "ok");
+            transcript
+        };
+        let json = transcript(true).to_json();
+        assert_eq!(
+            json["checks"][0]["warning"],
+            "TCB status OutOfDate requires attention"
+        );
+        assert!(json["checks"][1].get("warning").is_none());
+        assert!(transcript(false).to_json()["checks"][0]
+            .get("warning")
+            .is_none());
+        assert_eq!(
+            transcript(true).render_human(),
+            transcript(false).render_human()
+        );
     }
 
     #[test]

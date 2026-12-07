@@ -96,7 +96,11 @@ export type ProtectionAction = { operation: ProtectionOperation, label: string, 
  */
 export type ProtectionOperation = "start" | "stop" | "setUpProfile";
 export type Tone = "success" | "warning" | "danger" | "neutral";
-export type VerificationCheck = { id: string, section: string, title: string, status: "pass" | "fail" | "skip" | "info", detail: string, };
+export type VerificationCheck = { id: string, section: string, title: string, status: "pass" | "fail" | "skip" | "info", detail: string,
+/**
+ * A passed check's caveat, such as a TCB status that needs attention.
+ */
+warning?: string, };
 export type ServiceIdentity = { teeType: string, trustLevel: string, keysetDigest: string, keysetNotAfter: number, tlsSpki?: string, source: SourceProvenance, serving: string, supportedE2eeVersions: Array<string>, };
 export type SourceProvenance = { repoUrl?: string, repoCommit?: string, imageDigest?: string, };
 /**

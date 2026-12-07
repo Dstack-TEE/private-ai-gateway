@@ -1,5 +1,5 @@
 import React, { memo, useSyncExternalStore } from "react";
-import { ChevronDown, CircleHelp, Info, Plus, RefreshCw, RotateCw, Settings } from "lucide-react";
+import { ChevronDown, CircleHelp, Info, Plus, RefreshCw, RotateCw, Settings, TriangleAlert } from "lucide-react";
 import { Link } from "@tanstack/react-router";
 import { Button, buttonVariants } from "../components/ui/button";
 import { StateLabel } from "../components/state-label";
@@ -101,6 +101,8 @@ function StatusSurface(): React.JSX.Element {
   const profile = activeProfile(state);
   // The card names the failed check and the start of its reason; the privacy dialog has the full reason.
   const failedCheck = protection.phase === "verificationFailed" ? state.checks.find((check) => check.status === "fail") : undefined;
+  // A check can pass with a caveat, such as a TCB status that needs attention.
+  const warning = protectedNow ? state.checks.find((check) => check.status === "pass" && check.warning)?.warning : undefined;
   const backendDown = state.backendConnected === false;
   // A newer backend replaced the one this app started with: only a relaunch catches up.
   const appUpdated = state.appOutdated === true;
@@ -114,6 +116,7 @@ function StatusSurface(): React.JSX.Element {
         <div className={cn("col-start-1 row-start-1 min-w-0 transition-colors duration-200 ease-out motion-reduce:transition-none", toneTextClass[protection.tone])}>
           <ProtectionStatus state={state} variant="card" />
           {failedCheck && <p className="mt-1 truncate text-xs text-muted-foreground">Failed check: {checkTitle(failedCheck)} — {failedCheck.detail}</p>}
+          {warning && <p className="mt-1 flex items-start gap-1.5 text-xs text-warning wrap-anywhere"><TriangleAlert size={14} className="flex-none" aria-hidden="true" /><span><span className="sr-only">Warning: </span>{warning}</span></p>}
           {/* The problem is the title; the cause and the way out follow it (Windows' error message guidelines). */}
           {backendDown && state.error && <div className="mt-1 grid gap-0.5 text-xs text-muted-foreground wrap-anywhere">
             {appUpdated ? <>

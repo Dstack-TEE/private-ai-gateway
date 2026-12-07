@@ -139,6 +139,7 @@ pub(super) fn parse_checks(value: Option<&Value>) -> Vec<VerificationCheck> {
                 title: optional_string(item, "title")?,
                 status,
                 detail: optional_string(item, "detail").unwrap_or_default(),
+                warning: optional_string(item, "warning"),
             })
         })
         .collect()
