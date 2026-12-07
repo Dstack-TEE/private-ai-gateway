@@ -54,7 +54,8 @@ started directly while the manager was unavailable, `pap start` or
 supervision. `pap service disable --for-uninstall` also removes provider
 entries PAP created while leaving pre-existing provider settings intact. The
 Linux and direct macOS app uses this same registration for
-**Start background service at login**. **Open at login** opens the app in the tray.
+**Start background service at login**. **Open at login** opens the app in the
+menu bar on macOS and in the tray elsewhere.
 On Windows it starts on by default once, and opening the tray starts the
 background service. You can also run `pap start` to turn on protection after restarting
 the machine.
@@ -647,7 +648,7 @@ Security model:
   desktop app. Responses set a restrictive CSP, `nosniff`, `no-store` and
   `no-referrer`.
 - A session has the same authority as the desktop app, including reading the
-  Local API client key. Treat an open session like an unlocked desktop app.
+  Local API token. Treat an open session like an unlocked desktop app.
 
 The browser UI degrades desktop-only integration:
 
@@ -708,7 +709,7 @@ Prefer these options, in order. Sign in with the password from
 
    The connection is **unencrypted HTTP**. Anyone who can observe or
    intercept traffic on that network can read the password as it is sent, the
-   session cookie and every page, including the Local API client key, and can
+   session cookie and every page, including the Local API token, and can
    act as the signed-in user. Use this only on a trusted network with a
    password you use nowhere else, and never expose the port to the internet,
    through port forwarding or otherwise. The desktop app's Settings page shows the

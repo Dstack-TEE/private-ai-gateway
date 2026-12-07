@@ -42,5 +42,5 @@ export function ExportDiagnostics() {
     mutationFn: () => desktopApi.saveDiagnosticsExport(),
     meta: { errorTitle: "Could not export diagnostics" },
   });
-  return <SettingsLink title={exportDiagnostics.isPending ? "Exporting diagnostics" : "Export diagnostics"} disabled={exportDiagnostics.isPending} onClick={() => exportDiagnostics.mutate()} />;
+  return <SettingsLink action title={exportDiagnostics.isPending ? "Exporting diagnostics" : "Export diagnostics"} disabled={exportDiagnostics.isPending} onClick={() => exportDiagnostics.mutate()} />;
 }

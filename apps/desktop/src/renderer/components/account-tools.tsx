@@ -12,6 +12,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 
 import { desktopApi, distributionCapabilities } from "../lib/environment";
 import { accountBalanceQuery, type BalanceIdentity } from "../lib/account-balance";
+import { cn } from "../lib/utils";
 
 type Props = {
   provider: ServiceProvider;
@@ -42,9 +43,10 @@ export function AccountBalanceValue(props: BalanceIdentity & { enabled: boolean;
   const reportFailure = useReportFailure();
   const { opening, openPage } = useAccountPage((error) => reportFailure("Could not open billing", error));
   if (!balance) return null;
-  if (balance.subscriptionInactive) return <WeeklyUsage balance={balance} />;
+  // Beside the profile button, it takes the rest of the row and wraps there.
+  if (balance.subscriptionInactive) return <WeeklyUsage balance={balance} className="min-w-0 flex-1" />;
   if (props.funding === "subscription" || balance.balanceUsd == null) {
-    return balance.usedPercent != null ? <WeeklyUsage balance={balance} /> : null;
+    return balance.usedPercent != null ? <WeeklyUsage balance={balance} className="min-w-0 flex-1" /> : null;
   }
   return <BillingBalanceButton balance={balance} provider={props.provider} busy={isFetching || opening} disabled={opening}
     onOpen={(scopeSlug) => openPage(() => desktopApi.openTopUp(props.provider, scopeSlug))} />;
@@ -77,11 +79,11 @@ const resetDate = new Intl.DateTimeFormat(undefined, {
   month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
 });
 
-function WeeklyUsage({ balance }: { balance: AccountBalance }) {
+function WeeklyUsage({ balance, className }: { balance: AccountBalance; className?: string }) {
   const reset = balance.resetsAt ? new Date(balance.resetsAt) : undefined;
   const plan = balance.planName ? `${balance.planName} · ` : "";
-  return <div className="text-xs">
-    <p className="font-medium">{balance.subscriptionInactive ? "Subscription inactive" : `${plan}Weekly subscription usage · ${balance.usedPercent}% used`}</p>
+  return <div className={cn("text-xs", className)}>
+    <p className="font-medium">{balance.subscriptionInactive ? "Subscription inactive" : <>{plan}Weekly subscription usage · <span className="whitespace-nowrap">{balance.usedPercent}% used</span></>}</p>
     {reset && Number.isFinite(reset.getTime()) && <p className="text-muted-foreground">Resets <time dateTime={balance.resetsAt ?? undefined}>{resetDate.format(reset)}</time></p>}
   </div>;
 }

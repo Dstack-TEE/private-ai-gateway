@@ -16,6 +16,10 @@ pub struct VerificationCheck {
     #[ts(type = r#""pass" | "fail" | "skip" | "info""#)]
     pub status: String,
     pub detail: String,
+    /// A passed check's caveat, such as a TCB status that needs attention.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub warning: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]

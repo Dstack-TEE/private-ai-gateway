@@ -62,12 +62,20 @@ pub struct CheckResult {
     pub id: CheckId,
     pub outcome: Outcome,
     pub detail: String,
+    /// A passed check's caveat, such as a TCB status that needs attention.
+    /// `detail` carries the same text for readers of the transcript alone.
+    pub warning: Option<String>,
     pub explain: Option<String>,
 }
 
 impl CheckResult {
     pub fn passed(&self) -> bool {
         matches!(self.outcome, Outcome::Pass)
+    }
+
+    fn with_warning(mut self, warning: Option<String>) -> Self {
+        self.warning = warning;
+        self
     }
 
     fn with_explain(mut self, explain: Option<String>) -> Self {
@@ -193,6 +201,7 @@ fn pass(id: CheckId, detail: impl Into<String>) -> CheckResult {
         id,
         outcome: Outcome::Pass,
         detail: detail.into(),
+        warning: None,
         explain: None,
     }
 }
@@ -207,6 +216,7 @@ fn failed_with(id: CheckId, cause: FailureCause, detail: impl Into<String>) -> C
         id,
         outcome: Outcome::Failed(cause),
         detail: detail.into(),
+        warning: None,
         explain: None,
     }
 }
@@ -216,6 +226,7 @@ fn unevaluable(id: CheckId, detail: impl Into<String>, why: impl Into<String>) -
         id,
         outcome: Outcome::Unevaluable(why.into()),
         detail: detail.into(),
+        warning: None,
         explain: None,
     }
 }
@@ -312,7 +323,8 @@ async fn appraise_quote(
                     "{}. {} quote verified and binds report_data. Collateral from {}",
                     verified.tcb_detail, verified.tee_type, pccs_url
                 ),
-            ),
+            )
+            .with_warning(verified.tcb_warning),
             Err(e) => failed(CheckId::Quote, e.into()),
         },
         QuoteSource::Offline { reason } => unevaluable(

@@ -34,14 +34,17 @@ export function SettingsItem({ className, ...props }: ComponentProps<typeof Item
   return <Item className={cn(SETTINGS_ITEM, className)} {...props} />;
 }
 
-/** A row that opens a dialog, a page or a link; `title` names it and `description` describes it. */
-export function SettingsLink({ title, description, external = false, ...props }: Omit<ComponentProps<typeof ActionItem>, "title" | "children" | "className"> & { title: string; description?: ReactNode; external?: boolean }): React.JSX.Element {
+/**
+ * A row that opens a dialog, a page or a link; `title` names it and
+ * `description` describes it. An `action` row does its work in place, so it
+ * has no chevron. Its text is its accessible name, so the name holds all the
+ * visible text (WCAG 2.5.3 Label in Name).
+ */
+export function SettingsLink({ title, description, external = false, action = false, ...props }: Omit<ComponentProps<typeof ActionItem>, "title" | "children" | "className"> & { title: string; description?: ReactNode; external?: boolean; action?: boolean }): React.JSX.Element {
   const Icon = external ? ExternalLink : ChevronRight;
-  const titleId = useId();
-  const descriptionId = useId();
-  return <ActionItem className={SETTINGS_ITEM} aria-labelledby={titleId} aria-describedby={description ? descriptionId : undefined} {...props}>
-    <ItemContent><ItemTitle id={titleId}>{title}</ItemTitle>{description && <ItemDescription id={descriptionId}>{description}</ItemDescription>}</ItemContent>
-    <ItemActions><Icon className="size-4 text-muted-foreground" aria-hidden="true" /></ItemActions>
+  return <ActionItem className={SETTINGS_ITEM} {...props}>
+    <ItemContent><ItemTitle>{title}</ItemTitle>{description && <ItemDescription>{description}</ItemDescription>}</ItemContent>
+    {!action && <ItemActions><Icon className="size-4 text-muted-foreground" aria-hidden="true" /></ItemActions>}
   </ActionItem>;
 }
 

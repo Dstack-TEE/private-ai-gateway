@@ -75,6 +75,8 @@ export function useAgents(state: AppState, backendReady: boolean) {
     /** An agent connection is changing. */
     changing,
     controlsLocked: agentIntegrationsLocked(accessStatus, authorizing) || backendUnavailable,
+    /** No detection result has arrived yet, and none has failed. */
+    detecting: data === undefined && !error && !backendUnavailable,
     /** The agents can't be read: the read failed, or the backend is unavailable. */
     problem: Boolean(error) || backendUnavailable,
     requestAccess: () => {

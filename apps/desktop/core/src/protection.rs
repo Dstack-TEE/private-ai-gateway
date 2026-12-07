@@ -95,6 +95,10 @@ impl Protection {
             ProtectionPhase::Starting => ("Starting…", Tone::Neutral),
             ProtectionPhase::Reconnecting => ("Reconnecting…", Tone::Neutral),
             ProtectionPhase::AppUpdated => ("Restart required", Tone::Warning),
+            // The Local API is down because its service is: lead with the cause.
+            ProtectionPhase::LocalApiUnavailable if state.backend_connected == Some(false) => {
+                ("Background service stopped", Tone::Danger)
+            }
             ProtectionPhase::LocalApiUnavailable => ("Local API unavailable", Tone::Danger),
             ProtectionPhase::VerifyingConfiguration => ("Verifying configuration…", Tone::Neutral),
             ProtectionPhase::Verifying => ("Verifying…", Tone::Neutral),
@@ -319,6 +323,15 @@ mod tests {
         state.status = VerificationStatus::Error;
         state.reconnecting = false;
         assert_eq!(Protection::of(&state).title, "Verification failed");
+    }
+
+    #[test]
+    fn a_stopped_background_service_is_named_as_the_cause() {
+        let mut state = AppState::default();
+        state.disconnect("connection refused".into());
+        let protection = Protection::of(&state);
+        assert_eq!(protection.phase, ProtectionPhase::LocalApiUnavailable);
+        assert_eq!(protection.title, "Background service stopped");
     }
 
     #[test]

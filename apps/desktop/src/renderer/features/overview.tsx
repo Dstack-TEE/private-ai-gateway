@@ -1,5 +1,5 @@
 import React, { memo, useSyncExternalStore } from "react";
-import { ChevronDown, CircleHelp, Info, Plus, RefreshCw, RotateCw, Settings } from "lucide-react";
+import { ChevronDown, CircleHelp, Info, Plus, RefreshCw, RotateCw, Settings, TriangleAlert } from "lucide-react";
 import { Link } from "@tanstack/react-router";
 import { Button, buttonVariants } from "../components/ui/button";
 import { StateLabel } from "../components/state-label";
@@ -17,7 +17,7 @@ import { ProtectedControl, ProtectionStatus } from "../components/protection";
 import { ServiceLogo } from "../components/brand";
 import { AccountBalanceValue } from "../components/account-tools";
 import { toneTextClass } from "../lib/tone";
-import { activeProfile, checkTitle } from "../lib/protection";
+import { activeProfile, checkSubject } from "../lib/protection";
 import { cn } from "../lib/utils";
 import { brand } from "../brand/brand";
 
@@ -60,7 +60,7 @@ export function OverviewPage(): React.JSX.Element {
           <div className="grid grid-rows-[repeat(4,minmax(calc(2rem+1.25rem+2px),auto))] gap-3">
             {/* Explains Home access before the system asks for it, as the Agents page does. */}
             {agents.accessStatus !== "authorized" ? <AgentAccessNotice className="row-span-full self-start" status={agents.accessStatus} busy={agents.authorizing} onAuthorize={agents.requestAccess} />
-              : !agents.agents.some((agent) => agent.installed) ? <EmptyState className="row-span-full" text={agents.problem ? "Agent detection unavailable" : "No agents detected"} />
+              : !agents.agents.some((agent) => agent.installed) ? <EmptyState className="row-span-full" text={agents.problem ? "Agent detection unavailable" : agents.detecting ? "Detecting agents…" : "No agents detected"} />
               : previewAgents.map((agent) => (
               <AgentRow
                 key={agent.id}
@@ -99,8 +99,10 @@ function StatusSurface(): React.JSX.Element {
   const protection = state.protection;
   const protectedNow = protection.phase === "protected";
   const profile = activeProfile(state);
-  // The card names the failed check and the start of its reason; the privacy dialog has the full reason.
+  // The card names the failed check and its reason; the privacy dialog has every check.
   const failedCheck = protection.phase === "verificationFailed" ? state.checks.find((check) => check.status === "fail") : undefined;
+  // A check can pass with a caveat, such as a TCB status that needs attention.
+  const warning = protectedNow ? state.checks.find((check) => check.status === "pass" && check.warning)?.warning : undefined;
   const backendDown = state.backendConnected === false;
   // A newer backend replaced the one this app started with: only a relaunch catches up.
   const appUpdated = state.appOutdated === true;
@@ -113,21 +115,26 @@ function StatusSurface(): React.JSX.Element {
       <CardContent className="relative z-2 grid w-full flex-1 grid-cols-[minmax(0,1fr)_44px] grid-rows-[auto_1fr] gap-x-3 gap-y-2">
         <div className={cn("col-start-1 row-start-1 min-w-0 transition-colors duration-200 ease-out motion-reduce:transition-none", toneTextClass[protection.tone])}>
           <ProtectionStatus state={state} variant="card" />
-          {failedCheck && <p className="mt-1 truncate text-xs text-muted-foreground">Failed check: {checkTitle(failedCheck)} — {failedCheck.detail}</p>}
+          {failedCheck && <div className="mt-1 grid gap-0.5 text-xs text-muted-foreground wrap-anywhere">
+            <p className="font-medium text-foreground">Check did not pass: {checkSubject(failedCheck)}</p>
+            <p className="select-text">{failedCheck.detail}</p>
+          </div>}
+          {warning && <p className="mt-1 flex items-start gap-1.5 text-xs text-warning wrap-anywhere"><TriangleAlert size={14} className="flex-none" aria-hidden="true" /><span><span className="sr-only">Warning: </span>{warning}</span></p>}
           {/* The problem is the title; the cause and the way out follow it (Windows' error message guidelines). */}
           {backendDown && state.error && <div className="mt-1 grid gap-0.5 text-xs text-muted-foreground wrap-anywhere">
             {appUpdated ? <>
               <p className="font-medium text-foreground">{brand.productName} was updated.</p>
               <p>Restart the app to use the new version. The background service keeps running.</p>
             </> : <>
-              {state.endpointError && <p className="font-medium text-foreground">{state.endpointError}</p>}
               <p>Details: {state.error}</p>
               <p>Start the background service to continue. If it keeps stopping, export diagnostics from Settings and report the problem.</p>
             </>}
           </div>}
         </div>
+        {/* Before the row below in the DOM, so focus follows the visual order. */}
+        <ProtectedControl variant="card" className="col-start-2 row-start-1 min-h-8 self-start justify-self-end" state={state} pending={shell.protectionPending} onToggle={shell.toggleProtection} />
         <div className="col-span-full row-start-2 flex min-w-0 items-center gap-2 self-end">
-        {appUpdated && shell.relaunch ? <Button variant="outline" size="sm" onClick={shell.relaunch}><RotateCw aria-hidden="true" />Relaunch</Button>
+        {appUpdated && shell.relaunch ? <Button variant="outline" size="sm" onClick={shell.relaunch}><RotateCw aria-hidden="true" />Restart App</Button>
         : backendDown ? <Button variant="outline" size="sm" disabled={shell.startingBackend} onClick={shell.startBackend}><RefreshCw className={shell.startingBackend ? "animate-control-spin" : undefined} aria-hidden="true" />{shell.startingBackend ? "Starting…" : "Start Background Service"}</Button> : <>
         {/* On the card's surface in both themes, without the outline button's light hover fill. */}
         <Button id="overview-profile" variant="outline" size="sm" className="w-[min(140px,100%)] min-w-0 bg-card hover:bg-card dark:bg-card" aria-label={profile ? `Profiles: ${profile.name}` : "Add Profile…"} aria-haspopup="dialog" onClick={shell.openProfiles}>
@@ -142,7 +149,6 @@ function StatusSurface(): React.JSX.Element {
         <IconButton size="icon-sm" label="Privacy verification" aria-haspopup="dialog" onClick={() => shell.openDialog({ kind: "privacy" })}><Info aria-hidden="true" /></IconButton>
         </>}
         </div>
-        <ProtectedControl variant="card" className="col-start-2 row-start-1 min-h-8 self-start justify-self-end" state={state} pending={shell.protectionPending} onToggle={shell.toggleProtection} />
       </CardContent>
     </Card>
   );
@@ -151,12 +157,13 @@ function StatusSurface(): React.JSX.Element {
 /**
  * Encrypted records drifting behind the protected status, alternate rows in
  * opposite directions. Only transform moves; the stream pauses while the
- * window is hidden or protection is off, and stands still under reduced motion.
+ * window is hidden or protection is off. Under reduced motion it stands still
+ * with alternate rows ending at the right edge, and forced colors hide it.
  */
 const TrackLayer = memo(function TrackLayer({ active }: { active: boolean }): React.JSX.Element {
   const visible = useSyncExternalStore(subscribeVisibility, () => !document.hidden);
   return (
-    <div className={cn("pointer-events-none absolute inset-0 z-1 grid grid-rows-11 items-center overflow-hidden py-2 text-[color-mix(in_srgb,var(--muted-foreground)_5%,var(--card))] [mask-image:linear-gradient(to_right,transparent,#000_12%,#000_88%,transparent)] transition-opacity duration-500 motion-reduce:transition-none", active ? "opacity-100" : "opacity-0")} aria-hidden="true">
+    <div className={cn("pointer-events-none absolute inset-0 z-1 grid grid-rows-11 forced-colors:hidden items-center overflow-hidden py-2 text-[color-mix(in_srgb,var(--muted-foreground)_5%,var(--card))] [mask-image:linear-gradient(to_right,transparent,#000_12%,#000_88%,transparent)] transition-opacity duration-500 motion-reduce:transition-none", active ? "opacity-100" : "opacity-0")} aria-hidden="true">
       {TLS_TRACKS.map((line, index) => <TrackRow key={line} text={line} reverse={index % 2 === 1} running={active && visible} />)}
     </div>
   );
@@ -170,9 +177,9 @@ function subscribeVisibility(onChange: () => void): () => void {
 /** Two copies of the record side by side, so a shift by half the width loops seamlessly. */
 function TrackRow({ text, reverse, running }: { text: string; reverse: boolean; running: boolean }): React.JSX.Element {
   return (
-    <div className="flex min-w-0 items-center overflow-hidden font-mono text-xs leading-4.5 whitespace-nowrap">
+    <div className={cn("flex min-w-0 items-center overflow-hidden font-mono text-xs leading-4.5 whitespace-nowrap", reverse && "motion-reduce:justify-end")}>
       <div className={cn("flex w-max motion-reduce:animate-none", reverse ? "animate-track-right" : "animate-track-left", running ? "[animation-play-state:running]" : "[animation-play-state:paused]")}>
-        <span className="flex-none pr-8">{text}</span><span className="flex-none pr-8">{text}</span>
+        <span className="flex-none pr-8 motion-reduce:pr-0">{text}</span><span className="flex-none pr-8 motion-reduce:hidden">{text}</span>
       </div>
     </div>
   );

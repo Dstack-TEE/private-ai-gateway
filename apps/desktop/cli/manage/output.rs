@@ -617,6 +617,7 @@ mod tests {
             title: "channel bound to the attested keyset".into(),
             status: "fail".into(),
             detail: "observed SPKI is not attested".into(),
+            warning: None,
         });
         let value = serde_json::json!({"gateway": AppStateWire::from(state)});
         let rendered = status(&value);

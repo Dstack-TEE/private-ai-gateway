@@ -76,4 +76,7 @@
   [data-slot="toggle-group-item"][data-pressed],
   [data-slot="tabs-trigger"][data-active] { forced-color-adjust: none; background-color: Highlight; color: HighlightText; }
   [data-slot="separator"] { forced-color-adjust: none; background-color: CanvasText; }
+  /* Status dots and chart swatches are fills whose color is their meaning;
+     text names each one beside it, so they keep the app's colors. */
+  [data-slot="status-dot"], [data-slot="chart"] [style*="background-color"] { forced-color-adjust: none; }
 }

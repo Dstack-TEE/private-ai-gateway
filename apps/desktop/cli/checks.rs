@@ -83,6 +83,9 @@ fn render(transcript: &mut Transcript, result: &CheckResult) {
         // the verdict counts it as unverified.
         Outcome::Unevaluable(why) => transcript.skip(def, result.detail.clone(), why.clone()),
     }
+    if let Some(warning) = &result.warning {
+        transcript.warn(warning.clone());
+    }
     if let Some(explain) = &result.explain {
         transcript.explain(explain.clone());
     }
