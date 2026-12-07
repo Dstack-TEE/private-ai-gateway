@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.14.0](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.14.0-beta.2...desktop-v0.14.0) (2026-12-07)
+
+
+### Bug Fixes
+
+* **deps:** patch serde_json for RUSTSEC-2026-0649 and RUSTSEC-2026-0650 ([#817](https://github.com/Dstack-TEE/private-ai-gateway/issues/817)) ([fab09d4](https://github.com/Dstack-TEE/private-ai-gateway/commit/fab09d4e074d54181c1af6e6403f7666665f31e6))
+
+
+### Miscellaneous Chores
+
+* **desktop:** Mac App Store notes for 0.14.0 ([#815](https://github.com/Dstack-TEE/private-ai-gateway/issues/815)) ([1d4b485](https://github.com/Dstack-TEE/private-ai-gateway/commit/1d4b485e7d2f45cb3ff42c0a327dba3c99154308))
+
 ## [0.14.0-beta.2](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.14.0-beta.1...desktop-v0.14.0-beta.2) (2026-12-07)
 
 
