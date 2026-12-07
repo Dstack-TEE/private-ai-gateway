@@ -806,11 +806,18 @@ fn unchanged_verifiers_are_reused_while_identity_changes_rebuild_them() {
         "public",
         "model",
     );
+    let renamed_old = test_upstream_config(
+        "renamed-old",
+        UpstreamProvider::OpenAiCompatible,
+        "public",
+        "model",
+    );
     let previous = build_state(
         &[
             unchanged.clone(),
             model_changed.clone(),
             bearer_changed.clone(),
+            renamed_old,
         ],
         &options,
         None,
@@ -849,7 +856,120 @@ fn unchanged_verifiers_are_reused_while_identity_changes_rebuild_them() {
         &previous.verifiers["bearer"],
         &next.verifiers["bearer"]
     ));
+    assert!(!next.verifiers.contains_key("renamed-old"));
     assert!(next.verifiers.contains_key("renamed"));
+    assert!(!Arc::ptr_eq(
+        &previous.verifiers["renamed-old"],
+        &next.verifiers["renamed"]
+    ));
+}
+
+#[test]
+fn routing_only_fields_reuse_a_cached_provider_verifier() {
+    let options = runtime_options(UpstreamVerifierMode::None);
+    let base = test_upstream_config("provider", UpstreamProvider::PhalaDirect, "public", "model");
+    let previous = build_state(std::slice::from_ref(&base), &options, None).unwrap();
+    for (label, mutate) in [
+        ("models", |cfg: &mut UpstreamConfig| {
+            cfg.models.insert("new-public".into(), "new-model".into());
+        }),
+        ("path", |cfg: &mut UpstreamConfig| {
+            cfg.path = Some("/v1/completions".into());
+        }),
+        ("streaming_usage", |cfg: &mut UpstreamConfig| {
+            cfg.streaming_usage = Some(StreamingUsage::Continuous);
+        }),
+        ("read_timeout_seconds", |cfg: &mut UpstreamConfig| {
+            cfg.read_timeout_seconds = Some(123);
+        }),
+        ("session_refresh_seconds", |cfg: &mut UpstreamConfig| {
+            cfg.session_refresh_seconds = Some(22);
+        }),
+    ] as [(&str, fn(&mut UpstreamConfig)); 5]
+    {
+        let mut next = base.clone();
+        mutate(&mut next);
+        let next = build_state(std::slice::from_ref(&next), &options, Some(&previous))
+            .unwrap_or_else(|error| panic!("{label} should not affect verifier identity: {error}"));
+        assert!(
+            Arc::ptr_eq(&previous.verifiers["provider"], &next.verifiers["provider"]),
+            "{label} unexpectedly rebuilt the verifier"
+        );
+    }
+    for (label, mutate) in [
+        ("bearer_token", |cfg: &mut UpstreamConfig| {
+            cfg.bearer_token = Some("rotated".into());
+        }),
+        ("base_url", |cfg: &mut UpstreamConfig| {
+            cfg.base_url = "https://other.example".into();
+        }),
+    ] as [(&str, fn(&mut UpstreamConfig)); 2]
+    {
+        let mut next = base.clone();
+        mutate(&mut next);
+        let next = build_state(std::slice::from_ref(&next), &options, Some(&previous)).unwrap();
+        assert!(
+            !Arc::ptr_eq(&previous.verifiers["provider"], &next.verifiers["provider"]),
+            "{label} unexpectedly reused the verifier"
+        );
+    }
+}
+
+#[tokio::test]
+async fn manager_replace_reuses_warm_verifier_and_rebuilds_changed_one() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("upstreams.json");
+    let a = test_upstream_config("a", UpstreamProvider::PhalaDirect, "public-a", "model-a");
+    let b = test_upstream_config("b", UpstreamProvider::PhalaDirect, "public-b", "model-b");
+    std::fs::write(&path, serde_json::to_vec(&[a.clone(), b.clone()]).unwrap()).unwrap();
+    let options = runtime_options(UpstreamVerifierMode::None);
+    let manager = UpstreamConfigManager::load(&path, options).unwrap();
+
+    let old_a = Arc::new(FakeVerifier::new(300, 0));
+    old_a
+        .cache
+        .lock()
+        .unwrap()
+        .insert("model-a".into(), Instant::now() + Duration::from_secs(300));
+    let old_b = Arc::new(FakeVerifier::new(300, 0));
+    let old_a_route: Arc<dyn UpstreamVerifier> = old_a.clone();
+    let old_b_route: Arc<dyn UpstreamVerifier> = old_b.clone();
+    let routing = crate::aci::verifier::RoutingUpstreamVerifier::new()
+        .add_route("a", "https://a.example", old_a_route.clone())
+        .add_route("b", "https://b.example", old_b_route.clone());
+    {
+        let mut guard = manager.state.write().unwrap();
+        let state = Arc::get_mut(&mut *guard).expect("manager owns its initial state");
+        state.verifiers = HashMap::from([
+            ("a".into(), old_a_route.clone()),
+            ("b".into(), old_b_route.clone()),
+        ]);
+        state.verifier = Some(Arc::new(routing));
+    }
+
+    let mut changed_b = b.clone();
+    changed_b.bearer_token = Some("rotated".into());
+    let result = manager
+        .replace_if_changed(vec![a, changed_b])
+        .unwrap()
+        .expect("changed config should install");
+    assert_eq!(result.config_digest, manager.snapshot().config_digest);
+
+    let state = manager.state.read().unwrap().clone();
+    assert!(Arc::ptr_eq(&state.verifiers["a"], &old_a_route));
+    assert!(!Arc::ptr_eq(&state.verifiers["b"], &old_b_route));
+    let event = manager
+        .verifier()
+        .verify(UpstreamVerificationRequest {
+            upstream_name: "a".into(),
+            url_origin: Some("https://a.example".into()),
+            model_id: "model-a".into(),
+            forwarded_body_hash: crate::aci::digest::sha256_hex(b""),
+            required: true,
+        })
+        .await;
+    assert_eq!(event.result, VerificationResult::Verified);
+    assert!(old_a.observations.lock().unwrap().starts.is_empty());
 }
 
 #[test]
@@ -888,8 +1008,6 @@ async fn dynamic_verifier_forwards_invalidation_to_current_verifier() {
         })),
         sessions: Arc::new(ProviderSessionRegistry::default()),
         verifiers: HashMap::new(),
-        reused_verifier_count: 0,
-        rebuilt_verifier_count: 0,
     })));
     let verifier = DynamicUpstreamVerifier { state };
     let request = UpstreamVerificationRequest {
@@ -1259,6 +1377,68 @@ async fn warm_target_is_scheduled_at_expiry_minus_lead_when_task_starts() {
     assert!(verifier.observations.lock().unwrap().starts.is_empty());
     advance(1).await;
     assert_eq!(verifier.observations.lock().unwrap().starts.len(), 1);
+    stop_refresh(task).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn reload_refreshes_changed_cold_target_without_early_refresh_of_warm_target() {
+    let a = test_upstream_config("a", UpstreamProvider::PhalaDirect, "public-a", "model-a");
+    let b = test_upstream_config("b", UpstreamProvider::PhalaDirect, "public-b", "model-b");
+    let options = runtime_options(UpstreamVerifierMode::None);
+    let mut initial = build_state(&[a.clone(), b.clone()], &options, None).unwrap();
+    let warm = Arc::new(FakeVerifier::new(300, 0));
+    warm.cache
+        .lock()
+        .unwrap()
+        .insert("model-a".into(), Instant::now() + Duration::from_secs(300));
+    let old_cold = Arc::new(FakeVerifier::new(300, 0));
+    let warm_route: Arc<dyn UpstreamVerifier> = warm.clone();
+    let old_cold_route: Arc<dyn UpstreamVerifier> = old_cold.clone();
+    initial.verifiers = HashMap::from([
+        ("a".into(), warm_route.clone()),
+        ("b".into(), old_cold_route.clone()),
+    ]);
+    initial.verifier = Some(Arc::new(
+        crate::aci::verifier::RoutingUpstreamVerifier::new()
+            .add_route("a", "https://a.example", warm_route.clone())
+            .add_route("b", "https://b.example", old_cold_route),
+    ));
+    let initial = Arc::new(initial);
+    let manager = Arc::new(UpstreamConfigManager {
+        path: PathBuf::from("/unused/upstreams.json"),
+        options: options.clone(),
+        state: Arc::new(RwLock::new(initial.clone())),
+        update_lock: Arc::new(Mutex::new(())),
+        reload: watch::channel(()).0,
+    });
+
+    let mut changed_b = b;
+    changed_b.bearer_token = Some("rotated".into());
+    let mut next = build_state(&[a, changed_b], &options, Some(&initial)).unwrap();
+    let new_cold = Arc::new(FakeVerifier::new(300, 0));
+    let new_cold_route: Arc<dyn UpstreamVerifier> = new_cold.clone();
+    next.verifiers.insert("b".into(), new_cold_route.clone());
+    next.verifier = Some(Arc::new(
+        crate::aci::verifier::RoutingUpstreamVerifier::new()
+            .add_route("a", "https://a.example", warm_route)
+            .add_route("b", "https://b.example", new_cold_route),
+    ));
+
+    let task = start_refresh(manager.clone(), 1);
+    tokio::task::yield_now().await;
+    manager.install_state(Arc::new(next));
+    tokio::task::yield_now().await;
+    assert_eq!(
+        starts(&new_cold.observations.lock().unwrap(), "b", "model-b").len(),
+        1
+    );
+    advance(239).await;
+    assert!(warm.observations.lock().unwrap().starts.is_empty());
+    advance(1).await;
+    assert_eq!(
+        starts(&warm.observations.lock().unwrap(), "a", "model-a").len(),
+        1
+    );
     stop_refresh(task).await;
 }
 

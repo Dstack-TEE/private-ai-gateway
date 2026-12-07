@@ -368,8 +368,6 @@ struct ConfiguredUpstreams {
     verifier: Option<Arc<dyn UpstreamVerifier>>,
     sessions: Arc<ProviderSessionRegistry>,
     verifiers: HashMap<String, Arc<dyn UpstreamVerifier>>,
-    reused_verifier_count: usize,
-    rebuilt_verifier_count: usize,
 }
 
 #[derive(Clone)]
@@ -503,11 +501,6 @@ impl UpstreamConfigManager {
     }
 
     fn install_state(&self, state: Arc<ConfiguredUpstreams>) {
-        tracing::info!(
-            reused_verifiers = state.reused_verifier_count,
-            rebuilt_verifiers = state.rebuilt_verifier_count,
-            "installed upstream configuration"
-        );
         *self.state.write().unwrap_or_else(|p| p.into_inner()) = state;
         self.reload.send_replace(());
     }

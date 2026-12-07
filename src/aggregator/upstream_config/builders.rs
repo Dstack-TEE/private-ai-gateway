@@ -55,6 +55,13 @@ pub(super) fn build_state(
     };
     let (verifier, verifiers, rebuilt_verifier_count) =
         build_verifier_with_reuse(config, options, sessions.as_ref(), &reusable)?;
+    if previous.is_some() {
+        tracing::info!(
+            reused_verifiers = reusable.len(),
+            rebuilt_verifiers = rebuilt_verifier_count,
+            "built upstream configuration for install"
+        );
+    }
     Ok(ConfiguredUpstreams {
         config: config.to_vec(),
         config_digest: config_digest(config)?,
@@ -62,8 +69,6 @@ pub(super) fn build_state(
         verifier,
         sessions,
         verifiers,
-        reused_verifier_count: reusable.len(),
-        rebuilt_verifier_count,
     })
 }
 
