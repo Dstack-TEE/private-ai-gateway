@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.14.0-beta.2](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.14.0-beta.1...desktop-v0.14.0-beta.2) (2026-12-07)
+
+
+### Bug Fixes
+
+* **desktop:** animate the TLS record stream behind the protected status again ([#810](https://github.com/Dstack-TEE/private-ai-gateway/issues/810)) ([2686ea7](https://github.com/Dstack-TEE/private-ai-gateway/commit/2686ea76639373ac55859da9c2f0f21abb6048de))
+* **desktop:** handle transient release artifact failures ([#809](https://github.com/Dstack-TEE/private-ai-gateway/issues/809)) ([4a4b340](https://github.com/Dstack-TEE/private-ai-gateway/commit/4a4b340e3e9746f32b37b1a854d12f3c7adb615c))
+* **desktop:** TCB warning, layout, copy and accessibility fixes from the UI audit ([#812](https://github.com/Dstack-TEE/private-ai-gateway/issues/812)) ([828e185](https://github.com/Dstack-TEE/private-ai-gateway/commit/828e185f881837125328b2afcc6bf2aadafede8c))
+
 ## [0.14.0-beta.1](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.13.0...desktop-v0.14.0-beta.1) (2026-12-07)
 
 
