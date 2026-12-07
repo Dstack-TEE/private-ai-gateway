@@ -1,4 +1,4 @@
-FROM node:24-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS release
+FROM node:26-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS release
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates curl gh git gnupg gpgv jq openssh-client unzip \
@@ -6,7 +6,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /opt/desktop
 COPY package.json package-lock.json ./
-RUN npm ci --ignore-scripts
+RUN npm_package="$(node -p 'require("./package.json").packageManager')" \
+    && npm install --global --ignore-scripts --no-audit --no-fund "$npm_package" \
+    && npm ci --ignore-scripts
 COPY scripts/ scripts/
 COPY packaging/ packaging/
 COPY src-tauri/tauri.conf.json src-tauri/tauri.conf.json

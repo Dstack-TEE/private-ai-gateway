@@ -124,7 +124,8 @@ The workflow verifies the GitHub release checksums, checks every tarball's file
 list, and compares every packaged native binary byte-for-byte with the release
 archive. `scripts/package-npm.test.mjs` covers the generated manifests. The
 workflow then does a real npm install of the wrapper plus the Linux x64
-platform version from the local tarballs. npm is therefore a downstream
+platform version from the local tarballs on Node 26 with the npm version
+declared in `apps/desktop/package.json`. npm is therefore a downstream
 packaging channel for the same CLI binaries, version and source release, not a
 separate build.
 
@@ -161,7 +162,7 @@ interrupted publish; different contents fail the job.
 `Dstack-TEE/private-ai-gateway`, workflow `private-ai-proxy-npm.yml`, and the
 protected `npm` environment. Because every version shares the one package name,
 this single trusted publisher covers the whole release. The publish job uses
-Node 24 and requests `id-token: write`. Because it publishes a public package
+Node 26 and requests `id-token: write`. Because it publishes a public package
 from a public repository through trusted publishing, npm generates provenance
 attestations automatically
 ([npm trusted publishing](https://docs.npmjs.com/trusted-publishers#automatic-provenance-generation)).
@@ -169,8 +170,8 @@ It uses no npm publish token. OIDC authentication also covers `npm dist-tag`
 when **Allow npm dist-tag** is enabled on the trusted publisher, as it is for
 this package, and npm CLI is at least 11.21.0
 ([managing dist-tags with trusted publishing](https://docs.npmjs.com/trusted-publishers#managing-dist-tags-with-trusted-publishing)).
-The stable release step installs and verifies npm 11.21.2 because Node 24 can
-bundle an older version. It uses the semver CLI at the same pinned version as
+The stable release step pins and verifies npm 11.21.2 for `npm dist-tag`.
+It uses the semver CLI at the same pinned version as
 the desktop release tooling's dependency to compare the wrapper with `beta`.
 
 The other release channels are listed in the
