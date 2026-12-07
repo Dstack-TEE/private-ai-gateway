@@ -59,9 +59,13 @@ jobs:
           AWS_ACCESS_KEY_ID: ${{ secrets.PKG_REPO_R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.PKG_REPO_R2_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION: auto
+          AWS_CONFIG_FILE: ${{ runner.temp }}/pap-linux-repos-aws-config
           AWS_REQUEST_CHECKSUM_CALCULATION: when_required
           AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
-        run: node scripts/publish-linux-repos.mjs "$RUNNER_TEMP/pap-repos/repo"
+        run: |
+          # R2 recommends single PUTs for files under roughly 100 MB.
+          aws configure set default.s3.multipart_threshold 100MB
+          node scripts/publish-linux-repos.mjs "$RUNNER_TEMP/pap-repos/repo"
       - name: Remove Linux signing material
         if: always()
         run: |

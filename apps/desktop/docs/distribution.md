@@ -263,8 +263,15 @@ queued run to start before dispatching another.
 
 #### Confirming published artifacts
 
-Wait for `Desktop release` to succeed and for the exact npm version to be
-published. Compare the tag commit with the pre-tag run's head SHA. The release
+Wait for `Desktop release` to succeed and for the exact npm tarball URLs to
+return HTTP 200. Registry metadata from `npm view` can appear before the
+tarballs are fetchable. For the Linux x64 npm row, check both the wrapper
+(`https://registry.npmjs.org/private-ai-proxy/-/private-ai-proxy-<version>.tgz`)
+and the payload (`https://registry.npmjs.org/private-ai-proxy/-/private-ai-proxy-<version>-linux-x64.tgz`).
+The row waits up to ten minutes per version for these URLs, including when
+installing the previous stable version before an upgrade.
+
+Compare the tag commit with the pre-tag run's head SHA. The release
 PR should add only the expected version and changelog changes. The release
 workflow builds and signs packages from the tagged source. Verify the
 published files against the signed checksum manifest and check the provenance
@@ -810,7 +817,9 @@ because pacman chooses the first repository that lists a package. See the
 for setting up pacman's keyring and repository.
 
 The publisher uploads packages and content-addressed indexes before updating
-signed metadata. Immutable files use a one-year cache lifetime. Mutable
+signed metadata. The Linux repository job uses single uploads below 100 MiB
+and retries an immutable sync up to twice if multipart completion reports
+missing parts. Immutable files use a one-year cache lifetime. Mutable
 metadata, keyrings and source files use `no-cache`. Keep these cache directives
 on the custom domain. The publisher keeps immutable files from the preceding
 generation so clients already reading its metadata can finish their update.
