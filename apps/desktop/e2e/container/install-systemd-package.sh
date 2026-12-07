@@ -67,6 +67,7 @@ case "$row" in
     channel=stable
     case "$version" in *-beta.*) channel=beta ;; esac
     # The installer runs the extracted CLI to verify its version. /tmp is noexec.
+    # shellcheck disable=SC2016
     "${as_tester[@]}" TMPDIR=/var/tmp PATH=/home/tester/.local/bin:/usr/local/bin:/usr/bin:/bin \
       XDG_RUNTIME_DIR="/run/user/$(id -u tester)" \
       bash -ec '
@@ -82,9 +83,11 @@ case "$row" in
       ' _ "$channel" "$version" "$packages"
     ;;
   ubuntu-npm-nvm)
+    # shellcheck disable=SC2016
     "${as_tester[@]}" bash -ec '
       . "$HOME/.nvm/nvm.sh"
       nvm use "$1"
+      node /e2e/wait-for-npm-tarballs.mjs "$2"
       npm install --global "private-ai-proxy@$2"
     ' _ "$NODE_VERSION" "$version"
     ;;

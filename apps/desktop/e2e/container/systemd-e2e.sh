@@ -156,6 +156,7 @@ assert_arch_chroot_skipped() (
   root="$(mktemp -d)"
   trap 'rm -rf "$root"' EXIT
   # Expose the booted container's /run so the chroot guard is exercised.
+  # shellcheck disable=SC2016
   unshare --mount --propagation private bash -euc '
     root="$1"
     mkdir "$root"/{dev,usr,proc,run}
@@ -327,12 +328,20 @@ if [[ "$phase" == prepare ]]; then
   else
     echo "::notice::[$row] No published stable desktop release older than $PAP_E2E_RELEASE_TAG"
   fi
-  if [[ "$row" == arch-pacman-opencode && -z "$PAP_E2E_PUBLISHED_TAG" ]]; then
-    # Detection requires the official server. Keep the file repo first and
-    # check the candidate's CLI with networking disabled.
-    printf 'Server = https://pkg.redpill.ai/arch/stable/$arch\n' >> /etc/pacman.conf
-    unshare --net runuser -u tester -- env HOME=/home/tester "$pap" update |
-      grep -Fx 'sudo pacman -Syu'
+  if [[ "$row" == arch-pacman-opencode ]]; then
+    if [[ -z "$PAP_E2E_PUBLISHED_TAG" ]]; then
+      # Detection requires the official server. Keep the file repo first and
+      # check the candidate's CLI with networking disabled.
+      # shellcheck disable=SC2016
+      printf 'Server = https://pkg.redpill.ai/arch/stable/$arch\n' >> /etc/pacman.conf
+      unshare --net runuser -u tester -- env HOME=/home/tester "$pap" update |
+        grep -Fx 'sudo pacman -Syu'
+    elif [[ -e /usr/libexec/private-ai-proxy/restart-user-service ]]; then
+      echo "[$row] check that the published package skips its restart helper in a chroot"
+      assert_arch_chroot_skipped
+    else
+      echo "::notice::[$row] $PAP_E2E_PUBLISHED_TAG does not include a restart helper"
+    fi
   fi
   exit 0
 fi
@@ -466,6 +475,7 @@ for dotfile in .bashrc .profile .bash_profile; do
 done
 assert_opencode_restored() {
   local snapshot="$1" config="$2" expected='{}' actual='{}'
+  # shellcheck disable=SC2016
   local normalize='
     if length == 1 and (.[0] | type) == "object" then
       .[0] | del(.autoupdate, .["$schema"])
