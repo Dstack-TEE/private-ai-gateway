@@ -674,9 +674,10 @@ user-manager reload hook. The hook prints the reopen reminder only when
 `/usr/bin/private-ai-proxy-desktop` is present.
 
 A stopped unit stays stopped, and the upgrade leaves enablement alone.
-Systemd sends SIGTERM to the supervised backend, which drains for up to 30
-seconds and keeps the protection session and connected-agent configuration
-for the new backend. The package transaction can finish while the backends
+Systemd sends SIGTERM to the supervised backend, which lets in-flight Local
+API replies finish for up to 18 seconds, exits within 30 seconds, and keeps
+the protection session and connected-agent configuration for the new
+backend. The package transaction can finish while the backends
 drain. Reopen any open desktop app to load the new GUI.
 
 The helper skips chroots, systems without a running systemd manager and
