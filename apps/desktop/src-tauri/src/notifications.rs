@@ -144,9 +144,16 @@ impl Observer {
             self.proof = Some((state.session_id.clone(), failed_proof));
         }
         let allowed = [config.gateway, config.local_api, config.verification];
+        // A stopped service is why its Local API is down: lead with it, as
+        // the window does.
+        let service_stopped = state.backend_connected == Some(false);
         let titles = [
             "Protection needs attention",
-            "Local API unavailable",
+            if service_stopped {
+                "Background service stopped"
+            } else {
+                "Local API unavailable"
+            },
             "Response verification failed",
         ];
         let mut result = Vec::new();
@@ -195,6 +202,11 @@ fn body(category: usize, state: &AppState) -> String {
             Some(cause) => cause.to_owned(),
             None => state.protection().title,
         },
+        1 if state.backend_connected == Some(false) => format!(
+            "Agents cannot reach the Local API on port {} until it starts again. Open {} to start it.",
+            state.local_api.port,
+            desktop_core::brand::PRODUCT_NAME
+        ),
         1 => format!(
             "Agents cannot reach the Local API on port {}. Open Settings > Local API to review the listener.",
             state.local_api.port
@@ -287,6 +299,25 @@ mod tests {
         let text = body(0, &state);
         assert_eq!(text.chars().count(), 160, "{text}");
         assert!(text.ends_with('…') && !text.contains("second line"));
+    }
+
+    #[test]
+    fn a_stopped_service_alert_names_the_service_not_the_listener() {
+        let mut observer = Observer::default();
+        let mut state = AppState::default();
+        state.disconnect("connection refused".into());
+        let alerts = observer.next(
+            &state,
+            true,
+            NotificationPreferences::default(),
+            Instant::now(),
+        );
+        let (title, body) = alerts
+            .iter()
+            .find(|(title, _)| *title != "Protection needs attention")
+            .unwrap();
+        assert_eq!(*title, "Background service stopped");
+        assert!(!body.contains("Settings > Local API"), "{body}");
     }
 
     #[test]

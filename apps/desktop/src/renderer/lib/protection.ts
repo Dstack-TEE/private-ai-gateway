@@ -41,6 +41,21 @@ const CHECK_TITLES: Record<string, string> = {
   "upstream-2": "Upstream session evidence",
 };
 
+/** What each check covers, without its outcome, for a line that says it did not pass. */
+const CHECK_SUBJECTS: Record<string, string> = {
+  "id-1": "Hardware attestation",
+  "id-2": "Session binding",
+  "id-3": "Service keys",
+  "id-4": "Service configuration",
+  "id-5": "Key custody",
+  "id-6": "Attested connection",
+};
+
+/** A check's subject, such as "Service configuration"; its title where it has none. */
+export function checkSubject(check: VerificationCheck): string {
+  return CHECK_SUBJECTS[check.id] ?? checkTitle(check);
+}
+
 /** A verification check's name as the window shows it. */
 export function checkTitle(check: VerificationCheck): string {
   return CHECK_TITLES[check.id] ?? check.title;

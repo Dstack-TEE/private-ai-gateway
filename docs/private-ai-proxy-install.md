@@ -459,7 +459,7 @@ the service is still draining. Pacman prints a reminder to reopen the app for
 desktop packages. If you left the 0.13.0 desktop app open during the upgrade, it
 still shows the old `pap service start` message. Quit and reopen the app. From
 0.14.0 onward, an app left open during an upgrade shows **Restart required**
-with a **Relaunch** button. If the backend runs outside systemd or your version
+with a **Restart App** button. If the backend runs outside systemd or your version
 of systemd lacks cross-user access, run `pap service restart` to switch a running
 backend to the new version.
 

@@ -120,6 +120,9 @@ function CheckRow({ check }: { check: VerificationCheck }): React.JSX.Element {
   // A passed check with a caveat keeps its status and takes the warning tone.
   const warning = check.status === "pass" ? check.warning : undefined;
   const presentation = warning ? WARNED_PASS : CHECK_PRESENTATION[check.status];
+  // The detail repeats the warning for readers of the transcript alone; here
+  // the warning line says it, so its sentence is left out of the detail.
+  const detail = warning ? check.detail.split(/(?<=\.)\s+/).filter((sentence) => !sentence.includes(warning)).join(" ") : check.detail;
   return (
     <div className="grid min-h-9 grid-cols-[18px_minmax(0,_1fr)_auto] items-start gap-3 border-b border-border px-3.5 py-3 last:border-b-0">
       <span className={cn(CHECK_ICON_CLASS, presentation.iconClass)} aria-hidden="true">
@@ -128,7 +131,7 @@ function CheckRow({ check }: { check: VerificationCheck }): React.JSX.Element {
       <span className="grid min-w-0 gap-1.25">
         <span className="font-medium">{title}</span>
         {warning && <span className="select-text text-xs font-medium text-warning wrap-anywhere">Warning: {warning}</span>}
-        <span className="select-text text-xs text-muted-foreground wrap-anywhere">{check.detail}</span>
+        {detail && <span className="select-text text-xs text-muted-foreground wrap-anywhere">{detail}</span>}
       </span>
       <span className={cn("flex-none text-xs font-semibold", toneTextClass[presentation.tone])}>{warning ? "Pass with warning" : checkStatusLabel(check.status)}</span>
     </div>

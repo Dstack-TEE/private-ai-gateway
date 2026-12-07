@@ -61,8 +61,6 @@ export function useAgents(state: AppState, backendReady: boolean) {
     queryFn: () => readAgentIntegrations(desktopApi, requiresAuthorization),
     enabled: !authorizing && backendReady,
     placeholderData: keepPreviousData,
-    // A failed read shows at once, as the state query's does, instead of after retries.
-    retry: false,
     meta: { errorTitle: "Could not detect agents" },
   });
   useEffect(() => desktopApi.onAgentsChange(() => { void client.invalidateQueries({ queryKey: ["agents"] }); }), [client]);

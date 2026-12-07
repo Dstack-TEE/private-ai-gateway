@@ -17,7 +17,7 @@ import { ProtectedControl, ProtectionStatus } from "../components/protection";
 import { ServiceLogo } from "../components/brand";
 import { AccountBalanceValue } from "../components/account-tools";
 import { toneTextClass } from "../lib/tone";
-import { activeProfile, checkTitle } from "../lib/protection";
+import { activeProfile, checkSubject } from "../lib/protection";
 import { cn } from "../lib/utils";
 import { brand } from "../brand/brand";
 
@@ -116,7 +116,7 @@ function StatusSurface(): React.JSX.Element {
         <div className={cn("col-start-1 row-start-1 min-w-0 transition-colors duration-200 ease-out motion-reduce:transition-none", toneTextClass[protection.tone])}>
           <ProtectionStatus state={state} variant="card" />
           {failedCheck && <div className="mt-1 grid gap-0.5 text-xs text-muted-foreground wrap-anywhere">
-            <p className="font-medium text-foreground">Did not pass: {checkTitle(failedCheck)}</p>
+            <p className="font-medium text-foreground">Check did not pass: {checkSubject(failedCheck)}</p>
             <p className="select-text">{failedCheck.detail}</p>
           </div>}
           {warning && <p className="mt-1 flex items-start gap-1.5 text-xs text-warning wrap-anywhere"><TriangleAlert size={14} className="flex-none" aria-hidden="true" /><span><span className="sr-only">Warning: </span>{warning}</span></p>}

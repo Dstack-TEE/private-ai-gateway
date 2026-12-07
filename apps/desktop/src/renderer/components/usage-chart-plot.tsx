@@ -9,8 +9,8 @@ export default memo(function UsagePlot({ rows, series, monthly, metric, formatVa
   // Labels only: colors remain CSS variables, without dynamic style tags under CSP.
   const config: ChartConfig = Object.fromEntries(series.map(({ key, label }) => [key, { label }]));
   return <ChartContainer config={config} className="h-72 w-full aspect-auto">
-    {/* No keyboard layer: the chart's screen reader table carries the same figures. */}
-    <BarChart data={rows} margin={{ top: 8, right: 4, left: 0, bottom: 0 }}>
+    {/* No keyboard layer (on by default in recharts 3): the chart's screen reader table carries the same figures. */}
+    <BarChart accessibilityLayer={false} data={rows} margin={{ top: 8, right: 4, left: 0, bottom: 0 }}>
       <CartesianGrid vertical={false} />
       <XAxis dataKey="period" tickLine={false} axisLine={false} minTickGap={28} tickFormatter={(value: string) => monthly ? value : value.slice(5)} />
       <YAxis width={48} tickLine={false} axisLine={false} tickFormatter={(value: number) => metric === "cost" ? `$${formatCompact(value)}` : formatCompact(value)} />

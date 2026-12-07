@@ -173,8 +173,8 @@ function UsageStats({ page }: { page?: UsagePage }): React.JSX.Element {
     ["Estimated cost", summary ? currency(summary.costUsd) : "—", "Based on model prices"],
     ["Protected", forwarded ? `${Math.round(protectedRate * 100)}%` : "—", summary ? `${summary.protected.toLocaleString()} of ${forwarded.toLocaleString()} responses` : "—"],
   ];
-  return <div className="mt-4 grid grid-cols-4 gap-4 @max-[720px]/usage:grid-cols-2">
-    {stats.map(([label, value, detail]) => <Card key={label} size="sm" className="min-w-0"><CardContent className="grid gap-1"><span className="text-xs text-muted-foreground">{label}</span><strong className="truncate text-xl font-semibold tabular-nums">{value}</strong><small className="truncate text-xs text-muted-foreground">{detail}</small></CardContent></Card>)}
+  return <div className="mt-4 grid grid-cols-4 gap-4 @max-[800px]/usage:grid-cols-2">
+    {stats.map(([label, value, detail]) => <Card key={label} size="sm" className="min-w-0"><CardContent className="grid gap-1"><span className="text-xs text-muted-foreground">{label}</span><strong className="truncate text-xl font-semibold tabular-nums">{value}</strong><small className="text-xs text-muted-foreground">{detail}</small></CardContent></Card>)}
   </div>;
 }
 
