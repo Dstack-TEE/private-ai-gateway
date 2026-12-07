@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+
 // Repetition is diagnostic context, never evidence of an upstream failure.
 export function repeatedOutput(text) {
   let longest;
@@ -10,6 +12,21 @@ export function repeatedOutput(text) {
 
 // Usage pages are newest first; IDs exclude older requests even within one second.
 export const latestReplyUsage = (records, previousIds) => records.find(({ id }) => !previousIds.has(id));
+
+// Client-cancelled streams have no complete response receipt to verify.
+export function newUsageForVerification(records, previousIds) {
+  return records.filter(({ id, responseInterruption }) =>
+    !previousIds.has(id) && responseInterruption !== "clientCancelled");
+}
+
+export function assertVerifiedUsage(records, subject) {
+  assert.ok(records.length > 0, `${subject} has no usage record`);
+  if (records.some(({ status, verified }) => status !== 200 || verified !== true)) {
+    const details = records.map(({ path, status, verified, detail }) =>
+      `${path}: HTTP ${status}, verified ${verified}: ${detail}`);
+    assert.fail(`${subject} did not verify\n${details.join("\n")}`);
+  }
+}
 
 export function classifyReplyFailure({ error, status, signal, record, model, reply, timeout }) {
   if (error?.code === "ETIMEDOUT") {

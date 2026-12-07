@@ -15,7 +15,9 @@ import { promisify } from "node:util";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { parse as parseYaml, parseDocument } from "yaml";
 
-import { classifyReplyFailure, latestReplyUsage, repeatedOutput } from "./reply-failure.mjs";
+import {
+  assertVerifiedUsage, classifyReplyFailure, latestReplyUsage, newUsageForVerification, repeatedOutput,
+} from "./reply-failure.mjs";
 import { restartInstalledBackend, serviceStdio, waitFor } from "./install-lifecycle.mjs";
 
 const MODEL = "z-ai/glm-5.3-flash";
@@ -360,12 +362,12 @@ function assertReply(agent) {
   throw Object.assign(new assert.AssertionError({ message: redact(report.join("\n")) }), { upstream });
 }
 
-// Receipt audits finish after delivery, so wait for every record to settle.
+// Receipt audits finish after delivery, so wait for every uncancelled record to settle.
 async function settledUsage(agent, since, previousIds = new Set()) {
   const deadline = Date.now() + 120_000;
   for (;;) {
     const { items: page } = papJson("usage", "list", "--agent", agent.id, "--since", String(since), "--limit", "100");
-    const items = page.filter(({ id }) => !previousIds.has(id));
+    const items = newUsageForVerification(page, previousIds);
     if ((items.length > 0 && items.every(({ verified }) => verified != null)) || Date.now() > deadline) {
       return items;
     }
@@ -481,11 +483,7 @@ for (const agent of AGENTS) {
       await agent.verify?.();
     });
     await step(row, "usage", async () => {
-      const records = await settledUsage(agent, since);
-      assert.ok(records.length > 0, `no usage record for ${agent.id}`);
-      for (const { path: requestPath, status, verified, detail } of records) {
-        assert.ok(status === 200 && verified === true, `${requestPath}: HTTP ${status}, verified ${verified}: ${detail}`);
-      }
+      assertVerifiedUsage(await settledUsage(agent, since), `${agent.id} request`);
     });
 
     pap(["agents", "disconnect", agent.id, "--yes"]);
@@ -604,9 +602,7 @@ if (NATIVE_INSTALL) {
     const since = nowSeconds();
     const previousIds = new Set(agentUsage(agent).map(({ id }) => id));
     assertReply(agent);
-    const records = await settledUsage(agent, since, previousIds);
-    assert.ok(records.length > 0, "The resumed request has no usage record");
-    assert.ok(records.every(({ status, verified }) => status === 200 && verified), "The resumed request did not verify");
+    assertVerifiedUsage(await settledUsage(agent, since, previousIds), "The resumed request");
     // The outer install test leaves OpenCode connected for the documented uninstaller.
   });
 }
