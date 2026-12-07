@@ -329,6 +329,14 @@ impl AciService {
         self.metrics.record_audio_failure(reason);
     }
 
+    /// The signed list of accepted releases in force, when one is configured.
+    pub fn accepted_releases(&self) -> Option<serde_json::Value> {
+        self.config
+            .accepted_releases
+            .as_ref()
+            .map(|releases| releases.published())
+    }
+
     pub fn metrics(&self) -> Result<MetricsSnapshot, ServiceError> {
         self.metrics
             .render()
