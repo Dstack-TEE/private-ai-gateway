@@ -836,6 +836,26 @@ unknown settings keys (`settingsFiles`). The `update` check is advisory: when
 the release feed is unreachable it reports an `error` inside `update` without
 failing `doctor`. `logs` is the directory of the service's log files.
 
+### Magpie
+
+Start protection with `pap start`, then add the Local API as a custom provider
+in [Magpie](https://github.com/yetone/magpie).
+
+```sh
+magpie provider add "Private AI Proxy" url=http://127.0.0.1:4180/v1 key="$(pap token show)"
+```
+
+Magpie [skips automatic balance probes on loopback hosts](https://github.com/yetone/magpie/blob/main/internal/provider/balance_probe.go).
+To show the balance in Magpie, replace `<id>` with the provider ID and set the
+usage URL and balance field.
+
+```sh
+magpie provider set <id> balance=http://127.0.0.1:4180/v1/usage balance.path='$balance'
+```
+
+After running `pap token rotate`, update the provider's key in Magpie with the
+new Local API token.
+
 ## Logs
 
 The background service writes its diagnostics to `service.<date>.log` in the
