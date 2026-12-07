@@ -1,4 +1,4 @@
-import React, { memo } from "react";
+import React, { memo, useSyncExternalStore } from "react";
 import { ChevronDown, CircleHelp, Info, Plus, RefreshCw, RotateCw, Settings } from "lucide-react";
 import { Link } from "@tanstack/react-router";
 import { Button, buttonVariants } from "../components/ui/button";
@@ -149,17 +149,34 @@ function StatusSurface(): React.JSX.Element {
 }
 
 /**
- * Encrypted records behind the protected status. It stays still: moving
- * decoration that runs over five seconds would need a pause control (WCAG
- * 2.2.2 Pause, Stop, Hide). Alternate rows end at the right edge.
+ * Encrypted records drifting behind the protected status, alternate rows in
+ * opposite directions. Only transform moves; the stream pauses while the
+ * window is hidden or protection is off, and stands still under reduced motion.
  */
 const TrackLayer = memo(function TrackLayer({ active }: { active: boolean }): React.JSX.Element {
+  const visible = useSyncExternalStore(subscribeVisibility, () => !document.hidden);
   return (
     <div className={cn("pointer-events-none absolute inset-0 z-1 grid grid-rows-11 items-center overflow-hidden py-2 text-[color-mix(in_srgb,var(--muted-foreground)_5%,var(--card))] [mask-image:linear-gradient(to_right,transparent,#000_12%,#000_88%,transparent)] transition-opacity duration-500 motion-reduce:transition-none", active ? "opacity-100" : "opacity-0")} aria-hidden="true">
-      {TLS_TRACKS.map((line, index) => <div key={line} className={cn("flex min-w-0 overflow-hidden font-mono text-xs leading-4.5 whitespace-nowrap", index % 2 === 1 && "justify-end")}>{line}</div>)}
+      {TLS_TRACKS.map((line, index) => <TrackRow key={line} text={line} reverse={index % 2 === 1} running={active && visible} />)}
     </div>
   );
 });
+
+function subscribeVisibility(onChange: () => void): () => void {
+  document.addEventListener("visibilitychange", onChange);
+  return () => document.removeEventListener("visibilitychange", onChange);
+}
+
+/** Two copies of the record side by side, so a shift by half the width loops seamlessly. */
+function TrackRow({ text, reverse, running }: { text: string; reverse: boolean; running: boolean }): React.JSX.Element {
+  return (
+    <div className="flex min-w-0 items-center overflow-hidden font-mono text-xs leading-4.5 whitespace-nowrap">
+      <div className={cn("flex w-max motion-reduce:animate-none", reverse ? "animate-track-right" : "animate-track-left", running ? "[animation-play-state:running]" : "[animation-play-state:paused]")}>
+        <span className="flex-none pr-8">{text}</span><span className="flex-none pr-8">{text}</span>
+      </div>
+    </div>
+  );
+}
 
 function OverviewModule({
   title,
