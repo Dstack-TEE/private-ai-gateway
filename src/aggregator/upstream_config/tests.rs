@@ -786,131 +786,74 @@ fn global_aci_service_does_not_require_policy_for_plain_openai_compatible_upstre
 }
 
 #[test]
-fn unchanged_verifiers_are_reused_while_identity_changes_rebuild_them() {
-    let options = runtime_options(UpstreamVerifierMode::Preverified);
-    let unchanged = test_upstream_config(
-        "unchanged",
-        UpstreamProvider::OpenAiCompatible,
-        "public",
-        "model",
-    );
-    let mut model_changed = test_upstream_config(
-        "model",
-        UpstreamProvider::OpenAiCompatible,
-        "public",
-        "model",
-    );
-    let mut bearer_changed = test_upstream_config(
-        "bearer",
-        UpstreamProvider::OpenAiCompatible,
-        "public",
-        "model",
-    );
-    let renamed_old = test_upstream_config(
-        "renamed-old",
-        UpstreamProvider::OpenAiCompatible,
-        "public",
-        "model",
-    );
-    let previous = build_state(
-        &[
-            unchanged.clone(),
-            model_changed.clone(),
-            bearer_changed.clone(),
-            renamed_old,
-        ],
-        &options,
-        None,
-    )
-    .unwrap();
-    model_changed
-        .models
-        .insert("new-public".into(), "new-model".into());
-    bearer_changed.bearer_token = Some("rotated".into());
-    let next = build_state(
-        &[
-            unchanged.clone(),
-            model_changed,
-            bearer_changed,
-            test_upstream_config(
-                "renamed",
-                UpstreamProvider::OpenAiCompatible,
-                "public",
-                "model",
-            ),
-        ],
-        &options,
-        Some(&previous),
-    )
-    .unwrap();
+fn renamed_upstream_gets_a_new_verifier() {
+    let options = runtime_options(UpstreamVerifierMode::None);
+    let mut config = test_upstream_config("old", UpstreamProvider::PhalaDirect, "public", "model");
+    let previous = build_state(std::slice::from_ref(&config), &options, None).unwrap();
 
-    assert!(Arc::ptr_eq(
-        &previous.verifiers["unchanged"],
-        &next.verifiers["unchanged"]
-    ));
-    assert!(Arc::ptr_eq(
-        &previous.verifiers["model"],
-        &next.verifiers["model"]
-    ));
+    config.name = "renamed".into();
+    let next = build_state(&[config], &options, Some(&previous)).unwrap();
+
+    assert!(!next.verifiers.contains_key("old"));
     assert!(!Arc::ptr_eq(
-        &previous.verifiers["bearer"],
-        &next.verifiers["bearer"]
-    ));
-    assert!(!next.verifiers.contains_key("renamed-old"));
-    assert!(next.verifiers.contains_key("renamed"));
-    assert!(!Arc::ptr_eq(
-        &previous.verifiers["renamed-old"],
+        &previous.verifiers["old"],
         &next.verifiers["renamed"]
     ));
 }
 
 #[test]
-fn routing_only_fields_reuse_a_cached_provider_verifier() {
+fn only_upstreams_with_identical_config_reuse_verifiers() {
     let options = runtime_options(UpstreamVerifierMode::None);
-    let base = test_upstream_config("provider", UpstreamProvider::PhalaDirect, "public", "model");
-    let previous = build_state(std::slice::from_ref(&base), &options, None).unwrap();
-    for (label, mutate) in [
-        ("models", |cfg: &mut UpstreamConfig| {
-            cfg.models.insert("new-public".into(), "new-model".into());
-        }),
-        ("path", |cfg: &mut UpstreamConfig| {
-            cfg.path = Some("/v1/completions".into());
-        }),
-        ("streaming_usage", |cfg: &mut UpstreamConfig| {
-            cfg.streaming_usage = Some(StreamingUsage::Continuous);
-        }),
-        ("read_timeout_seconds", |cfg: &mut UpstreamConfig| {
-            cfg.read_timeout_seconds = Some(123);
-        }),
-        ("session_refresh_seconds", |cfg: &mut UpstreamConfig| {
-            cfg.session_refresh_seconds = Some(22);
-        }),
-    ] as [(&str, fn(&mut UpstreamConfig)); 5]
-    {
-        let mut next = base.clone();
-        mutate(&mut next);
-        let next = build_state(std::slice::from_ref(&next), &options, Some(&previous))
-            .unwrap_or_else(|error| panic!("{label} should not affect verifier identity: {error}"));
-        assert!(
-            Arc::ptr_eq(&previous.verifiers["provider"], &next.verifiers["provider"]),
-            "{label} unexpectedly rebuilt the verifier"
-        );
+    let edited = test_upstream_config(
+        "edited",
+        UpstreamProvider::PhalaDirect,
+        "public-a",
+        "model-a",
+    );
+    let unchanged = test_upstream_config(
+        "unchanged",
+        UpstreamProvider::PhalaDirect,
+        "public-b",
+        "model-b",
+    );
+    let config = [edited.clone(), unchanged.clone()];
+    let previous = build_state(&config, &options, None).unwrap();
+    let identical = build_state(&config, &options, Some(&previous)).unwrap();
+    for name in ["edited", "unchanged"] {
+        assert!(Arc::ptr_eq(
+            &previous.verifiers[name],
+            &identical.verifiers[name]
+        ));
     }
-    for (label, mutate) in [
-        ("bearer_token", |cfg: &mut UpstreamConfig| {
-            cfg.bearer_token = Some("rotated".into());
-        }),
-        ("base_url", |cfg: &mut UpstreamConfig| {
-            cfg.base_url = "https://other.example".into();
-        }),
-    ] as [(&str, fn(&mut UpstreamConfig)); 2]
-    {
-        let mut next = base.clone();
-        mutate(&mut next);
-        let next = build_state(std::slice::from_ref(&next), &options, Some(&previous)).unwrap();
+
+    let mut models_changed = edited.clone();
+    models_changed
+        .models
+        .insert("new-public".into(), "new-model".into());
+    let mut path_changed = edited.clone();
+    path_changed.path = Some("/v1/completions".into());
+    let mut bearer_changed = edited.clone();
+    bearer_changed.bearer_token = Some("rotated".into());
+    let mut origin_changed = edited;
+    origin_changed.base_url = "https://other.example".into();
+
+    for (field, changed) in [
+        ("models", models_changed),
+        ("path", path_changed),
+        ("bearer_token", bearer_changed),
+        ("base_url", origin_changed),
+    ] {
+        let next = build_state(&[changed, unchanged.clone()], &options, Some(&previous)).unwrap();
         assert!(
-            !Arc::ptr_eq(&previous.verifiers["provider"], &next.verifiers["provider"]),
-            "{label} unexpectedly reused the verifier"
+            !Arc::ptr_eq(&previous.verifiers["edited"], &next.verifiers["edited"]),
+            "changing {field} should rebuild the edited verifier"
+        );
+        assert!(
+            Arc::ptr_eq(
+                &previous.verifiers["unchanged"],
+                &next.verifiers["unchanged"]
+            ),
+            "changing {field} should preserve the other verifier"
         );
     }
 }

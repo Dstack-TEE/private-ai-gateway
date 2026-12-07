@@ -65,13 +65,11 @@ when background refresh is enabled.
 The manager runs one sequential task per upstream with a verifier route and
 refresh enabled. Startup verification uses this task. A hot reload cancels the
 old tasks and rebuilds the routing layer, while an unchanged upstream keeps its
-verifier instance, cache, single-flight locks, and Chutes session store. An
-upstream is unchanged when its name remains mapped to a verifier route and its
-full verifier configuration matches, excluding `models`, `path`,
-`streaming_usage`, `read_timeout_seconds`, and `session_refresh_seconds`, which
-are routing or backend fields. Bearer and basic-auth credentials, origins,
-pins, verifier settings, provider-specific fields, and any future config field
-are part of the identity. Added or changed upstreams receive new verifiers.
+verifier instance, cache, single-flight locks, and Chutes session store. Reuse
+requires a verifier route under the same name and equality across the entire
+upstream configuration, including credentials, models, and routing fields.
+Added or edited upstreams with verifier routes start with new verifiers and
+empty caches.
 Startup and admin responses do not wait for background verification.
 Most router-scoped upstreams and ACI-service upstreams refresh one
 representative model. NEAR AI and other providers refresh each distinct
@@ -160,8 +158,7 @@ The refresh job obtains the verified provider event, refreshes model session non
 This provider-session refresh is separate from the general verifier cache refresh. One maintains instance discovery and nonces; the other renews the attestation result used to authorize those instances.
 
 The Chutes chute-id cache and nonce pool survive a reload when the upstream's
-verifier identity is unchanged. Changing the Chutes token, origin, E2EE
-settings, chute IDs, or another verifier input creates a new store.
+entire configuration is unchanged. Changing any field creates a new store.
 
 Provider-session material is subordinate to the verification result. A pooled
 nonce cannot extend trust after verification expires, and every selected

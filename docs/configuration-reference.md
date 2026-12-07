@@ -136,10 +136,13 @@ file and in-memory router are atomically replaced. Invalid responses and HTTP
 or TLS failures retain the last valid local config. An unchanged digest is not
 rewritten. On a new replica whose local config is empty, failure of the initial
 pull aborts startup so an empty router cannot enter the load-balancer pool.
-After a successful pull, only added or changed upstreams are re-verified. Warm
-successful entries on an unchanged upstream keep their expiry-based schedule.
-Failing targets lose retry deferral, and any in-flight refresh is aborted and
-restarted for the new configuration.
+When a pull installs a new configuration, added and edited upstreams with
+verifier routes start with empty caches. Editing any field, including model
+mappings and routing fields, rebuilds that upstream's verifier. Upstreams whose
+full configuration is unchanged retain their caches, and warm successful
+entries keep their expiry-based schedule. Failing targets lose retry deferral.
+In-flight refreshes are canceled, and targets that are still due are retried
+under the new configuration.
 
 ## Downstream TLS binding
 

@@ -36,10 +36,11 @@ pub(super) fn build_state(
             .filter_map(|cfg| {
                 let previous_cfg = previous.config.iter().find(|old| old.name == cfg.name)?;
                 let verifier = previous.verifiers.get(&cfg.name)?;
+                // Runtime options are fixed for the process lifetime.
                 (has_verifier_route(cfg, config, options)
                     && has_verifier_route(previous_cfg, &previous.config, options)
-                    && verifier_identity(cfg) == verifier_identity(previous_cfg))
-                .then(|| (cfg.name.clone(), verifier.clone()))
+                    && cfg == previous_cfg)
+                    .then(|| (cfg.name.clone(), verifier.clone()))
             })
             .collect()
     });
@@ -70,20 +71,6 @@ pub(super) fn build_state(
         sessions,
         verifiers,
     })
-}
-
-/// The runtime options are immutable for the process lifetime, so they do not
-/// participate in this identity. Any new config field defaults to being part
-/// of the identity unless it is explicitly cleared here because verifiers do
-/// not read it.
-fn verifier_identity(cfg: &UpstreamConfig) -> UpstreamConfig {
-    let mut identity = cfg.clone();
-    identity.models.clear();
-    identity.path = None;
-    identity.streaming_usage = None;
-    identity.read_timeout_seconds = None;
-    identity.session_refresh_seconds = None;
-    identity
 }
 
 fn build_model_router(
