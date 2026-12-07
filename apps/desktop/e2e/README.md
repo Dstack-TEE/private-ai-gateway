@@ -145,10 +145,12 @@ restart support, checks that the installer replaces the running backend before
 reboot. It checks that a live session resumes without `pap start`. For older
 published targets it checks the documented stopped state and runs `pap start`
 before the relogin check. The npm row installs the exact target version into
-the same nvm prefix. All rows check the CLI version, that the enabled login
-service starts the upgraded backend, and that a saved Private AI Proxy
-preference survives. Live runs connect OpenCode and make a request before
-the upgrade, then check the connection and make a request after relogin.
+the same nvm prefix. The default `NODE_VERSION=latest` for this installation
+resolves to the latest Node 24 release. All rows check the CLI version, that
+the enabled login service starts the upgraded backend, and that a saved
+Private AI Proxy preference survives. Live runs connect OpenCode and make a
+request before the upgrade, then check the connection and make a request after
+relogin.
 The installed CLI supplies the RedPill preset during profile setup, so the
 upgrade exercises the previous release's saved profile.
 Keyless runs compare the user's OpenCode configuration. Afterward the

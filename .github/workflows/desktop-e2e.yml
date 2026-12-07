@@ -155,7 +155,7 @@ jobs:
           persist-credentials: false
       - name: Check version overrides
         run: |
-          docker run --rm --volume "$GITHUB_WORKSPACE:/repo:ro" --workdir /repo node:24@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc \
+          docker run --rm --volume "$GITHUB_WORKSPACE:/repo:ro" --workdir /repo node:26@sha256:7cac8c49096be811e6fd4b965ace0998580f863837b09ad882cc236c461ac48a \
             node --test apps/desktop/e2e/resolve-versions.test.mjs apps/desktop/e2e/reply.test.mjs
       - name: Download current Linux package artifact
         if: needs.package.result == 'success'
@@ -210,7 +210,7 @@ jobs:
       - &check-systemd-versions
         name: Check version overrides
         run: |
-          docker run --rm --volume "$GITHUB_WORKSPACE:/repo:ro" --workdir /repo node:24@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc \
+          docker run --rm --volume "$GITHUB_WORKSPACE:/repo:ro" --workdir /repo node:26@sha256:7cac8c49096be811e6fd4b965ace0998580f863837b09ad882cc236c461ac48a \
             node --test apps/desktop/e2e/resolve-versions.test.mjs apps/desktop/e2e/reply.test.mjs
       - name: Download current Linux package artifact
         if: inputs.tag == ''

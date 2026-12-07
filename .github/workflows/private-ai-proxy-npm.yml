@@ -188,7 +188,7 @@ jobs:
           sparse-checkout-cone-mode: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: 26
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -242,8 +242,8 @@ jobs:
           VERSION: ${{ needs.package.outputs.version }}
         run: |
           set -euo pipefail
-          # OIDC dist-tag needs npm >=11.21.0 and Allow npm dist-tag enabled
-          # on the trusted publisher; Node 24 can bundle an older npm.
+          # Pin the npm CLI for OIDC dist-tag, which also needs Allow npm
+          # dist-tag enabled on the trusted publisher.
           cli_prefix="$RUNNER_TEMP/private-ai-proxy-npm-cli"
           npm install --prefix "$cli_prefix" --ignore-scripts --no-audit --no-fund \
             npm@11.21.2 semver@7.8.6
