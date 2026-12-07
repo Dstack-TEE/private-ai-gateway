@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.14.0-beta.1](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.13.0...desktop-v0.14.0-beta.1) (2026-12-07)
+
+
+### Features
+
+* **desktop:** relay verified Local API embeddings ([#787](https://github.com/Dstack-TEE/private-ai-gateway/issues/787)) ([0c3deb1](https://github.com/Dstack-TEE/private-ai-gateway/commit/0c3deb1458da048f6cd11046217af92985f5a8a8))
+
+
+### Bug Fixes
+
+* **desktop:** cancel upstream after client disconnect ([#780](https://github.com/Dstack-TEE/private-ai-gateway/issues/780)) ([7ae45fa](https://github.com/Dstack-TEE/private-ai-gateway/commit/7ae45fa1a7ca095d8ac614d6a71318c59c37efb5))
+* **desktop:** decouple legacy feed bridge ([#781](https://github.com/Dstack-TEE/private-ai-gateway/issues/781)) ([2384609](https://github.com/Dstack-TEE/private-ai-gateway/commit/23846093eb6d390577117a8e8ad65ab259917908))
+* **desktop:** describe the source commit as reported, not verified ([#792](https://github.com/Dstack-TEE/private-ai-gateway/issues/792)) ([1979327](https://github.com/Dstack-TEE/private-ai-gateway/commit/1979327501c4f2b20785d570d92d0cb1549c0d24))
+* **desktop:** drain Local API streams during backend shutdown ([#783](https://github.com/Dstack-TEE/private-ai-gateway/issues/783)) ([89467cc](https://github.com/Dstack-TEE/private-ai-gateway/commit/89467cc722e635b62d4ee7575561c5a7e2132627))
+* **desktop:** follow up on drain review findings ([#791](https://github.com/Dstack-TEE/private-ai-gateway/issues/791)) ([24e18d0](https://github.com/Dstack-TEE/private-ai-gateway/commit/24e18d092c8728417c13e2b078aa36fec3eedeb7))
+* **desktop:** keep a newer backend when an app left open across an update reconnects ([#782](https://github.com/Dstack-TEE/private-ai-gateway/issues/782)) ([5016677](https://github.com/Dstack-TEE/private-ai-gateway/commit/5016677ddd27ecd1c423277a3b497f3a780c10d5))
+* **desktop:** keep the macOS tray icon at its previous size ([#774](https://github.com/Dstack-TEE/private-ai-gateway/issues/774)) ([7d29dca](https://github.com/Dstack-TEE/private-ai-gateway/commit/7d29dcae8a05596ed64fb62c95b91adb54868a30))
+* **desktop:** preserve local state and recover serve locks ([#788](https://github.com/Dstack-TEE/private-ai-gateway/issues/788)) ([faa845d](https://github.com/Dstack-TEE/private-ai-gateway/commit/faa845da99d6c0b2d3709529562472f43150311c))
+* **desktop:** publish the stable installer version ([#777](https://github.com/Dstack-TEE/private-ai-gateway/issues/777)) ([c34a120](https://github.com/Dstack-TEE/private-ai-gateway/commit/c34a1204b0e1014e0c3c2622d6f1e3ed00b79911))
+* **desktop:** resolve script installs from channel feeds ([#776](https://github.com/Dstack-TEE/private-ai-gateway/issues/776)) ([4025de6](https://github.com/Dstack-TEE/private-ai-gateway/commit/4025de6ee97db30b271774372d7566c5d9b7bf79))
+* **desktop:** restart active user services after Linux package upgrades ([#789](https://github.com/Dstack-TEE/private-ai-gateway/issues/789)) ([21adafe](https://github.com/Dstack-TEE/private-ai-gateway/commit/21adafebd199b746051d3964681e0ece0e071e55))
+* **desktop:** restart on DEB replacements and scope Arch reminders ([#802](https://github.com/Dstack-TEE/private-ai-gateway/issues/802)) ([aff3450](https://github.com/Dstack-TEE/private-ai-gateway/commit/aff3450a51db310187c379f5a472e69d7d5e49b1))
+* **desktop:** resume protection after Windows installer upgrades ([#786](https://github.com/Dstack-TEE/private-ai-gateway/issues/786)) ([ce8f5fc](https://github.com/Dstack-TEE/private-ai-gateway/commit/ce8f5fc6bd6c15fa67449515f156ac5f26941656))
+* **desktop:** show the quote's TCB status and advisory IDs, with a warning for accepted statuses other than UpToDate and SWHardeningNeeded ([160ce90](https://github.com/Dstack-TEE/private-ai-gateway/commit/160ce90adabede734c226d6927686a82bd873bc9))
+* **desktop:** use aws-lc-rs for rustls provider ([#807](https://github.com/Dstack-TEE/private-ai-gateway/issues/807)) ([3d26e22](https://github.com/Dstack-TEE/private-ai-gateway/commit/3d26e228b1376ac04fb9a086dc38e5cf624150b5))
+* **desktop:** wait for open WinGet submissions ([#793](https://github.com/Dstack-TEE/private-ai-gateway/issues/793)) ([06c66bf](https://github.com/Dstack-TEE/private-ai-gateway/commit/06c66bf5a03ff077d4a4eb2ee65f7396e40bdcd0))
+
 ## [0.13.0](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.12.2...desktop-v0.13.0) (2026-12-06)
 
 This release covers every change since 0.12.2, including 0.13.0-beta.1 and 0.13.0-beta.2.
