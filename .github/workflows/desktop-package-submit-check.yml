@@ -8,12 +8,14 @@ on:
       - '.github/workflows/desktop-aur.yml'
       - 'apps/desktop/package-lock.json'
       - 'apps/desktop/packaging/**'
+      - 'apps/desktop/scripts/check-installed-linux.sh'
       - 'apps/desktop/scripts/package-aur.mjs'
       - 'apps/desktop/scripts/package-winget.mjs'
       - 'apps/desktop/scripts/package-winget.test.mjs'
       - 'apps/desktop/scripts/winget-manifests.mjs'
       - 'apps/desktop/scripts/publish-aur.sh'
       - 'apps/desktop/scripts/release-*.mjs'
+      - 'apps/desktop/scripts/stage-and-inspect-macos.sh'
       - 'apps/desktop/scripts/submit-*.sh'
       - 'apps/desktop/scripts/verify-aur.sh'
 
@@ -31,7 +33,7 @@ jobs:
       - name: Lint submission scripts
         run: |
           sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck
-          shellcheck apps/desktop/scripts/{submit-release,submit-winget,publish-aur,verify-aur}.sh
+          shellcheck apps/desktop/scripts/{submit-release,submit-winget,publish-aur,verify-aur,check-installed-linux,stage-and-inspect-macos}.sh
       - name: Run the WinGet manifest fixture
         run: |
           image="$(docker build --quiet --platform linux/amd64 --target winget \
