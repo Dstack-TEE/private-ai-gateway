@@ -15,9 +15,9 @@ export function localEndpoint(config: ListenConfig): string | undefined {
 
 const pluralRules = new Intl.PluralRules("en");
 
-/** A count with its noun in the matching form: "1 record", "2 records". */
+/** A count with its noun in the matching form: "1 record", "2,048 records". */
 export function countOf(count: number, one: string, other: string): string {
-  return `${count} ${pluralRules.select(count) === "one" ? one : other}`;
+  return `${count.toLocaleString()} ${pluralRules.select(count) === "one" ? one : other}`;
 }
 
 export function serviceHost(value: string): string {
@@ -52,8 +52,8 @@ export function parentDirectory(value: string): string {
 // One formatter of each kind, in the user's locale, for the dates, times and
 // abbreviated figures the window shows, so a list, a table and a chart agree.
 const dayFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
-const timeFormat = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
-const dateTimeFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+const timeFormat = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const dateTimeFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 const compactFormat = new Intl.NumberFormat(undefined, { notation: "compact" });
 
 /** A time of day, or with `date` the day and time, of a millisecond timestamp. */

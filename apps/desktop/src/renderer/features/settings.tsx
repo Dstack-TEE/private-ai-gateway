@@ -61,7 +61,7 @@ function CliRegistrationControl(): React.JSX.Element {
       : directory ? `Default location: ${directory}` : "Command registration is unavailable.";
   return <SettingsItem>
     <ItemContent>
-      <ItemTitle><code>pap</code> command</ItemTitle>
+      <ItemTitle className="items-baseline gap-1"><code className="text-[0.8125rem]">pap</code>command</ItemTitle>
       <ItemDescription>{description}</ItemDescription>
     </ItemContent>
     <ItemActions>
@@ -152,7 +152,7 @@ export function SettingsPage(): React.JSX.Element {
       </Alert>}
 
       <SettingsSection title="General">
-          {distribution.launchAtLogin && <SettingsToggle label="Open at login" description="Opens the app in the tray when you log in." checked={launch.preferences?.openAtLogin ?? false} disabled={!launch.preferences || launch.saving} onToggle={() => launch.change("openAtLogin", !launch.preferences?.openAtLogin)} />}
+          {distribution.launchAtLogin && <SettingsToggle label="Open at login" description={`Opens the app in the ${platform === "macos" ? "menu bar" : "tray"} when you log in.`} checked={launch.preferences?.openAtLogin ?? false} disabled={!launch.preferences || launch.saving} onToggle={() => launch.change("openAtLogin", !launch.preferences?.openAtLogin)} />}
           {distribution.backgroundAtLogin && <SettingsToggle label="Start background service at login" description="Starts the background service when you log in and restarts it after a crash, without opening the app." checked={launch.preferences?.backgroundAtLogin ?? false} disabled={!launch.preferences || launch.saving || locked} onToggle={() => void toggleBackgroundAtLogin()} />}
           <SettingsToggle label="Protect on launch" description="Turns protection on whenever the background service starts." checked={launch.preferences?.connectOnLaunch ?? false} disabled={!launch.preferences || launch.saving} onToggle={() => launch.change("connectOnLaunch", !launch.preferences?.connectOnLaunch)} />
           <AppearanceControl />
@@ -173,7 +173,7 @@ export function SettingsPage(): React.JSX.Element {
           {distribution.cliRegistration && <CliRegistrationControl />}
           {state.configFiles.configPath && <SettingsFile path={state.configFiles.configPath} />}
           <ExportDiagnostics />
-          <SettingsLink title="Reset settings" disabled={locked} onClick={shell.resetSettings} />
+          <SettingsLink action title="Reset settings" disabled={locked} onClick={shell.resetSettings} />
           </SettingsList>
         </CollapsibleContent>
       </Collapsible>

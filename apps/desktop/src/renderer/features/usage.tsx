@@ -107,7 +107,7 @@ export function UsagePage(): React.JSX.Element {
     : <EmptyState text={`No requests in the ${usageDateLabel(range).toLowerCase()}. Requests appear here once your agents or tools use the Local API with protection on.`} />;
 
   return (
-    <div className="mx-auto min-h-full max-w-230">
+    <div className="mx-auto min-h-full max-w-230 @container/usage">
       <div className="grid grid-cols-[minmax(150px,0.8fr)_minmax(210px,1.25fr)_auto] items-end gap-2.5 max-[780px]:grid-cols-2 max-[440px]:grid-cols-1" role="group" aria-label="Usage filters">
         <Field><FieldLabel htmlFor="usage-agent">Agent</FieldLabel><ChoiceSelect id="usage-agent" label="Agent" className="w-full" value={agent} onChange={(value) => filter({ agent: value || undefined })} options={[{ value: "", label: "All agents" }, ...agentOptions.map((entry) => ({ value: entry, label: agentName(entry) }))]} /></Field>
         <Field><FieldLabel htmlFor="usage-model">Model</FieldLabel><ChoiceSelect id="usage-model" label="Model" className="w-full" value={model} onChange={(value) => filter({ model: value || undefined })} options={[{ value: "", label: "All models" }, ...modelOptions.map((entry) => ({ value: entry, label: entry }))]} /></Field>
@@ -144,7 +144,7 @@ export function UsagePage(): React.JSX.Element {
           <span role="status" aria-live="polite" className="min-w-32 text-center text-muted-foreground">
             Page {cursors.length}
             {page && page.items.length > 0
-              ? ` · ${(cursors.length - 1) * pageSize + 1}-${(cursors.length - 1) * pageSize + page.items.length} of ${page.summary.requests}`
+              ? ` · ${((cursors.length - 1) * pageSize + 1).toLocaleString()}–${((cursors.length - 1) * pageSize + page.items.length).toLocaleString()} of ${page.summary.requests.toLocaleString()}`
               : ""}
           </span>
           <IconButton
@@ -171,9 +171,9 @@ function UsageStats({ page }: { page?: UsagePage }): React.JSX.Element {
     ["Requests", summary ? summary.requests.toLocaleString() : "—", summary ? `${failedOrRejected.toLocaleString()} failed or rejected` : "—"],
     ["Tokens", summary ? formatTokens(totalTokens) : "—", summary ? `${formatTokens(summary.inputTokens)} in · ${formatTokens(summary.outputTokens)} out` : "—"],
     ["Estimated cost", summary ? currency(summary.costUsd) : "—", "Based on model prices"],
-    ["Protected", forwarded ? `${Math.round(protectedRate * 100)}%` : "—", summary ? `${summary.protected} of ${forwarded} responses` : "—"],
+    ["Protected", forwarded ? `${Math.round(protectedRate * 100)}%` : "—", summary ? `${summary.protected.toLocaleString()} of ${forwarded.toLocaleString()} responses` : "—"],
   ];
-  return <div className="mt-4 grid grid-cols-4 gap-4 max-[780px]:grid-cols-2">
+  return <div className="mt-4 grid grid-cols-4 gap-4 @max-[720px]/usage:grid-cols-2">
     {stats.map(([label, value, detail]) => <Card key={label} size="sm" className="min-w-0"><CardContent className="grid gap-1"><span className="text-xs text-muted-foreground">{label}</span><strong className="truncate text-xl font-semibold tabular-nums">{value}</strong><small className="truncate text-xs text-muted-foreground">{detail}</small></CardContent></Card>)}
   </div>;
 }

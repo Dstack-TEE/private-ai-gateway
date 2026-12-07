@@ -48,7 +48,7 @@ function AgentMark({ agent }: { agent: Pick<AgentStatus, "id" | "name"> }): Reac
 
 export function AgentsPage(): React.JSX.Element {
   const { agents: integrations, applying } = useShell();
-  const { agents, accessStatus, authorizing, detectionLabel, problem } = integrations;
+  const { agents, accessStatus, authorizing, detectionLabel, detecting, problem } = integrations;
   const locked = applying || integrations.controlsLocked;
   // Until access is granted and detection works, every agent is listed, locked.
   const label = detectionLabel ?? (problem ? "Detection unavailable" : undefined);
@@ -58,7 +58,7 @@ export function AgentsPage(): React.JSX.Element {
       <AgentAccessNotice status={accessStatus} busy={authorizing} onAuthorize={integrations.requestAccess} />
       <SettingsSection title={label ? "Agents" : "Detected"} detail={label ? undefined : `${installed.filter((agent) => agent.connected).length} connected`}>
         {label ? agents.map((agent) => <AgentRow key={agent.id} agent={agent} detectionLabel={label} disabled />)
-          : installed.length === 0 ? <EmptyState text="No agents detected" />
+          : installed.length === 0 ? <EmptyState text={detecting ? "Detecting agents…" : "No agents detected"} />
           : installed.map((agent) => <AgentRow key={agent.id} agent={agent} disabled={locked} />)}
       </SettingsSection>
       {!label && installed.length < agents.length && <SettingsSection title="Not detected">

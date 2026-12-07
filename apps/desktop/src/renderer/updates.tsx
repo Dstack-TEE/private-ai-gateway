@@ -1,12 +1,14 @@
 import React, { useEffect, useRef, useState } from "react";
 import { queryOptions, useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { RotateCw } from "lucide-react";
+import { Check, Copy, RotateCw } from "lucide-react";
 import type { UpdateChannel, UpdateInfo } from "../shared/contracts";
 import { Button } from "./components/ui/button";
 import { ToggleGroup, ToggleGroupItem } from "./components/ui/toggle-group";
 import { FieldLabel } from "./components/ui/field";
 import { ItemContent, ItemTitle, ItemDescription, ItemActions } from "./components/ui/item";
 import { SettingsItem } from "./components/settings";
+import { IconButton } from "./components/controls";
+import { useCopy } from "./hooks/use-copy";
 import { useConfirm } from "./components/confirm";
 import { desktopApi, distributionCapabilities } from "./lib/environment";
 import { errorMessage } from "./lib/error-message";
@@ -171,22 +173,36 @@ export function UpdateControl({ updates, productName, desktop }: { updates: Retu
     : "You’re up to date");
   const manual = !busy && !ready && info?.version ? info : undefined;
   const commands = manual?.upgradeCommands ?? [];
+  const instructions = commands.length ? commands.join("\n") : manual?.downloadUrl;
   return <SettingsItem>
     <ItemContent className="min-w-0">
       <ItemTitle>{productName}</ItemTitle>
       {ready && info?.releaseUrl && <ItemDescription><a className="underline" href={info.releaseUrl} target="_blank" rel="noreferrer">What’s new in {info.version}</a></ItemDescription>}
-      {manual?.packageUrl ? <ItemDescription>Update with your AUR helper. <a className="underline" href={manual.packageUrl} target="_blank" rel="noreferrer">View the AUR package</a>.</ItemDescription> : manual && <>
-        <ItemDescription>{commands.length ? (desktop ? `Quit ${productName}, then run:` : "Run:")
-          : manual.downloadUrl ? "Extract this archive into a new directory:" : `Update it from the ${productName} desktop app or its package manager.`}</ItemDescription>
-        {(commands.length > 0 || manual.downloadUrl) && <pre className="whitespace-pre-wrap break-all rounded-md bg-muted px-3 py-2 text-xs select-text">{commands.length ? commands.join("\n") : manual.downloadUrl}</pre>}
-      </>}
+      {manual?.packageUrl ? <ItemDescription>Update with your AUR helper. <a className="underline" href={manual.packageUrl} target="_blank" rel="noreferrer">View the AUR package</a>.</ItemDescription>
+        : manual && !instructions && <ItemDescription>Update it from the {productName} desktop app or its package manager.</ItemDescription>}
     </ItemContent>
     <ItemActions className="ml-auto max-w-full flex-wrap justify-end text-right">
       <span className="text-sm font-medium tabular-nums">{currentVersion ? `v${currentVersion}` : "Version unavailable"}</span>
-      {(!restartable || activity) && <ItemDescription className="max-w-sm text-right" role="status">{label}</ItemDescription>}
+      {(!restartable || activity) && <ItemDescription className="line-clamp-none max-w-sm text-right wrap-anywhere select-text" role="status">{label}</ItemDescription>}
       {restartable && <Button onClick={updates.restart}><RotateCw aria-hidden="true" />Restart to Update</Button>}
       {!ready && updates.checks && <Button variant="outline" size="sm" disabled={Boolean(busy)} onClick={updates.check}>Check for Updates</Button>}
       {restartable && !activity && <span role="status" className="sr-only">{label}</span>}
     </ItemActions>
+    {!manual?.packageUrl && instructions && <ManualUpdate text={instructions} label={commands.length ? "Update commands" : "Download link"}
+      intro={commands.length ? (desktop ? `Quit ${productName}, then run:` : "Run:") : "Extract this archive into a new directory:"} />}
   </SettingsItem>;
+}
+
+/** Commands or a link to copy, on a row of its own so they wrap only between words. */
+function ManualUpdate({ text, label, intro }: { text: string; label: string; intro: string }): React.JSX.Element {
+  const { copy, copying, error, isCopied, status } = useCopy();
+  return <div className="grid basis-full gap-1.5">
+    <p className="text-sm text-muted-foreground">{intro}</p>
+    <div className="flex items-start gap-2 rounded-md bg-muted py-1 pr-1 pl-3">
+      <pre className="min-w-0 flex-1 py-1 text-xs whitespace-pre-wrap wrap-break-word select-text">{text}</pre>
+      <IconButton label={`Copy ${label.toLowerCase()}`} variant="ghost" size="icon-sm" disabled={copying} onClick={() => copy(label, text)}>{isCopied(text) ? <Check /> : <Copy />}</IconButton>
+    </div>
+    {error && <p className="text-xs text-destructive">Could not copy. {errorMessage(error)}</p>}
+    {status}
+  </div>;
 }
