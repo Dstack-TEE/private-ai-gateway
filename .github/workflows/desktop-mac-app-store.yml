@@ -94,6 +94,7 @@ jobs:
           PAP_DISTRIBUTION: mac-app-store
         run: npm run build:sidecars:debug
       - name: Verify App Store sources
+        timeout-minutes: 15
         working-directory: apps/desktop
         run: |
           cargo clippy --locked --all-targets --package private-ai-proxy-core --features mac-app-store -- -D warnings
