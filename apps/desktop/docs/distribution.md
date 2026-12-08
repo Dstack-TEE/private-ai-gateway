@@ -584,7 +584,8 @@ The legacy GitHub `desktop-updates-stable` release is an upload-only bridge
 for older stable-channel clients. The release workflow runs the authoritative
 R2 `update-feed` job first, then runs the separate `legacy-feed-bridge` job for
 stable releases. That job checks that the bridge release is published and
-mutable, uploads the manifest and verifies its served version. A locked bridge
+mutable, uploads the manifest and polls the public download URL every five
+seconds for up to 150 seconds to verify its served version. A locked bridge
 therefore cannot block an R2 release or npm publishing. Editing that release
 can make it immutable. The legacy `desktop-updates-beta` release is immutable
 and frozen. Beta-channel builds up through 0.13.0-beta.1 must update manually
