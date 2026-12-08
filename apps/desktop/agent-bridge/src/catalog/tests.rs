@@ -115,6 +115,32 @@ fn transcriptions_require_only_transcription_output() {
     assert_eq!(ids, ["audio", "mixed-output"]);
 }
 
+#[test]
+fn speech_rerank_and_image_edits_require_their_advertised_endpoints() {
+    let catalog = Catalog::from_remote(
+        &json!({ "data": [
+            { "id": "speech", "output_modalities": ["speech"], "supported_endpoints": ["/v1/audio/speech"], "pricing": { "speech": "0.000001" } },
+            { "id": "speech-no-endpoint", "output_modalities": ["speech"] },
+            { "id": "rerank", "output_modalities": ["rerank"], "supported_endpoints": ["/v1/rerank"] },
+            { "id": "edit", "output_modalities": ["image"], "supported_endpoints": ["/v1/images/edits"] },
+            { "id": "image", "output_modalities": ["image"] }
+        ]}),
+        1,
+    )
+    .unwrap();
+    assert!(catalog.get("speech").unwrap().supports(Surface::Speech));
+    assert!(!catalog
+        .get("speech-no-endpoint")
+        .unwrap()
+        .supports(Surface::Speech));
+    assert!(catalog.get("rerank").unwrap().supports(Surface::Rerank));
+    assert!(catalog.get("edit").unwrap().supports(Surface::ImageEdits));
+    assert!(!catalog.get("image").unwrap().supports(Surface::ImageEdits));
+    assert_eq!(catalog.get("speech").unwrap().kind(), ModelKind::Speech);
+    assert_eq!(catalog.get("rerank").unwrap().kind(), ModelKind::Rerank);
+    assert_eq!(catalog.get("speech").unwrap().price("speech", 6), Some(1.0));
+}
+
 /// Newest first, then by id; entries without a listing time come last. The
 /// order the service lists them in does not make a different catalog.
 #[test]

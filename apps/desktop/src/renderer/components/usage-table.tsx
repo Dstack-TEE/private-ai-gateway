@@ -24,6 +24,7 @@ function UsageDetails({ item }: { item: RequestActivity }) {
   const counts: [string, string | undefined][] = [];
   if (item.imageCount) counts.push(["Images", item.imageCount.toLocaleString()]);
   if (item.audioSeconds) counts.push(["Audio", formatAudioDuration(item.audioSeconds)]);
+  if (item.speechCharacters) counts.push(["Characters", item.speechCharacters.toLocaleString()]);
   // A media request's zero token counts are left out, as on the RedPill web.
   if (!hasMediaUsage(item) || usageTokens(item)) {
     counts.push(["Input", item.inputTokens?.toLocaleString()], ["Output", item.outputTokens?.toLocaleString()],

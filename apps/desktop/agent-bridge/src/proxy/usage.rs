@@ -112,7 +112,10 @@ impl UsageCapture {
             lines: DataLines::new(),
             latest: UsageValues::default(),
             body_overflow: false,
-            max_body_bytes: if matches!(surface, Surface::Images | Surface::Embeddings) {
+            max_body_bytes: if matches!(
+                surface,
+                Surface::Images | Surface::ImageEdits | Surface::Embeddings
+            ) {
                 MAX_BUFFERED_USAGE_CAPTURE_BYTES
             } else {
                 MAX_USAGE_CAPTURE_BYTES
@@ -125,7 +128,7 @@ impl UsageCapture {
         if self.streamed {
             let latest = &mut self.latest;
             self.lines.push(bytes, |data| merge_event(latest, data));
-        } else if !self.body_overflow {
+        } else if self.surface != Surface::Speech && !self.body_overflow {
             if self.body.len().saturating_add(bytes.len()) <= self.max_body_bytes {
                 self.body.extend_from_slice(bytes);
             } else {
@@ -136,7 +139,9 @@ impl UsageCapture {
     }
 
     pub(super) fn finish(mut self) -> UsageValues {
-        let mut usage = if self.streamed {
+        let mut usage = if self.surface == Surface::Speech {
+            UsageValues::default()
+        } else if self.streamed {
             let latest = &mut self.latest;
             self.lines.finish(|data| merge_event(latest, data));
             self.latest
@@ -146,7 +151,7 @@ impl UsageCapture {
             decode_usage(&self.body).unwrap_or_default()
         };
         // Only an image body's `data` lists billed items.
-        if self.surface != Surface::Images {
+        if !matches!(self.surface, Surface::Images | Surface::ImageEdits) {
             usage.image_count = None;
         }
         usage

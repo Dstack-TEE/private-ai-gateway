@@ -20,6 +20,8 @@ const decisions = { model, state: { ticket: "App crashes on login after update" 
 const answers = { bug: { type: "noul", noul: 0.87 } };
 const image = { model, prompt: "A watercolor lighthouse at dawn", n: 1, size: "512x512" };
 const embedding = { model, input: "Private AI Proxy keeps requests verified" };
+const speech = { model, input: "Hello from the Local API", voice: "alloy", response_format: "mp3" };
+const rerank = { model, query: "What is private inference?", documents: ["Private inference runs in a verified environment.", "A recipe for sourdough bread."] };
 const png = Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), Buffer.from("PNG stand-in")]).toString("base64");
 const jpeg = Buffer.concat([Buffer.from("ffd8ffe0", "hex"), Buffer.from("JPEG stand-in")]).toString("base64");
 
@@ -61,12 +63,16 @@ test("each example kind offers the models the Local API routes to its endpoint",
     { id: "transcription", supportedEndpoints: [], inputModalities: ["audio"], outputModalities: ["transcription"] },
     { id: "audio-in", supportedEndpoints: undefined, inputModalities: ["text", "audio", "image"], outputModalities: ["text"] },
     { id: "embeddings", supportedEndpoints: [], outputModalities: ["embeddings"] },
+    { id: "speech", supportedEndpoints: ["/v1/audio/speech"], outputModalities: ["speech"] },
+    { id: "rerank", supportedEndpoints: ["/v1/rerank"], outputModalities: ["rerank"] },
   ].map((entry) => ({ name: entry.id, inputModalities: ["text"], capabilities: [], ...entry }));
   assert.deepEqual(exampleModels("chat", models).map((entry) => entry.id), ["any", "chat", "text-and-image", "audio-in"]);
   assert.deepEqual(exampleModels("images", models).map((entry) => entry.id), ["image", "text-and-image"]);
   assert.deepEqual(exampleModels("transcription", models).map((entry) => entry.id), ["transcription"]);
   assert.deepEqual(exampleModels("embeddings", models).map((entry) => entry.id), ["embeddings"]);
   assert.deepEqual(exampleModels("decisions", models).map((entry) => entry.id), ["decisions"]);
+  assert.deepEqual(exampleModels("speech", models).map((entry) => entry.id), ["speech"]);
+  assert.deepEqual(exampleModels("rerank", models).map((entry) => entry.id), ["rerank"]);
   assert.deepEqual(exampleModels("decisions", models.slice(0, 3)), []);
 });
 
@@ -151,6 +157,25 @@ test("the embeddings curl example posts the input", { skip: process.platform ===
     "--data", "@-",
   ]);
   assert.deepEqual(JSON.parse(example.slice(example.indexOf("<<'JSON'\n") + 9, -"\nJSON".length)), embedding);
+});
+
+test("the speech curl example saves binary audio", { skip: process.platform === "win32" }, () => {
+  const example = localApiExample("speech", "curl", "http://127.0.0.1:4190", model, key);
+  assert.deepEqual(curlArguments(example), [
+    "--fail-with-body", "--max-time", "60", "--request", "POST", "http://127.0.0.1:4190/v1/audio/speech",
+    "--header", `Authorization: Bearer ${key}`,
+    "--header", "Content-Type: application/json", "--output", "speech.mp3", "--data", "@-",
+  ]);
+  assert.deepEqual(JSON.parse(example.slice(example.indexOf("<<'JSON'\n") + 9, -"\nJSON".length)), speech);
+});
+
+test("the rerank curl example posts query and documents", { skip: process.platform === "win32" }, () => {
+  const example = localApiExample("rerank", "curl", "http://127.0.0.1:4190", model, key);
+  assert.deepEqual(curlArguments(example), [
+    "--fail-with-body", "--max-time", "60", "--request", "POST", "http://127.0.0.1:4190/v1/rerank",
+    "--header", `Authorization: Bearer ${key}`, "--header", "Content-Type: application/json", "--data", "@-",
+  ]);
+  assert.deepEqual(JSON.parse(example.slice(example.indexOf("<<'JSON'\n") + 9, -"\nJSON".length)), rerank);
 });
 
 test("the transcription curl example uploads the file and passes the model literally", { skip: process.platform === "win32" }, () => {

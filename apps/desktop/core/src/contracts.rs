@@ -110,6 +110,9 @@ pub struct RequestActivity {
     /// Billed seconds of audio a transcription reported.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audio_seconds: Option<u64>,
+    /// Unicode scalar characters billed by speech synthesis, from the signed receipt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speech_characters: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, TS)]
@@ -122,6 +125,7 @@ pub struct UsageSummary {
     pub cache_write_tokens: u64,
     pub image_count: u64,
     pub audio_seconds: u64,
+    pub speech_characters: u64,
     pub cost_usd: f64,
     pub protected: u64,
     pub blocked_locally: u64,
@@ -156,6 +160,9 @@ pub struct ModelSummary {
     /// USD per second of input audio, for transcription models.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audio_price_per_second: Option<f64>,
+    /// USD per generated speech character.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speech_price_per_character: Option<f64>,
     pub kind: ModelKind,
     pub input_modalities: Vec<String>,
     pub output_modalities: Vec<String>,
@@ -174,6 +181,8 @@ pub enum ModelKind {
     Transcription,
     Embeddings,
     Decisions,
+    Speech,
+    Rerank,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]

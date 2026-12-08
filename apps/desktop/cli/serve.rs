@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use crate::aci::types::AttestationReport;
 use crate::capture::{tee, CompletionHook, StreamEnd};
-use agent_bridge::proxy::{hop_by_hop_names, ForwardContext, MAX_BODY_BYTES};
+use agent_bridge::proxy::{hop_by_hop_names, ForwardContext, IMAGE_EDITS_MAX_BODY_BYTES};
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::Response;
@@ -855,7 +855,9 @@ fn build_proxy_router(state: Arc<ProxyState>) -> Router {
     // gets the receipt check; everything else is read-only passthrough.
     Router::new()
         .fallback(proxy)
-        .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .layer(axum::extract::DefaultBodyLimit::max(
+            IMAGE_EDITS_MAX_BODY_BYTES,
+        ))
         .with_state(state)
 }
 

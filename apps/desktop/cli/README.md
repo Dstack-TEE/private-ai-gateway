@@ -30,7 +30,7 @@ against a live deployment.
 A session contains an establishing-evidence snapshot. A reused session does not supply evidence from every later verification round. Session and evidence hashes prove integrity; they do not perform provider-specific deep audit. Fixed session pins require explicit replacement after expiry or material migration.
 
 `pap serve` supports serving constraints on multipart
-`POST /v1/audio/transcriptions` requests; see [ACI §5.3](../../../spec/aci.md#53-serving-constraints-aggregators).
+`POST /v1/audio/transcriptions` and `POST /v1/images/edits` requests; see [ACI §5.3](../../../spec/aci.md#53-serving-constraints-aggregators).
 The `X-ACI-Provider` carrier must be US-ASCII; use JSON `\uXXXX` escapes for
 non-ASCII string values.
 

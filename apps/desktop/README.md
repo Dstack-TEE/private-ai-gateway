@@ -77,9 +77,10 @@ receipt details and printed by [`pap usage show <id> --receipt`](docs/cli.md#cov
 The Local API exposes `GET /v1/models` and `GET /v1/usage`, plus
 `POST /v1/chat/completions`, `POST /v1/messages`, `POST /v1/messages/count_tokens`,
 `POST /v1/responses`, `POST /v1/responses/compact`, `POST /v1/systemone`,
-`POST /v1/embeddings`, `POST /v1/images/generations`, and
-`POST /v1/audio/transcriptions`. System One, embeddings, image generation, and
-audio transcription are available only to the local-tools token. All inference
+`POST /v1/embeddings`, `POST /v1/images/generations`, `POST /v1/images/edits`,
+`POST /v1/audio/transcriptions`, `POST /v1/audio/speech`, and `POST /v1/rerank`.
+System One, embeddings, image generation and edits, audio transcription,
+speech, and rerank are available only to the local-tools token. All inference
 routes require a verified session and a model from its catalog.
 
 `GET /v1/usage` accepts any active Local API token and reads the profile key's
@@ -119,7 +120,14 @@ chat, Messages, and Responses. Models such as Gemini that accept audio and text
 and advertise only `text` output keep their chat endpoints.
 Multipart inspection is bounded to 16 parts and 64 KiB of aggregate
 text within the existing 32 MiB body limit. File parts are drained without
-collecting another file buffer. Other Local API routes reject multipart.
+collecting another file buffer. JSON and speech/rerank routes reject multipart.
+
+Image edits use the gateway's multipart surface with a 64 MiB body limit,
+up to 16 PNG, JPEG, or WebP images, and a 1 MiB aggregate text limit. Speech
+accepts the JSON request used by OpenAI's `audio.speech.create` and returns
+binary audio unchanged. Its billed Unicode scalar count comes only from the
+accepted receipt's signed `usage.reported` event. Rerank accepts JSON
+`model`, `query`, and `documents` fields and records provider token usage.
 
 Multipart bytes, Content-Type, and the `X-ACI-Provider` serving constraints are
 preserved for verification. All Local API inference routes, including JSON
@@ -245,10 +253,11 @@ the app, and connected agents' pickers.
 The app's Models page and `pap models list` give each model a kind, derived
 from `output_modalities` in the RedPill web catalog's order: `decisions`,
 `embeddings`, `transcription`, then `image` for a model that outputs images
-but no text; everything else is a chat model. Prices are shown in the kind's
-unit: per million input and output tokens, per image (`image_generation`), or
-per minute of audio (`audio_transcription`, which the catalog prices per
-second).
+but no text, with `speech` and `rerank` selected from their explicit output
+modalities and endpoint advertisements. Everything else is a chat model.
+Prices are shown in the kind's unit: per million input and output tokens, per
+image (`image_generation`), per minute of audio (`audio_transcription`), or
+per million speech characters (`speech`).
 
 The catalog is read when a session is verified and again every 10 minutes
 while it is protected (`pap models list --refresh` reads it at once). A request

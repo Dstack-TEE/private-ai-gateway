@@ -1,6 +1,6 @@
 import { Fragment, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Check, Copy, Database, ImageIcon, ListChecks, Mic, Type, type LucideIcon } from "lucide-react";
+import { AudioLines, Check, Copy, Database, ImageIcon, ListChecks, Mic, ScanSearch, Type, type LucideIcon } from "lucide-react";
 import { exampleModels, localApiExample, type ExampleKind, type ExampleLanguage } from "../lib/local-api-example";
 import { useCopy } from "../hooks/use-copy";
 import { AppDialog, DoneFooter, type DialogControl } from "./app-dialog";
@@ -13,13 +13,15 @@ import { localEndpoint, maskClientKey } from "../lib/format";
 import { useShell } from "../lib/shell";
 
 // The icons match the model modality icons on redpill.ai. They hide on narrow
-// windows, where the five labels need the room.
+// windows, where the labels need the room.
 const kinds: { value: ExampleKind; label: string; icon: LucideIcon }[] = [
   { value: "chat", label: "Chat", icon: Type },
   { value: "images", label: "Images", icon: ImageIcon },
   { value: "transcription", label: "Transcription", icon: Mic },
   { value: "embeddings", label: "Embeddings", icon: Database },
   { value: "decisions", label: "Decisions", icon: ListChecks },
+  { value: "speech", label: "Speech", icon: AudioLines },
+  { value: "rerank", label: "Rerank", icon: ScanSearch },
 ];
 
 export function LocalApiExamplesDialog(control: DialogControl) {
@@ -60,7 +62,7 @@ export function LocalApiExamplesDialog(control: DialogControl) {
   const { copy, copying, error, isCopied, status } = useCopy();
   return <AppDialog {...control} title="Local API examples" className="sm:max-w-3xl">
     <Tabs value={kind} className="min-h-0 flex-1 gap-4" onValueChange={(value) => { const entry = kinds.find((entry) => entry.value === value); if (entry) setTab(entry.value); }}>
-      {/* A narrow window scrolls the five kinds instead of clipping them. */}
+      {/* A narrow window scrolls the kinds instead of clipping them. */}
       <div className="flex-none overflow-x-auto"><TabsList aria-label="Example" className="w-full min-w-max">{kinds.map((entry) => <TabsTrigger key={entry.value} value={entry.value} disabled={!available(entry.value)}><entry.icon className="max-sm:hidden" aria-hidden />{entry.label}</TabsTrigger>)}</TabsList></div>
       <TabsContent value={kind} className="flex min-h-0 flex-col gap-4">
         <Field>

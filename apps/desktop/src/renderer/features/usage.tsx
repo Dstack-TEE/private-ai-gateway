@@ -231,6 +231,7 @@ function Evidence({ activity }: { activity: RequestActivity }): React.JSX.Elemen
         <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-2 tabular-nums">
           {activity.imageCount !== undefined && <><EvidenceTerm>Images</EvidenceTerm><EvidenceValue className="text-right">{activity.imageCount.toLocaleString()}</EvidenceValue></>}
           {activity.audioSeconds !== undefined && <><EvidenceTerm>Audio</EvidenceTerm><EvidenceValue className="text-right">{formatAudioDuration(activity.audioSeconds)}</EvidenceValue></>}
+          {activity.speechCharacters !== undefined && <><EvidenceTerm>Characters</EvidenceTerm><EvidenceValue className="text-right">{activity.speechCharacters.toLocaleString()}</EvidenceValue></>}
           {/* A media request's zero token counts are left out, as on the RedPill web. */}
           {(!hasMediaUsage(activity) || Boolean(usageTokens(activity))) && <>
             <EvidenceTerm>Input tokens</EvidenceTerm><EvidenceValue className="text-right">{activity.inputTokens?.toLocaleString() ?? <MissingUsage activity={activity} />}</EvidenceValue>

@@ -24,9 +24,9 @@ use agent_bridge::catalog::{Catalog, Surface};
 use agent_bridge::proxy::{ProxyEvent, ProxyState, Session, VerifiedService};
 use desktop_core::config as settings_config;
 use desktop_core::contracts::{
-    AppState, CatalogSummary, ConfidentialProfile, ListenConfig, ModelSummary, RequestActivity,
-    ServiceIdentity, SourceProvenance, StartConfig, UsageSummary, VerificationCheck,
-    VerificationStatus,
+    AppState, CatalogSummary, ConfidentialProfile, ListenConfig, ModelKind, ModelSummary,
+    RequestActivity, ServiceIdentity, SourceProvenance, StartConfig, UsageSummary,
+    VerificationCheck, VerificationStatus,
 };
 use desktop_core::listen::ResolvedListen;
 use desktop_core::now_secs;
@@ -716,6 +716,7 @@ impl SessionManager {
             cost_usd: event.cost_usd,
             image_count: event.image_count,
             audio_seconds: event.audio_seconds,
+            speech_characters: event.speech_characters,
         };
         let summary = self
             .usage
@@ -1050,7 +1051,26 @@ fn catalog_summary(catalog: &Catalog, previous: Option<&CatalogSummary>) -> Cata
         .map(|model| {
             // None means every text surface; an explicit empty list keeps
             // models without text output out of the renderer's text pickers.
-            let supported_endpoints = (!model.supports(Surface::ChatCompletions)).then(Vec::new);
+            let kind = model.kind();
+            let supported_endpoints = if model.supports(Surface::ChatCompletions) {
+                None
+            } else if matches!(kind, ModelKind::Speech | ModelKind::Rerank) {
+                let surface = if kind == ModelKind::Speech {
+                    Surface::Speech
+                } else {
+                    Surface::Rerank
+                };
+                Some(
+                    model
+                        .supports(surface)
+                        .then(|| vec![surface.path().to_string()])
+                        .unwrap_or_default(),
+                )
+            } else if model.supports(Surface::ImageEdits) {
+                Some(vec![Surface::ImageEdits.path().to_string()])
+            } else {
+                Some(Vec::new())
+            };
             ModelSummary {
                 id: model.id().to_string(),
                 name: model.display_name().to_string(),
@@ -1064,7 +1084,8 @@ fn catalog_summary(catalog: &Catalog, previous: Option<&CatalogSummary>) -> Cata
                 cache_write_price_per_million: model.price_per_million("input_cache_write"),
                 image_price: model.price("image_generation", 0),
                 audio_price_per_second: model.price("audio_transcription", 0),
-                kind: model.kind(),
+                speech_price_per_character: model.price("speech", 0),
+                kind,
                 input_modalities: model.string_array("input_modalities"),
                 output_modalities: model.string_array("output_modalities"),
                 capabilities: model.string_array("supported_features"),
