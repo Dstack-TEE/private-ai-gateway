@@ -589,6 +589,7 @@ impl AciService {
                     .recorded_upstream_event(
                         &prepared,
                         candidate_required,
+                        user_model.as_deref(),
                         single_caller_event.clone(),
                     )
                     .await
@@ -638,6 +639,7 @@ impl AciService {
                             &prepared,
                             admission,
                             candidate_required,
+                            user_model.as_deref(),
                             caller_supplied_upstream_event,
                             &req.aci_session_ids,
                             Some(&receipt_journal),
@@ -849,6 +851,7 @@ impl AciService {
                         &prepared,
                         admission,
                         candidate_required,
+                        user_model.as_deref(),
                         caller_supplied_upstream_event,
                         &req.aci_session_ids,
                         Some(&receipt_journal),

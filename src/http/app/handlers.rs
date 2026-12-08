@@ -71,6 +71,18 @@ pub(super) async fn health() -> Json<Value> {
     Json(json!({ "status": "ok" }))
 }
 
+/// The signed list of accepted releases this gateway holds upstreams to.
+pub(super) async fn accepted_releases(State(state): State<AppState>) -> Response {
+    match state.service.accepted_releases() {
+        Some(published) => Json(published).into_response(),
+        None => error_response(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "this gateway is not configured with a list of accepted releases",
+        ),
+    }
+}
+
 pub(super) async fn root(State(state): State<AppState>) -> Json<Value> {
     Json(json!({
         "api_version": "aci/1",

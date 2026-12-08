@@ -2117,3 +2117,84 @@ async fn configured_backend_terminal_receipt(content_type: &'static str, early: 
     server.abort();
     let _ = server.await;
 }
+
+#[tokio::test]
+async fn accepted_releases_endpoint_returns_404_when_unset_and_list_when_configured() {
+    use private_ai_gateway::aggregator::accepted_releases::{
+        AcceptedReleaseList, AcceptedReleases,
+    };
+
+    let (upstream, _) = StubUpstream::new(RESPONSE_BODY);
+    let unconfigured = Arc::new(
+        AciService::new(
+            Arc::new(StaticKeyProvider::default()),
+            Arc::new(StubQuoter::default()),
+            Arc::new(upstream),
+            Arc::new(InMemoryReceiptStore::default()),
+            AciServiceConfig::for_test(),
+            Arc::new(FixedClock(1_700_000_000)),
+        )
+        .unwrap(),
+    );
+    let response = build_router(unconfigured)
+        .oneshot(
+            Request::builder()
+                .uri("/v1/accepted-releases")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    let list_text = serde_json::json!({
+        "schema": "accepted-releases/v1",
+        "sequence": 4,
+        "workloads": {
+            "embed": {
+                "models": ["org/embed"],
+                "enforce": true,
+                "releases": [{
+                    "release": "embed/2026-01-01",
+                    "apps": [{
+                        "kms": "base",
+                        "app_id": "0000000000000000000000000000000000000001",
+                        "compose_hash": "11".repeat(32)
+                    }]
+                }]
+            }
+        }
+    })
+    .to_string();
+    let (upstream, _) = StubUpstream::new(RESPONSE_BODY);
+    let mut cfg = AciServiceConfig::for_test();
+    cfg.accepted_releases = Some(Arc::new(AcceptedReleases::fixed(
+        AcceptedReleaseList::parse(&list_text).unwrap(),
+    )));
+    let configured = Arc::new(
+        AciService::new(
+            Arc::new(StaticKeyProvider::default()),
+            Arc::new(StubQuoter::default()),
+            Arc::new(upstream),
+            Arc::new(InMemoryReceiptStore::default()),
+            cfg,
+            Arc::new(FixedClock(1_700_000_000)),
+        )
+        .unwrap(),
+    );
+    let response = build_router(configured)
+        .oneshot(
+            Request::builder()
+                .uri("/v1/accepted-releases")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = serde_json::from_slice(&body_bytes(response.into_body()).await).unwrap();
+    assert_eq!(body["sequence"], 4);
+    assert_eq!(body["verified_at"], Value::Null);
+    assert_eq!(body["sha256"].as_str().map(str::len), Some(64));
+    assert_eq!(body["list"]["schema"], "accepted-releases/v1");
+}

@@ -5,6 +5,7 @@
 //! upstream backend. The HTTP layer ([`crate::http`]) dispatches
 //! request work to a single `AciService` instance.
 
+pub mod accepted_releases;
 pub mod metrics;
 pub mod service;
 pub mod session;

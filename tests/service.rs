@@ -1645,3 +1645,372 @@ async fn assert_buffered_receipt_uses_current_keyset(direct: bool) {
     assert_eq!(document["workload_keyset_digest"], renewed_digest);
     assert_eq!(document["served_at"], 1_000);
 }
+
+// --- the signed list of accepted releases ---
+
+const ACCEPTED_HASH: &str = "eca03e7986aa3b87c045937fea17a04a374fbfffecb83ac3fd16bc9b36ae170a";
+
+fn service_with_accepted_releases(enforce: bool) -> (AciService, ReceivedBody) {
+    use private_ai_gateway::aggregator::accepted_releases::{
+        AcceptedReleaseList, AcceptedReleases,
+    };
+    let list = serde_json::json!({
+        "schema": "accepted-releases/v1",
+        "sequence": 3,
+        "workloads": {"embed": {
+            "models": ["org/embed"],
+            "enforce": enforce,
+            "releases": [{"release": "embed/2026-01-01", "apps": [
+                {"kms": "base", "app_id": "0000000000000000000000000000000000000001", "compose_hash": ACCEPTED_HASH}
+            ]}],
+        }},
+    })
+    .to_string();
+    let (upstream, received) = StubUpstream::new(br#"{"id":"chat-1"}"#);
+    let mut cfg = AciServiceConfig::for_test();
+    cfg.service_capabilities = ServiceCapabilities {
+        supported_e2ee_versions: vec![],
+        serving: "aggregator".to_string(),
+        ..Default::default()
+    };
+    cfg.accepted_releases = Some(Arc::new(AcceptedReleases::fixed(
+        AcceptedReleaseList::parse(&list).unwrap(),
+    )));
+    let svc = AciService::new(
+        Arc::new(StaticKeyProvider::default()),
+        Arc::new(StubQuoter::default()),
+        Arc::new(upstream),
+        Arc::new(InMemoryReceiptStore::default()),
+        cfg,
+        Arc::new(FixedClock(1_700_000_000)),
+    )
+    .unwrap();
+    (svc, received)
+}
+
+fn phala_direct_event(compose_hash: &str) -> UpstreamVerifiedEvent {
+    UpstreamVerifiedEvent {
+        provider_type: Some("phala-direct".to_string()),
+        verifier_id: "private-ai-verifier/phala-direct/v1".to_string(),
+        provider_claims: Some(serde_json::json!({
+            "compose_hash": compose_hash,
+            "compose_hash_verified": true,
+        })),
+        ..verified_event("stub-upstream", "x")
+    }
+}
+
+async fn forward_for_model(
+    svc: &AciService,
+    user_model: Option<&str>,
+    aci_required: bool,
+    event: UpstreamVerifiedEvent,
+) -> Result<private_ai_gateway::aggregator::service::ForwardResult, ServiceError> {
+    use private_ai_gateway::aggregator::service::{ChatCompletionRequest, GatewayRequestContext};
+    svc.forward_chat_completion_request(ChatCompletionRequest {
+        form: None,
+        context: GatewayRequestContext {
+            user_model: user_model.map(str::to_string),
+            ..Default::default()
+        },
+        endpoint_path: "/v1/chat/completions",
+        // The stub upstream takes its model from the body, as a route would.
+        received_body: br#"{"model":"org/embed","messages":[]}"#,
+        forwarded_body: None,
+        aci_required,
+        aci_session_ids: Vec::new(),
+        upstream_verification_event: Some(event),
+        requester: None,
+        e2ee: None,
+    })
+    .await
+}
+
+#[tokio::test]
+async fn an_enforced_model_is_refused_on_an_upstream_that_is_not_an_accepted_release() {
+    let (svc, received) = service_with_accepted_releases(true);
+    let other = "22".repeat(32);
+    // A verified upstream of the right kind, running something the list does not accept.
+    let err = forward_for_model(&svc, Some("org/embed"), true, phala_direct_event(&other))
+        .await
+        .unwrap_err();
+    match err {
+        ServiceError::UpstreamVerification(UpstreamVerificationError::VerifierFailed(failure)) => {
+            assert_eq!(failure, VerificationFailure::ProvenanceNotAccepted);
+        }
+        other => panic!("expected VerifierFailed, got {other:?}"),
+    }
+    // A verified upstream of another kind: the route chosen does not lift the check.
+    let tinfoil = UpstreamVerifiedEvent {
+        provider_type: Some("tinfoil".to_string()),
+        ..verified_event("stub-upstream", "x")
+    };
+    assert!(forward_for_model(&svc, Some("org/embed"), true, tinfoil)
+        .await
+        .is_err());
+    assert!(
+        received.lock().unwrap().is_none(),
+        "nothing may reach the upstream"
+    );
+}
+
+#[tokio::test]
+async fn an_accepted_release_serves_an_enforced_model() {
+    let (svc, received) = service_with_accepted_releases(true);
+    let result = forward_for_model(
+        &svc,
+        Some("Org/Embed"),
+        true,
+        phala_direct_event(ACCEPTED_HASH),
+    )
+    .await
+    .unwrap();
+    assert!(received.lock().unwrap().is_some());
+    assert_eq!(
+        payload_event(&result.receipt, "upstream.verified")["result"],
+        "verified"
+    );
+    assert_eq!(svc.accepted_releases().unwrap()["sequence"], 3);
+}
+
+#[tokio::test]
+async fn the_accepted_releases_check_refuses_only_what_the_list_enforces() {
+    let other = "22".repeat(32);
+    // Enforced model, request that does not require verification: recorded only.
+    let (svc, _) = service_with_accepted_releases(true);
+    assert!(
+        forward_for_model(&svc, Some("org/embed"), false, phala_direct_event(&other))
+            .await
+            .is_ok()
+    );
+    // A model the list does not name.
+    assert!(
+        forward_for_model(&svc, Some("org/other"), true, phala_direct_event(&other))
+            .await
+            .is_ok()
+    );
+    // A workload that is listed but not enforced.
+    let (svc, _) = service_with_accepted_releases(false);
+    assert!(
+        forward_for_model(&svc, Some("org/embed"), true, phala_direct_event(&other))
+            .await
+            .is_ok()
+    );
+    // A request that names no model is held to the list by the upstream's model.
+    let (svc, received) = service_with_accepted_releases(true);
+    let err = forward_for_model(&svc, None, true, phala_direct_event(&other))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        ServiceError::UpstreamVerification(UpstreamVerificationError::VerifierFailed(
+            VerificationFailure::ProvenanceNotAccepted
+        ))
+    ));
+    assert!(received.lock().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn an_already_failed_verifier_event_keeps_its_original_failure_cause() {
+    let (svc, received) = service_with_accepted_releases(true);
+    let mut unavailable = failed_event("stub-upstream", "x");
+    unavailable.provider_type = Some("phala-direct".to_string());
+    unavailable.verifier_id = "private-ai-verifier/phala-direct/v1".to_string();
+    unavailable.failure = VerificationFailure::EvidenceUnavailable;
+    unavailable.diagnostic = Some("upstream quote timed out".to_string());
+
+    let err = forward_for_model(&svc, Some("org/embed"), true, unavailable)
+        .await
+        .unwrap_err();
+    match err {
+        ServiceError::UpstreamVerification(UpstreamVerificationError::VerifierFailed(failure)) => {
+            assert_eq!(failure, VerificationFailure::EvidenceUnavailable);
+        }
+        other => panic!("expected EvidenceUnavailable, got {other:?}"),
+    }
+    assert!(received.lock().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn middleware_failover_skips_unaccepted_release_and_uses_next_candidate() {
+    use private_ai_gateway::aggregator::accepted_releases::{
+        AcceptedReleaseList, AcceptedReleases,
+    };
+    use private_ai_gateway::aggregator::service::{
+        ChatCompletionRequest, ForwardCandidate, GatewayRequestContext, MiddlewareForwardResult,
+        MiddlewareReceiptJournal,
+    };
+    use private_ai_gateway::middleware::request_transform::Endpoint;
+    use private_ai_gateway::middleware::types::ProviderFormat;
+
+    struct RoutedStubUpstream {
+        forwarded_routes: Arc<Mutex<Vec<String>>>,
+    }
+
+    #[async_trait]
+    impl UpstreamBackend for RoutedStubUpstream {
+        fn response_protocol(
+            &self,
+            _req: &PreparedUpstreamRequest,
+            _operation: Endpoint,
+        ) -> Option<private_ai_gateway::aci::upstream::SseProtocol> {
+            None
+        }
+
+        fn prepare(&self, req: UpstreamRequest) -> Result<PreparedUpstreamRequest, UpstreamError> {
+            let route = req
+                .target_route_id
+                .clone()
+                .unwrap_or_else(|| "unknown".to_string());
+            Ok(PreparedUpstreamRequest {
+                request: req,
+                upstream_name: route.clone(),
+                url_origin: Some(format!("https://{route}.example")),
+                model_id: "org/embed".to_string(),
+                route_id: Some(route),
+                is_tee: Some(true),
+            })
+        }
+
+        fn name(&self) -> &str {
+            "routed-stub"
+        }
+
+        fn url_origin(&self) -> Option<&str> {
+            Some("https://routed-stub.example")
+        }
+
+        async fn forward(&self, req: UpstreamRequest) -> Result<UpstreamResponse, UpstreamError> {
+            self.forwarded_routes
+                .lock()
+                .unwrap()
+                .push(req.target_route_id.unwrap_or_default());
+            Ok(UpstreamResponse {
+                response_attestation: None,
+                status_code: 200,
+                body: br#"{"id":"chat-mw"}"#.to_vec(),
+                headers: Default::default(),
+                served_instance_id: None,
+            })
+        }
+
+        async fn forward_verified_prepared(
+            &self,
+            req: PreparedUpstreamRequest,
+            _event: &UpstreamVerifiedEvent,
+        ) -> Result<UpstreamResponse, UpstreamError> {
+            self.forward(req.request).await
+        }
+    }
+
+    struct PerRouteVerifier {
+        unaccepted_hash: String,
+    }
+
+    #[async_trait]
+    impl UpstreamVerifier for PerRouteVerifier {
+        async fn verify(&self, request: UpstreamVerificationRequest) -> UpstreamVerifiedEvent {
+            let hash = if request.upstream_name == "route-accepted" {
+                ACCEPTED_HASH
+            } else {
+                &self.unaccepted_hash
+            };
+            UpstreamVerifiedEvent {
+                upstream_name: request.upstream_name,
+                url_origin: request.url_origin,
+                ..phala_direct_event(hash)
+            }
+        }
+    }
+
+    let list = serde_json::json!({
+        "schema": "accepted-releases/v1",
+        "sequence": 3,
+        "workloads": {"embed": {
+            "models": ["org/embed"],
+            "enforce": true,
+            "releases": [{"release": "embed/2026-01-01", "apps": [
+                {"kms": "base", "app_id": "0000000000000000000000000000000000000001", "compose_hash": ACCEPTED_HASH}
+            ]}],
+        }},
+    })
+    .to_string();
+    let forwarded_routes = Arc::new(Mutex::new(Vec::new()));
+    let mut cfg = AciServiceConfig::for_test();
+    cfg.service_capabilities = ServiceCapabilities {
+        supported_e2ee_versions: vec![],
+        serving: "aggregator".to_string(),
+        ..Default::default()
+    };
+    cfg.accepted_releases = Some(Arc::new(AcceptedReleases::fixed(
+        AcceptedReleaseList::parse(&list).unwrap(),
+    )));
+    let svc = AciService::new_with_upstream_verifier(
+        Arc::new(StaticKeyProvider::default()),
+        Arc::new(StubQuoter::default()),
+        Arc::new(RoutedStubUpstream {
+            forwarded_routes: forwarded_routes.clone(),
+        }),
+        Arc::new(PerRouteVerifier {
+            unaccepted_hash: "22".repeat(32),
+        }),
+        Arc::new(InMemoryReceiptStore::default()),
+        cfg,
+        Arc::new(FixedClock(1_700_000_000)),
+    )
+    .unwrap();
+
+    let body = br#"{"model":"org/embed","messages":[]}"#;
+    let candidates = vec![
+        ForwardCandidate {
+            format: ProviderFormat::Openai,
+            route_id: "route-unaccepted".to_string(),
+            endpoint: Endpoint::ChatComplete,
+            wire_endpoint: Endpoint::ChatComplete,
+            body: body.to_vec(),
+        },
+        ForwardCandidate {
+            format: ProviderFormat::Openai,
+            route_id: "route-accepted".to_string(),
+            endpoint: Endpoint::ChatComplete,
+            wire_endpoint: Endpoint::ChatComplete,
+            body: body.to_vec(),
+        },
+    ];
+    let result = svc
+        .forward_chat_completion_for_middleware(
+            ChatCompletionRequest {
+                form: None,
+                context: GatewayRequestContext {
+                    user_model: Some("org/embed".to_string()),
+                    ..Default::default()
+                },
+                endpoint_path: "/v1/chat/completions",
+                received_body: body,
+                forwarded_body: None,
+                aci_required: true,
+                aci_session_ids: Vec::new(),
+                upstream_verification_event: None,
+                requester: None,
+                e2ee: None,
+            },
+            candidates,
+            false,
+            MiddlewareReceiptJournal::default(),
+        )
+        .await
+        .unwrap();
+
+    match result {
+        MiddlewareForwardResult::Forwarded(forwarded) => {
+            assert_eq!(forwarded.selected_route, "route-accepted");
+            assert_eq!(forwarded.failed_attempts.len(), 1);
+            assert_eq!(forwarded.failed_attempts[0].route_id, "route-unaccepted");
+        }
+        _ => panic!("expected Forwarded failover success"),
+    }
+    assert_eq!(
+        *forwarded_routes.lock().unwrap(),
+        vec!["route-accepted".to_string()]
+    );
+}
