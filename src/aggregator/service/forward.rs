@@ -739,21 +739,23 @@ impl AciService {
             event.required = verification_required;
             // The model the client asked for decides whether an accepted
             // release must serve it; the route and upstream chosen for the
-            // request do not. A refusal here fails the event, so the gate
-            // below, the receipt and the failover walk treat it like any
-            // other provenance failure. A request that names no model is
-            // held to the list by the model of the upstream chosen for it.
-            let model = user_model
-                .filter(|model| !model.is_empty())
-                .unwrap_or(&prepared.model_id);
-            if let Some(reason) =
-                self.config.accepted_releases.as_ref().and_then(|releases| {
+            // request do not. Only a verified event is tested here, so a
+            // transport, quote or policy failure keeps its own cause and
+            // diagnostic. A refusal fails the event, so the gate below, the
+            // receipt and the failover walk treat it like any other provenance
+            // failure. A request that names no model is held to the list by
+            // the model of the upstream chosen for it.
+            if event.result == VerificationResult::Verified {
+                let model = user_model
+                    .filter(|model| !model.is_empty())
+                    .unwrap_or(&prepared.model_id);
+                if let Some(reason) = self.config.accepted_releases.as_ref().and_then(|releases| {
                     releases.refusal(Some(model), verification_required, event)
-                })
-            {
-                event.result = VerificationResult::Failed;
-                event.failure = VerificationFailure::ProvenanceNotAccepted;
-                event.diagnostic = Some(reason);
+                }) {
+                    event.result = VerificationResult::Failed;
+                    event.failure = VerificationFailure::ProvenanceNotAccepted;
+                    event.diagnostic = Some(reason);
+                }
             }
         }
 

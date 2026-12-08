@@ -61,6 +61,7 @@ use crate::aci::verifier::PhalaDirectProviderVerifier;
 const SCHEMA: &str = "accepted-releases/v1";
 const PROVIDER: &str = "phala-direct";
 const STATE_FILE: &str = "accepted-releases.json";
+const SIGNER_FILE: &str = "accepted-releases.signer";
 
 /// Where the list is published and who must have signed it.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -196,6 +197,9 @@ impl AcceptedReleaseList {
                 document.schema
             ));
         }
+        if document.sequence == 0 {
+            return Err("accepted releases list needs a sequence of at least 1".to_string());
+        }
         let mut models: HashMap<String, ModelReleases> = HashMap::new();
         for (name, workload) in &document.workloads {
             let mut releases = BTreeMap::new();
@@ -299,23 +303,42 @@ pub enum RefreshOutcome {
     Installed { sequence: u64, sha256: String },
 }
 
-/// The list in force, shared by the request path and the refresh task.
 #[derive(Debug)]
-pub struct AcceptedReleases {
-    current: RwLock<Arc<AcceptedReleaseList>>,
+struct AcceptedReleasesState {
+    current: Arc<AcceptedReleaseList>,
     /// When the list in force was last found signed as required (Unix
     /// seconds); `None` while it is still the seed from the measured config,
     /// or a list kept by a previous run that this one has not re-checked.
-    verified_at: RwLock<Option<u64>>,
-    /// Whether a previous run verified the list in force.
-    kept: bool,
+    verified_at: Option<u64>,
+}
+
+/// The list in force, shared by the request path and the refresh task.
+#[derive(Debug)]
+pub struct AcceptedReleases {
+    state: RwLock<AcceptedReleasesState>,
     state_path: Option<PathBuf>,
+    signer_identity: Option<String>,
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+fn write_atomic(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    let mut tmp = path.as_os_str().to_os_string();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    std::fs::write(&tmp, content)?;
+    std::fs::rename(&tmp, path)
 }
 
 impl AcceptedReleases {
-    /// Start from the seed list, or from the list a previous run verified and
-    /// kept in `state_dir` when that one is not older than the seed.
-    pub fn open(seed_path: &Path, state_dir: &Path) -> Result<Self, String> {
+    /// Start from the seed list, or from the list a previous run verified for
+    /// `signer_identity` and kept in `state_dir` when that one is not older
+    /// than the seed.
+    pub fn open(seed_path: &Path, state_dir: &Path, signer_identity: &str) -> Result<Self, String> {
         let seed_text = std::fs::read_to_string(seed_path).map_err(|err| {
             format!(
                 "failed to read accepted releases seed {}: {err}",
@@ -325,14 +348,35 @@ impl AcceptedReleases {
         let seed = AcceptedReleaseList::parse(&seed_text)
             .map_err(|err| format!("accepted releases seed {}: {err}", seed_path.display()))?;
         let state_path = state_dir.join(STATE_FILE);
+        let signer_path = state_dir.join(SIGNER_FILE);
         let kept = match std::fs::read_to_string(&state_path) {
-            Ok(text) => match AcceptedReleaseList::parse(&text) {
-                Ok(list) => Some(list),
-                Err(err) => {
-                    tracing::warn!(path = %state_path.display(), error = %err, "ignoring the kept accepted releases list");
+            Ok(text) => {
+                let signer_matches = match std::fs::read_to_string(&signer_path) {
+                    Ok(kept_signer) => kept_signer.trim() == signer_identity,
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+                    Err(err) => {
+                        return Err(format!(
+                            "failed to read kept accepted releases signer {}: {err}",
+                            signer_path.display()
+                        ))
+                    }
+                };
+                if !signer_matches {
+                    tracing::warn!(
+                        path = %state_path.display(),
+                        "ignoring the kept accepted releases list because its signer does not match"
+                    );
                     None
+                } else {
+                    match AcceptedReleaseList::parse(&text) {
+                        Ok(list) => Some(list),
+                        Err(err) => {
+                            tracing::warn!(path = %state_path.display(), error = %err, "ignoring the kept accepted releases list");
+                            None
+                        }
+                    }
                 }
-            },
+            }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
             Err(err) => {
                 return Err(format!(
@@ -341,32 +385,37 @@ impl AcceptedReleases {
                 ))
             }
         };
-        let (list, verified) = match kept {
-            Some(list) if list.sequence >= seed.sequence => (list, true),
-            _ => (seed, false),
+        let list = match kept {
+            Some(list) if list.sequence >= seed.sequence => list,
+            _ => seed,
         };
         Ok(Self {
-            current: RwLock::new(Arc::new(list)),
-            verified_at: RwLock::new(None),
-            kept: verified,
+            state: RwLock::new(AcceptedReleasesState {
+                current: Arc::new(list),
+                verified_at: None,
+            }),
             state_path: Some(state_path),
+            signer_identity: Some(signer_identity.to_string()),
         })
     }
 
     /// A fixed list held only in memory.
     pub fn fixed(list: AcceptedReleaseList) -> Self {
         Self {
-            current: RwLock::new(Arc::new(list)),
-            verified_at: RwLock::new(None),
-            kept: false,
+            state: RwLock::new(AcceptedReleasesState {
+                current: Arc::new(list),
+                verified_at: None,
+            }),
             state_path: None,
+            signer_identity: None,
         }
     }
 
     pub fn current(&self) -> Arc<AcceptedReleaseList> {
-        self.current
+        self.state
             .read()
             .expect("accepted releases lock poisoned")
+            .current
             .clone()
     }
 
@@ -375,59 +424,46 @@ impl AcceptedReleases {
     /// revoked.
     pub fn install(&self, text: &str) -> Result<RefreshOutcome, String> {
         let list = AcceptedReleaseList::parse(text)?;
-        let current = self.current();
-        if list.sha256 == current.sha256 {
-            self.mark_verified();
-            return Ok(RefreshOutcome::Unchanged {
-                sequence: current.sequence,
-            });
-        }
-        // Different bytes need a higher sequence. Two signed lists that share
-        // a sequence would otherwise let whoever serves the list choose
-        // between them, and one of them may accept a release the other revoked.
-        if list.sequence <= current.sequence {
-            return Err(format!(
-                "accepted releases list has sequence {}, not newer than {} in force",
-                list.sequence, current.sequence
-            ));
-        }
-        let outcome = RefreshOutcome::Installed {
-            sequence: list.sequence,
-            sha256: list.sha256.clone(),
+        let outcome = {
+            let mut state = self.state.write().expect("accepted releases lock poisoned");
+            if list.sha256 == state.current.sha256 {
+                state.verified_at = Some(now_secs());
+                return Ok(RefreshOutcome::Unchanged {
+                    sequence: state.current.sequence,
+                });
+            }
+            // Different bytes need a higher sequence. Two signed lists that share
+            // a sequence would otherwise let whoever serves the list choose
+            // between them, and one of them may accept a release the other revoked.
+            if list.sequence <= state.current.sequence {
+                return Err(format!(
+                    "accepted releases list has sequence {}, not newer than {} in force",
+                    list.sequence, state.current.sequence
+                ));
+            }
+            let outcome = RefreshOutcome::Installed {
+                sequence: list.sequence,
+                sha256: list.sha256.clone(),
+            };
+            state.current = Arc::new(list);
+            state.verified_at = Some(now_secs());
+            outcome
         };
-        *self
-            .current
-            .write()
-            .expect("accepted releases lock poisoned") = Arc::new(list);
-        self.mark_verified();
         // Keeping the list for the next start is best effort: a full or
         // read-only state directory must not hold back a revocation or a new
         // release. The seed stays the floor either way.
         if let Some(path) = &self.state_path {
-            let tmp = path.with_extension("json.tmp");
-            if let Err(err) = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, path))
-            {
+            let persist = self
+                .signer_identity
+                .as_deref()
+                .map(|signer| write_atomic(&path.with_file_name(SIGNER_FILE), signer.as_bytes()))
+                .transpose()
+                .and_then(|_| write_atomic(path, text.as_bytes()));
+            if let Err(err) = persist {
                 tracing::warn!(path = %path.display(), error = %err, "failed to keep the accepted releases list for the next start");
             }
         }
         Ok(outcome)
-    }
-
-    fn mark_verified(&self) {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_secs());
-        *self
-            .verified_at
-            .write()
-            .expect("accepted releases lock poisoned") = Some(now);
-    }
-
-    fn is_verified(&self) -> bool {
-        self.verified_at
-            .read()
-            .expect("accepted releases lock poisoned")
-            .is_some()
     }
 
     /// Why this upstream may not serve a request for `user_model`, or `None`
@@ -445,7 +481,9 @@ impl AcceptedReleases {
         if !(model.enforce && verification_required) {
             return None;
         }
-        if measured_compose_hash(event).is_some_and(|hash| model.releases.contains_key(hash)) {
+        if measured_compose_hash(event)
+            .is_some_and(|hash| model.releases.contains_key(&hash.to_ascii_lowercase()))
+        {
             return None;
         }
         Some(format!(
@@ -455,29 +493,30 @@ impl AcceptedReleases {
     }
 
     /// The list in force, as served to clients: its digest and sequence,
-    /// whether it was signature-verified by this process or a previous run,
+    /// when this process last confirmed it was signed as required,
     /// and the document itself.
     pub fn published(&self) -> Value {
-        let list = self.current();
+        let state = self.state.read().expect("accepted releases lock poisoned");
         json!({
-            "sha256": list.sha256,
-            "sequence": list.sequence,
-            "verified_at": *self.verified_at.read().expect("accepted releases lock poisoned"),
-            "list": list.document,
+            "sha256": state.current.sha256,
+            "sequence": state.current.sequence,
+            "verified_at": state.verified_at,
+            "list": state.current.document,
         })
     }
 
     /// The request the verifier bridge answers for one refresh.
     pub fn bridge_request(&self, config: &AcceptedReleasesConfig) -> Value {
-        let known = self.kept || self.is_verified();
+        let state = self.state.read().expect("accepted releases lock poisoned");
         json!({
             "accepted_releases": {
                 "url": config.url,
                 "signer_identity": config.signer_identity,
                 "timeout_seconds": config.request_timeout_seconds,
-                // A seed is not signature-verified, so its digest is never
-                // offered as a reason to skip verification.
-                "known_sha256": known.then(|| self.current().sha256.clone()),
+                // Only a list this process has verified against the configured
+                // signer is offered as known; a seed or a list kept from an
+                // earlier run is signature-checked on the first refresh.
+                "known_sha256": state.verified_at.map(|_| state.current.sha256.clone()),
             }
         })
     }
@@ -486,9 +525,22 @@ impl AcceptedReleases {
     pub fn apply(&self, answer: &Value) -> Result<RefreshOutcome, String> {
         match answer["result"].as_str() {
             Some("unchanged") => {
-                self.mark_verified();
+                let mut state = self.state.write().expect("accepted releases lock poisoned");
+                if state.verified_at.is_none() {
+                    return Err(
+                        "accepted releases refresh returned unchanged before the list was verified"
+                            .to_string(),
+                    );
+                }
+                if answer["sha256"].as_str() != Some(state.current.sha256.as_str()) {
+                    return Err(
+                        "accepted releases refresh returned unchanged for another digest"
+                            .to_string(),
+                    );
+                }
+                state.verified_at = Some(now_secs());
                 Ok(RefreshOutcome::Unchanged {
-                    sequence: self.current().sequence,
+                    sequence: state.current.sequence,
                 })
             }
             Some("verified") => {
@@ -643,6 +695,14 @@ mod tests {
         assert!(releases
             .refusal(Some("ORG/EMBED"), true, &event(PROVIDER, HASH_B))
             .is_some());
+        assert_eq!(
+            releases.refusal(
+                Some("ORG/EMBED"),
+                true,
+                &event(PROVIDER, &HASH_A.to_ascii_uppercase())
+            ),
+            None
+        );
     }
 
     #[test]
@@ -673,6 +733,9 @@ mod tests {
             let err = AcceptedReleaseList::parse(&text).unwrap_err();
             assert!(err.contains(expected), "{err}");
         }
+        assert!(AcceptedReleaseList::parse(&list(0, true, &[HASH_A]))
+            .unwrap_err()
+            .contains("sequence"));
         assert!(AcceptedReleaseList::parse(&list(1, true, &["ABC"])).is_err());
         // An app needs a KMS, a 40-hex app ID and nothing else.
         let good = list(1, true, &[HASH_A]);
@@ -735,8 +798,15 @@ mod tests {
         std::fs::write(&seed, list(5, true, &[HASH_A])).unwrap();
         let state = dir.path().join("state");
         std::fs::create_dir(&state).unwrap();
+        let signer = "https://github.com/o/r/.github/workflows/sign.yml@refs/heads/main";
+        let config = AcceptedReleasesConfig {
+            url: "https://lists.example/accepted-releases.json".to_string(),
+            signer_identity: signer.to_string(),
+            refresh_seconds: 300,
+            request_timeout_seconds: 30,
+        };
 
-        let releases = AcceptedReleases::open(&seed, &state).unwrap();
+        let releases = AcceptedReleases::open(&seed, &state, signer).unwrap();
         assert_eq!(releases.published()["verified_at"], Value::Null);
         // An older signed list, in which a revoked release would still be accepted.
         let err = releases
@@ -754,6 +824,7 @@ mod tests {
             .is_some());
 
         let newer = list(6, true, &[HASH_B]);
+        let newer_sha256 = hex::encode(Sha256::digest(newer.as_bytes()));
         assert!(matches!(
             releases.install(&newer).unwrap(),
             RefreshOutcome::Installed { sequence: 6, .. }
@@ -766,17 +837,52 @@ mod tests {
             .refusal(Some("org/embed"), true, &event(PROVIDER, HASH_A))
             .is_some());
 
-        // The verified list survives a restart; the seed stays the floor.
-        let reopened = AcceptedReleases::open(&seed, &state).unwrap();
+        // The verified list survives a restart for the same signer, but the
+        // new process still verifies the signature once before offering it as
+        // known_sha256.
+        let reopened = AcceptedReleases::open(&seed, &state, signer).unwrap();
         assert_eq!(reopened.current().sequence(), 6);
-        // It is offered to the bridge as known, and counts as checked again
-        // only once a refresh has confirmed it.
         assert_eq!(reopened.published()["verified_at"], Value::Null);
-        assert!(reopened.apply(&json!({"result": "unchanged"})).is_ok());
+        assert_eq!(
+            reopened.bridge_request(&config)["accepted_releases"]["known_sha256"],
+            Value::Null
+        );
+        assert!(reopened
+            .apply(&json!({"result": "unchanged", "sha256": newer_sha256}))
+            .unwrap_err()
+            .contains("before the list was verified"));
+        assert_eq!(
+            reopened
+                .apply(&json!({"result": "verified", "sha256": newer_sha256, "list": newer}))
+                .unwrap(),
+            RefreshOutcome::Unchanged { sequence: 6 }
+        );
         assert!(reopened.published()["verified_at"].is_u64());
+        assert_eq!(
+            reopened.bridge_request(&config)["accepted_releases"]["known_sha256"],
+            newer_sha256.as_str()
+        );
+        assert_eq!(
+            reopened
+                .apply(&json!({"result": "unchanged", "sha256": newer_sha256}))
+                .unwrap(),
+            RefreshOutcome::Unchanged { sequence: 6 }
+        );
+
+        // Changing signer_identity ignores the kept list from the old signer.
+        let other_signer = "https://github.com/o/other/.github/workflows/sign.yml@refs/heads/main";
+        assert_eq!(
+            AcceptedReleases::open(&seed, &state, other_signer)
+                .unwrap()
+                .current()
+                .sequence(),
+            5
+        );
+
+        // A newer seed stays the floor.
         std::fs::write(&seed, list(7, true, &[HASH_A])).unwrap();
         assert_eq!(
-            AcceptedReleases::open(&seed, &state)
+            AcceptedReleases::open(&seed, &state, signer)
                 .unwrap()
                 .current()
                 .sequence(),
@@ -800,6 +906,10 @@ mod tests {
             releases.bridge_request(&config)["accepted_releases"]["known_sha256"],
             Value::Null
         );
+        assert!(releases
+            .apply(&json!({"result": "unchanged", "sha256": releases.current().sha256()}))
+            .unwrap_err()
+            .contains("before the list was verified"));
 
         let text = list(2, true, &[HASH_B]);
         let sha256 = hex::encode(Sha256::digest(text.as_bytes()));
@@ -821,8 +931,18 @@ mod tests {
             releases.bridge_request(&config)["accepted_releases"]["known_sha256"],
             sha256.as_str()
         );
+        assert!(releases
+            .apply(&json!({"result": "unchanged", "sha256": "00"}))
+            .unwrap_err()
+            .contains("another digest"));
+        assert!(releases
+            .apply(&json!({"result": "unchanged"}))
+            .unwrap_err()
+            .contains("another digest"));
         assert_eq!(
-            releases.apply(&json!({"result": "unchanged"})).unwrap(),
+            releases
+                .apply(&json!({"result": "unchanged", "sha256": sha256}))
+                .unwrap(),
             RefreshOutcome::Unchanged { sequence: 2 }
         );
     }

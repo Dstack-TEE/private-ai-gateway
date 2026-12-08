@@ -729,7 +729,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     ) {
         (Some(config), Some(seed_path)) => {
             let releases = Arc::new(
-                AcceptedReleases::open(Path::new(seed_path), &state_dir).map_err(invalid_input)?,
+                AcceptedReleases::open(Path::new(seed_path), &state_dir, &config.signer_identity)
+                    .map_err(invalid_input)?,
             );
             let puller =
                 AcceptedReleasesPuller::new(config, releases.clone()).map_err(invalid_input)?;
@@ -1013,16 +1014,15 @@ fn spawn_accepted_releases_refresh(
                     next_delay_seconds = jittered_refresh_seconds(refresh_seconds);
                 }
                 Err(err) => {
+                    let retry = jittered_refresh_seconds(failure_delay_seconds);
                     tracing::warn!(
                         error = %err,
-                        retry_seconds = failure_delay_seconds,
+                        retry_seconds = retry,
                         "accepted releases refresh failed; retaining the list in force"
                     );
-                    next_delay_seconds = failure_delay_seconds;
-                    failure_delay_seconds = failure_delay_seconds
-                        .saturating_mul(2)
-                        .min(60)
-                        .min(refresh_seconds);
+                    next_delay_seconds = retry;
+                    failure_delay_seconds =
+                        failure_delay_seconds.saturating_mul(2).min(refresh_seconds);
                 }
             }
         }

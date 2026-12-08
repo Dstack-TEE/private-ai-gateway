@@ -59,7 +59,7 @@ def fetch(url: str, timeout: int, limit: int) -> bytes:
     if urlparse(url).scheme != "https":
         raise AcceptedReleasesError(f"{url} is not an https URL")
     with requests.get(url, timeout=timeout, stream=True, headers={"Accept": "application/json"}) as response:
-        if urlparse(response.url).scheme != "https":
+        if any(urlparse(hop.url).scheme != "https" for hop in (*response.history, response)):
             raise AcceptedReleasesError(f"{url} redirected off https")
         if response.status_code != 200:
             raise AcceptedReleasesError(f"{url} answered HTTP {response.status_code}")
@@ -98,8 +98,14 @@ def verify_signature(
             Bundle.from_json(json.dumps(bundle)), wanted
         )
         statement = json.loads(payload)
-        subjects = {subject["digest"].get("sha256") for subject in statement["subject"]}
-    except (SigstoreError, ValueError, KeyError, TypeError) as error:
+        if not isinstance(statement, dict) or not isinstance(statement.get("subject"), list):
+            raise AcceptedReleasesError(f"signature not valid for {signer_identity}: malformed in-toto statement")
+        subjects = {
+            digest.get("sha256")
+            for subject in statement["subject"]
+            if isinstance(subject, dict) and isinstance(digest := subject.get("digest"), dict)
+        }
+    except (SigstoreError, ValueError, KeyError, TypeError, AttributeError) as error:
         raise AcceptedReleasesError(f"signature not valid for {signer_identity}: {error}") from None
     if payload_type != "application/vnd.in-toto+json" or hashlib.sha256(data).hexdigest() not in subjects:
         raise AcceptedReleasesError("the signed statement is not about these bytes")

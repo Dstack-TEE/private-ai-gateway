@@ -219,9 +219,11 @@ last revocation.
 
 **Failures.** A failed fetch or verification keeps the list in force; there
 is no expiry. A verified list is kept at `<state_dir>/accepted-releases.json`
-and used at the next start when it is not older than the seed; failing to
-write it does not stop the list taking effect. Startup waits at most 20
-seconds for the first refresh and continues on the list it has.
+and used at the next start when it was verified for the same `signer_identity`
+and is not older than the seed (the first refresh after a restart still
+verifies the signature once); failing to write it does not stop the list taking
+effect. Startup waits at most 20 seconds for the first refresh and continues on
+the list it has.
 
 **What clients see.** `GET /v1/accepted-releases` returns the list in force
 and `verified_at`, the Unix time a refresh last confirmed it is the signed

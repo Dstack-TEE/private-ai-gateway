@@ -101,6 +101,20 @@ class Signature(unittest.TestCase):
             with self.subTest(attestations), self.assertRaises(ar.AcceptedReleasesError):
                 ar.load(URL, IDENTITY, get=get, verify=OFFLINE)
 
+    def test_malformed_statement_in_first_attestation_falls_through_to_valid_one(self):
+        class FakeVerifier:
+            def verify_dsse(self, bundle, wanted):
+                return ("application/vnd.in-toto+json", b'{"subject":[{"digest":null}]}')
+
+        with self.assertRaises(ar.AcceptedReleasesError):
+            ar.verify_signature(LIST, {"dummy": True}, IDENTITY, verifier=FakeVerifier())
+
+        valid_bundle = json.loads(ATTESTATIONS)["attestations"][0]["bundle"]
+        two = json.dumps({"attestations": [{"bundle": {}}, {"bundle": valid_bundle}]}).encode()
+        get, _ = server(attestations=two)
+        got = ar.load(URL, IDENTITY, get=get, verify=OFFLINE)
+        self.assertEqual((got["result"], got["sha256"]), ("verified", SHA256))
+
 
 class Fetching(unittest.TestCase):
     def test_an_unchanged_list_needs_no_attestation(self):
@@ -118,8 +132,26 @@ class Fetching(unittest.TestCase):
                 ar.bundle_url(identity, "ab" * 32)
 
     def test_only_https_is_fetched(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
         with self.assertRaisesRegex(ar.AcceptedReleasesError, "not an https URL"):
             ar.fetch("http://lists.example/accepted-releases.json", 5, 10)
+
+        class FakeResponse:
+            url = "https://final.example/list.json"
+            status_code = 200
+            history = [SimpleNamespace(url="http://downgraded.example/list.json")]
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        with patch("requests.get", return_value=FakeResponse()):
+            with self.assertRaisesRegex(ar.AcceptedReleasesError, "redirected off https"):
+                ar.fetch("https://start.example/list.json", 5, 10)
 
 
 class TrustRoot(unittest.TestCase):
