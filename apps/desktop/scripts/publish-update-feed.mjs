@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { publishedRelease, shouldAdvance } from "./release-channel.mjs";
 import { manifestTargets } from "./release-artifacts.mjs";
-import { updateFeeds } from "./update-feeds.mjs";
+import { assertPublishedVersion, updateFeeds } from "./update-feeds.mjs";
 
 const repo = process.env.GH_REPO;
 const tag = process.env.TAG;
@@ -17,6 +17,7 @@ if (!tag?.startsWith("desktop-v")) throw new Error("Invalid desktop release tag"
 const publicRoot = process.env.PKG_REPO_R2_PUBLIC_ROOT
   ?? readFileSync(new URL("../packaging/linux-repository-url.txt", import.meta.url), "utf8").trim();
 const legacyStableTag = "desktop-updates-stable";
+const legacyStableKey = `${legacyStableTag}/latest.json`;
 const gh = (...args) => execFileSync("gh", [...args, "--repo", repo], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 const metadata = JSON.parse(gh("release", "view", tag, "--json", "tagName,isDraft,isPrerelease"));
 if (metadata.isDraft) throw new Error("Draft releases cannot advance an update channel");
@@ -24,10 +25,21 @@ const release = publishedRelease(metadata.tagName, metadata.isPrerelease);
 if (release.tag !== tag) throw new Error("Release metadata does not match the requested tag");
 const releaseRoot = process.env.GITHUB_RELEASES_ROOT ?? `https://github.com/${repo}/releases/download`;
 const prefix = `${releaseRoot}/${tag}/`;
-async function request(url, options = {}, allowMissing = false) {
-  const response = await fetch(url, { ...options, signal: AbortSignal.timeout(30_000) });
-  if (allowMissing && response.status === 404) return undefined;
-  if (!response.ok) throw new Error(`Update file unavailable (${response.status}): ${url}`);
+
+class UpdateFileUnavailableError extends Error {
+  constructor(status, url) {
+    super(`Update file unavailable (${status}): ${url}`);
+    this.status = status;
+  }
+}
+
+async function request(url, { signal = AbortSignal.timeout(30_000), ...options } = {}, allowMissing = false) {
+  const response = await fetch(url, { ...options, signal });
+  if (!response.ok) {
+    await response.body?.cancel();
+    if (allowMissing && response.status === 404) return undefined;
+    throw new UpdateFileUnavailableError(response.status, url);
+  }
   return response;
 }
 
@@ -47,18 +59,18 @@ async function readVersion(response, key) {
   return version;
 }
 
-async function readLegacyStableVersion() {
-  const url = `${releaseRoot}/${legacyStableTag}/latest.json`;
+async function readLegacyStableVersion(signal) {
+  const url = `${releaseRoot}/${legacyStableKey}`;
   return readVersion(await request(url, {
     headers: { "Cache-Control": "no-cache" },
-  }), `${legacyStableTag}/latest.json`);
+    signal,
+  }, Boolean(signal)), legacyStableKey);
 }
 
-async function assertPublishedVersion(key, expected, read) {
-  const served = await read();
-  if (served !== expected) {
-    throw new Error(`Read-back mismatch for ${key}: expected ${expected}, served ${served ?? "missing"}`);
-  }
+function isTransientReadError(error) {
+  if (error instanceof UpdateFileUnavailableError) return error.status >= 500 && error.status < 600;
+  // Node fetch reports connection failures during the request or body read.
+  return error instanceof TypeError && (error.message === "fetch failed" || error.message === "terminated");
 }
 
 function upload(key, contentType, input) {
@@ -126,9 +138,10 @@ async function publishLegacyStable(candidate) {
     await writeFile(file, `${JSON.stringify(candidate, null, 2)}\n`);
     gh("release", "upload", legacyStableTag, file, "--clobber");
     await assertPublishedVersion(
-      `${legacyStableTag}/latest.json`,
+      legacyStableKey,
       release.version,
       readLegacyStableVersion,
+      { timeoutMs: 150_000, shouldRetry: isTransientReadError },
     );
     console.log(`Advanced legacy stable feed to ${release.version}`);
   } finally {
