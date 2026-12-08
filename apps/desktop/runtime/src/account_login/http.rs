@@ -84,6 +84,7 @@ pub(super) fn account_error(status: StatusCode, data: &Value) -> Error {
         Some("account_setup_unavailable" | "account_service_unavailable" | "organization_unavailable" | "authorization_unavailable") => "Account setup is temporarily unavailable. Try signing in again.",
         Some("device_disabled") => "This device key was disabled. Manage it in RedPill Keys before signing in again.",
         Some("subscription_keys_disabled") => "Subscription keys are currently unavailable. Choose Balance to continue.",
+        Some("subscription_personal_org_only") => "Subscriptions work only in your personal organization. Choose Balance or switch to your personal organization.",
         Some("no_active_subscription") => "This account has no active API subscription. Choose Balance or renew your subscription.",
         Some("subscription_key_limit_reached") => "This subscription has reached its key limit. Free a key slot in RedPill Keys or choose Balance.",
         Some("device_migration_required" | "device_credential_mismatch") => "This device credential needs repair in RedPill Keys.",
