@@ -51,7 +51,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -61,7 +61,6 @@ use crate::aci::verifier::PhalaDirectProviderVerifier;
 const SCHEMA: &str = "accepted-releases/v1";
 const PROVIDER: &str = "phala-direct";
 const STATE_FILE: &str = "accepted-releases.json";
-const SIGNER_FILE: &str = "accepted-releases.signer";
 
 /// Where the list is published and who must have signed it.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -303,6 +302,13 @@ pub enum RefreshOutcome {
     Installed { sequence: u64, sha256: String },
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeptState {
+    signer_identity: String,
+    list: String,
+}
+
 #[derive(Debug)]
 struct AcceptedReleasesState {
     current: Arc<AcceptedReleaseList>,
@@ -348,27 +354,10 @@ impl AcceptedReleases {
         let seed = AcceptedReleaseList::parse(&seed_text)
             .map_err(|err| format!("accepted releases seed {}: {err}", seed_path.display()))?;
         let state_path = state_dir.join(STATE_FILE);
-        let signer_path = state_dir.join(SIGNER_FILE);
         let kept = match std::fs::read_to_string(&state_path) {
-            Ok(text) => {
-                let signer_matches = match std::fs::read_to_string(&signer_path) {
-                    Ok(kept_signer) => kept_signer.trim() == signer_identity,
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
-                    Err(err) => {
-                        return Err(format!(
-                            "failed to read kept accepted releases signer {}: {err}",
-                            signer_path.display()
-                        ))
-                    }
-                };
-                if !signer_matches {
-                    tracing::warn!(
-                        path = %state_path.display(),
-                        "ignoring the kept accepted releases list because its signer does not match"
-                    );
-                    None
-                } else {
-                    match AcceptedReleaseList::parse(&text) {
+            Ok(text) => match serde_json::from_str::<KeptState>(&text) {
+                Ok(kept) if kept.signer_identity == signer_identity => {
+                    match AcceptedReleaseList::parse(&kept.list) {
                         Ok(list) => Some(list),
                         Err(err) => {
                             tracing::warn!(path = %state_path.display(), error = %err, "ignoring the kept accepted releases list");
@@ -376,7 +365,18 @@ impl AcceptedReleases {
                         }
                     }
                 }
-            }
+                Ok(_) => {
+                    tracing::warn!(
+                        path = %state_path.display(),
+                        "ignoring the kept accepted releases list because its signer does not match"
+                    );
+                    None
+                }
+                Err(err) => {
+                    tracing::warn!(path = %state_path.display(), error = %err, "ignoring the kept accepted releases list");
+                    None
+                }
+            },
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
             Err(err) => {
                 return Err(format!(
@@ -452,13 +452,16 @@ impl AcceptedReleases {
         // Keeping the list for the next start is best effort: a full or
         // read-only state directory must not hold back a revocation or a new
         // release. The seed stays the floor either way.
-        if let Some(path) = &self.state_path {
-            let persist = self
-                .signer_identity
-                .as_deref()
-                .map(|signer| write_atomic(&path.with_file_name(SIGNER_FILE), signer.as_bytes()))
-                .transpose()
-                .and_then(|_| write_atomic(path, text.as_bytes()));
+        if let (Some(path), Some(signer_identity)) =
+            (&self.state_path, self.signer_identity.as_ref())
+        {
+            let kept = KeptState {
+                signer_identity: signer_identity.clone(),
+                list: text.to_string(),
+            };
+            let persist = serde_json::to_vec(&kept)
+                .map_err(std::io::Error::other)
+                .and_then(|bytes| write_atomic(path, &bytes));
             if let Err(err) = persist {
                 tracing::warn!(path = %path.display(), error = %err, "failed to keep the accepted releases list for the next start");
             }
