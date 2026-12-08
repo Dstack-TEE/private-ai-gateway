@@ -1,23 +1,24 @@
 import { join } from "shlex";
-import type { ModelSummary } from "../../shared/contracts";
+import type { ModelKind, ModelSummary } from "../../shared/contracts";
 
-export type ExampleKind = "chat" | "images" | "transcription" | "decisions";
+export type ExampleKind = "chat" | "images" | "transcription" | "embeddings" | "decisions";
 export type ExampleLanguage = "curl" | "python" | "javascript";
 
 const paths: Record<ExampleKind, string> = {
   chat: "/v1/chat/completions",
   images: "/v1/images/generations",
   transcription: "/v1/audio/transcriptions",
+  embeddings: "/v1/embeddings",
   decisions: "/v1/systemone",
 };
 
-// Media models need an explicit output modality, as the Local API routes them.
-const outputs = (modality: string) => (model: ModelSummary) => model.outputModalities.includes(modality);
+const ofKind = (kind: ModelKind) => (model: ModelSummary) => model.kind === kind;
 const accepts: Record<ExampleKind, (model: ModelSummary) => boolean> = {
   chat: (model) => model.supportedEndpoints?.includes(paths.chat) ?? true,
-  images: outputs("image"),
-  transcription: outputs("transcription"),
-  decisions: outputs("decisions"),
+  images: ofKind("image"),
+  transcription: ofKind("transcription"),
+  embeddings: ofKind("embeddings"),
+  decisions: ofKind("decisions"),
 };
 
 /** The catalog models an example of this kind can call. */
@@ -26,6 +27,7 @@ export function exampleModels(kind: ExampleKind, models: ModelSummary[]): ModelS
 }
 
 const imagePrompt = "A watercolor lighthouse at dawn";
+const embeddingInput = "Private AI Proxy keeps requests verified";
 const audioFile = "audio.wav";
 // cURL saves the base64 response instead of printing it. The SDK examples name
 // the image by its bytes, since a provider may return JPEG whatever was asked.
@@ -38,7 +40,9 @@ export function localApiExample(kind: ExampleKind, language: ExampleLanguage, en
     ? { model, messages: [{ role: "user", content: "Hello" }] }
     : kind === "images"
       ? { model, prompt: imagePrompt, n: 1, size: "512x512" }
-      : { model, state: { ticket: "App crashes on login after update" }, questions: { bug: { type: "noul", instructions: "Is this a bug report?" } } };
+      : kind === "embeddings"
+        ? { model, input: embeddingInput }
+        : { model, state: { ticket: "App crashes on login after update" }, questions: { bug: { type: "noul", instructions: "Is this a bug report?" } } };
   const payload = JSON.stringify(body, null, 2);
   if (language === "curl") {
     return [
@@ -63,11 +67,13 @@ export function localApiExample(kind: ExampleKind, language: ExampleLanguage, en
   if (language === "python") {
     const client = `from openai import OpenAI\n\nclient = OpenAI(\n    api_key=${key},\n    base_url=${baseUrl},\n)\n\n`;
     if (kind === "images") return `import base64\n\n${client}response = client.images.generate(\n    model=${name},\n    prompt=${JSON.stringify(imagePrompt)},\n    n=1,\n    size="512x512",\n)\ndata = base64.b64decode(response.data[0].b64_json)\nname = "image.png" if data.startswith(b"\\x89PNG\\r\\n\\x1a\\n") else "image.jpg"\nwith open(name, "wb") as image:\n    image.write(data)\nprint("Saved", name)`;
+    if (kind === "embeddings") return `${client}response = client.embeddings.create(\n    model=${name},\n    input=${JSON.stringify(embeddingInput)},\n)\nprint(len(response.data[0].embedding), "dimensions")`;
     if (kind === "transcription") return `${client}with open("${audioFile}", "rb") as audio:\n    transcription = client.audio.transcriptions.create(\n        model=${name},\n        file=audio,\n        response_format="json",\n    )\nprint(transcription.text)`;
     return `${client}response = client.chat.completions.create(\n    model=${name},\n    messages=[{"role": "user", "content": "Hello"}],\n)\nprint(response.choices[0].message.content)`;
   }
   const client = `import OpenAI from "openai";\n\nconst client = new OpenAI({\n  baseURL: ${baseUrl},\n  apiKey: ${key},\n});\n\n`;
   if (kind === "images") return `import { writeFile } from "node:fs/promises";\n${client}const response = await client.images.generate(${payload});\nconst data = Buffer.from(response.data[0].b64_json, "base64");\nconst name = data.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex")) ? "image.png" : "image.jpg";\nawait writeFile(name, data);\nconsole.log("Saved", name);`;
+  if (kind === "embeddings") return `${client}const response = await client.embeddings.create(${payload});\nconsole.log(response.data[0].embedding.length, "dimensions");`;
   if (kind === "transcription") return `import fs from "node:fs";\n${client}const transcription = await client.audio.transcriptions.create({\n  model: ${name},\n  file: fs.createReadStream("${audioFile}"),\n  response_format: "json",\n});\nconsole.log(transcription.text);`;
   return `${client}const response = await client.chat.completions.create(${payload});\nconsole.log(response.choices[0].message.content);`;
 }

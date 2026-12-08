@@ -4,7 +4,7 @@ import type { useAgents } from "../hooks/use-agents";
 import type { useUpdates } from "../updates";
 
 /** The pages in sidebar order, which Ctrl+1–4 (⌘1–4 on macOS) show in the desktop app. */
-export const PAGE_SHORTCUTS = ["overview", "agents", "usage", "settings"] as const;
+export const PAGE_SHORTCUTS = ["overview", "agents", "usage", "models", "settings"] as const;
 
 export type AppDialog =
   | { kind: "profiles"; repair: boolean }

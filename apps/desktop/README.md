@@ -104,7 +104,11 @@ Image generation additionally requires the model to advertise `image` in
 `output_modalities` and the remote gateway to support the endpoint. Image
 responses pass through unchanged, including `data[].b64_json`; usage and cost
 are captured when reported by the service, with a 64 MiB capture limit for
-image responses. Missing usage is not estimated. The request body limit is
+image responses. Usage also records the images a successful response returned
+(`len(data)`, which the gateway bills), and a transcription's billed seconds
+(`usage.seconds` when `usage.type` is `duration`); the app and
+`pap usage list` show them in place of a media request's zero token counts.
+Missing usage is not estimated. The request body limit is
 32 MiB and the upstream call timeout is 660 seconds.
 
 Audio transcription accepts multipart/form-data with a unique UTF-8 `model`
@@ -237,6 +241,14 @@ image and transcription surfaces require an explicit `image` or
 `transcription` output modality. Models are listed newest first (the entry's
 `created` time), then by id, wherever the catalog is shown: `GET /v1/models`,
 the app, and connected agents' pickers.
+
+The app's Models page and `pap models list` give each model a kind, derived
+from `output_modalities` in the RedPill web catalog's order: `decisions`,
+`embeddings`, `transcription`, then `image` for a model that outputs images
+but no text; everything else is a chat model. Prices are shown in the kind's
+unit: per million input and output tokens, per image (`image_generation`), or
+per minute of audio (`audio_transcription`, which the catalog prices per
+second).
 
 The catalog is read when a session is verified and again every 10 minutes
 while it is protected (`pap models list --refresh` reads it at once). A request

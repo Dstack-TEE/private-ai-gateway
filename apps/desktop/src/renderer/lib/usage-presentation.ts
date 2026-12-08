@@ -23,12 +23,49 @@ export function agentName(id?: string): string {
   return AGENTS.find((agent) => agent.id === id)?.name ?? id ?? "Unknown client";
 }
 
-export function usageTokens(item: RequestActivity) {
+export function usageTokens(item: Pick<RequestActivity, "inputTokens" | "outputTokens">) {
   return item.inputTokens === undefined && item.outputTokens === undefined ? undefined : (item.inputTokens ?? 0) + (item.outputTokens ?? 0);
 }
 
 export function formatTokens(tokens: number): string {
   return formatCompact(tokens);
+}
+
+/** A billed audio duration such as "45s", "2m 05s" or "1h 02m 05s", as the RedPill web usage table writes it. */
+export function formatAudioDuration(totalSeconds: number): string {
+  const seconds = Math.max(Math.round(totalSeconds), 0);
+  if (seconds < 60) return `${seconds}s`;
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  const remainder = String(seconds % 60).padStart(2, "0");
+  if (hours === 0) return `${minutes}m ${remainder}s`;
+  return `${hours.toLocaleString()}h ${String(minutes).padStart(2, "0")}m ${remainder}s`;
+}
+
+type UsageFigures = Pick<RequestActivity, "inputTokens" | "outputTokens" | "imageCount" | "audioSeconds">;
+
+/** Whether a record or summary reports billed images or audio. */
+export function hasMediaUsage(item: UsageFigures): boolean {
+  return (item.imageCount ?? 0) > 0 || (item.audioSeconds ?? 0) > 0;
+}
+
+/**
+ * What a record or summary used, each as a figure and its unit: billed
+ * images and audio, then tokens. As on the RedPill web, a media request's
+ * zero token counts are left out; nothing missing is estimated.
+ */
+export function usageParts(item: UsageFigures): { value: string; unit: string }[] {
+  const parts: { value: string; unit: string }[] = [];
+  if (item.imageCount) parts.push({ value: item.imageCount.toLocaleString(), unit: item.imageCount === 1 ? "image" : "images" });
+  if (item.audioSeconds) parts.push({ value: formatAudioDuration(item.audioSeconds), unit: "audio" });
+  const tokens = usageTokens(item);
+  if (tokens !== undefined && (tokens > 0 || parts.length === 0)) parts.push({ value: formatTokens(tokens), unit: "tokens" });
+  return parts;
+}
+
+/** The billed images and audio of a summary, such as "2 images · 1m 05s audio"; each figure stays on one line. */
+export function formatMediaUsage(summary: Pick<UsageFigures, "imageCount" | "audioSeconds">): string {
+  return usageParts({ imageCount: summary.imageCount, audioSeconds: summary.audioSeconds }).map((part) => `${part.value} ${part.unit}`.replaceAll(" ", "\u00a0")).join(" · ");
 }
 
 export function currency(value: number): string {

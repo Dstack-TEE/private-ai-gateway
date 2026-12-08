@@ -3,7 +3,7 @@ import { ChevronDown, CircleHelp, Info, Plus, RefreshCw, RotateCw, Settings, Tri
 import { Link } from "@tanstack/react-router";
 import { Button, buttonVariants } from "../components/ui/button";
 import { StateLabel } from "../components/state-label";
-import { currency, formatTokens } from "../lib/usage-presentation";
+import { currency, formatMediaUsage, formatTokens } from "../lib/usage-presentation";
 import { Card, CardHeader, CardTitle, CardDescription, CardAction, CardContent } from "../components/ui/card";
 import { Separator } from "../components/ui/separator";
 import { IconButton } from "../components/controls";
@@ -253,13 +253,17 @@ function SessionSummary({ summary, active }: { summary: UsageSummary; active: bo
     <CardContent className="mt-auto flex min-w-0 items-stretch gap-3" role="group" aria-label="Usage in this session">
       {[
         ["Requests", active ? summary.requests.toLocaleString() : "—"],
-        ["Tokens", active ? formatTokens(totalTokens) : "—"],
-        ["Estimated cost", active ? currency(summary.costUsd) : "—"],
-      ].map(([label, value], index) => <React.Fragment key={label}>
+        // Billed images and audio, once the session has some, go under the tokens.
+        ["Tokens", active ? formatTokens(totalTokens) : "—", active ? formatMediaUsage(summary) : ""],
+        ["Cost", active ? currency(summary.costUsd) : "—"],
+      ].map(([label, value, detail], index) => <React.Fragment key={label}>
         {index > 0 && <Separator orientation="vertical" className="h-auto self-stretch" />}
         <div className="flex min-w-0 flex-1 flex-col justify-between gap-2">
           <span className="text-xs text-muted-foreground">{label}</span>
-          <strong className="truncate text-xl font-semibold tabular-nums">{value}</strong>
+          <span className="grid gap-0.5">
+            <strong className="truncate text-xl font-semibold tabular-nums">{value}</strong>
+            {detail && <small className="text-xs text-muted-foreground">{detail}</small>}
+          </span>
         </div>
       </React.Fragment>)}
     </CardContent>
