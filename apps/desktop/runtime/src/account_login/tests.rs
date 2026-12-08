@@ -840,6 +840,7 @@ fn account_errors_name_what_the_user_can_do() {
         ("organization_unavailable", "Account setup is temporarily unavailable. Try signing in again."),
         ("authorization_unavailable", "Account setup is temporarily unavailable. Try signing in again."),
         ("device_disabled", "This device key was disabled. Manage it in RedPill Keys before signing in again."),
+        ("subscription_personal_org_only", "Subscriptions work only in your personal organization. Choose Balance or switch to your personal organization."),
         ("device_migration_required", "This device credential needs repair in RedPill Keys."),
         ("device_credential_mismatch", "This device credential needs repair in RedPill Keys."),
         ("invalid_authorization", "Your authorization is no longer valid. Sign in again."),

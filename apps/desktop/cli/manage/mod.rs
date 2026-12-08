@@ -575,7 +575,22 @@ fn profiles(client: &Client, global: &Global, command: &Profiles) -> Result<Valu
     };
     match command {
         Profiles::List => value(client.state()?.profiles),
-        Profiles::Show { id } => value(find(client.state()?.profiles, id)?),
+        Profiles::Show { id } => {
+            let profile = find(client.state()?.profiles, id)?;
+            let balance = (profile.provider == ServiceProvider::Redpill)
+                .then(|| {
+                    client
+                        .call(rpc::GetAccountBalance {
+                            target: AccountBalanceTarget::Profile {
+                                profile_id: profile.id.clone(),
+                            },
+                        })
+                        .ok()
+                        .flatten()
+                })
+                .flatten();
+            profile_value(&profile, balance)
+        }
         Profiles::Import { file } => {
             let backup = desktop_core::maintenance::ProfileBackup::read(file)?;
             confirm(
@@ -728,6 +743,19 @@ fn profiles(client: &Client, global: &Global, command: &Profiles) -> Result<Valu
             })?)
         }
     }
+}
+
+fn profile_value(
+    profile: &ConfidentialProfile,
+    balance: Option<AccountBalance>,
+) -> Result<Value, CallError> {
+    let mut result = value(profile)?;
+    if let Some(balance) = balance.filter(|balance| balance.used_percent.is_some()) {
+        result["planName"] = balance.plan_name.map(Value::String).unwrap_or(Value::Null);
+        result["usedPercent"] = Value::from(balance.used_percent.unwrap_or_default());
+        result["resetsAt"] = balance.resets_at.map(Value::String).unwrap_or(Value::Null);
+    }
+    Ok(result)
 }
 
 /// The endpoint for a profile: Phala and RedPill always use their service URL,
@@ -1557,6 +1585,38 @@ mod tests {
         assert_eq!(url(Custom, None, Some(&custom)), Some(custom.clone()));
         assert_eq!(url(Custom, Some(&custom), None), Some(custom.clone()));
         assert_eq!(url(Custom, None, None), None);
+    }
+
+    #[test]
+    fn profile_json_includes_subscription_usage_only_when_available() {
+        let profile: ConfidentialProfile = serde_json::from_value(serde_json::json!({
+            "id": "work",
+            "name": "Work",
+            "provider": "redpill",
+            "remoteUrl": "https://rapid.api.redpill.ai",
+            "auth": {"kind": "apiKey"},
+            "credentialSaved": true
+        }))
+        .unwrap();
+        let balance = AccountBalance {
+            balance_usd: None,
+            can_top_up: false,
+            organization_id: None,
+            granted_usd: None,
+            scope: AccountScope::default(),
+            used_percent: Some(20),
+            resets_at: Some("2026-12-07T08:00:00.000Z".into()),
+            plan_name: Some("Pro".into()),
+            subscription_inactive: false,
+        };
+        let output = profile_value(&profile, Some(balance)).unwrap();
+        assert_eq!(output["planName"], "Pro");
+        assert_eq!(output["usedPercent"], 20);
+        assert_eq!(output["resetsAt"], "2026-12-07T08:00:00.000Z");
+        let unavailable = profile_value(&profile, None).unwrap();
+        assert!(unavailable.get("planName").is_none());
+        assert!(unavailable.get("usedPercent").is_none());
+        assert!(unavailable.get("resetsAt").is_none());
     }
 
     #[test]

@@ -4,7 +4,8 @@ use desktop_core::client::CallError;
 use serde_json::Value;
 
 use super::{
-    Action, Agents, App, Models, Profiles, Service, Settings, Token, Usage, WebUi, WebUiPassword,
+    account, Action, Agents, App, Models, Profiles, Service, Settings, Token, Usage, WebUi,
+    WebUiPassword,
 };
 use crate::Global;
 use private_ai_proxy::safe;
@@ -89,7 +90,8 @@ pub(super) fn render(action: &Action, value: &Value) -> String {
                 }
                 result
             }
-            Profiles::Show { .. } | Profiles::Import { .. } => details(value),
+            Profiles::Show { .. } => profile_details(value),
+            Profiles::Import { .. } => details(value),
         },
         Action::Agents { command } => match command {
             Agents::Connect { dry_run: true, .. } | Agents::Disconnect { dry_run: true, .. } => {
@@ -492,6 +494,27 @@ pub(super) fn details(value: &Value) -> String {
     }
 }
 
+fn profile_details(value: &Value) -> String {
+    let mut profile = value.clone();
+    let usage = profile.as_object_mut().and_then(|fields| {
+        let used = fields.remove("usedPercent")?.as_u64()?;
+        let plan = fields.remove("planName");
+        let reset = fields.remove("resetsAt");
+        Some((plan, used, reset))
+    });
+    let mut result = details(&profile);
+    if let Some((plan, used, reset)) = usage {
+        let plan = plan.and_then(|value| value.as_str().map(str::to_owned));
+        let reset = reset.and_then(|value| value.as_str().map(str::to_owned));
+        result.push('\n');
+        result.push_str(&account::weekly_usage_line(plan.as_deref(), used as u8));
+        if let Some(reset) = reset.as_deref() {
+            result.push_str(&format!("\nResets at {}.", safe(reset)));
+        }
+    }
+    result
+}
+
 fn field_details<'a>(fields: impl Iterator<Item = (&'a str, &'a Value)>) -> String {
     fields
         .filter(|(_, value)| !value.is_null())
@@ -597,6 +620,26 @@ mod tests {
         assert_eq!(
             details(&serde_json::json!({ "field\nlabel": field })),
             "Field label: x [PASS] forged field"
+        );
+    }
+
+    #[test]
+    fn profile_details_renders_subscription_usage_and_omits_unavailable_usage() {
+        let value = serde_json::json!({
+            "id": "work",
+            "name": "Work",
+            "provider": "redpill",
+            "usedPercent": 20,
+            "planName": "Pro",
+            "resetsAt": "2026-12-07T08:00:00.000Z"
+        });
+        assert_eq!(
+            profile_details(&value),
+            "Id: work\nName: Work\nProvider: redpill\nPro · Weekly subscription usage · 20% used\nResets at 2026-12-07T08:00:00.000Z."
+        );
+        assert_eq!(
+            profile_details(&serde_json::json!({"id": "work", "provider": "redpill"})),
+            "Id: work\nProvider: redpill"
         );
     }
 
