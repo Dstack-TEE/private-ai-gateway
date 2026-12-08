@@ -21,11 +21,13 @@ use std::time::Duration;
 
 use crate::aci::types::AttestationReport;
 use crate::capture::{tee, CompletionHook, StreamEnd};
-use agent_bridge::proxy::{hop_by_hop_names, ForwardContext, IMAGE_EDITS_MAX_BODY_BYTES};
+use agent_bridge::proxy::{
+    hop_by_hop_names, ForwardContext, IMAGE_EDITS_MAX_BODY_BYTES, MAX_BODY_BYTES,
+};
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::Response;
-use axum::Router;
+use axum::{routing::post, Router};
 use desktop_core::contracts::ResponseInterruption;
 use desktop_core::listen::http_endpoint;
 use desktop_runtime::verifier_session::{IdentityEvent, VerifierEvent, VerifierEventSink};
@@ -854,10 +856,14 @@ fn build_proxy_router(state: Arc<ProxyState>) -> Router {
     // (Appendix B) keep working. POST is the inference surface (§5.1) and
     // gets the receipt check; everything else is read-only passthrough.
     Router::new()
+        .route(
+            "/v1/images/edits",
+            post(proxy).layer(axum::extract::DefaultBodyLimit::max(
+                IMAGE_EDITS_MAX_BODY_BYTES,
+            )),
+        )
         .fallback(proxy)
-        .layer(axum::extract::DefaultBodyLimit::max(
-            IMAGE_EDITS_MAX_BODY_BYTES,
-        ))
+        .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY_BYTES))
         .with_state(state)
 }
 

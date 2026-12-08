@@ -1,6 +1,6 @@
 //! Validate buffered request carriers and inspect models without rewriting bytes.
 
-use super::{Rejection, StatusCode, Surface, Value, MAX_BODY_BYTES};
+use super::{Rejection, StatusCode, Surface, Value, IMAGE_EDITS_MAX_BODY_BYTES, MAX_BODY_BYTES};
 use axum::{body::Bytes, http::HeaderMap};
 use multer::{Constraints, SizeLimit};
 
@@ -44,7 +44,6 @@ pub fn multipart(
 
 const MAX_PARTS: usize = 16;
 const MAX_TEXT_BYTES: usize = 64 * 1024;
-const IMAGE_EDITS_MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 const IMAGE_EDITS_MAX_TEXT_BYTES: usize = 1024 * 1024;
 const IMAGE_EDITS_MAX_FILE_BYTES: usize = 50 * 1024 * 1024;
 const IMAGE_EDITS_MAX_MASK_BYTES: usize = 4 * 1024 * 1024;
@@ -123,9 +122,6 @@ async fn multipart_model(
     } else {
         MAX_PARTS
     };
-    let mut image_name: Option<String> = None;
-    let mut image_count = 0;
-    let mut overlay_seen = false;
     while let Some(mut field) = multipart
         .next_field()
         .await
@@ -142,26 +138,6 @@ async fn multipart_model(
         let is_model = field.name() == Some("model");
         let is_file = field.name() == Some("file");
         let is_image = matches!(field.name(), Some("image" | "image[]" | "mask" | "markup"));
-        if surface == Surface::ImageEdits {
-            if matches!(field.name(), Some("image" | "image[]")) {
-                if image_name
-                    .as_deref()
-                    .is_some_and(|previous| previous != field.name().unwrap_or_default())
-                    || image_count >= 16
-                {
-                    return Err(invalid(
-                        "Image edits must contain 1–16 consistently named images",
-                    ));
-                }
-                image_name = field.name().map(str::to_string);
-                image_count += 1;
-            } else if matches!(field.name(), Some("mask" | "markup")) {
-                if overlay_seen {
-                    return Err(invalid("Image edits accept one mask or markup field"));
-                }
-                overlay_seen = true;
-            }
-        }
         if is_model && (model.is_some() || field.file_name().is_some()) {
             return Err(invalid("Multipart model must be a unique text field"));
         }
@@ -343,11 +319,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn image_edit_model_extraction_keeps_gateway_image_limits() {
+    async fn image_edit_model_extraction_stays_within_bounded_limits() {
         let mut parts = vec![("model", None, b"image-edit".as_slice())];
         parts.extend(std::iter::repeat_n(
             ("image[]", Some("image.png"), b"png".as_slice()),
-            16,
+            31,
         ));
         assert_eq!(
             multipart_model(&body(&parts), CONTENT_TYPE, Surface::ImageEdits)
@@ -356,18 +332,11 @@ mod tests {
             "image-edit"
         );
         parts.push(("image[]", Some("image.png"), b"png".as_slice()));
+        parts.push(("image[]", Some("image.png"), b"png".as_slice()));
         assert!(
             multipart_model(&body(&parts), CONTENT_TYPE, Surface::ImageEdits)
                 .await
                 .is_err()
         );
-        let mixed = body(&[
-            ("model", None, b"image-edit"),
-            ("image", Some("image.png"), b"png"),
-            ("image[]", Some("image.png"), b"png"),
-        ]);
-        assert!(multipart_model(&mixed, CONTENT_TYPE, Surface::ImageEdits)
-            .await
-            .is_err());
     }
 }

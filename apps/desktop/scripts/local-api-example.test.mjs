@@ -235,7 +235,10 @@ class OpenAI:
         calls.append(kwargs)
         self.images = types.SimpleNamespace(generate=self.generate)
         self.embeddings = types.SimpleNamespace(create=self.embed)
-        self.audio = types.SimpleNamespace(transcriptions=types.SimpleNamespace(create=self.transcribe))
+        self.audio = types.SimpleNamespace(
+            transcriptions=types.SimpleNamespace(create=self.transcribe),
+            speech=types.SimpleNamespace(with_streaming_response=types.SimpleNamespace(create=self.speech)),
+        )
     def generate(self, **kwargs):
         calls.append(kwargs)
         return types.SimpleNamespace(data=[types.SimpleNamespace(b64_json=${JSON.stringify(b64)})])
@@ -245,6 +248,13 @@ class OpenAI:
     def transcribe(self, file, **kwargs):
         calls.append({**kwargs, "file": file.name, "content": file.read().decode()})
         return types.SimpleNamespace(text="Hello there")
+    def speech(self, **kwargs):
+        calls.append(kwargs)
+        class Response:
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+            def stream_to_file(self, path): open(path, "wb").write(b"speech")
+        return Response()
 sys.modules["openai"] = types.SimpleNamespace(OpenAI=OpenAI)
 exec(sys.argv[1])
 print(json.dumps(calls))
@@ -284,4 +294,10 @@ test("the transcription Python example uploads audio.wav and prints the text", {
   const { output } = runPython(localApiExample("transcription", "python", "http://127.0.0.1:4190", model, key));
   assert.equal(output[0], "Hello there");
   assert.deepEqual(JSON.parse(output[1]), [{ api_key: key, base_url: "http://127.0.0.1:4190/v1" }, { model, response_format: "json", file: "audio.wav", content: "RIFF stand-in" }]);
+});
+
+test("the speech Python example streams audio to a file", { skip: process.platform === "win32" }, () => {
+  const { output } = runPython(localApiExample("speech", "python", "http://127.0.0.1:4190", model, key));
+  assert.equal(output[0], "Saved speech.mp3");
+  assert.deepEqual(JSON.parse(output[1]), [{ api_key: key, base_url: "http://127.0.0.1:4190/v1" }, speech]);
 });

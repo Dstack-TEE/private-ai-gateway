@@ -254,7 +254,7 @@ The app's Models page and `pap models list` give each model a kind, derived
 from `output_modalities` in the RedPill web catalog's order: `decisions`,
 `embeddings`, `transcription`, then `image` for a model that outputs images
 but no text, with `speech` and `rerank` selected from their explicit output
-modalities and endpoint advertisements. Everything else is a chat model.
+modalities. Everything else is a chat model.
 Prices are shown in the kind's unit: per million input and output tokens, per
 image (`image_generation`), per minute of audio (`audio_transcription`), or
 per million speech characters (`speech`).

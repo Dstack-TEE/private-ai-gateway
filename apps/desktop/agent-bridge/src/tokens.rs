@@ -368,6 +368,9 @@ mod tests {
             assert!(!agent_allows(agent.id(), "/v1/images/generations"));
             assert!(!agent_allows(agent.id(), "/v1/audio/transcriptions"));
             assert!(!agent_allows(agent.id(), EMBEDDINGS_PATH));
+            assert!(!agent_allows(agent.id(), "/v1/audio/speech"));
+            assert!(!agent_allows(agent.id(), "/v1/rerank"));
+            assert!(!agent_allows(agent.id(), "/v1/images/edits"));
         }
         assert!(!agent_allows("codex", "/v1/systemone"));
         assert!(!agent_allows("claude-code", "/v1/systemone"));
