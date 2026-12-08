@@ -822,11 +822,12 @@ fn assert_local_api_drain(finish_in_time: bool, stop_endpoint: bool) {
                 ListenConfig::default(),
             )
             .unwrap();
-        let mut response = reqwest::Client::builder()
+        let client = reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(25))
             .build()
-            .unwrap()
+            .unwrap();
+        let mut response = client
             .get(format!("http://{address}/v1/usage"))
             .bearer_auth(&token)
             .send()
@@ -845,29 +846,30 @@ fn assert_local_api_drain(finish_in_time: bool, stop_endpoint: bool) {
             return;
         }
 
-        if !finish_in_time {
-            tokio::time::pause();
-        }
         let budget = crate::server::LOCAL_API_DRAIN_BUDGET;
         let deadline = Instant::now() + budget;
         let worker = runtime.clone();
         let mut shutdown =
             tokio::spawn(async move { worker.shutdown(ShutdownMode::Quit, true, deadline).await });
-        while !runtime.proxy.draining() {
-            tokio::task::yield_now().await;
-        }
-        let retry = loop {
-            match reqwest::Client::new()
-                .get(format!("http://{address}/v1/usage"))
-                .bearer_auth(&token)
-                .send()
-                .await
-            {
-                Ok(response) => break response,
-                Err(error) if error.is_connect() => tokio::task::yield_now().await,
-                Err(error) => panic!("request during drain failed: {error}"),
+        let retry = tokio::time::timeout(Duration::from_secs(5), async {
+            while !runtime.proxy.draining() {
+                tokio::task::yield_now().await;
             }
-        };
+            loop {
+                match client
+                    .get(format!("http://{address}/v1/usage"))
+                    .bearer_auth(&token)
+                    .send()
+                    .await
+                {
+                    Ok(response) => break response,
+                    Err(error) if error.is_connect() => tokio::task::yield_now().await,
+                    Err(error) => panic!("request during drain failed: {error}"),
+                }
+            }
+        })
+        .await
+        .expect("Local API did not respond during drain within 5 seconds");
         assert_eq!(retry.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(retry.headers()[reqwest::header::RETRY_AFTER], "1");
         assert_eq!(retry.headers()[reqwest::header::CONNECTION], "close");
@@ -879,7 +881,11 @@ fn assert_local_api_drain(finish_in_time: bool, stop_endpoint: bool) {
             assert_eq!(response.chunk().await.unwrap().unwrap(), "last");
             assert!(response.chunk().await.unwrap().is_none());
         } else {
-            tokio::time::advance(budget - Duration::from_secs(1)).await;
+            // A paused clock can auto-advance while waiting for loopback I/O.
+            // Start one second before the original deadline after the request completes.
+            let before_deadline = deadline - Duration::from_secs(1);
+            tokio::time::pause();
+            tokio::time::advance(before_deadline - Instant::now()).await;
             assert!(!shutdown.is_finished());
             assert!(runtime.proxy.session().verified);
             tokio::time::advance(Duration::from_secs(1)).await;
@@ -890,6 +896,7 @@ fn assert_local_api_drain(finish_in_time: bool, stop_endpoint: bool) {
                 .unwrap();
             assert!(finish.send(()).is_err());
             assert!(!runtime.proxy.session().verified);
+            tokio::time::resume();
         }
         if finish_in_time {
             shutdown.await.unwrap().unwrap();
