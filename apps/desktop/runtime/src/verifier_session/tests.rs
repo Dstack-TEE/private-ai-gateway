@@ -1101,6 +1101,8 @@ async fn stale_verifier_generation_cannot_record_activity() {
         cache_read_tokens: None,
         cache_write_tokens: None,
         cost_usd: None,
+        image_count: None,
+        audio_seconds: None,
     });
 
     assert!(manager.snapshot().activity.is_empty());
@@ -1150,6 +1152,8 @@ async fn a_verdict_saves_the_checked_receipt_with_its_record() {
         cache_read_tokens: None,
         cache_write_tokens: None,
         cost_usd: None,
+        image_count: None,
+        audio_seconds: None,
     });
 
     assert_eq!(
@@ -1193,6 +1197,8 @@ async fn response_interruption_survives_usage_updates_and_revocation_takes_prece
         cache_read_tokens: None,
         cache_write_tokens: None,
         cost_usd: None,
+        image_count: None,
+        audio_seconds: None,
     };
     let check = |expected| {
         let stored = manager.usage.get("request-1").unwrap().unwrap();
@@ -1243,6 +1249,8 @@ fn receipt_activity(id: &str, session_id: &str, status: u16, detail: &str) -> Re
         cache_read_tokens: None,
         cache_write_tokens: None,
         cost_usd: None,
+        image_count: None,
+        audio_seconds: None,
     }
 }
 
@@ -1273,6 +1281,8 @@ fn proxy_receipt_and_usage_events_merge_into_one_complete_activity() {
             cache_read_tokens: None,
             cache_write_tokens: None,
             cost_usd: None,
+            image_count: None,
+            audio_seconds: None,
         },
     );
 
@@ -1303,6 +1313,8 @@ fn proxy_receipt_and_usage_events_merge_into_one_complete_activity() {
             cache_read_tokens: Some(512),
             cache_write_tokens: Some(64),
             cost_usd: Some(0.0042),
+            image_count: None,
+            audio_seconds: None,
         },
     );
 

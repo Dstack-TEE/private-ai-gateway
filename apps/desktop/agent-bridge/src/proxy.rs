@@ -194,6 +194,8 @@ pub struct ProxyEvent {
     pub cache_read_tokens: Option<u64>,
     pub cache_write_tokens: Option<u64>,
     pub cost_usd: Option<f64>,
+    pub image_count: Option<u64>,
+    pub audio_seconds: Option<u64>,
 }
 
 #[derive(Default)]
@@ -1123,6 +1125,8 @@ async fn forward(
         cache_read_tokens: None,
         cache_write_tokens: None,
         cost_usd: None,
+        image_count: None,
+        audio_seconds: None,
     });
     let dropped = hop_by_hop_names(upstream.headers());
     let mut builder = Response::builder().status(upstream.status().as_u16());
@@ -1165,6 +1169,8 @@ async fn forward(
                 cache_read_tokens: None,
                 cache_write_tokens: None,
                 cost_usd: None,
+                image_count: None,
+                audio_seconds: None,
             },
         })
     });
@@ -1419,6 +1425,8 @@ fn reject_with_context(
         cache_read_tokens: None,
         cache_write_tokens: None,
         cost_usd: None,
+        image_count: None,
+        audio_seconds: None,
     });
     rejection.response(surface)
 }

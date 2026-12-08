@@ -208,6 +208,42 @@ fn malformed_optional_metadata_is_omitted() {
 }
 
 #[test]
+fn kind_follows_the_web_catalog_order_and_media_prices_keep_their_units() {
+    let catalog = Catalog::from_remote(
+        &json!({ "data": [
+            { "id": "legacy" },
+            { "id": "chat", "output_modalities": ["text"] },
+            { "id": "text-and-image", "output_modalities": ["text", "image"] },
+            { "id": "image", "output_modalities": ["image"], "pricing": { "image_generation": "0.04" } },
+            { "id": "audio", "output_modalities": ["transcription"], "pricing": { "audio_transcription": "0.0001" } },
+            { "id": "embed", "output_modalities": ["embeddings", "text"] },
+            { "id": "decisions", "output_modalities": ["decisions", "embeddings"] }
+        ]}),
+        1,
+    )
+    .unwrap();
+    let kind = |id| catalog.get(id).unwrap().kind();
+    assert_eq!(kind("legacy"), ModelKind::Chat);
+    assert_eq!(kind("chat"), ModelKind::Chat);
+    assert_eq!(kind("text-and-image"), ModelKind::Chat);
+    assert_eq!(kind("image"), ModelKind::Image);
+    assert_eq!(kind("audio"), ModelKind::Transcription);
+    assert_eq!(kind("embed"), ModelKind::Embeddings);
+    assert_eq!(kind("decisions"), ModelKind::Decisions);
+    assert_eq!(
+        catalog.get("image").unwrap().price("image_generation", 0),
+        Some(0.04)
+    );
+    assert_eq!(
+        catalog
+            .get("audio")
+            .unwrap()
+            .price("audio_transcription", 0),
+        Some(0.0001)
+    );
+}
+
+#[test]
 fn a_model_is_retired_from_its_deprecation_date() {
     let catalog = Catalog::from_remote(
         &json!({"data": [

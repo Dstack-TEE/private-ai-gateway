@@ -108,10 +108,11 @@ impl UsageStore {
                    id, session_id, at, agent, model, method, path, status, streamed,
                    receipt_id, verified, detail, locally_constrained, rewritten,
                    left_device, input_tokens, output_tokens, cache_read_tokens,
-                   cache_write_tokens, cost_usd, response_interruption, updated_at
+                   cache_write_tokens, cost_usd, response_interruption, image_count,
+                   audio_seconds, updated_at
                  ) VALUES (
                    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
-                   ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, unixepoch()
+                   ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, unixepoch()
                  )
                  ON CONFLICT(id) DO UPDATE SET
                    session_id = excluded.session_id,
@@ -134,6 +135,8 @@ impl UsageStore {
                    cache_write_tokens = coalesce(excluded.cache_write_tokens, usage_records.cache_write_tokens),
                    cost_usd = coalesce(excluded.cost_usd, usage_records.cost_usd),
                    response_interruption = nullif(max(coalesce(usage_records.response_interruption, 0), coalesce(excluded.response_interruption, 0)), 0),
+                   image_count = coalesce(excluded.image_count, usage_records.image_count),
+                   audio_seconds = coalesce(excluded.audio_seconds, usage_records.audio_seconds),
                    updated_at = unixepoch()",
                 params![
                     item.id,
@@ -157,6 +160,8 @@ impl UsageStore {
                     item.cache_write_tokens,
                     item.cost_usd,
                     item.response_interruption.map(|cause| cause as u8),
+                    item.image_count,
+                    item.audio_seconds,
                 ],
             )
             .map_err(|error| format!("Cannot save usage: {error}"))?;
@@ -283,6 +288,8 @@ impl UsageStore {
             "cache_write_tokens",
             "cost_usd",
             "detail",
+            "image_count",
+            "audio_seconds",
         ])
         .map_err(csv_error)?;
         let mut count = 0;
@@ -330,7 +337,7 @@ impl UsageStore {
     }
 }
 
-fn csv_record(item: &RequestActivity) -> [String; 18] {
+fn csv_record(item: &RequestActivity) -> [String; 20] {
     [
         item.at.to_string(),
         item.id.clone(),
@@ -354,6 +361,8 @@ fn csv_record(item: &RequestActivity) -> [String; 18] {
             .map(|value| value.to_string())
             .unwrap_or_default(),
         item.detail.clone(),
+        optional_number(item.image_count),
+        optional_number(item.audio_seconds),
     ]
     .map(neutralize_formula)
 }
@@ -399,6 +408,11 @@ const MIGRATIONS_SLICE: &[M<'_>] = &[
     // The receipt document as the service returned it (spec §7.2).
     M::up("ALTER TABLE usage_records ADD COLUMN receipt TEXT;"),
     M::up("ALTER TABLE usage_records ADD COLUMN response_interruption INTEGER CHECK (response_interruption IN (1, 2));"),
+    // Billed media a response reported; rows from earlier releases stay NULL.
+    M::up(
+        "ALTER TABLE usage_records ADD COLUMN image_count INTEGER;
+         ALTER TABLE usage_records ADD COLUMN audio_seconds INTEGER;",
+    ),
 ];
 const MIGRATIONS: Migrations<'_> = Migrations::from_slice(MIGRATIONS_SLICE);
 
@@ -471,6 +485,7 @@ fn summary(
                 "SELECT count(*), coalesce(sum(input_tokens), 0), coalesce(sum(output_tokens), 0),
                         coalesce(sum(cache_read_tokens), 0), coalesce(sum(cache_write_tokens), 0),
                         coalesce(sum(cost_usd), 0),
+                        coalesce(sum(image_count), 0), coalesce(sum(audio_seconds), 0),
                         coalesce(sum(CASE WHEN verified = 1 AND status BETWEEN 200 AND 299 THEN 1 ELSE 0 END), 0),
                         coalesce(sum(CASE WHEN left_device = 0 THEN 1 ELSE 0 END), 0),
                         coalesce(sum(CASE WHEN verified = 0 THEN 1 ELSE 0 END), 0)
@@ -485,9 +500,11 @@ fn summary(
                     cache_read_tokens: row.get(3)?,
                     cache_write_tokens: row.get(4)?,
                     cost_usd: row.get(5)?,
-                    protected: row.get(6)?,
-                    blocked_locally: row.get(7)?,
-                    failed_proof: row.get(8)?,
+                    image_count: row.get(6)?,
+                    audio_seconds: row.get(7)?,
+                    protected: row.get(8)?,
+                    blocked_locally: row.get(9)?,
+                    failed_proof: row.get(10)?,
                 })
             },
         )
@@ -506,6 +523,8 @@ fn series(
                     coalesce(sum(input_tokens), 0),
                     coalesce(sum(output_tokens), 0),
                     coalesce(sum(coalesce(input_tokens, 0) + coalesce(output_tokens, 0)), 0),
+                    coalesce(sum(image_count), 0),
+                    coalesce(sum(audio_seconds), 0),
                     coalesce(sum(cost_usd), 0)
              FROM usage_records {where_sql} GROUP BY day ORDER BY day ASC"
         ),
@@ -517,7 +536,9 @@ fn series(
                 input_tokens: row.get(2)?,
                 output_tokens: row.get(3)?,
                 tokens: row.get(4)?,
-                cost_usd: row.get(5)?,
+                image_count: row.get(5)?,
+                audio_seconds: row.get(6)?,
+                cost_usd: row.get(7)?,
             })
         },
     )
@@ -533,6 +554,7 @@ fn model_series(
         &format!(
             "SELECT strftime('%Y-%m-%d', at, 'unixepoch', 'localtime') AS day, model,
                 count(*), coalesce(sum(coalesce(input_tokens, 0) + coalesce(output_tokens, 0)), 0),
+                coalesce(sum(image_count), 0), coalesce(sum(audio_seconds), 0),
                 coalesce(sum(cost_usd), 0)
          FROM usage_records {where_sql} GROUP BY day, model ORDER BY day, model"
         ),
@@ -543,7 +565,9 @@ fn model_series(
                 model: row.get(1)?,
                 requests: row.get(2)?,
                 tokens: row.get(3)?,
-                cost_usd: row.get(4)?,
+                image_count: row.get(4)?,
+                audio_seconds: row.get(5)?,
+                cost_usd: row.get(6)?,
             })
         },
     )
@@ -581,7 +605,8 @@ fn query_all<T>(
 
 const COLUMNS: &str = "id, session_id, method, path, model, status, streamed, receipt_id, verified,
      detail, at, agent, locally_constrained, rewritten, left_device, input_tokens,
-     output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, response_interruption";
+     output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, response_interruption,
+     image_count, audio_seconds";
 
 fn row_to_activity(row: &Row<'_>) -> rusqlite::Result<RequestActivity> {
     let response_interruption = match row.get::<_, Option<i64>>(20)? {
@@ -612,6 +637,8 @@ fn row_to_activity(row: &Row<'_>) -> rusqlite::Result<RequestActivity> {
         cache_read_tokens: row.get(17)?,
         cache_write_tokens: row.get(18)?,
         cost_usd: row.get(19)?,
+        image_count: row.get(21)?,
+        audio_seconds: row.get(22)?,
     })
 }
 
@@ -680,6 +707,8 @@ mod tests {
             cache_read_tokens: Some(10),
             cache_write_tokens: None,
             cost_usd: Some(0.0125),
+            image_count: None,
+            audio_seconds: None,
         }
     }
 
@@ -865,8 +894,8 @@ mod tests {
         assert!(store.export_csv(&UsageQuery::default(), &output).is_err());
         assert_eq!(fs::read_to_string(&output).unwrap(), csv);
         let mut lines = csv.lines();
-        assert_eq!(lines.next().unwrap().split(',').count(), 18);
-        assert_eq!(lines.next().unwrap().split(',').count(), 18);
+        assert_eq!(lines.next().unwrap().split(',').count(), 20);
+        assert_eq!(lines.next().unwrap().split(',').count(), 20);
         assert!(store
             .page(&UsageQuery {
                 cursor: Some("not-a-cursor".to_string()),
@@ -958,6 +987,60 @@ mod tests {
         assert_eq!(kept.session_id, "session-2");
         assert_eq!(kept.response_interruption, None);
         assert_eq!(store.receipt("kept").unwrap(), Some(Some(receipt.into())));
+    }
+
+    #[test]
+    fn a_version_3_database_gains_media_usage_with_old_rows_unknown() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("usage.sqlite3");
+        {
+            let old = Connection::open(&path).unwrap();
+            old.execute_batch(SCHEMA_V1).unwrap();
+            old.execute_batch(
+                "ALTER TABLE usage_records ADD COLUMN receipt TEXT;
+                 ALTER TABLE usage_records ADD COLUMN response_interruption INTEGER CHECK (response_interruption IN (1, 2));
+                 PRAGMA user_version = 3;
+                 INSERT INTO usage_records (id, session_id, at, method, path, status, streamed, detail, left_device, input_tokens, updated_at)
+                 VALUES ('old', 'session-3', 5, 'POST', '/v1/responses', 200, 0, '', 1, 40, 5);",
+            )
+            .unwrap();
+        }
+        let store = UsageStore::open(path).unwrap();
+        let old = store.get("old").unwrap().unwrap();
+        assert_eq!(
+            (old.input_tokens, old.image_count, old.audio_seconds),
+            (Some(40), None, None)
+        );
+        let mut image = item("image", 6, "local-tools", "image-model");
+        image.path = "/v1/images/generations".into();
+        (image.input_tokens, image.output_tokens, image.image_count) = (Some(0), Some(0), Some(2));
+        store.upsert(&image).unwrap();
+        // A later event without usage keeps the count.
+        image.image_count = None;
+        store.upsert(&image).unwrap();
+        let mut audio = item("audio", 7, "local-tools", "audio-model");
+        (audio.input_tokens, audio.output_tokens, audio.audio_seconds) = (None, None, Some(65));
+        store.upsert(&audio).unwrap();
+        assert_eq!(store.get("image").unwrap().unwrap().image_count, Some(2));
+        let page = store.page(&UsageQuery::default()).unwrap();
+        assert_eq!(
+            (page.summary.image_count, page.summary.audio_seconds),
+            (2, 65)
+        );
+        assert_eq!(
+            page.series
+                .iter()
+                .map(|point| point.image_count)
+                .sum::<u64>(),
+            2
+        );
+        assert_eq!(
+            page.model_series
+                .iter()
+                .map(|point| point.audio_seconds)
+                .sum::<u64>(),
+            65
+        );
     }
 
     #[test]

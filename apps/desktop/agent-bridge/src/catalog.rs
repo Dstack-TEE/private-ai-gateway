@@ -5,6 +5,7 @@
 //! catalog revision, so connected agents pick up a new name like any other
 //! catalog update.
 
+use desktop_core::contracts::ModelKind;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -166,16 +167,42 @@ impl CatalogModel {
             .is_some_and(|date| date.unix_timestamp() <= i64::try_from(at).unwrap_or(i64::MAX))
     }
 
-    /// Remote pricing is per token. The UI presents the same validated value
-    /// per one million tokens and omits malformed or negative fields. The
-    /// decimal point is shifted in the price text instead of multiplying
-    /// floats, so `0.00000005` becomes exactly the f64 nearest `0.05`. The
-    /// result keeps `f64::DIGITS` significant digits, which serde_json's
-    /// default parser reads back exactly for per-million prices from 1e-8 up
-    /// to 1e15 (a significand below 2^53 and a decimal exponent within ±22).
-    /// A longer form can read back as a neighbouring f64, and a fresh
-    /// connection would then differ from its own record.
+    /// What the model returns, from its output modalities in the RedPill
+    /// web catalog's order (`getModelKind`): a model that outputs images
+    /// and text is a chat model.
+    pub fn kind(&self) -> ModelKind {
+        // A catalog without modality metadata lists text models only.
+        let outputs = self.string_array("output_modalities");
+        let lists = |modality: &str| outputs.iter().any(|listed| listed == modality);
+        if lists("decisions") {
+            ModelKind::Decisions
+        } else if lists("embeddings") {
+            ModelKind::Embeddings
+        } else if lists("transcription") {
+            ModelKind::Transcription
+        } else if lists("image") && !lists("text") {
+            ModelKind::Image
+        } else {
+            ModelKind::Chat
+        }
+    }
+
+    /// Remote token pricing is per token. The UI presents the same validated
+    /// value per one million tokens; see [`Self::price`].
     pub fn price_per_million(&self, name: &str) -> Option<f64> {
+        self.price(name, 6)
+    }
+
+    /// A remote price in USD, per `10^-shift` of its unit, omitting malformed
+    /// or negative fields. The decimal point is shifted in the price text
+    /// instead of multiplying floats, so `0.00000005` per token becomes
+    /// exactly the f64 nearest `0.05` per million. The result keeps
+    /// `f64::DIGITS` significant digits, which serde_json's default parser
+    /// reads back exactly for prices from 1e-8 up to 1e15 (a significand
+    /// below 2^53 and a decimal exponent within ±22). A longer form can read
+    /// back as a neighbouring f64, and a fresh connection would then differ
+    /// from its own record.
+    pub fn price(&self, name: &str, shift: i32) -> Option<f64> {
         let text = match self.remote.extra.get("pricing")?.get(name)? {
             Value::Number(value) => value.to_string(),
             Value::String(value) => value.trim().to_string(),
@@ -185,7 +212,7 @@ impl CatalogModel {
             Some((mantissa, exponent)) => (mantissa, exponent.parse::<i32>().ok()?),
             None => (text.as_str(), 0),
         };
-        let price: f64 = format!("{mantissa}e{}", exponent.checked_add(6)?)
+        let price: f64 = format!("{mantissa}e{}", exponent.checked_add(shift)?)
             .parse()
             .ok()?;
         let price: f64 = format!("{price:.*e}", f64::DIGITS as usize - 1)
