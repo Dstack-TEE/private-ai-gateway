@@ -65,27 +65,48 @@ function runsExecutable(process, executable) {
   );
 }
 
-async function runningProcesses() {
-  const { stdout } = await exec("ps", ["-axo", "pid=,ppid=,command="], {
-    timeout: 2_000,
-    maxBuffer: 4 * 1024 * 1024,
-  });
-  return processRows(stdout);
+function processProbeSignal(deadline = Infinity) {
+  const remaining = deadline - Date.now();
+  return AbortSignal.timeout(Math.max(0, Math.min(10_000, remaining)));
 }
 
-async function backendIsReady(pid) {
+function processProbeTimedOut(error) {
+  return error?.code === "ABORT_ERR" && error.cause?.name === "TimeoutError";
+}
+
+async function runningProcesses(deadline) {
+  try {
+    const { stdout } = await exec("ps", ["-axo", "pid=,ppid=,command="], {
+      signal: processProbeSignal(deadline),
+      maxBuffer: 4 * 1024 * 1024,
+    });
+    return processRows(stdout);
+  } catch (error) {
+    if (deadline !== undefined && processProbeTimedOut(error)) return undefined;
+    throw error;
+  }
+}
+
+async function backendIsReady(pid, deadline) {
   try {
     const { stdout } = await exec(
       "/usr/sbin/lsof",
-      ["-n", "-P", "-a", "-p", String(pid), "-U", "-Fn"],
-      { timeout: 2_000, maxBuffer: 1024 * 1024 },
+      ["-n", "-P", "-w", "-a", "-p", String(pid), "-U", "-Fn"],
+      { signal: processProbeSignal(deadline), maxBuffer: 1024 * 1024 },
     );
     // The backend listens on SOCKET_FILE (core/src/transport/unix.rs).
     return stdout
       .split("\n")
       .some((line) => /\/api\.sock(?:\s|$)/.test(line));
-  } catch {
-    return false;
+  } catch (error) {
+    // lsof exits with status 1 when no files match, including after the PID exits.
+    if (
+      processProbeTimedOut(error) ||
+      (error?.code === 1 && !error.stderr?.trim())
+    ) {
+      return false;
+    }
+    throw error;
   }
 }
 
@@ -105,7 +126,7 @@ async function diagnostic(log, launcherOutput) {
 
 async function writePlist(file, value) {
   await writeFile(file, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
-  await exec("plutil", ["-convert", "xml1", file], { timeout: 2_000 });
+  await exec("plutil", ["-convert", "xml1", file], { timeout: 10_000 });
 }
 
 const log = path.join(scratch, "app.log");
@@ -179,7 +200,11 @@ try {
       launcher.exitCode === null && launcher.signalCode === null,
       `Launch Services exited before backend readiness. ${await diagnostic(log, launcherOutput)}`,
     );
-    const processes = await runningProcesses();
+    const processes = await runningProcesses(readyDeadline);
+    if (!processes) {
+      await delay(250);
+      continue;
+    }
     const app = processes.find((process) =>
       runsExecutable(process, appExecutable),
     );
@@ -191,7 +216,7 @@ try {
             runsExecutable(process, serviceExecutable),
         )
       : undefined;
-    if (service && (await backendIsReady(service.pid))) {
+    if (service && (await backendIsReady(service.pid, readyDeadline))) {
       servicePid = service.pid;
       break;
     }
@@ -207,13 +232,13 @@ try {
   servicePid = undefined;
   const restartDeadline = Date.now() + 10_000;
   while (Date.now() < restartDeadline && !servicePid) {
-    const service = (await runningProcesses()).find(
+    const service = (await runningProcesses(restartDeadline))?.find(
       (process) =>
         process.pid !== crashedPid &&
         process.parentPid === appPid &&
         runsExecutable(process, serviceExecutable),
     );
-    if (service && (await backendIsReady(service.pid))) {
+    if (service && (await backendIsReady(service.pid, restartDeadline))) {
       servicePid = service.pid;
       break;
     }
@@ -227,12 +252,11 @@ try {
   await stop(appPid);
   const exitDeadline = Date.now() + 10_000;
   while (Date.now() < exitDeadline) {
-    const processes = await runningProcesses();
-    const appRunning = processes.some((process) => process.pid === appPid);
-    const serviceRunning = processes.some(
-      (process) => process.pid === servicePid,
-    );
-    if (!appRunning && !serviceRunning) {
+    const processes = await runningProcesses(exitDeadline);
+    if (
+      processes &&
+      !processes.some(({ pid }) => pid === appPid || pid === servicePid)
+    ) {
       console.log(
         "App Store runtime launch, crash recovery, and owner-exit cleanup passed",
       );
