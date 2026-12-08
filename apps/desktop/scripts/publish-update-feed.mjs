@@ -25,10 +25,21 @@ const release = publishedRelease(metadata.tagName, metadata.isPrerelease);
 if (release.tag !== tag) throw new Error("Release metadata does not match the requested tag");
 const releaseRoot = process.env.GITHUB_RELEASES_ROOT ?? `https://github.com/${repo}/releases/download`;
 const prefix = `${releaseRoot}/${tag}/`;
+
+class UpdateFileUnavailableError extends Error {
+  constructor(status, url) {
+    super(`Update file unavailable (${status}): ${url}`);
+    this.status = status;
+  }
+}
+
 async function request(url, { signal = AbortSignal.timeout(30_000), ...options } = {}, allowMissing = false) {
   const response = await fetch(url, { ...options, signal });
-  if (allowMissing && response.status === 404) return undefined;
-  if (!response.ok) throw new Error(`Update file unavailable (${response.status}): ${url}`);
+  if (!response.ok) {
+    await response.body?.cancel();
+    if (allowMissing && response.status === 404) return undefined;
+    throw new UpdateFileUnavailableError(response.status, url);
+  }
   return response;
 }
 
@@ -49,13 +60,17 @@ async function readVersion(response, key) {
 }
 
 async function readLegacyStableVersion(signal) {
-  // After replacement, GitHub's public download path can still serve the old asset.
-  const query = signal ? `?read-back=${Date.now()}` : "";
-  const url = `${releaseRoot}/${legacyStableKey}${query}`;
+  const url = `${releaseRoot}/${legacyStableKey}`;
   return readVersion(await request(url, {
     headers: { "Cache-Control": "no-cache" },
     signal,
   }, Boolean(signal)), legacyStableKey);
+}
+
+function isTransientReadError(error) {
+  if (error instanceof UpdateFileUnavailableError) return error.status >= 500 && error.status < 600;
+  // Node fetch reports connection failures during the request or body read.
+  return error instanceof TypeError && (error.message === "fetch failed" || error.message === "terminated");
 }
 
 function upload(key, contentType, input) {
@@ -126,7 +141,7 @@ async function publishLegacyStable(candidate) {
       legacyStableKey,
       release.version,
       readLegacyStableVersion,
-      { timeoutMs: 150_000 },
+      { timeoutMs: 150_000, shouldRetry: isTransientReadError },
     );
     console.log(`Advanced legacy stable feed to ${release.version}`);
   } finally {

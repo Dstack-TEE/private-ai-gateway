@@ -10,6 +10,7 @@ import { assertPublishedVersion } from "./update-feeds.mjs";
 
 const script = new URL("./publish-update-feed.mjs", import.meta.url);
 const bridgeKey = "desktop-updates-stable/latest.json";
+const bridgePath = `/releases/download/${bridgeKey}`;
 const targets = [
   "darwin-aarch64", "darwin-x86_64", "windows-x86_64", "windows-aarch64",
   "linux-x86_64-deb", "linux-x86_64-rpm", "linux-aarch64-deb", "linux-aarch64-rpm",
@@ -26,7 +27,7 @@ function runScript(env, args = []) {
   });
 }
 
-async function fixture(t, { immutable = false, mismatchKey, bridgeVersions = [] } = {}) {
+async function fixture(t, { immutable = false, mismatchKey, bridgeResponses = [] } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), "desktop-update-feed-test-"));
   const stateFile = path.join(root, "state.json");
   const bridgeState = path.join(root, "bridge-uploaded");
@@ -52,13 +53,19 @@ async function fixture(t, { immutable = false, mismatchKey, bridgeVersions = [] 
       response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(manifest));
       return;
     }
-    if (url.pathname === `/releases/download/${bridgeKey}`) {
-      let version = "0.12.0";
-      if (existsSync(bridgeState)) {
-        version = bridgeVersions[bridgeReadbacks.length] ?? manifest.version;
-        bridgeReadbacks.push(url.searchParams.get("read-back"));
+    if (url.pathname === bridgePath) {
+      if (!existsSync(bridgeState)) {
+        response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ version: "0.12.0" }));
+        return;
       }
-      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ version }));
+      const { status = 200, version = manifest.version, disconnect } = bridgeResponses[bridgeReadbacks.length] ?? {};
+      bridgeReadbacks.push(request.url);
+      if (disconnect) {
+        response.writeHead(200, { "content-length": 100 }).flushHeaders();
+        response.socket.end("{");
+        return;
+      }
+      response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify({ version }));
       return;
     }
     const state = JSON.parse(await readFile(stateFile, "utf8"));
@@ -133,15 +140,21 @@ test("an immutable legacy bridge does not block R2 feeds", async (t) => {
   assert.match(bridge.stderr, /Legacy bridge publish failed/);
 });
 
-test("bridge-only mode waits for a stale public feed to serve the uploaded version", async (t) => {
-  const { env, stateFile, bridgeReadbacks } = await fixture(t, { bridgeVersions: ["0.12.0"] });
-  const result = await runScript(env, ["--bridge"]);
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /Advanced legacy stable feed to 0\.13\.0/);
-  assert.equal(bridgeReadbacks.length, 2);
-  assert.ok(bridgeReadbacks.every(Boolean));
-  assert.notEqual(...bridgeReadbacks);
-  assert.deepEqual(JSON.parse(await readFile(stateFile, "utf8")), { r2: {} });
+test("bridge-only mode polls the public feed until it serves the uploaded version", async (t) => {
+  for (const [name, firstResponse] of [
+    ["stale version", { version: "0.12.0" }],
+    ["HTTP 503", { status: 503 }],
+    ["connection dropped during response", { disconnect: true }],
+  ]) {
+    await t.test(name, async (t) => {
+      const { env, stateFile, bridgeReadbacks } = await fixture(t, { bridgeResponses: [firstResponse] });
+      const result = await runScript(env, ["--bridge"]);
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, /Advanced legacy stable feed to 0\.13\.0/);
+      assert.deepEqual(bridgeReadbacks, [bridgePath, bridgePath]);
+      assert.deepEqual(JSON.parse(await readFile(stateFile, "utf8")), { r2: {} });
+    });
+  }
 });
 
 test("a persistently stale bridge fails with the last observed version at the deadline", { timeout: 2_000 }, async () => {
@@ -153,6 +166,18 @@ test("a persistently stale bridge fails with the last observed version at the de
     message: `Read-back mismatch for ${bridgeKey}: expected 0.13.0, served 0.12.0`,
   });
   assert.ok(reads > 1);
+});
+
+test("the deadline reports the last transient error and last served version", { timeout: 2_000 }, async () => {
+  const failure = new Error("HTTP 503");
+  let reads = 0;
+  await assert.rejects(assertPublishedVersion(bridgeKey, "0.13.0", async () => {
+    if (++reads === 1) return "0.12.0";
+    throw failure;
+  }, { timeoutMs: 400, intervalMs: 10, shouldRetry: (error) => error === failure }), {
+    message: `Read-back mismatch for ${bridgeKey}: expected 0.13.0, last read failed: HTTP 503 (last served 0.12.0)`,
+    cause: failure,
+  });
 });
 
 test("a served R2 version mismatch fails after upload", async (t) => {
