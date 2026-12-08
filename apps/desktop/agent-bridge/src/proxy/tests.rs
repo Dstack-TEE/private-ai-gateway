@@ -1586,6 +1586,14 @@ fn usage_capture_records_billed_images_and_audio_seconds() {
     assert_eq!(usage.input_tokens, None);
     assert_eq!(usage.cost_usd, Some(0.0065));
 
+    // A non-array `data` is not an item list and leaves the usage readable.
+    let mut odd = UsageCapture::new(false, Surface::Images);
+    odd.push(br#"{"data":{"url":"x"},"usage":{"input_tokens":4,"cost":"0.01"}}"#);
+    let usage = odd.finish();
+    assert_eq!(usage.image_count, None);
+    assert_eq!(usage.input_tokens, Some(4));
+    assert_eq!(usage.cost_usd, Some(0.01));
+
     let mut tokens = UsageCapture::new(false, Surface::AudioTranscriptions);
     tokens.push(br#"{"text":"hi","usage":{"type":"tokens","seconds":65,"input_tokens":9}}"#);
     let usage = tokens.finish();

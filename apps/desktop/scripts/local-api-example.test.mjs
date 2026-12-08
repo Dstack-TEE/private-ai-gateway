@@ -52,17 +52,18 @@ test("without a key, the curl example reads it from PAP_API_KEY", { skip: proces
 
 test("each example kind offers the models the Local API routes to its endpoint", () => {
   const models = [
-    { id: "any", supportedEndpoints: undefined, kind: "chat" },
-    { id: "chat", supportedEndpoints: ["/v1/chat/completions"], kind: "chat" },
-    { id: "responses", supportedEndpoints: ["/v1/responses"], kind: "chat" },
-    { id: "decisions", supportedEndpoints: [], kind: "decisions" },
-    { id: "image", supportedEndpoints: [], kind: "image" },
-    { id: "text-and-image", supportedEndpoints: undefined, kind: "chat" },
-    { id: "transcription", supportedEndpoints: [], kind: "transcription" },
-    { id: "embeddings", supportedEndpoints: [], kind: "embeddings" },
-  ].map((entry) => ({ name: entry.id, inputModalities: ["text"], outputModalities: [], capabilities: [], ...entry }));
-  assert.deepEqual(exampleModels("chat", models).map((entry) => entry.id), ["any", "chat", "text-and-image"]);
-  assert.deepEqual(exampleModels("images", models).map((entry) => entry.id), ["image"]);
+    { id: "any", supportedEndpoints: undefined, outputModalities: ["text"] },
+    { id: "chat", supportedEndpoints: ["/v1/chat/completions"], outputModalities: ["text"] },
+    { id: "responses", supportedEndpoints: ["/v1/responses"], outputModalities: ["text"] },
+    { id: "decisions", supportedEndpoints: [], outputModalities: ["decisions"] },
+    { id: "image", supportedEndpoints: [], outputModalities: ["image"] },
+    { id: "text-and-image", supportedEndpoints: undefined, outputModalities: ["text", "image"] },
+    { id: "transcription", supportedEndpoints: [], inputModalities: ["audio"], outputModalities: ["transcription"] },
+    { id: "audio-in", supportedEndpoints: undefined, inputModalities: ["text", "audio", "image"], outputModalities: ["text"] },
+    { id: "embeddings", supportedEndpoints: [], outputModalities: ["embeddings"] },
+  ].map((entry) => ({ name: entry.id, inputModalities: ["text"], capabilities: [], ...entry }));
+  assert.deepEqual(exampleModels("chat", models).map((entry) => entry.id), ["any", "chat", "text-and-image", "audio-in"]);
+  assert.deepEqual(exampleModels("images", models).map((entry) => entry.id), ["image", "text-and-image"]);
   assert.deepEqual(exampleModels("transcription", models).map((entry) => entry.id), ["transcription"]);
   assert.deepEqual(exampleModels("embeddings", models).map((entry) => entry.id), ["embeddings"]);
   assert.deepEqual(exampleModels("decisions", models).map((entry) => entry.id), ["decisions"]);

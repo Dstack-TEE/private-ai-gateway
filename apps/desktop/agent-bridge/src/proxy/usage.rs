@@ -164,13 +164,57 @@ pub(super) struct UsageEnvelope {
     pub(super) response: Option<UsageNode>,
     pub(super) message: Option<UsageNode>,
     /// Counted, not kept: an image body's `data` holds the images themselves.
-    pub(super) data: Option<Vec<serde::de::IgnoredAny>>,
+    /// Anything other than an array counts as no items.
+    #[serde(default, deserialize_with = "item_count")]
+    pub(super) data: Option<u64>,
+}
+
+/// The length of an array without keeping its items; `None` for any other value.
+fn item_count<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<u64>, D::Error> {
+    use serde::de::{IgnoredAny, MapAccess, SeqAccess, Visitor};
+    struct Count;
+    impl<'de> Visitor<'de> for Count {
+        type Value = Option<u64>;
+        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+            formatter.write_str("any JSON value")
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<Self::Value, A::Error> {
+            let mut count = 0;
+            while items.next_element::<IgnoredAny>()?.is_some() {
+                count += 1;
+            }
+            Ok(Some(count))
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut entries: A) -> Result<Self::Value, A::Error> {
+            while entries.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+            Ok(None)
+        }
+        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+    }
+    value.deserialize_any(Count)
 }
 
 pub(super) fn decode_usage(bytes: &[u8]) -> Option<UsageValues> {
     // Ignore output/tool payloads without constructing a second in-memory response tree.
     let envelope: UsageEnvelope = serde_json::from_slice(bytes).ok()?;
-    let items = envelope.data.map(|data| data.len() as u64);
+    let items = envelope.data;
     let usage = envelope
         .usage
         .or_else(|| envelope.response.and_then(|response| response.usage))

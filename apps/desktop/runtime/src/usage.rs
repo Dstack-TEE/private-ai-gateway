@@ -523,8 +523,6 @@ fn series(
                     coalesce(sum(input_tokens), 0),
                     coalesce(sum(output_tokens), 0),
                     coalesce(sum(coalesce(input_tokens, 0) + coalesce(output_tokens, 0)), 0),
-                    coalesce(sum(image_count), 0),
-                    coalesce(sum(audio_seconds), 0),
                     coalesce(sum(cost_usd), 0)
              FROM usage_records {where_sql} GROUP BY day ORDER BY day ASC"
         ),
@@ -536,9 +534,7 @@ fn series(
                 input_tokens: row.get(2)?,
                 output_tokens: row.get(3)?,
                 tokens: row.get(4)?,
-                image_count: row.get(5)?,
-                audio_seconds: row.get(6)?,
-                cost_usd: row.get(7)?,
+                cost_usd: row.get(5)?,
             })
         },
     )
@@ -554,7 +550,6 @@ fn model_series(
         &format!(
             "SELECT strftime('%Y-%m-%d', at, 'unixepoch', 'localtime') AS day, model,
                 count(*), coalesce(sum(coalesce(input_tokens, 0) + coalesce(output_tokens, 0)), 0),
-                coalesce(sum(image_count), 0), coalesce(sum(audio_seconds), 0),
                 coalesce(sum(cost_usd), 0)
          FROM usage_records {where_sql} GROUP BY day, model ORDER BY day, model"
         ),
@@ -565,9 +560,7 @@ fn model_series(
                 model: row.get(1)?,
                 requests: row.get(2)?,
                 tokens: row.get(3)?,
-                image_count: row.get(4)?,
-                audio_seconds: row.get(5)?,
-                cost_usd: row.get(6)?,
+                cost_usd: row.get(4)?,
             })
         },
     )
@@ -1026,20 +1019,6 @@ mod tests {
         assert_eq!(
             (page.summary.image_count, page.summary.audio_seconds),
             (2, 65)
-        );
-        assert_eq!(
-            page.series
-                .iter()
-                .map(|point| point.image_count)
-                .sum::<u64>(),
-            2
-        );
-        assert_eq!(
-            page.model_series
-                .iter()
-                .map(|point| point.audio_seconds)
-                .sum::<u64>(),
-            65
         );
     }
 

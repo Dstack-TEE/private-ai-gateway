@@ -4,7 +4,7 @@
 //! with ⌘1–⌘5 in sidebar order, a Protection menu with the tray's commands,
 //! and a Help menu (documentation, then the source link). Every command the
 //! window or the tray offers is reachable from it (HIG: The menu bar). Other
-//! platforms are tray-only; the window handles Ctrl+1–4 there.
+//! platforms are tray-only; the window handles Ctrl+1–5 there.
 
 use desktop_core::{
     brand::AboutLink, contracts::NavigationTarget, ui_api::CHECK_FOR_UPDATES_EVENT,

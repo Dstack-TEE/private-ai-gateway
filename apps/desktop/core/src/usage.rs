@@ -25,8 +25,6 @@ pub struct UsagePoint {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub tokens: u64,
-    pub image_count: u64,
-    pub audio_seconds: u64,
     pub cost_usd: f64,
 }
 
@@ -49,7 +47,5 @@ pub struct UsageModelPoint {
     pub model: Option<String>,
     pub requests: u64,
     pub tokens: u64,
-    pub image_count: u64,
-    pub audio_seconds: u64,
     pub cost_usd: f64,
 }

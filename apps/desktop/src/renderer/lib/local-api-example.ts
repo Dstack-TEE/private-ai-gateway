@@ -1,5 +1,5 @@
 import { join } from "shlex";
-import type { ModelKind, ModelSummary } from "../../shared/contracts";
+import type { ModelSummary } from "../../shared/contracts";
 
 export type ExampleKind = "chat" | "images" | "transcription" | "embeddings" | "decisions";
 export type ExampleLanguage = "curl" | "python" | "javascript";
@@ -12,13 +12,14 @@ const paths: Record<ExampleKind, string> = {
   decisions: "/v1/systemone",
 };
 
-const ofKind = (kind: ModelKind) => (model: ModelSummary) => model.kind === kind;
+// Media models need an explicit output modality, as the Local API routes them.
+const outputs = (modality: string) => (model: ModelSummary) => model.outputModalities.includes(modality);
 const accepts: Record<ExampleKind, (model: ModelSummary) => boolean> = {
   chat: (model) => model.supportedEndpoints?.includes(paths.chat) ?? true,
-  images: ofKind("image"),
-  transcription: ofKind("transcription"),
-  embeddings: ofKind("embeddings"),
-  decisions: ofKind("decisions"),
+  images: outputs("image"),
+  transcription: outputs("transcription"),
+  embeddings: outputs("embeddings"),
+  decisions: outputs("decisions"),
 };
 
 /** The catalog models an example of this kind can call. */
