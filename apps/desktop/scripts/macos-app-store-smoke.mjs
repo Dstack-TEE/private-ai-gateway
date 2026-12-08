@@ -98,15 +98,8 @@ async function backendIsReady(pid, deadline) {
     return stdout
       .split("\n")
       .some((line) => /\/api\.sock(?:\s|$)/.test(line));
-  } catch (error) {
-    // lsof exits with status 1 when no files match, including after the PID exits.
-    if (
-      processProbeTimedOut(error) ||
-      (error?.code === 1 && !error.stderr?.trim())
-    ) {
-      return false;
-    }
-    throw error;
+  } catch {
+    return false;
   }
 }
 
