@@ -1078,6 +1078,7 @@ fn catalog_summary(catalog: &Catalog, previous: Option<&CatalogSummary>) -> Cata
                 output_modalities: model.string_array("output_modalities"),
                 capabilities: model.string_array("supported_features"),
                 description: model.string_field("description"),
+                deprecation_date: model.deprecation_date(),
             }
         })
         .collect();

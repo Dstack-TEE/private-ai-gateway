@@ -571,12 +571,16 @@ fn model_price(row: &Value) -> String {
         Some("speech") => price("speechPricePerCharacter")
             .map(|price| format!("{} / 1M characters", usd(price * 1_000_000.0))),
         _ => {
+            // Cache rates only when the service charges one, as on the RedPill web.
+            let cache = |key| price(key).filter(|price| *price > 0.0);
             let parts: Vec<String> = [
-                ("inputPricePerMillion", "in"),
-                ("outputPricePerMillion", "out"),
+                ("in", price("inputPricePerMillion")),
+                ("out", price("outputPricePerMillion")),
+                ("cache read", cache("cacheReadPricePerMillion")),
+                ("cache write", cache("cacheWritePricePerMillion")),
             ]
             .into_iter()
-            .filter_map(|(key, side)| price(key).map(|price| format!("{} {side}", usd(price))))
+            .filter_map(|(side, price)| price.map(|price| format!("{} {side}", usd(price))))
             .collect();
             (!parts.is_empty()).then(|| format!("{} / 1M tokens", parts.join(" · ")))
         }
@@ -884,7 +888,7 @@ mod tests {
     #[test]
     fn models_list_prices_each_kind_in_its_unit() {
         let models = serde_json::json!([
-            {"id": "c", "name": "Chat", "kind": "chat", "inputPricePerMillion": 0.4, "outputPricePerMillion": 1.6},
+            {"id": "c", "name": "Chat", "kind": "chat", "inputPricePerMillion": 0.4, "outputPricePerMillion": 1.6, "cacheReadPricePerMillion": 0.1, "cacheWritePricePerMillion": 0.0},
             {"id": "e", "name": "Embed", "kind": "embeddings", "inputPricePerMillion": 0.02},
             {"id": "i", "name": "Image", "kind": "image", "imagePrice": 0.04, "inputPricePerMillion": 5.0},
             {"id": "t", "name": "Audio", "kind": "transcription", "audioPricePerSecond": 0.0001},
@@ -893,7 +897,7 @@ mod tests {
         assert_eq!(
             models_list(&models),
             "Id  |  Name  |  Kind  |  Price\n\
-             c  |  Chat  |  chat  |  $0.40 in · $1.60 out / 1M tokens\n\
+             c  |  Chat  |  chat  |  $0.40 in · $1.60 out · $0.10 cache read / 1M tokens\n\
              e  |  Embed  |  embeddings  |  $0.02 in / 1M tokens\n\
              i  |  Image  |  image  |  $0.04 / image\n\
              t  |  Audio  |  transcription  |  $0.006 / min audio\n\

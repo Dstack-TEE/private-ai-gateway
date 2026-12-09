@@ -52,6 +52,7 @@ export function parentDirectory(value: string): string {
 // One formatter of each kind, in the user's locale, for the dates, times and
 // abbreviated figures the window shows, so a list, a table and a chart agree.
 const dayFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+const dateFormat = new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric" });
 const timeFormat = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 const dateTimeFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 const compactFormat = new Intl.NumberFormat(undefined, { notation: "compact" });
@@ -64,6 +65,11 @@ export function formatTimestamp(value: number, date = false): string {
 /** The month and day of a millisecond timestamp. */
 export function formatDay(value: number): string {
   return dayFormat.format(value);
+}
+
+/** The year, month and day of a millisecond timestamp. */
+export function formatDate(value: number): string {
+  return dateFormat.format(value);
 }
 
 /** A figure abbreviated for a summary or an axis, to two significant digits: 0.02, 950, 9K, 1.5M. */

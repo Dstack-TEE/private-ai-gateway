@@ -25,7 +25,7 @@ import { useShell } from "../lib/shell";
 import { countOf, formatDay, formatTimestamp } from "../lib/format";
 import { VerificationVerdict } from "../components/verification-verdict";
 import { cn } from "../lib/utils";
-import { EmptyState } from "../components/detail";
+import { EmptyState, EvidenceCode, EvidenceTerm, EvidenceValue } from "../components/detail";
 
 const UsageDatePicker = lazy(() => import("../components/usage-date-picker").then((module) => ({ default: module.UsageDatePicker })));
 
@@ -264,18 +264,6 @@ function Evidence({ activity }: { activity: RequestActivity }): React.JSX.Elemen
     </ProofNote>}
     </>
   );
-}
-
-function EvidenceTerm({ children }: React.PropsWithChildren): React.JSX.Element {
-  return <dt className="font-semibold text-muted-foreground max-[440px]:mt-1.25">{children}</dt>;
-}
-
-function EvidenceValue({ className, children }: React.PropsWithChildren<{ className?: string }>): React.JSX.Element {
-  return <dd className={cn("min-w-0 select-text wrap-anywhere text-muted-foreground", className)}>{children}</dd>;
-}
-
-function EvidenceCode({ children }: React.PropsWithChildren): React.JSX.Element {
-  return <code className="mt-0.5 block text-muted-foreground">{children}</code>;
 }
 
 function ProofNote({ label, title, className, children }: React.PropsWithChildren<{ label: string; title: string; className?: string }>): React.JSX.Element {

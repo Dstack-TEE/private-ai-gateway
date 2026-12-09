@@ -25,3 +25,16 @@ export function Detail({
 export function EmptyState({ text, action, className }: { text: string; action?: React.ReactNode; className?: string }): React.JSX.Element {
   return <div className={cn("grid min-h-18 place-content-center place-items-center gap-2 p-3.25 text-center text-xs text-muted-foreground", className)}>{text}{action}</div>;
 }
+
+/** A term in a dialog's evidence list: a `dl` with a narrow term column, as in the request receipt. */
+export function EvidenceTerm({ children }: React.PropsWithChildren): React.JSX.Element {
+  return <dt className="font-semibold text-muted-foreground max-[440px]:mt-1.25">{children}</dt>;
+}
+
+export function EvidenceValue({ className, children }: React.PropsWithChildren<{ className?: string }>): React.JSX.Element {
+  return <dd className={cn("min-w-0 select-text wrap-anywhere text-muted-foreground", className)}>{children}</dd>;
+}
+
+export function EvidenceCode({ children }: React.PropsWithChildren): React.JSX.Element {
+  return <code className="mt-0.5 block text-muted-foreground">{children}</code>;
+}
