@@ -22,22 +22,34 @@ const usd = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD
 export function modelPrice(model: ModelSummary): string | undefined {
   const unit = unitPrice(model);
   if (unit) return unit.value;
-  return tokenRates(model, [[model.inputPricePerMillion, "in"], [model.outputPricePerMillion, "out"]]);
+  const rates = [[model.inputPricePerMillion, "in"], [model.outputPricePerMillion, "out"]] as const;
+  const listed = rates.flatMap(([price, side]) => price === undefined ? [] : [`${usd.format(price)} ${side}`]);
+  return listed.length ? `${listed.join(" · ")} / 1M tokens` : undefined;
 }
 
 /**
- * A token-priced model's cache rates per million tokens. A zero rate means
- * the service does not price the cache, so the RedPill web leaves it out.
+ * The Models table's price columns, as on the RedPill web: the header carries
+ * the unit and a cell only the amount. Token rates apply to models billed by
+ * tokens, a unit price to its kind. An `optional` column shows only while a
+ * listed model has its price; a zero cache rate means none, as on the web.
  */
-export function modelCachePrice(model: ModelSummary): string | undefined {
-  if (unitPrice(model)) return undefined;
-  const rates = tokenRates(model, [[model.cacheReadPricePerMillion || undefined, "read"], [model.cacheWritePricePerMillion || undefined, "write"]]);
-  return rates && `Cache ${rates}`;
+export const PRICE_COLUMNS: { label: string; optional: boolean; price(model: ModelSummary): number | undefined }[] = [
+  { label: "Input/M", optional: false, price: (model) => tokenRate(model, model.inputPricePerMillion) },
+  { label: "Output/M", optional: false, price: (model) => tokenRate(model, model.outputPricePerMillion) },
+  { label: "Cache read/M", optional: true, price: (model) => tokenRate(model, model.cacheReadPricePerMillion || undefined) },
+  { label: "Cache write/M", optional: true, price: (model) => tokenRate(model, model.cacheWritePricePerMillion || undefined) },
+  { label: "Image", optional: true, price: (model) => model.kind === "image" ? model.imagePrice : undefined },
+  { label: "Audio/min", optional: true, price: (model) => model.kind === "transcription" && model.audioPricePerSecond !== undefined ? model.audioPricePerSecond * 60 : undefined },
+  { label: "Speech/M chars", optional: true, price: (model) => model.kind === "speech" && model.speechPricePerCharacter !== undefined ? model.speechPricePerCharacter * 1_000_000 : undefined },
+];
+
+function tokenRate(model: ModelSummary, price: number | undefined): number | undefined {
+  return unitPrice(model) ? undefined : price;
 }
 
-function tokenRates(model: ModelSummary, rates: [number | undefined, string][]): string | undefined {
-  const listed = rates.flatMap(([price, side]) => price === undefined ? [] : [`${usd.format(price)} ${side}`]);
-  return listed.length ? `${listed.join(" · ")} / 1M tokens` : undefined;
+/** An amount in US dollars, with two to six decimals. */
+export function formatUsd(value: number): string {
+  return usd.format(value);
 }
 
 /** Every price that applies to the model's kind, labelled for a details list. */
