@@ -172,6 +172,10 @@ struct RuntimeState {
     /// read after verification, which never waits for it, and kept as long
     /// as `last_catalog`.
     embedding_models: Vec<CatalogModel>,
+    /// Bumped by each embedding list read a published catalog starts, and
+    /// when the service changes; only the latest read may publish. A failed
+    /// catalog refresh leaves the pending read in place.
+    embedding_read: u64,
     /// The verifier's failure behind `state.error`, as the verifier typed it.
     failure: Option<Error>,
     state: AppState,
@@ -265,6 +269,7 @@ impl SessionManager {
                 session_id,
                 last_catalog: None,
                 embedding_models: Vec::new(),
+                embedding_read: 0,
                 failure: None,
                 state,
             }),
@@ -609,11 +614,13 @@ impl SessionManager {
         runtime.state.identity = None;
         runtime.state.checks.clear();
         runtime.state.error = None;
+        // The previous service's embedding models are not the new one's.
+        runtime.embedding_models.clear();
+        runtime.embedding_read += 1;
         if retain_catalog {
             runtime.last_catalog = runtime.state.catalog.clone();
         } else {
             runtime.last_catalog = None;
-            runtime.embedding_models.clear();
             runtime.state.catalog = None;
         }
         drop(runtime);
@@ -866,6 +873,7 @@ impl SessionManager {
         if runtime.service.is_none() {
             return Ok(());
         }
+        let mut embedding_read = None;
         let outcome = match result {
             Ok(catalog) => {
                 // A refresh leaves an error other work reported in place.
@@ -882,6 +890,8 @@ impl SessionManager {
                 runtime.last_catalog = Some(summary.clone());
                 runtime.state.catalog = Some(summary);
                 runtime.catalog = Some(catalog.clone());
+                runtime.embedding_read += 1;
+                embedding_read = Some(runtime.embedding_read);
                 if !runtime.verification_only {
                     runtime.state.protected_since.get_or_insert_with(now_secs);
                     self.proxy.publish(Session {
@@ -913,7 +923,7 @@ impl SessionManager {
         };
         drop(runtime);
         self.publish();
-        if outcome.is_ok() {
+        if let Some(read) = embedding_read {
             let manager = Arc::clone(self);
             self.task_runtime.spawn(async move {
                 manager.load_embedding_models(generation, epoch, read).await;
@@ -922,7 +932,8 @@ impl SessionManager {
         outcome
     }
 
-    /// Add the embedding model list to the catalog read `read` shows. Agents
+    /// Add the embedding model list of read `read` to the shown catalog,
+    /// unless a later read started or the service changed. Agents
     /// call no embedding models, so it stays out of the proxy's catalog and
     /// their revision; the proxy admits embedding requests from its own read.
     async fn load_embedding_models(&self, generation: u64, epoch: u64, read: u64) {
@@ -932,7 +943,7 @@ impl SessionManager {
         };
         if runtime.generation != generation
             || runtime.epoch != epoch
-            || runtime.catalog_read != read
+            || runtime.embedding_read != read
         {
             return;
         }

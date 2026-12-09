@@ -236,28 +236,17 @@ impl VerifierLauncher for WaitingSidecar {
     }
 }
 
-#[tokio::test]
-async fn the_embedding_model_list_joins_the_shown_catalog_only() {
-    use axum::{routing::get, Json, Router};
-
-    let app = Router::new()
-        .route(
-            "/v1/models",
-            get(|| async { Json(json!({"data": [{"id": "chat"}]})) }),
-        )
-        .route(
-            "/v1/embeddings/models",
-            get(|| async {
-                Json(json!({"data": [
-                    {"id": "embed", "output_modalities": ["embeddings"]},
-                    {"id": "chat"}
-                ]}))
-            }),
-        );
+/// A verified session against `app`, which serves the gateway's model lists.
+async fn embedding_session(
+    app: axum::Router,
+) -> (
+    Arc<SessionManager>,
+    Arc<ProxyState>,
+    tokio::task::JoinHandle<()>,
+) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-
     let (events, _received) = tokio::sync::mpsc::channel(16);
     let proxy = ProxyState::new(events, Duration::ZERO).unwrap();
     let manager = Arc::new(SessionManager::new(
@@ -280,7 +269,6 @@ async fn the_embedding_model_list_joins_the_shown_catalog_only() {
         "service_capabilities": {"serving": "aggregator", "supported_e2ee_versions": []},
         "verification": {"checks": []}
     }));
-    let mut states = manager.subscribe();
     manager
         .handle_event(
             proxy.session().generation,
@@ -291,6 +279,14 @@ async fn the_embedding_model_list_joins_the_shown_catalog_only() {
             },
         )
         .unwrap();
+    (manager, proxy, server)
+}
+
+/// The revision and model ids of the first shown catalog that `done` accepts.
+async fn shown_catalog(
+    manager: &SessionManager,
+    done: impl Fn(&[String]) -> bool,
+) -> (String, Vec<String>) {
     let shown = |state: &AppState| {
         state.catalog.as_ref().map(|catalog| {
             let ids: Vec<_> = catalog
@@ -301,21 +297,111 @@ async fn the_embedding_model_list_joins_the_shown_catalog_only() {
             (catalog.revision.clone(), ids)
         })
     };
-    let (revision, ids) = tokio::time::timeout(
+    let mut states = manager.subscribe();
+    let state = tokio::time::timeout(
         Duration::from_secs(2),
-        states.wait_for(|state| shown(state).is_some_and(|(_, ids)| ids.len() == 2)),
+        states.wait_for(|state| shown(state).is_some_and(|(_, ids)| done(&ids))),
     )
     .await
     .unwrap()
-    .map(|state| shown(&state).unwrap())
-    .unwrap();
+    .unwrap()
+    .clone();
+    shown(&state).unwrap()
+}
 
-    assert_eq!(ids, ["chat", "embed"]);
+/// Serves `chat` and, from the embedding list, `embed-<n>` for the n-th
+/// read; the first read answers only once `release` is notified.
+fn embedding_lists(release: Arc<tokio::sync::Notify>, main_ok: fn(usize) -> bool) -> axum::Router {
+    use axum::{http::StatusCode, response::IntoResponse, routing::get, Json, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let main_reads = Arc::new(AtomicUsize::new(0));
+    let embedding_reads = Arc::new(AtomicUsize::new(0));
+    Router::new()
+        .route(
+            "/v1/models",
+            get(move || {
+                let read = main_reads.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    if main_ok(read) {
+                        Json(json!({"data": [{"id": "chat"}]})).into_response()
+                    } else {
+                        StatusCode::INTERNAL_SERVER_ERROR.into_response()
+                    }
+                }
+            }),
+        )
+        .route(
+            "/v1/embeddings/models",
+            get(move || {
+                let read = embedding_reads.fetch_add(1, Ordering::SeqCst);
+                let release = release.clone();
+                async move {
+                    if read == 0 {
+                        release.notified().await;
+                    }
+                    Json(json!({"data": [
+                        {"id": format!("embed-{read}"), "output_modalities": ["embeddings"]},
+                        {"id": "chat"}
+                    ]}))
+                }
+            }),
+        )
+}
+
+#[tokio::test]
+async fn the_embedding_model_list_joins_the_shown_catalog_only() {
+    let release = Arc::new(tokio::sync::Notify::new());
+    release.notify_one();
+    let (manager, proxy, server) = embedding_session(embedding_lists(release, |_| true)).await;
+    let (revision, ids) = shown_catalog(&manager, |ids| ids.len() == 2).await;
+
+    assert_eq!(ids, ["chat", "embed-0"]);
     // Agents call no embedding models: the proxy's catalog and revision
     // stay those of the main list.
     let catalog = proxy.session().catalog.unwrap();
     assert_eq!(catalog.models.len(), 1);
     assert_ne!(catalog.revision, revision);
+
+    // Another service's embedding models are not carried over to it.
+    manager.set_service_configuration(
+        StartConfig {
+            remote_url: "https://other.example".into(),
+        },
+        Vec::new(),
+        String::new(),
+        true,
+    );
+    assert!(manager.lock().unwrap().embedding_models.is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn an_older_embedding_read_never_replaces_a_newer_one() {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let (manager, _proxy, server) =
+        embedding_session(embedding_lists(release.clone(), |_| true)).await;
+    shown_catalog(&manager, |ids| ids == ["chat"]).await;
+    manager.refresh_catalog().await.unwrap();
+    shown_catalog(&manager, |ids| ids == ["chat", "embed-1"]).await;
+
+    release.notify_one();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let (_, ids) = shown_catalog(&manager, |_| true).await;
+    assert_eq!(ids, ["chat", "embed-1"]);
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_failed_refresh_keeps_the_pending_embedding_read() {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let (manager, _proxy, server) =
+        embedding_session(embedding_lists(release.clone(), |read| read == 0)).await;
+    shown_catalog(&manager, |ids| ids == ["chat"]).await;
+    assert!(manager.refresh_catalog().await.is_err());
+
+    release.notify_one();
+    shown_catalog(&manager, |ids| ids == ["chat", "embed-0"]).await;
     server.abort();
 }
 
