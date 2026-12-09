@@ -183,13 +183,19 @@ impl CatalogModel {
             || self.lists("reasoning")
     }
 
-    /// Whether the service retires the model by the given Unix time: from
-    /// its `deprecation_date`, an RFC 3339 timestamp.
-    pub fn deprecated_at(&self, at: u64) -> bool {
+    /// When the service retires the model, in Unix seconds: its
+    /// `deprecation_date`, an RFC 3339 timestamp.
+    pub fn deprecation_date(&self) -> Option<i64> {
         use time::{format_description::well_known::Rfc3339, OffsetDateTime};
         self.string_field("deprecation_date")
             .and_then(|date| OffsetDateTime::parse(&date, &Rfc3339).ok())
-            .is_some_and(|date| date.unix_timestamp() <= i64::try_from(at).unwrap_or(i64::MAX))
+            .map(OffsetDateTime::unix_timestamp)
+    }
+
+    /// Whether the service retires the model by the given Unix time.
+    pub fn deprecated_at(&self, at: u64) -> bool {
+        self.deprecation_date()
+            .is_some_and(|date| date <= i64::try_from(at).unwrap_or(i64::MAX))
     }
 
     /// What the model returns, from its output modalities in the RedPill

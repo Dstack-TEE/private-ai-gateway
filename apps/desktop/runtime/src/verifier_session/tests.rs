@@ -1623,6 +1623,29 @@ fn catalog_summary_gates_chat_endpoints_by_output_modality() {
 }
 
 #[test]
+fn catalog_summary_carries_the_deprecation_date_in_unix_seconds() {
+    let catalog = Catalog::from_remote(
+        &json!({ "data": [
+            { "id": "retiring", "deprecation_date": "2026-11-20T00:00:00Z" },
+            { "id": "current" }
+        ]}),
+        1,
+    )
+    .unwrap();
+    let summary = catalog_summary(&catalog, None);
+    let date = |id| {
+        summary
+            .models
+            .iter()
+            .find(|model| model.id == id)
+            .unwrap()
+            .deprecation_date
+    };
+    assert_eq!(date("retiring"), Some(1_795_132_800));
+    assert_eq!(date("current"), None);
+}
+
+#[test]
 fn parsed_checks_keep_a_passed_check_warning() {
     let checks = events::parse_checks(Some(&serde_json::json!({"checks": [
         {"id": "id-1", "section": "9.1(1)", "title": "Quote", "status": "pass",

@@ -287,4 +287,6 @@ fn a_model_is_retired_from_its_deprecation_date() {
     assert!(model("retiring").deprecated_at(day));
     assert!(!model("undated").deprecated_at(u64::MAX));
     assert!(!model("malformed").deprecated_at(u64::MAX));
+    assert_eq!(model("retiring").deprecation_date(), Some(1_795_132_800));
+    assert_eq!(model("malformed").deprecation_date(), None);
 }

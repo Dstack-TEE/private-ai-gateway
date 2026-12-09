@@ -889,8 +889,9 @@ directory with the home directory shown as `~`.
 
 `models list` shows each model's id, name, kind (`chat`, `embeddings`,
 `decisions`, `image`, `transcription`, `speech` or `rerank`) and price in the
-kind's unit: per million input and output tokens, per image, per minute of
-audio, or per million speech characters.
+kind's unit: per million input and output tokens (with non-zero cache read
+and write rates), per image, per minute of audio, or per million speech
+characters.
 
 `usage list` shows each record's id, model (or path), HTTP status, result (as
 the app shows it, such as `Protected`, `Cancelled` or `Upstream failed`),

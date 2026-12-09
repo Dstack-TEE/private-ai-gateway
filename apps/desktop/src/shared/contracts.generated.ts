@@ -161,7 +161,11 @@ audioPricePerSecond?: number,
 /**
  * USD per generated speech character.
  */
-speechPricePerCharacter?: number, kind: ModelKind, inputModalities: Array<string>, outputModalities: Array<string>, capabilities: Array<string>, description?: string, };
+speechPricePerCharacter?: number, kind: ModelKind, inputModalities: Array<string>, outputModalities: Array<string>, capabilities: Array<string>, description?: string,
+/**
+ * When the service retires the model, in Unix seconds.
+ */
+deprecationDate?: number, };
 /**
  * What a model returns, and so the endpoint that calls it; derived from its
  * output modalities in the order the RedPill web catalog uses.

@@ -257,7 +257,11 @@ but no text, with `speech` and `rerank` selected from their explicit output
 modalities. Everything else is a chat model.
 Prices are shown in the kind's unit: per million input and output tokens, per
 image (`image_generation`), per minute of audio (`audio_transcription`), or
-per million speech characters (`speech`).
+per million speech characters (`speech`). A token-priced model also shows its
+non-zero cache read and write rates. The Models page searches by name or id,
+marks a model Deprecated or Deprecating from its `deprecation_date`, and opens
+a model's details (description, modalities, context, max output, capabilities
+and every price) when its row is clicked.
 
 The catalog is read when a session is verified and again every 10 minutes
 while it is protected (`pap models list --refresh` reads it at once). A request
