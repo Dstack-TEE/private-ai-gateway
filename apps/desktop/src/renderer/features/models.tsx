@@ -66,7 +66,8 @@ export function ModelsPage(): React.JSX.Element {
             ? <EmptyState text="No verified catalog yet. Models appear here once protection verifies the service." />
             : shown.length === 0
               ? <EmptyState text="No models match this search." action={<Button variant="outline" size="sm" onClick={() => { searchInput.current?.focus(); setSearch(""); }}>Clear Search</Button>} />
-              : <div className="grid gap-5">{sections.map(({ kind, models: listed }) => {
+              // With headings, the first sits as far below the filters as sections are apart.
+              : <div className={cn("grid gap-5", filter === "all" && "mt-5")}>{sections.map(({ kind, models: listed }) => {
                 const columns = modelColumns(kind.value, listed);
                 const headingId = `models-${kind.value}`;
                 return <section key={kind.value} aria-labelledby={filter === "all" ? headingId : undefined}>
