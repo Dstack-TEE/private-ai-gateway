@@ -348,6 +348,73 @@ printf '%s\n' '{"data":"on-failure"}' '{"data":[[75],[]]}' '{"data":[[],[]]}' '{
 }
 
 #[cfg(target_os = "linux")]
+#[test]
+fn models_show_prints_one_catalog_model_or_fails_for_an_unknown_id() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let sandbox = support::Sandbox::new();
+    let root = sandbox.path();
+    let home = root.join("home");
+    let data = home
+        .join(".local/share")
+        .join(desktop_core::brand::APP_IDENTIFIER);
+    let runtime = root.join("runtime");
+    fs::create_dir_all(&data).unwrap();
+    fs::create_dir_all(&runtime).unwrap();
+    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    let socket_path = desktop_core::transport::endpoint_path_for(&data, &runtime).unwrap();
+    let socket_dir = socket_path.parent().unwrap();
+    fs::create_dir_all(socket_dir).unwrap();
+    fs::set_permissions(socket_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let cli = root.join("private-ai-proxy");
+    support::install(env!("CARGO_BIN_EXE_private-ai-proxy"), &cli);
+
+    let model = json!({
+        "id": "test/model", "name": "Test Model", "kind": "chat",
+        "inputModalities": ["text"], "outputModalities": ["text"], "capabilities": []
+    });
+    let state = desktop_core::contracts::AppState {
+        backend_connected: Some(true),
+        status: desktop_core::contracts::VerificationStatus::Verified,
+        catalog: Some(desktop_core::contracts::CatalogSummary {
+            revision: "1".into(),
+            fetched_at: 1,
+            models: vec![serde_json::from_value(model.clone()).unwrap()],
+            removed: Vec::new(),
+        }),
+        ..Default::default()
+    };
+    let state = json!({"result": desktop_core::contracts::AppStateWire::from(state)}).to_string();
+    let server = verified_backend_fixture(
+        socket_path,
+        &cli,
+        6,
+        json!({}),
+        &[("/api/rpc/get_state", state)],
+    );
+    let run = |args: &[&str]| {
+        std::process::Command::new(&cli)
+            .args(args)
+            .env_clear()
+            .env("HOME", &home)
+            .env("XDG_RUNTIME_DIR", &runtime)
+            .output()
+            .unwrap()
+    };
+
+    let missing = run(&["models", "show", "missing/model"]);
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("Model not found"));
+    let shown = run(&["models", "show", "test/model", "--json"]);
+    assert_success(&shown);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&shown.stdout).unwrap(),
+        model
+    );
+    server.join().unwrap();
+}
+
+#[cfg(target_os = "linux")]
 fn verified_backend_fixture(
     socket_path: std::path::PathBuf,
     cli: &std::path::Path,

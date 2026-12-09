@@ -389,7 +389,13 @@ fn status(value: &Value) -> String {
             .iter()
             .filter(|check| check["status"] == "pass" && check["warning"].is_string())
         {
-            lines.push(format!("  Warning: {}", text(&check["warning"])));
+            lines.push(format!(
+                "  Warning: {} {} [{}]: {}",
+                text(&check["id"]),
+                text(&check["title"]),
+                text(&check["section"]),
+                text(&check["warning"])
+            ));
         }
     }
     if let Some(models) = state["catalog"]["models"].as_array() {
@@ -759,14 +765,19 @@ fn catalog_label(value: &str) -> String {
 }
 
 /// Whether the service has retired the model (`true`) or will, with the date
-/// (the renderer's `modelLifecycle`).
+/// (the renderer's `modelLifecycle`). The deprecation date is a calendar date
+/// at UTC midnight, so it is written in UTC: local time would show the day
+/// before west of Greenwich.
 fn model_lifecycle(model: &Value) -> Option<(bool, String)> {
     let date = model["deprecationDate"].as_u64().filter(|date| *date > 0)?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?
         .as_secs();
-    Some((date <= now, local_time(&model["deprecationDate"], DATE)))
+    Some((
+        date <= now,
+        format_time(&model["deprecationDate"], &chrono::Utc, DATE),
+    ))
 }
 
 /// A token-priced model's per-million rates, with its long and short labels.
@@ -846,11 +857,40 @@ fn model_price(row: &Value) -> String {
     }
 }
 
-/// US dollars, exact to six decimals and at least two, as the app writes them: `$0.40`, `$0.006`.
+/// US dollars as the app's `currency` writes them in English: grouped, exact
+/// to six decimals and at least two, `$1,234.50`, `$0.006`, `-$1.50`. Like
+/// `Intl.NumberFormat`, it rounds the shortest decimal form of the value half
+/// away from zero, so `5e-7` is `$0.000001`.
 fn usd(value: f64) -> String {
-    let text = format!("{value:.6}");
-    let (whole, decimals) = text.split_once('.').unwrap_or((&text, ""));
-    format!("${whole}.{:0<2}", decimals.trim_end_matches('0'))
+    let text = value.abs().to_string();
+    let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
+    let kept = &fraction[..fraction.len().min(6)];
+    let mut digits = format!("{whole}{kept:0<6}").into_bytes();
+    if fraction
+        .as_bytes()
+        .get(6)
+        .is_some_and(|digit| *digit >= b'5')
+    {
+        let carry = digits.iter_mut().rev().all(|digit| {
+            let nine = *digit == b'9';
+            *digit = if nine { b'0' } else { *digit + 1 };
+            nine
+        });
+        if carry {
+            digits.insert(0, b'1');
+        }
+    }
+    let (whole, fraction) = digits.split_at(digits.len() - 6);
+    let mut grouped = String::new();
+    for (index, digit) in whole.iter().enumerate() {
+        if index > 0 && (whole.len() - index) % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(char::from(*digit));
+    }
+    let fraction = String::from_utf8_lossy(fraction);
+    let sign = if value.is_sign_negative() { "-" } else { "" };
+    format!("{sign}${grouped}.{:0<2}", fraction.trim_end_matches('0'))
 }
 
 fn list(value: &Value, columns: &[&str], empty: &str) -> String {
@@ -900,6 +940,9 @@ fn profile_details(value: &Value) -> String {
                 account.insert(key.into(), field);
             }
         }
+    }
+    if profile["verifiedAt"].is_u64() {
+        profile["verifiedAt"] = Value::String(local_time(&profile["verifiedAt"], DATE_TIME));
     }
     let mut lines = vec![details(&profile)];
     lines.extend(account_lines(&Value::Object(account)));
@@ -1203,6 +1246,15 @@ mod tests {
             profile_details(&inactive),
             "Id: work\nSubscription inactive"
         );
+        // A local time, in whatever zone the test runs in, not Unix seconds.
+        let verified =
+            profile_details(&serde_json::json!({"id": "work", "verifiedAt": 1_795_132_800}));
+        let verified = verified.lines().nth(1).unwrap();
+        assert!(
+            verified.starts_with("Verified at: Nov 19, 2026 ")
+                || verified.starts_with("Verified at: Nov 20, 2026 "),
+            "{verified}"
+        );
         assert_eq!(
             profile_details(&serde_json::json!({"id": "work", "provider": "redpill"})),
             "Id: work\nProvider: redpill"
@@ -1248,7 +1300,7 @@ mod tests {
         assert!(lines.contains(&"Retry: verifying again (attempt in progress)"));
         assert!(!rendered.contains("Progress:"));
         assert!(lines.contains(&"Checks: 1/3 passed, 1 failed, 0 skipped, 1 note"));
-        assert!(lines.contains(&"  Warning: TCB status is OutOfDate"));
+        assert!(lines.contains(&"  Warning: id-1 check [9.1]: TCB status is OutOfDate"));
         assert!(lines.contains(&"  Failed: id-6 channel bound to the attested keyset [9.1(6)]"));
         assert!(lines.contains(&"Error: Service verification failed: id-6 … protection stays off."));
         let json = render_line(
@@ -1409,6 +1461,33 @@ mod tests {
              t  |  Audio  |  Transcription  |  $0.006 / min\n\
              d  |  Decide  |  Decisions  |  -"
         );
+    }
+
+    #[test]
+    fn a_deprecation_date_is_the_calendar_date_in_utc() {
+        let model = serde_json::json!({"deprecationDate": 1_795_132_800});
+        let (deprecated, date) = model_lifecycle(&model).unwrap();
+        assert!(deprecated);
+        assert_eq!(date, "Nov 20, 2026");
+    }
+
+    #[test]
+    fn usd_matches_the_app_currency_format() {
+        for (value, expected) in [
+            (0.0, "$0.00"),
+            (0.4, "$0.40"),
+            (0.0125, "$0.0125"),
+            (0.000035, "$0.000035"),
+            (5e-7, "$0.000001"),
+            (4e-7, "$0.00"),
+            (0.9999995, "$1.00"),
+            (999.9999995, "$1,000.00"),
+            (1234.5, "$1,234.50"),
+            (1234567.0, "$1,234,567.00"),
+            (-1.5, "-$1.50"),
+        ] {
+            assert_eq!(usd(value), expected, "{value}");
+        }
     }
 
     #[test]

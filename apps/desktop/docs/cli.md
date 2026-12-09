@@ -757,12 +757,13 @@ that status may still be reconnecting or show why protection could not start
 or verify. A profile without a credential is refused while protection is on,
 and neither the active profile nor protection changes.
 
-`pap profiles show ID` adds, for a RedPill account the service can read, what
-the app shows beside the profile: the account balance with any promo credits,
-and the weekly subscription usage or `Subscription inactive`. With `--json`
-they are `balanceUsd`, `grantedUsd` (decimal strings as the service reports
-them), `subscriptionInactive`, `planName`, `usedPercent` and `resetsAt`, `null`
-when the account has none.
+`pap profiles show ID` writes `Verified at` as a local time and adds, for a
+RedPill account the service can read, what the app shows beside the profile:
+the account balance with any promo credits, and the weekly subscription usage
+or `Subscription inactive`. With `--json` they are `subscriptionInactive` and,
+when the account reports them, `balanceUsd`, `grantedUsd` (decimal strings as
+the service reports them), `planName`, `usedPercent` and `resetsAt`; a field
+the account does not report is left out.
 
 `--key-stdin` is for a pipe or redirected file, not a terminal.
 
@@ -895,7 +896,8 @@ directory with the home directory shown as `~`.
 | Package upgrades | `update` |
 
 `models list` shows each model's id, name (with `(Deprecated)` or
-`(Deprecating <date>)` once the service sets a deprecation date), kind as the
+`(Deprecating <date>)` once the service sets a deprecation date, a calendar
+date written in UTC as in the app), kind as the
 app labels it (`Text`, `Embeddings`, `Decisions`, `Images`, `Transcription`,
 `Speech` or `Rerank`) and price in the kind's unit, with the rates the app's
 table for that kind shows: per million input and output tokens for text and
@@ -919,9 +921,11 @@ characters of a media request, then its token count. `usage show <id>` prints
 the receipt dialog: verdict, request, outcome, network, usage, cost, receipt
 ID, notes and verification details. `status` adds a `Media` line to the
 session usage once the session has billed images, audio, or speech, and prints
-`Warning:` for each check that passed with a caveat. Costs, here and in the
-app, are exact to six decimals with at least two, such as `$0.40` or
-`$0.000035`.
+`Warning:` with the check's id, title and spec section for each check that
+passed with a caveat. Costs, here and in the app, are exact to six decimals
+with at least two, such as `$0.40`, `$0.000035`, `$1,234.50` or `-$1.50`; the
+CLI always groups digits in English style, while the app follows the system
+locale.
 
 Usage time filters take Unix seconds or a duration before now, such as `30m`,
 `24h` or `7d`. Without `--since` the CLI covers all records; the app's Usage

@@ -764,12 +764,19 @@ fn profile_value(
 ) -> Result<Value, CallError> {
     let mut result = value(profile)?;
     if let Some(balance) = balance {
-        result["balanceUsd"] = json!(balance.balance_usd);
-        result["grantedUsd"] = json!(balance.granted_usd);
         result["subscriptionInactive"] = json!(balance.subscription_inactive);
-        result["planName"] = json!(balance.plan_name);
-        result["usedPercent"] = json!(balance.used_percent);
-        result["resetsAt"] = json!(balance.resets_at);
+        // Fields the account does not report stay absent, as before.
+        for (key, field) in [
+            ("balanceUsd", balance.balance_usd.map(Value::from)),
+            ("grantedUsd", balance.granted_usd.map(Value::from)),
+            ("planName", balance.plan_name.map(Value::from)),
+            ("usedPercent", balance.used_percent.map(Value::from)),
+            ("resetsAt", balance.resets_at.map(Value::from)),
+        ] {
+            if let Some(field) = field {
+                result[key] = field;
+            }
+        }
     }
     Ok(result)
 }
@@ -1639,13 +1646,25 @@ mod tests {
             plan_name: Some("Pro".into()),
             subscription_inactive: false,
         };
-        let output = profile_value(&profile, Some(balance)).unwrap();
+        let output = profile_value(&profile, Some(balance.clone())).unwrap();
         assert_eq!(output["planName"], "Pro");
         assert_eq!(output["usedPercent"], 20);
         assert_eq!(output["resetsAt"], "2026-12-07T08:00:00.000Z");
         assert_eq!(output["balanceUsd"], "12.5");
         assert_eq!(output["grantedUsd"], "5");
         assert_eq!(output["subscriptionInactive"], false);
+        let balance_only = AccountBalance {
+            granted_usd: None,
+            used_percent: None,
+            resets_at: None,
+            plan_name: None,
+            ..balance
+        };
+        let output = profile_value(&profile, Some(balance_only)).unwrap();
+        assert_eq!(output["balanceUsd"], "12.5");
+        for absent in ["grantedUsd", "planName", "usedPercent", "resetsAt"] {
+            assert!(output.get(absent).is_none(), "{absent}");
+        }
         let unavailable = profile_value(&profile, None).unwrap();
         assert!(unavailable.get("balanceUsd").is_none());
         assert!(unavailable.get("planName").is_none());
