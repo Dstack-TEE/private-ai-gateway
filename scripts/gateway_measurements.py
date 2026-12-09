@@ -67,10 +67,9 @@ FAST_ETHEREUM_KMS_CA = (
     "3059301306072a8648ce3d020106082a8648ce3d03010703420004ea1c6e8bc884ba04d64ca8ffe6ceb7d9"
     "e23d8e85fb261f31e31dd60bde7a28181ce327c6989d3263a2ca9abbe81dfa218dd7027df22eab479176396b0f4c637e"
 )
-BASE_CHAIN = ("Base", 8453, "https://mainnet.base.org")
 ETHEREUM_CHAIN = ("Ethereum", 1, "https://ethereum-rpc.publicnode.com")
 KMS_APP_CHAINS = {
-    BASE_KMS_CA: BASE_CHAIN,
+    BASE_KMS_CA: ("Base", 8453, "https://mainnet.base.org"),
     ETHEREUM_KMS_CA: ETHEREUM_CHAIN,
     FAST_ETHEREUM_KMS_CA: ETHEREUM_CHAIN,
 }
@@ -575,7 +574,7 @@ def render_release_notes(args):
     validate(measurements)
     validate(previous)
     chain_name, _, rpc_url = app_chain(measurements)
-    app_chain(previous)
+    app_chain(previous)  # Rapid notes skip render_comparison; fail early on an unknown previous CA.
     rapid = args.format == "rapid-release"
     scheduled = args.format == "stable-notice"
     channel = "Rapid" if rapid else "Stable"

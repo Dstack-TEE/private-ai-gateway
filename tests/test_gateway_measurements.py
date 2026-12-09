@@ -332,6 +332,18 @@ class ReleaseNotesTests(unittest.TestCase):
         self.assertIn(f"| TLS SPKI SHA-256 · {removed_domain} | `{old['tls'][removed_domain]}` | — |", notice)
         self.assertIn(f"The raw compose file's SHA-256 is `{hashlib.sha256(raw_compose).hexdigest()}`", notice)
 
+    def render_notes(self, measurements, previous, changes, note_format, *extra):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = {name: Path(tmp) / name for name in ("measurements.json", "previous.json", "changes.md")}
+            paths["measurements.json"].write_text(gm.json_text(measurements), encoding="utf-8")
+            paths["previous.json"].write_text(gm.json_text(previous), encoding="utf-8")
+            paths["changes.md"].write_text(changes, encoding="utf-8")
+            return self.render_cli(
+                "render", str(paths["measurements.json"]), "--format", note_format,
+                "--previous", str(paths["previous.json"]), "--changes-file", str(paths["changes.md"]),
+                "--previous-hash-state", "rollback", *extra,
+            )
+
     def assert_published_notes(self, tag, previous, note_format, rolled_out_at, raw_compose_hash,
                                *, short_notice=False, extra=()):
         fixtures = FIXTURES / "gateway-release-notes"
@@ -341,15 +353,10 @@ class ReleaseNotesTests(unittest.TestCase):
         if short_notice:
             reason = introduction.split("\n\n")[2]
             extra = (*extra, "--shortened-notice-reason", reason)
-        with tempfile.TemporaryDirectory() as tmp:
-            changes_file = Path(tmp) / "changes.md"
-            changes_file.write_text(changes + "\n", encoding="utf-8")
-            notes = self.render_cli(
-                "render", str(fixtures / f"{tag}.json"), "--format", note_format,
-                "--previous", str(fixtures / f"{previous}.json"), "--changes-file", str(changes_file),
-                "--rolled-out-at", rolled_out_at, "--previous-hash-state", "rollback",
-                "--docker-compose-sha256", raw_compose_hash, *extra,
-            )
+        notes = self.render_notes(
+            gm.read_json(fixtures / f"{tag}.json"), gm.read_json(fixtures / f"{previous}.json"), changes + "\n",
+            note_format, "--rolled-out-at", rolled_out_at, "--docker-compose-sha256", raw_compose_hash, *extra,
+        )
         self.assertEqual(notes.rstrip(), published.rstrip())
 
     def test_rolled_out_stable_notes_match_published_release(self):
@@ -366,18 +373,8 @@ class ReleaseNotesTests(unittest.TestCase):
         )
 
     def render_stable_release(self, previous, new):
-        with tempfile.TemporaryDirectory() as tmp:
-            paths = {name: Path(tmp) / f"{name}.json" for name in ("previous", "measurements")}
-            paths["previous"].write_text(gm.json_text(previous), encoding="utf-8")
-            paths["measurements"].write_text(gm.json_text(new), encoding="utf-8")
-            changes_file = Path(tmp) / "changes.md"
-            changes_file.write_text("- Move to the fast-eth KMS.\n", encoding="utf-8")
-            return self.render_cli(
-                "render", str(paths["measurements"]), "--format", "stable-release",
-                "--previous", str(paths["previous"]), "--changes-file", str(changes_file),
-                "--rolled-out-at", "2026-12-10T09:47:00-08:00", "--previous-hash-state", "rollback",
-                "--docker-compose-sha256", "ab" * 32,
-            )
+        return self.render_notes(new, previous, "- Move to the fast-eth KMS.\n", "stable-release",
+                                 "--rolled-out-at", "2026-12-10T09:47:00-08:00", "--docker-compose-sha256", "ab" * 32)
 
     def fast_eth_snapshot(self, release):
         snapshot = gm.read_json(FIXTURES / "gateway-release-notes" / "gateway-stable-2026-12-01.json")
@@ -406,15 +403,12 @@ class ReleaseNotesTests(unittest.TestCase):
         self.assertIn("| App ID (Ethereum app contract, chain 1) | `" + "fc" * 20 + "` | Unchanged |", notes)
 
     def test_release_notes_reject_an_unknown_kms_ca(self):
-        old = gm.read_json(FIXTURES / "gateway-release-notes" / "gateway-stable-2026-12-01.json")
-        new = self.fast_eth_snapshot("gateway-stable-2026-12-10")
-        for snapshot in (old, new):
-            with self.subTest(release=snapshot["release"]):
-                previous, current = copy.deepcopy(old), copy.deepcopy(new)
-                target = previous if snapshot is old else current
-                target["kms"]["ca_public_key"] = EXPECTED["kms"]["ca_public_key"]
-                with self.assertRaisesRegex(AssertionError, "no known app contract chain"):
-                    self.render_stable_release(previous, current)
+        for unknown in ("previous", "new"):
+            snapshots = {"previous": gm.read_json(FIXTURES / "gateway-release-notes" / "gateway-stable-2026-12-01.json"),
+                         "new": self.fast_eth_snapshot("gateway-stable-2026-12-10")}
+            snapshots[unknown]["kms"]["ca_public_key"] = EXPECTED["kms"]["ca_public_key"]
+            with self.assertRaisesRegex(AssertionError, "no known app contract chain"):
+                self.render_stable_release(snapshots["previous"], snapshots["new"])
 
     def test_status_reports_the_window_and_removed_previous_hash(self):
         status = self.render_cli(
