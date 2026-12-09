@@ -102,9 +102,12 @@ pub(super) fn render(action: &Action, value: &Value) -> String {
         Action::Models {
             command: Models::List { .. },
         } => models_list(&value["models"]),
+        Action::Models {
+            command: Models::Show { .. },
+        } => model_details(value),
         Action::Usage { command } => match command {
             Usage::List { .. } => {
-                let mut lines = usage_list(&value["items"]);
+                let mut lines = usage_list(value);
                 if let Some(cursor) = value["nextCursor"].as_str() {
                     lines.push_str(&format!("\nNext cursor: {}", safe(cursor)));
                 }
@@ -112,7 +115,7 @@ pub(super) fn render(action: &Action, value: &Value) -> String {
             }
             Usage::Export { .. } => format!("Exported {} usage records.", text(&value["rows"])),
             Usage::Clear => format!("Deleted {} usage records.", text(&value["deleted"])),
-            Usage::Show { .. } => details(value),
+            Usage::Show { .. } => usage_details(value),
         },
         Action::Settings { command } => match command {
             Settings::Reset => {
@@ -360,11 +363,15 @@ fn status(value: &Value) -> String {
                 .filter(|check| check["status"] == status)
                 .count()
         };
+        // Every check counts toward the total, informational notes too, as in the app.
+        let notes = count("info");
         lines.push(format!(
-            "Checks: {} passed, {} failed, {} skipped",
+            "Checks: {}/{} passed, {} failed, {} skipped, {notes} {}",
             count("pass"),
+            checks.len(),
             count("fail"),
-            count("skip")
+            count("skip"),
+            if notes == 1 { "note" } else { "notes" }
         ));
         for check in checks
             .iter()
@@ -377,6 +384,12 @@ fn status(value: &Value) -> String {
                 text(&check["title"]),
                 text(&check["section"])
             ));
+        }
+        for check in checks
+            .iter()
+            .filter(|check| check["status"] == "pass" && check["warning"].is_string())
+        {
+            lines.push(format!("  Warning: {}", text(&check["warning"])));
         }
     }
     if let Some(models) = state["catalog"]["models"].as_array() {
@@ -419,7 +432,7 @@ fn status(value: &Value) -> String {
                 lines.push(format!("Media: {}", media.join(" | ")));
             }
             if let Some(cost) = usage["costUsd"].as_f64() {
-                lines.push(format!("Reported cost: ${cost:.6} USD"));
+                lines.push(format!("Reported cost: {} USD", usd(cost)));
             }
         }
     }
@@ -444,10 +457,11 @@ fn status(value: &Value) -> String {
 }
 
 fn usage_list(value: &Value) -> String {
-    let Some(rows) = value.as_array().filter(|rows| !rows.is_empty()) else {
+    let Some(rows) = value["items"].as_array().filter(|rows| !rows.is_empty()) else {
         return "No usage records.".into();
     };
-    let mut lines = vec!["Id  |  Model  |  HTTP  |  Result  |  Usage  |  Cost".into()];
+    let mut lines = usage_summary(&value["summary"]);
+    lines.push("Id  |  Time  |  Agent  |  Model  |  Usage  |  Cost  |  Result".into());
     lines.extend(rows.iter().map(|row| {
         let model = if row["model"].is_string() {
             &row["model"]
@@ -456,15 +470,93 @@ fn usage_list(value: &Value) -> String {
         };
         let cost = row["costUsd"].as_f64().map_or_else(|| "-".into(), usd);
         format!(
-            "{}  |  {}  |  {}  |  {}  |  {}  |  {cost}",
+            "{}  |  {}  |  {}  |  {}  |  {}  |  {cost}  |  {}",
             text(&row["id"]),
+            local_time(&row["at"], DATE_TIME),
+            agent_name(&row["agent"]),
             text(model),
-            text(&row["status"]),
-            outcome(row),
-            record_usage(row)
+            record_usage(row),
+            outcome(row)
         )
     }));
     lines.join("\n")
+}
+
+/// The Usage page's summary cards, for the records the filters match.
+fn usage_summary(summary: &Value) -> Vec<String> {
+    if !summary.is_object() {
+        return Vec::new();
+    }
+    let count = |key: &str| summary[key].as_u64().unwrap_or_default();
+    let forwarded = count("requests").saturating_sub(count("blockedLocally"));
+    let failed = count("blockedLocally") + count("failedProof");
+    let mut requests = vec![
+        count("requests").to_string(),
+        format!("{failed} failed or rejected"),
+    ];
+    requests.extend(media_usage(
+        &summary["imageCount"],
+        &summary["audioSeconds"],
+        &summary["speechCharacters"],
+    ));
+    let protected = if forwarded == 0 {
+        "-".into()
+    } else {
+        format!(
+            "{}%",
+            (count("protected") * 200 + forwarded) / (forwarded * 2)
+        )
+    };
+    vec![
+        format!("Requests: {}", requests.join(" · ")),
+        format!(
+            "Tokens: {} · {} in · {} out",
+            count("inputTokens") + count("outputTokens"),
+            count("inputTokens"),
+            count("outputTokens")
+        ),
+        format!(
+            "Cost: {} (as reported by the service)",
+            summary["costUsd"].as_f64().map_or_else(|| "-".into(), usd)
+        ),
+        format!(
+            "Protected: {protected} · {} of {forwarded} responses",
+            count("protected")
+        ),
+    ]
+}
+
+/// The client a usage record names: an agent, or the Local API's own key (the renderer's `agentName`).
+fn agent_name(id: &Value) -> String {
+    match id.as_str() {
+        Some("local-tools") => "Local API".into(),
+        Some(id) => desktop_core::agents::Agent::from_id(id)
+            .map_or_else(|_| safe(id), |agent| agent.name().into()),
+        None => "Unknown client".into(),
+    }
+}
+
+/// `Dec 9, 2026`, as the app writes a date.
+const DATE: &str = "%b %-d, %Y";
+/// `Dec 9, 2026 3:04 PM`.
+const DATE_TIME: &str = "%b %-d, %Y %-I:%M %p";
+
+/// A Unix timestamp in seconds in the local time zone.
+fn local_time(seconds: &Value, format: &str) -> String {
+    format_time(seconds, &chrono::Local, format)
+}
+
+fn format_time<Tz: chrono::TimeZone>(seconds: &Value, zone: &Tz, format: &str) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    seconds
+        .as_i64()
+        .and_then(|seconds| chrono::DateTime::from_timestamp(seconds, 0))
+        .map_or_else(
+            || "-".into(),
+            |time| time.with_timezone(zone).format(format).to_string(),
+        )
 }
 
 /// The outcome the app shows for a usage record (the renderer's `outcomeOf`).
@@ -492,8 +584,9 @@ fn outcome(row: &Value) -> &'static str {
     }
 }
 
-/// A record's reported usage: tokens, and images or audio for media requests.
-/// A media record's zero token counts are left out, as the app does.
+/// A record's reported usage in the app's order: billed images, audio or
+/// speech characters, then tokens. A media record's zero token counts are left
+/// out, as the app does.
 fn record_usage(row: &Value) -> String {
     let tokens = (row["inputTokens"].is_u64() || row["outputTokens"].is_u64()).then(|| {
         row["inputTokens"].as_u64().unwrap_or(0) + row["outputTokens"].as_u64().unwrap_or(0)
@@ -503,11 +596,10 @@ fn record_usage(row: &Value) -> String {
         &row["audioSeconds"],
         &row["speechCharacters"],
     );
-    let mut parts = Vec::new();
-    if let Some(tokens) = tokens.filter(|tokens| *tokens > 0 || media.is_empty()) {
+    let mut parts = media;
+    if let Some(tokens) = tokens.filter(|tokens| *tokens > 0 || parts.is_empty()) {
         parts.push(format!("{tokens} tokens"));
     }
-    parts.extend(media);
     if parts.is_empty() {
         "-".into()
     } else {
@@ -549,46 +641,212 @@ fn models_list(value: &Value) -> String {
     };
     let mut lines = vec!["Id  |  Name  |  Kind  |  Price".into()];
     lines.extend(rows.iter().map(|row| {
+        let lifecycle = match model_lifecycle(row) {
+            Some((true, _)) => " (Deprecated)".into(),
+            Some((false, date)) => format!(" (Deprecating {date})"),
+            None => String::new(),
+        };
         format!(
-            "{}  |  {}  |  {}  |  {}",
+            "{}  |  {}{lifecycle}  |  {}  |  {}",
             text(&row["id"]),
             text(&row["name"]),
-            text(&row["kind"]),
+            kind_label(&row["kind"]),
             model_price(row)
         )
     }));
     lines.join("\n")
 }
 
-/// A model's price in its kind's unit.
-fn model_price(row: &Value) -> String {
-    let price = |key: &str| row[key].as_f64();
-    match row["kind"].as_str() {
-        Some("image") => price("imagePrice").map(|price| format!("{} / image", usd(price))),
-        Some("transcription") => {
-            price("audioPricePerSecond").map(|price| format!("{} / min audio", usd(price * 60.0)))
-        }
-        Some("speech") => price("speechPricePerCharacter")
-            .map(|price| format!("{} / 1M characters", usd(price * 1_000_000.0))),
-        _ => {
-            // Cache rates only when the service charges one, as on the RedPill web.
-            let cache = |key| price(key).filter(|price| *price > 0.0);
-            let parts: Vec<String> = [
-                ("in", price("inputPricePerMillion")),
-                ("out", price("outputPricePerMillion")),
-                ("cache read", cache("cacheReadPricePerMillion")),
-                ("cache write", cache("cacheWritePricePerMillion")),
-            ]
+/// The Models page's details dialog.
+fn model_details(model: &Value) -> String {
+    let mut name = text(&model["name"]);
+    // The service marks TEE models in the name; the kind line says it once.
+    if model["isTee"] == true {
+        name = name.trim_end_matches(" [TEE]").into();
+    }
+    let mut kind = kind_label(&model["kind"]);
+    if model["isTee"] == true {
+        kind.push_str(" · TEE");
+    }
+    let mut lines = vec![name, kind];
+    if let Some(description) = model["description"]
+        .as_str()
+        .filter(|text| !text.is_empty())
+    {
+        lines.push(safe(description));
+    }
+    lines.push(format!("Id: {}", text(&model["id"])));
+    if let Some((deprecated, date)) = model_lifecycle(model) {
+        let status = if deprecated {
+            "Deprecated"
+        } else {
+            "Will be deprecated"
+        };
+        lines.push(format!("Deprecation: {status} on {date}"));
+    }
+    let labels = |key: &str| {
+        model[key]
+            .as_array()
             .into_iter()
-            .filter_map(|(side, price)| price.map(|price| format!("{} {side}", usd(price))))
-            .collect();
-            (!parts.is_empty()).then(|| format!("{} / 1M tokens", parts.join(" · ")))
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(catalog_label)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    // Image and transcription models take a prompt or a file, so they have no context window.
+    let context = !matches!(model["kind"].as_str(), Some("image" | "transcription"));
+    let tokens = |key: &str| {
+        model[key]
+            .as_u64()
+            .filter(|count| context && *count > 0)
+            .map(|count| format!("{count} tokens"))
+            .unwrap_or_default()
+    };
+    for (label, value) in [
+        ("Inputs", labels("inputModalities")),
+        ("Outputs", labels("outputModalities")),
+        ("Context", tokens("contextLength")),
+        ("Max output", tokens("maxOutputLength")),
+        ("Capabilities", labels("capabilities")),
+    ] {
+        if !value.is_empty() {
+            lines.push(format!("{label}: {value}"));
         }
     }
-    .unwrap_or_else(|| "-".into())
+    let prices = model_prices(model);
+    if prices.is_empty() {
+        lines.push("Price: Not listed".into());
+    } else {
+        lines.push("Price:".into());
+        lines.extend(
+            prices
+                .into_iter()
+                .map(|(label, price)| format!("  {label}: {price}")),
+        );
+    }
+    lines.join("\n")
 }
 
-/// US dollars with two to six decimals: `$0.40`, `$0.006`.
+/// The app's label for a model kind; an unknown kind as the catalog names it.
+fn kind_label(kind: &Value) -> String {
+    match kind.as_str() {
+        Some("chat") => "Text".into(),
+        Some("embeddings") => "Embeddings".into(),
+        Some("decisions") => "Decisions".into(),
+        Some("image") => "Images".into(),
+        Some("transcription") => "Transcription".into(),
+        Some("speech") => "Speech".into(),
+        Some("rerank") => "Rerank".into(),
+        _ => text(kind),
+    }
+}
+
+/// A catalog feature or modality as a label: `tools` is "Tool use", `image` is "Image".
+fn catalog_label(value: &str) -> String {
+    let label = match value {
+        "tools" => "Tool use".into(),
+        "structured_outputs" => "Structured outputs".into(),
+        "json_mode" => "JSON mode".into(),
+        "logprobs" => "Log probabilities".into(),
+        _ => safe(value).replace('_', " "),
+    };
+    let mut chars = label.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
+/// Whether the service has retired the model (`true`) or will, with the date
+/// (the renderer's `modelLifecycle`).
+fn model_lifecycle(model: &Value) -> Option<(bool, String)> {
+    let date = model["deprecationDate"].as_u64().filter(|date| *date > 0)?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    Some((date <= now, local_time(&model["deprecationDate"], DATE)))
+}
+
+/// A token-priced model's per-million rates, with its long and short labels.
+/// Cache rates only when the service charges one, as on the RedPill web.
+fn token_prices(model: &Value) -> Vec<(&'static str, &'static str, f64)> {
+    [
+        ("Input", "in", "inputPricePerMillion", false),
+        ("Output", "out", "outputPricePerMillion", false),
+        ("Cache read", "cache read", "cacheReadPricePerMillion", true),
+        (
+            "Cache write",
+            "cache write",
+            "cacheWritePricePerMillion",
+            true,
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(label, short, key, cache)| {
+        let price = model[key].as_f64().filter(|price| !cache || *price > 0.0)?;
+        Some((label, short, price))
+    })
+    .collect()
+}
+
+/// A model billed per image, minute of audio or speech character: its label and price.
+fn unit_price(model: &Value) -> Option<(&'static str, Option<String>)> {
+    let price = |key: &str| model[key].as_f64();
+    Some(match model["kind"].as_str()? {
+        "image" => (
+            "Image",
+            price("imagePrice").map(|price| format!("{} / image", usd(price))),
+        ),
+        "transcription" => (
+            "Audio",
+            price("audioPricePerSecond").map(|price| format!("{} / min", usd(price * 60.0))),
+        ),
+        "speech" => (
+            "Speech",
+            price("speechPricePerCharacter")
+                .map(|price| format!("{} / 1M characters", usd(price * 1_000_000.0))),
+        ),
+        _ => return None,
+    })
+}
+
+/// Every price that applies to the model's kind, labelled (the renderer's `modelPrices`).
+fn model_prices(model: &Value) -> Vec<(&'static str, String)> {
+    if let Some((label, price)) = unit_price(model) {
+        return price.map(|price| (label, price)).into_iter().collect();
+    }
+    token_prices(model)
+        .into_iter()
+        .map(|(label, _, price)| (label, format!("{} / 1M tokens", usd(price))))
+        .collect()
+}
+
+/// A model's price in its kind's unit, with the rates the Models page's
+/// table for its kind shows.
+fn model_price(row: &Value) -> String {
+    if let Some((_, price)) = unit_price(row) {
+        return price.unwrap_or_else(|| "-".into());
+    }
+    let shown: &[&str] = match row["kind"].as_str() {
+        Some("embeddings" | "rerank") => &["in"],
+        Some("decisions") => &["in", "out"],
+        _ => &["in", "out", "cache read", "cache write"],
+    };
+    let parts: Vec<String> = token_prices(row)
+        .into_iter()
+        .filter(|(_, short, _)| shown.contains(short))
+        .map(|(_, short, price)| format!("{} {short}", usd(price)))
+        .collect();
+    if parts.is_empty() {
+        "-".into()
+    } else {
+        format!("{} / 1M tokens", parts.join(" · "))
+    }
+}
+
+/// US dollars, exact to six decimals and at least two, as the app writes them: `$0.40`, `$0.006`.
 fn usd(value: f64) -> String {
     let text = format!("{value:.6}");
     let (whole, decimals) = text.split_once('.').unwrap_or((&text, ""));
@@ -628,23 +886,187 @@ pub(super) fn details(value: &Value) -> String {
 
 fn profile_details(value: &Value) -> String {
     let mut profile = value.clone();
-    let usage = profile.as_object_mut().and_then(|fields| {
-        let used = fields.remove("usedPercent")?.as_u64()?;
-        let plan = fields.remove("planName");
-        let reset = fields.remove("resetsAt");
-        Some((plan, used, reset))
-    });
-    let mut result = details(&profile);
-    if let Some((plan, used, reset)) = usage {
-        let plan = plan.and_then(|value| value.as_str().map(str::to_owned));
-        let reset = reset.and_then(|value| value.as_str().map(str::to_owned));
-        result.push('\n');
-        result.push_str(&account::weekly_usage_line(plan.as_deref(), used as u8));
-        if let Some(reset) = reset.as_deref() {
-            result.push_str(&format!("\nResets at {}.", safe(reset)));
+    let mut account = serde_json::Map::new();
+    if let Some(fields) = profile.as_object_mut() {
+        for key in [
+            "balanceUsd",
+            "grantedUsd",
+            "subscriptionInactive",
+            "planName",
+            "usedPercent",
+            "resetsAt",
+        ] {
+            if let Some(field) = fields.remove(key) {
+                account.insert(key.into(), field);
+            }
         }
     }
-    result
+    let mut lines = vec![details(&profile)];
+    lines.extend(account_lines(&Value::Object(account)));
+    lines.join("\n")
+}
+
+/// The account balance and subscription usage the app shows beside a profile.
+fn account_lines(account: &Value) -> Vec<String> {
+    let amount = |key: &str| account[key].as_str()?.parse::<f64>().ok();
+    let mut lines = Vec::new();
+    if let Some(balance) = amount("balanceUsd") {
+        let promo = amount("grantedUsd")
+            .filter(|granted| *granted > 0.0)
+            .map(|granted| format!(" ({} promo credits)", usd(granted)))
+            .unwrap_or_default();
+        lines.push(format!("Balance: {}{promo}", usd(balance)));
+    }
+    let used = account["usedPercent"]
+        .as_u64()
+        .and_then(|used| u8::try_from(used).ok());
+    let subscription = if account["subscriptionInactive"] == true {
+        "Subscription inactive".into()
+    } else if let Some(used) = used {
+        account::weekly_usage_line(account["planName"].as_str(), used)
+    } else {
+        return lines;
+    };
+    lines.push(subscription);
+    if let Some(reset) = account["resetsAt"].as_str() {
+        lines.push(format!("Resets at {}.", safe(reset)));
+    }
+    lines
+}
+
+/// The Usage page's request receipt dialog.
+fn usage_details(row: &Value) -> String {
+    let forwarded = row["leftDevice"] != false;
+    let cancelled = outcome(row) == "Cancelled";
+    let receipt_verified = forwarded && row["verified"] == true && row["receiptId"].is_string();
+    let status = row["status"].as_u64().unwrap_or_default();
+    let (verdict, explanation) = if cancelled {
+        ("Response stream cancelled", text(&row["detail"]))
+    } else if !forwarded {
+        (
+            "Request kept on this device",
+            "Nothing was sent to the provider. No remote receipt is needed.".into(),
+        )
+    } else if receipt_verified {
+        (
+            "Signed receipt verified",
+            "The signed receipt matches the request and response bytes recorded by the verifier."
+                .into(),
+        )
+    } else if row["verified"] == false {
+        ("Receipt verification failed", "Receipt audit failed. Content may already have reached the client and cannot be retracted. See the recorded reason below.".into())
+    } else {
+        (
+            "No verified receipt",
+            "No successful verification result is recorded for this request.".into(),
+        )
+    };
+    let mut lines = vec![
+        format!("Time: {}", local_time(&row["at"], DATE_TIME)),
+        format!("Verdict: {verdict}"),
+    ];
+    if !explanation.is_empty() && explanation != "-" {
+        lines.push(format!("  {explanation}"));
+    }
+    lines.push(format!(
+        "Request: {} {} {}",
+        agent_name(&row["agent"]),
+        text(&row["method"]),
+        text(&row["path"])
+    ));
+    if row["model"].is_string() {
+        lines.push(format!("Model: {}", text(&row["model"])));
+    }
+    let failed = forwarded && !(200..300).contains(&status);
+    lines.push(if failed {
+        format!("Outcome: {} (HTTP {status})", outcome(row))
+    } else {
+        format!("Outcome: {}", outcome(row))
+    });
+    let delivery_unconfirmed = forwarded
+        && row["verified"] != false
+        && !row["receiptId"].is_string()
+        && matches!(status, 502 | 504);
+    lines.push(format!(
+        "Network: {}",
+        if !forwarded {
+            "Blocked locally; request content did not leave this device."
+        } else if delivery_unconfirmed {
+            "The request entered upstream delivery; whether the service received it could not be confirmed."
+        } else {
+            "Forwarded to the attested service."
+        }
+    ));
+    lines.push("Usage:".into());
+    let count = |label: &str, key: &str| {
+        row[key]
+            .is_u64()
+            .then(|| format!("  {label}: {}", row[key]))
+    };
+    lines.extend(count("Images", "imageCount"));
+    if let Some(seconds) = row["audioSeconds"].as_u64() {
+        lines.push(format!("  Audio: {}", audio_duration(seconds)));
+    }
+    lines.extend(count("Characters", "speechCharacters"));
+    // A media request's zero token counts are left out, as on the RedPill web.
+    let media = !media_usage(
+        &row["imageCount"],
+        &row["audioSeconds"],
+        &row["speechCharacters"],
+    )
+    .is_empty();
+    let tokens = row["inputTokens"].as_u64().unwrap_or_default()
+        + row["outputTokens"].as_u64().unwrap_or_default();
+    if !media || tokens > 0 {
+        let missing = if !forwarded || row["path"] == "/v1/messages/count_tokens" {
+            "Not applicable"
+        } else {
+            "Unavailable"
+        };
+        for (label, key) in [
+            ("Input tokens", "inputTokens"),
+            ("Output tokens", "outputTokens"),
+        ] {
+            let value = row[key]
+                .as_u64()
+                .map_or_else(|| missing.into(), |count| count.to_string());
+            lines.push(format!("  {label}: {value}"));
+        }
+    }
+    lines.extend(count("Cache read", "cacheReadTokens"));
+    lines.extend(count("Cache write", "cacheWriteTokens"));
+    if let Some(cost) = row["costUsd"].as_f64() {
+        lines.push(format!("  Cost: {}", usd(cost)));
+    }
+    if row["receiptId"].is_string() {
+        lines.push(format!("Receipt ID: {}", text(&row["receiptId"])));
+    }
+    let notes: Vec<&str> = [
+        (row["streamed"] == true).then_some("Streamed response."),
+        (row["localPolicyApplied"] == true).then_some(
+            "The verifier applied its routing policy before sending; the receipt binds those bytes.",
+        ),
+        (row["rewritten"] == true)
+            .then_some("The service rewrote the request before inference; the receipt records it."),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if !notes.is_empty() {
+        lines.push(format!("Notes: {}", notes.join(" ")));
+    }
+    if let Some(detail) = row["detail"]
+        .as_str()
+        .filter(|detail| !cancelled && !detail.is_empty())
+    {
+        // A billing or rate-limit refusal reads as the service's own message.
+        if forwarded && matches!(status, 402 | 403 | 429) {
+            lines.push(safe(detail));
+        } else {
+            lines.push(format!("Verification details: {}", safe(detail)));
+        }
+    }
+    lines.join("\n")
 }
 
 fn field_details<'a>(fields: impl Iterator<Item = (&'a str, &'a Value)>) -> String {
@@ -756,18 +1178,30 @@ mod tests {
     }
 
     #[test]
-    fn profile_details_renders_subscription_usage_and_omits_unavailable_usage() {
+    fn profile_details_renders_the_account_balance_and_omits_unavailable_usage() {
         let value = serde_json::json!({
             "id": "work",
             "name": "Work",
             "provider": "redpill",
+            "balanceUsd": "12.5",
+            "grantedUsd": "5.0000",
+            "subscriptionInactive": false,
             "usedPercent": 20,
             "planName": "Pro",
             "resetsAt": "2026-12-07T08:00:00.000Z"
         });
         assert_eq!(
             profile_details(&value),
-            "Id: work\nName: Work\nProvider: redpill\nPro · Weekly subscription usage · 20% used\nResets at 2026-12-07T08:00:00.000Z."
+            "Id: work\nName: Work\nProvider: redpill\nBalance: $12.50 ($5.00 promo credits)\n\
+             Pro · Weekly subscription usage · 20% used\nResets at 2026-12-07T08:00:00.000Z."
+        );
+        let inactive = serde_json::json!({
+            "id": "work", "balanceUsd": null, "grantedUsd": null, "subscriptionInactive": true,
+            "usedPercent": null, "planName": null, "resetsAt": null
+        });
+        assert_eq!(
+            profile_details(&inactive),
+            "Id: work\nSubscription inactive"
         );
         assert_eq!(
             profile_details(&serde_json::json!({"id": "work", "provider": "redpill"})),
@@ -794,13 +1228,27 @@ mod tests {
             detail: "observed SPKI is not attested".into(),
             warning: None,
         });
+        for (id, status, warning) in [
+            ("id-1", "pass", Some("TCB status is OutOfDate")),
+            ("id-9", "info", None),
+        ] {
+            state.checks.push(VerificationCheck {
+                id: id.into(),
+                section: "9.1".into(),
+                title: "check".into(),
+                status: status.into(),
+                detail: String::new(),
+                warning: warning.map(Into::into),
+            });
+        }
         let value = serde_json::json!({"gateway": AppStateWire::from(state)});
         let rendered = status(&value);
         let lines: Vec<&str> = rendered.lines().collect();
         assert_eq!(lines[0], "Not protected (verification failed; retrying)");
         assert!(lines.contains(&"Retry: verifying again (attempt in progress)"));
         assert!(!rendered.contains("Progress:"));
-        assert!(lines.contains(&"Checks: 0 passed, 1 failed, 0 skipped"));
+        assert!(lines.contains(&"Checks: 1/3 passed, 1 failed, 0 skipped, 1 note"));
+        assert!(lines.contains(&"  Warning: TCB status is OutOfDate"));
         assert!(lines.contains(&"  Failed: id-6 channel bound to the attested keyset [9.1(6)]"));
         assert!(lines.contains(&"Error: Service verification failed: id-6 … protection stays off."));
         let json = render_line(
@@ -861,35 +1309,93 @@ mod tests {
     }
 
     #[test]
-    fn usage_list_shows_the_app_outcome_and_media_usage() {
-        let rows = serde_json::json!([
-            {"id": "a", "model": "chat", "status": 200, "leftDevice": true, "verified": true,
-             "receiptId": "r", "inputTokens": 1200, "outputTokens": 34, "costUsd": 0.0125},
-            {"id": "b", "model": "image", "status": 200, "leftDevice": true, "verified": null,
-             "receiptId": "r", "inputTokens": 0, "outputTokens": 0, "imageCount": 2, "costUsd": 0.08},
-            {"id": "c", "path": "/v1/audio/transcriptions", "status": 200, "leftDevice": true,
-             "verified": null, "receiptId": "r", "responseInterruption": "clientCancelled", "audioSeconds": 65},
-            {"id": "d", "model": "chat", "status": 502, "leftDevice": true, "verified": null},
-            {"id": "e", "model": "chat", "status": 0, "leftDevice": false, "verified": null}
-        ]);
+    fn usage_list_shows_the_summary_and_the_app_columns() {
+        let page = serde_json::json!({
+            "summary": {"requests": 5, "inputTokens": 1200, "outputTokens": 34, "imageCount": 2,
+                        "audioSeconds": 65, "speechCharacters": 0, "costUsd": 0.0925,
+                        "protected": 1, "blockedLocally": 1, "failedProof": 0},
+            "items": [
+                {"id": "a", "agent": "codex", "model": "chat", "status": 200, "leftDevice": true,
+                 "verified": true, "receiptId": "r", "inputTokens": 1200, "outputTokens": 34, "costUsd": 0.0125},
+                {"id": "b", "agent": "local-tools", "model": "image", "status": 200, "leftDevice": true,
+                 "verified": null, "receiptId": "r", "inputTokens": 10, "outputTokens": 0, "imageCount": 2, "costUsd": 0.08},
+                {"id": "c", "agent": "future-agent", "path": "/v1/audio/transcriptions", "status": 200, "leftDevice": true,
+                 "verified": null, "receiptId": "r", "responseInterruption": "clientCancelled", "audioSeconds": 65},
+                {"id": "d", "model": "chat", "status": 502, "leftDevice": true, "verified": null},
+                {"id": "e", "model": "chat", "status": 0, "leftDevice": false, "verified": null}
+            ]
+        });
         assert_eq!(
-            usage_list(&rows),
-            "Id  |  Model  |  HTTP  |  Result  |  Usage  |  Cost\n\
-             a  |  chat  |  200  |  Protected  |  1234 tokens  |  $0.0125\n\
-             b  |  image  |  200  |  Receipt not verified  |  2 images  |  $0.08\n\
-             c  |  /v1/audio/transcriptions  |  200  |  Cancelled  |  1m 05s audio  |  -\n\
-             d  |  chat  |  502  |  Upstream failed  |  -  |  -\n\
-             e  |  chat  |  0  |  Blocked locally  |  -  |  -"
+            usage_list(&page),
+            "Requests: 5 · 1 failed or rejected · 2 images · 1m 05s audio\n\
+             Tokens: 1234 · 1200 in · 34 out\n\
+             Cost: $0.0925 (as reported by the service)\n\
+             Protected: 25% · 1 of 4 responses\n\
+             Id  |  Time  |  Agent  |  Model  |  Usage  |  Cost  |  Result\n\
+             a  |  -  |  Codex  |  chat  |  1234 tokens  |  $0.0125  |  Protected\n\
+             b  |  -  |  Local API  |  image  |  2 images · 10 tokens  |  $0.08  |  Receipt not verified\n\
+             c  |  -  |  future-agent  |  /v1/audio/transcriptions  |  1m 05s audio  |  -  |  Cancelled\n\
+             d  |  -  |  Unknown client  |  chat  |  -  |  -  |  Upstream failed\n\
+             e  |  -  |  Unknown client  |  chat  |  -  |  -  |  Blocked locally"
         );
         assert_eq!(audio_duration(3725), "1h 02m 05s");
         assert_eq!(audio_duration(45), "45s");
+        let at = serde_json::json!(1_765_294_440);
+        assert_eq!(
+            format_time(&at, &chrono::Utc, DATE_TIME),
+            "Dec 9, 2025 3:34 PM"
+        );
+        assert_eq!(format_time(&at, &chrono::Utc, DATE), "Dec 9, 2025");
     }
 
     #[test]
-    fn models_list_prices_each_kind_in_its_unit() {
+    fn usage_show_mirrors_the_receipt_dialog() {
+        let record = serde_json::json!({
+            "id": "a", "agent": "claude-code", "method": "POST", "path": "/v1/images/generations",
+            "model": "image", "status": 502, "streamed": true, "leftDevice": true, "verified": null,
+            "imageCount": 2, "inputTokens": 0, "outputTokens": 0, "detail": "upstream timed out"
+        });
+        assert_eq!(
+            usage_details(&record),
+            "Time: -\n\
+             Verdict: No verified receipt\n  \
+             No successful verification result is recorded for this request.\n\
+             Request: Claude Code POST /v1/images/generations\n\
+             Model: image\n\
+             Outcome: Upstream failed (HTTP 502)\n\
+             Network: The request entered upstream delivery; whether the service received it could not be confirmed.\n\
+             Usage:\n  \
+             Images: 2\n\
+             Notes: Streamed response.\n\
+             Verification details: upstream timed out"
+        );
+        let record = serde_json::json!({
+            "id": "b", "agent": "codex", "method": "POST", "path": "/v1/chat/completions",
+            "status": 200, "streamed": false, "leftDevice": true, "verified": true, "receiptId": "rcpt",
+            "inputTokens": 1200, "cacheReadTokens": 1000, "costUsd": 0.0125, "detail": ""
+        });
+        assert_eq!(
+            usage_details(&record),
+            "Time: -\n\
+             Verdict: Signed receipt verified\n  \
+             The signed receipt matches the request and response bytes recorded by the verifier.\n\
+             Request: Codex POST /v1/chat/completions\n\
+             Outcome: Protected\n\
+             Network: Forwarded to the attested service.\n\
+             Usage:\n  \
+             Input tokens: 1200\n  \
+             Output tokens: Unavailable\n  \
+             Cache read: 1000\n  \
+             Cost: $0.0125\n\
+             Receipt ID: rcpt"
+        );
+    }
+
+    #[test]
+    fn models_list_labels_each_kind_and_prices_it_as_the_app_does() {
         let models = serde_json::json!([
-            {"id": "c", "name": "Chat", "kind": "chat", "inputPricePerMillion": 0.4, "outputPricePerMillion": 1.6, "cacheReadPricePerMillion": 0.1, "cacheWritePricePerMillion": 0.0},
-            {"id": "e", "name": "Embed", "kind": "embeddings", "inputPricePerMillion": 0.02},
+            {"id": "c", "name": "Chat", "kind": "chat", "inputPricePerMillion": 0.4, "outputPricePerMillion": 1.6, "cacheReadPricePerMillion": 0.1, "cacheWritePricePerMillion": 0.0, "deprecationDate": 1},
+            {"id": "e", "name": "Embed", "kind": "embeddings", "inputPricePerMillion": 0.02, "outputPricePerMillion": 0.0},
             {"id": "i", "name": "Image", "kind": "image", "imagePrice": 0.04, "inputPricePerMillion": 5.0},
             {"id": "t", "name": "Audio", "kind": "transcription", "audioPricePerSecond": 0.0001},
             {"id": "d", "name": "Decide", "kind": "decisions"}
@@ -897,11 +1403,35 @@ mod tests {
         assert_eq!(
             models_list(&models),
             "Id  |  Name  |  Kind  |  Price\n\
-             c  |  Chat  |  chat  |  $0.40 in · $1.60 out · $0.10 cache read / 1M tokens\n\
-             e  |  Embed  |  embeddings  |  $0.02 in / 1M tokens\n\
-             i  |  Image  |  image  |  $0.04 / image\n\
-             t  |  Audio  |  transcription  |  $0.006 / min audio\n\
-             d  |  Decide  |  decisions  |  -"
+             c  |  Chat (Deprecated)  |  Text  |  $0.40 in · $1.60 out · $0.10 cache read / 1M tokens\n\
+             e  |  Embed  |  Embeddings  |  $0.02 in / 1M tokens\n\
+             i  |  Image  |  Images  |  $0.04 / image\n\
+             t  |  Audio  |  Transcription  |  $0.006 / min\n\
+             d  |  Decide  |  Decisions  |  -"
+        );
+    }
+
+    #[test]
+    fn models_show_mirrors_the_details_dialog() {
+        let model = serde_json::json!({
+            "id": "q", "name": "Qwen [TEE]", "kind": "chat", "isTee": true, "description": "A model.",
+            "contextLength": 131072, "maxOutputLength": 8192, "inputModalities": ["text", "image"],
+            "outputModalities": ["text"], "capabilities": ["tools", "structured_outputs"],
+            "inputPricePerMillion": 0.4, "outputPricePerMillion": 1.6, "cacheReadPricePerMillion": 0.0
+        });
+        assert_eq!(
+            model_details(&model),
+            "Qwen\nText · TEE\nA model.\nId: q\nInputs: Text, Image\nOutputs: Text\n\
+             Context: 131072 tokens\nMax output: 8192 tokens\nCapabilities: Tool use, Structured outputs\n\
+             Price:\n  Input: $0.40 / 1M tokens\n  Output: $1.60 / 1M tokens"
+        );
+        let model = serde_json::json!({
+            "id": "w", "name": "Whisper", "kind": "transcription", "contextLength": 448,
+            "inputModalities": [], "outputModalities": [], "capabilities": []
+        });
+        assert_eq!(
+            model_details(&model),
+            "Whisper\nTranscription\nId: w\nPrice: Not listed"
         );
     }
 }

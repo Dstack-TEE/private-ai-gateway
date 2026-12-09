@@ -56,6 +56,7 @@ const dateFormat = new Intl.DateTimeFormat(undefined, { year: "numeric", month: 
 const timeFormat = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 const dateTimeFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 const compactFormat = new Intl.NumberFormat(undefined, { notation: "compact" });
+const currencyFormat = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 6 });
 
 /** A time of day, or with `date` the day and time, of a millisecond timestamp. */
 export function formatTimestamp(value: number, date = false): string {
@@ -75,4 +76,9 @@ export function formatDate(value: number): string {
 /** A figure abbreviated for a summary or an axis, to two significant digits: 0.02, 950, 9K, 1.5M. */
 export function formatCompact(value: number): string {
   return compactFormat.format(value);
+}
+
+/** A US dollar amount, exact to six decimals and at least two: $0.40, $0.000035. The CLI's `usd` writes the same figures. */
+export function currency(value: number): string {
+  return currencyFormat.format(value);
 }

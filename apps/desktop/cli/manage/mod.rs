@@ -94,23 +94,36 @@ pub fn run(global: &Global, action: &Action) -> Result<(), CallError> {
         } => restore_agents_offline(&client, *for_uninstall)?,
         Action::Profiles { command } => profiles(&client, global, command)?,
         Action::Agents { command } => agents(&client, global, command)?,
-        Action::Models {
-            command: Models::List { refresh },
-        } => {
+        Action::Models { command } => {
             if !client.is_running()? {
                 return Err(
                     "Background service is not running. Run pap start to verify the service and enable protection."
                         .into(),
                 );
             }
-            let state = if *refresh {
+            let state = if matches!(command, Models::List { refresh: true, .. }) {
                 client.call(rpc::RefreshCatalog)?.state
             } else {
                 client.state()?
             };
-            value(state.catalog.ok_or(
+            let mut catalog = state.catalog.ok_or(
                 "No verified model catalog. Run pap start to start and verify protection.",
-            )?)?
+            )?;
+            match command {
+                Models::List { kind, search, .. } => {
+                    catalog
+                        .models
+                        .retain(|model| model_matches(model, *kind, search.as_deref()));
+                    value(catalog)?
+                }
+                Models::Show { id } => value(
+                    catalog
+                        .models
+                        .into_iter()
+                        .find(|model| model.id == *id)
+                        .ok_or("Model not found")?,
+                )?,
+            }
         }
         Action::Usage {
             command: Usage::Show { id, receipt: true },
@@ -750,10 +763,13 @@ fn profile_value(
     balance: Option<AccountBalance>,
 ) -> Result<Value, CallError> {
     let mut result = value(profile)?;
-    if let Some(balance) = balance.filter(|balance| balance.used_percent.is_some()) {
-        result["planName"] = balance.plan_name.map(Value::String).unwrap_or(Value::Null);
-        result["usedPercent"] = Value::from(balance.used_percent.unwrap_or_default());
-        result["resetsAt"] = balance.resets_at.map(Value::String).unwrap_or(Value::Null);
+    if let Some(balance) = balance {
+        result["balanceUsd"] = json!(balance.balance_usd);
+        result["grantedUsd"] = json!(balance.granted_usd);
+        result["subscriptionInactive"] = json!(balance.subscription_inactive);
+        result["planName"] = json!(balance.plan_name);
+        result["usedPercent"] = json!(balance.used_percent);
+        result["resetsAt"] = json!(balance.resets_at);
     }
     Ok(result)
 }
@@ -972,6 +988,20 @@ fn usage(client: &Client, global: &Global, command: &Usage) -> Result<Value, Cal
             Ok(json!({"deleted": client.call(rpc::ClearUsage)?}))
         }
     }
+}
+
+/// The app's Models filters: the kind tab, and the search's case-insensitive
+/// match of the name or id (the renderer's `modelMatches`).
+fn model_matches(
+    model: &ModelSummary,
+    kind: Option<ModelKindFilter>,
+    search: Option<&str>,
+) -> bool {
+    let search = search.unwrap_or_default().trim().to_lowercase();
+    kind.is_none_or(|kind| model.kind == kind.into())
+        && (search.is_empty()
+            || model.name.to_lowercase().contains(&search)
+            || model.id.to_lowercase().contains(&search))
 }
 
 fn settings(client: &Client, global: &Global, command: &Settings) -> Result<Value, CallError> {
@@ -1588,7 +1618,7 @@ mod tests {
     }
 
     #[test]
-    fn profile_json_includes_subscription_usage_only_when_available() {
+    fn profile_json_includes_the_account_balance_only_when_available() {
         let profile: ConfidentialProfile = serde_json::from_value(serde_json::json!({
             "id": "work",
             "name": "Work",
@@ -1599,10 +1629,10 @@ mod tests {
         }))
         .unwrap();
         let balance = AccountBalance {
-            balance_usd: None,
+            balance_usd: Some("12.5".into()),
             can_top_up: false,
             organization_id: None,
-            granted_usd: None,
+            granted_usd: Some("5".into()),
             scope: AccountScope::default(),
             used_percent: Some(20),
             resets_at: Some("2026-12-07T08:00:00.000Z".into()),
@@ -1613,10 +1643,34 @@ mod tests {
         assert_eq!(output["planName"], "Pro");
         assert_eq!(output["usedPercent"], 20);
         assert_eq!(output["resetsAt"], "2026-12-07T08:00:00.000Z");
+        assert_eq!(output["balanceUsd"], "12.5");
+        assert_eq!(output["grantedUsd"], "5");
+        assert_eq!(output["subscriptionInactive"], false);
         let unavailable = profile_value(&profile, None).unwrap();
+        assert!(unavailable.get("balanceUsd").is_none());
         assert!(unavailable.get("planName").is_none());
         assert!(unavailable.get("usedPercent").is_none());
         assert!(unavailable.get("resetsAt").is_none());
+    }
+
+    #[test]
+    fn model_filters_match_the_kind_and_the_name_or_id_ignoring_case() {
+        let model: ModelSummary = serde_json::from_value(serde_json::json!({
+            "id": "openai/whisper-large-v3",
+            "name": "Whisper Large",
+            "kind": "transcription",
+            "inputModalities": ["audio"],
+            "outputModalities": ["text"],
+            "capabilities": []
+        }))
+        .unwrap();
+        let kind = Some(ModelKindFilter::Transcription);
+        assert!(model_matches(&model, None, None));
+        assert!(model_matches(&model, kind, Some("  WHISPER ")));
+        assert!(model_matches(&model, None, Some("openai/")));
+        assert!(model_matches(&model, kind, Some(" ")));
+        assert!(!model_matches(&model, Some(ModelKindFilter::Chat), None));
+        assert!(!model_matches(&model, kind, Some("gpt")));
     }
 
     #[test]

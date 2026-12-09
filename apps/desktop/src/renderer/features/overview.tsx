@@ -3,7 +3,8 @@ import { ChevronDown, CircleHelp, Info, Plus, RefreshCw, RotateCw, Settings, Tri
 import { Link } from "@tanstack/react-router";
 import { Button, buttonVariants } from "../components/ui/button";
 import { StateLabel } from "../components/state-label";
-import { currency, formatMediaUsage, formatTokens } from "../lib/usage-presentation";
+import { formatMediaUsage, formatTokens } from "../lib/usage-presentation";
+import { currency } from "../lib/format";
 import { Card, CardHeader, CardTitle, CardDescription, CardAction, CardContent } from "../components/ui/card";
 import { Separator } from "../components/ui/separator";
 import { IconButton } from "../components/controls";

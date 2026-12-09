@@ -198,7 +198,44 @@ pub enum Models {
         /// Re-fetch the catalog from the verified service before listing it.
         #[arg(long)]
         refresh: bool,
+        /// Restrict the list to one model kind.
+        #[arg(long, value_enum)]
+        kind: Option<ModelKindFilter>,
+        /// Match model names or ids, case-insensitively.
+        #[arg(long)]
+        search: Option<String>,
     },
+    /// Show one model from the verified catalog.
+    Show {
+        /// Model id.
+        id: String,
+    },
+}
+
+/// A model kind, by the catalog's id; the app labels `chat` "Text" and `image` "Images".
+#[derive(Clone, Copy, ValueEnum)]
+pub enum ModelKindFilter {
+    Chat,
+    Embeddings,
+    Decisions,
+    Image,
+    Transcription,
+    Speech,
+    Rerank,
+}
+
+impl From<ModelKindFilter> for desktop_core::contracts::ModelKind {
+    fn from(kind: ModelKindFilter) -> Self {
+        match kind {
+            ModelKindFilter::Chat => Self::Chat,
+            ModelKindFilter::Embeddings => Self::Embeddings,
+            ModelKindFilter::Decisions => Self::Decisions,
+            ModelKindFilter::Image => Self::Image,
+            ModelKindFilter::Transcription => Self::Transcription,
+            ModelKindFilter::Speech => Self::Speech,
+            ModelKindFilter::Rerank => Self::Rerank,
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -397,6 +434,30 @@ pub enum Agents {
     DisconnectAll,
 }
 
+/// Unix seconds, or that many minutes, hours or days before now.
+fn time_filter(value: &str) -> Result<u64, String> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| "the system clock is before 1970")?
+        .as_secs();
+    time_before(value, now)
+}
+
+fn time_before(value: &str, now: u64) -> Result<u64, String> {
+    if let Ok(seconds) = value.parse() {
+        return Ok(seconds);
+    }
+    let invalid = || "expected Unix seconds or a duration such as 30m, 24h or 7d".to_string();
+    let unit = match value.chars().last() {
+        Some('m') => 60,
+        Some('h') => 60 * 60,
+        Some('d') => 24 * 60 * 60,
+        _ => return Err(invalid()),
+    };
+    let amount: u64 = value[..value.len() - 1].parse().map_err(|_| invalid())?;
+    Ok(now.saturating_sub(amount.saturating_mul(unit)))
+}
+
 #[derive(Args)]
 pub struct UsageFilter {
     /// Match an agent ID.
@@ -408,11 +469,11 @@ pub struct UsageFilter {
     /// Match a session ID.
     #[arg(long)]
     pub session: Option<String>,
-    /// Include records at or after this Unix timestamp in seconds.
-    #[arg(long)]
+    /// Include records at or after this time: Unix seconds, or a duration before now such as 30m, 24h or 7d.
+    #[arg(long, value_parser = time_filter)]
     pub since: Option<u64>,
-    /// Include records at or before this Unix timestamp in seconds.
-    #[arg(long)]
+    /// Include records at or before this time: Unix seconds, or a duration before now such as 30m, 24h or 7d.
+    #[arg(long, value_parser = time_filter)]
     pub until: Option<u64>,
 }
 
@@ -529,4 +590,22 @@ pub enum Settings {
         #[arg(long)]
         value_stdin: bool,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn time_filters_take_unix_seconds_or_a_duration_before_now() {
+        let now = 1_000_000;
+        assert_eq!(time_before("1700000000", now), Ok(1_700_000_000));
+        assert_eq!(time_before("30m", now), Ok(now - 30 * 60));
+        assert_eq!(time_before("24h", now), Ok(now - 24 * 60 * 60));
+        assert_eq!(time_before("7d", now), Ok(now - 7 * 24 * 60 * 60));
+        assert_eq!(time_before("99999d", now), Ok(0));
+        for invalid in ["", "d", "7w", "-1d", "1.5h", "7 d"] {
+            assert!(time_before(invalid, now).is_err(), "{invalid}");
+        }
+    }
 }

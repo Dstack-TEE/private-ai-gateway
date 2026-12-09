@@ -11,7 +11,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "../components/ui/tabs"
 import { UsageChart, type UsageMetric } from "../components/usage-chart";
 import { StateLabel } from "../components/state-label";
 import { HoverDetails } from "../components/hint";
-import { agentName, currency, formatAudioDuration, formatMediaUsage, formatTokens, hasMediaUsage, isStreamCancelled, outcomeOf, usageParts, usageTokens } from "../lib/usage-presentation";
+import { agentName, formatAudioDuration, formatMediaUsage, formatTokens, hasMediaUsage, isStreamCancelled, outcomeOf, usageParts, usageTokens } from "../lib/usage-presentation";
 import { USAGE_PAGE_SIZES, USAGE_SEARCH_DEFAULTS, usageDateBounds, usageDateLabel, usageDateSearch, usageDateSelection, type UsageSearch } from "../lib/usage-dates";
 import { Field, FieldError, FieldLabel, FieldSet, FieldLegend } from "../components/ui/field";
 import { Alert, AlertDescription, AlertTitle } from "../components/ui/alert";
@@ -22,7 +22,7 @@ import { desktopApi } from "../lib/environment";
 import { ChoiceSelect } from "../components/choice-select";
 import type { RequestActivity, UsagePage } from "../../shared/contracts";
 import { useShell } from "../lib/shell";
-import { countOf, formatDay, formatTimestamp } from "../lib/format";
+import { countOf, currency, formatDay, formatTimestamp } from "../lib/format";
 import { VerificationVerdict } from "../components/verification-verdict";
 import { cn } from "../lib/utils";
 import { EmptyState, EvidenceCode, EvidenceTerm, EvidenceValue } from "../components/detail";
