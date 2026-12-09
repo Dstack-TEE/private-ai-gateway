@@ -397,6 +397,7 @@ def check() -> list[str]:
 
     # --- the added production releases resolve from their measured hashes offline ---
     production_images = {
+        "0.6.7": "e6cd2f2dad00b90830f6e4b647d98056e580590adbf70b3449830c6e69de7ca5",
         "0.6.6": "5aa762ee7cddc62174c13e1081d56f7ab2a9aebc513973a1d63b3775fda250ec",
         "0.6.5": "4771a29e03e93f0e2d5e37174cd8bb1112942c9689deb36b16c5df9e183d8623",
         "0.6.3": "38a6f97b60e47eb9d68c13246bbd872e83fb9b39d178b4e0d3091285cd07b572",
