@@ -237,6 +237,89 @@ impl VerifierLauncher for WaitingSidecar {
 }
 
 #[tokio::test]
+async fn the_embedding_model_list_joins_the_shown_catalog_only() {
+    use axum::{routing::get, Json, Router};
+
+    let app = Router::new()
+        .route(
+            "/v1/models",
+            get(|| async { Json(json!({"data": [{"id": "chat"}]})) }),
+        )
+        .route(
+            "/v1/embeddings/models",
+            get(|| async {
+                Json(json!({"data": [
+                    {"id": "embed", "output_modalities": ["embeddings"]},
+                    {"id": "chat"}
+                ]}))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let (events, _received) = tokio::sync::mpsc::channel(16);
+    let proxy = ProxyState::new(events, Duration::ZERO).unwrap();
+    let manager = Arc::new(SessionManager::new(
+        proxy.clone(),
+        Arc::new(UsageStore::memory().unwrap()),
+        Arc::new(WaitingSidecar),
+        Handle::current(),
+        AppState::default(),
+    ));
+    let remote_url = "https://rapid.inference.phala.com".to_string();
+    manager
+        .start(StartConfig {
+            remote_url: remote_url.clone(),
+        })
+        .unwrap();
+    let identity = identity_event(json!({
+        "tee_type": "tdx", "trust_level": "hardware_verified",
+        "keyset_digest": "sha256:keyset", "keyset_not_after": 2_000_000_000_u64,
+        "source_provenance": {},
+        "service_capabilities": {"serving": "aggregator", "supported_e2ee_versions": []},
+        "verification": {"checks": []}
+    }));
+    let mut states = manager.subscribe();
+    manager
+        .handle_event(
+            proxy.session().generation,
+            VerifierEvent::Ready {
+                identity,
+                remote_url,
+                service: http_service(&base),
+            },
+        )
+        .unwrap();
+    let shown = |state: &AppState| {
+        state.catalog.as_ref().map(|catalog| {
+            let ids: Vec<_> = catalog
+                .models
+                .iter()
+                .map(|model| model.id.clone())
+                .collect();
+            (catalog.revision.clone(), ids)
+        })
+    };
+    let (revision, ids) = tokio::time::timeout(
+        Duration::from_secs(2),
+        states.wait_for(|state| shown(state).is_some_and(|(_, ids)| ids.len() == 2)),
+    )
+    .await
+    .unwrap()
+    .map(|state| shown(&state).unwrap())
+    .unwrap();
+
+    assert_eq!(ids, ["chat", "embed"]);
+    // Agents call no embedding models: the proxy's catalog and revision
+    // stay those of the main list.
+    let catalog = proxy.session().catalog.unwrap();
+    assert_eq!(catalog.models.len(), 1);
+    assert_ne!(catalog.revision, revision);
+    server.abort();
+}
+
+#[tokio::test]
 async fn a_stalled_embedding_catalog_leaves_start_refresh_and_chat_available() {
     use agent_bridge::tokens::{TokenSet, LOCAL_TOOLS_AGENT};
     use axum::{
@@ -1596,30 +1679,39 @@ fn a_stop_keeps_the_session_and_settings_but_not_the_verification() {
 }
 
 #[test]
-fn catalog_summary_gates_chat_endpoints_by_output_modality() {
+fn catalog_summary_lists_the_paths_each_model_serves() {
     let catalog = Catalog::from_remote(
         &json!({ "data": [
             { "id": "kev-4b", "output_modalities": ["decisions"] },
-            { "id": "chat", "output_modalities": ["text"] },
-            { "id": "legacy" }
+            { "id": "chat", "output_modalities": ["text"], "uncensored": true },
+            { "id": "legacy" },
+            // A listed `supported_endpoints` decides over the modalities.
+            { "id": "flux", "output_modalities": ["image"],
+              "supported_endpoints": ["/v1/images/edits"] },
+            { "id": "listed-chat", "supported_endpoints": ["/v1/chat/completions"],
+              "uncensored": false }
         ]}),
         1,
     )
     .unwrap();
     let summary = catalog_summary(&catalog, None);
+    let model = |id| summary.models.iter().find(|model| model.id == id).unwrap();
+    let endpoints = |id| model(id).supported_endpoints.clone().unwrap();
+    let text = ["/v1/chat/completions", "/v1/messages", "/v1/responses"];
 
-    let endpoints = |id| {
-        summary
-            .models
-            .iter()
-            .find(|model| model.id == id)
-            .unwrap()
-            .supported_endpoints
-            .clone()
-    };
-    assert_eq!(endpoints("kev-4b"), Some(Vec::new()));
-    assert_eq!(endpoints("chat"), None);
-    assert_eq!(endpoints("legacy"), None);
+    assert_eq!(endpoints("kev-4b"), ["/v1/systemone"]);
+    assert_eq!(endpoints("chat"), text);
+    // The Local API routes a model without modality metadata as text and
+    // decisions.
+    assert_eq!(
+        endpoints("legacy"),
+        [&text[..], &["/v1/systemone"]].concat()
+    );
+    assert_eq!(endpoints("flux"), ["/v1/images/edits"]);
+    assert_eq!(endpoints("listed-chat"), text);
+    assert_eq!(model("chat").uncensored, Some(true));
+    assert_eq!(model("listed-chat").uncensored, Some(false));
+    assert_eq!(model("legacy").uncensored, None);
 }
 
 #[test]

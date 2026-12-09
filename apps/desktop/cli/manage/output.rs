@@ -652,8 +652,14 @@ fn models_list(value: &Value) -> String {
             Some((false, date)) => format!(" (Deprecating {date})"),
             None => String::new(),
         };
+        // The name carries `[TEE]`; Uncensored follows it the same way.
+        let uncensored = if row["uncensored"] == true {
+            " [Uncensored]"
+        } else {
+            ""
+        };
         format!(
-            "{}  |  {}{lifecycle}  |  {}  |  {}",
+            "{}  |  {}{uncensored}{lifecycle}  |  {}  |  {}",
             text(&row["id"]),
             text(&row["name"]),
             kind_label(&row["kind"]),
@@ -673,6 +679,9 @@ fn model_details(model: &Value) -> String {
     let mut kind = kind_label(&model["kind"]);
     if model["isTee"] == true {
         kind.push_str(" · TEE");
+    }
+    if model["uncensored"] == true {
+        kind.push_str(" · Uncensored");
     }
     let mut lines = vec![name, kind];
     if let Some(description) = model["description"]
@@ -1450,7 +1459,7 @@ mod tests {
             {"id": "e", "name": "Embed", "kind": "embeddings", "inputPricePerMillion": 0.02, "outputPricePerMillion": 0.0},
             {"id": "i", "name": "Image", "kind": "image", "imagePrice": 0.04, "inputPricePerMillion": 5.0},
             {"id": "t", "name": "Audio", "kind": "transcription", "audioPricePerSecond": 0.0001},
-            {"id": "d", "name": "Decide", "kind": "decisions"}
+            {"id": "d", "name": "Decide", "kind": "decisions", "uncensored": true}
         ]);
         assert_eq!(
             models_list(&models),
@@ -1459,7 +1468,7 @@ mod tests {
              e  |  Embed  |  Embeddings  |  $0.02 in / 1M tokens\n\
              i  |  Image  |  Images  |  $0.04 / image\n\
              t  |  Audio  |  Transcription  |  $0.006 / min\n\
-             d  |  Decide  |  Decisions  |  -"
+             d  |  Decide [Uncensored]  |  Decisions  |  -"
         );
     }
 
@@ -1493,14 +1502,14 @@ mod tests {
     #[test]
     fn models_show_mirrors_the_details_dialog() {
         let model = serde_json::json!({
-            "id": "q", "name": "Qwen [TEE]", "kind": "chat", "isTee": true, "description": "A model.",
+            "id": "q", "name": "Qwen [TEE]", "kind": "chat", "isTee": true, "uncensored": true, "description": "A model.",
             "contextLength": 131072, "maxOutputLength": 8192, "inputModalities": ["text", "image"],
             "outputModalities": ["text"], "capabilities": ["tools", "structured_outputs"],
             "inputPricePerMillion": 0.4, "outputPricePerMillion": 1.6, "cacheReadPricePerMillion": 0.0
         });
         assert_eq!(
             model_details(&model),
-            "Qwen\nText · TEE\nA model.\nId: q\nInputs: Text, Image\nOutputs: Text\n\
+            "Qwen\nText · TEE · Uncensored\nA model.\nId: q\nInputs: Text, Image\nOutputs: Text\n\
              Context: 131072 tokens\nMax output: 8192 tokens\nCapabilities: Tool use, Structured outputs\n\
              Price:\n  Input: $0.40 / 1M tokens\n  Output: $1.60 / 1M tokens"
         );

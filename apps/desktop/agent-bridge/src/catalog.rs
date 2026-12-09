@@ -47,6 +47,19 @@ pub enum Surface {
 }
 
 impl Surface {
+    pub const ALL: [Self; 10] = [
+        Self::ChatCompletions,
+        Self::Messages,
+        Self::Responses,
+        Self::SystemOne,
+        Self::Images,
+        Self::AudioTranscriptions,
+        Self::Embeddings,
+        Self::Speech,
+        Self::Rerank,
+        Self::ImageEdits,
+    ];
+
     pub fn path(self) -> &'static str {
         match self {
             Surface::ChatCompletions => "/v1/chat/completions",
@@ -83,25 +96,28 @@ pub struct CatalogModel {
 }
 
 impl CatalogModel {
+    /// Whether the model serves the surface. A listed `supported_endpoints`
+    /// decides alone; without it, the output modalities do, and speech,
+    /// rerank and image edits are never assumed.
     pub fn supports(&self, surface: Surface) -> bool {
+        let endpoints = self.string_array("supported_endpoints");
+        if !endpoints.is_empty() {
+            // The Local API serves Messages and Responses for every chat
+            // completions model, as it does without a list.
+            let text = matches!(surface, Surface::Messages | Surface::Responses);
+            return endpoints.iter().any(|endpoint| {
+                endpoint == surface.path() || (text && endpoint == Surface::ChatCompletions.path())
+            });
+        }
         self.outputs(surface.output_modality())
-            && self.supports_endpoint(surface)
+            && !matches!(
+                surface,
+                Surface::Speech | Surface::Rerank | Surface::ImageEdits
+            )
             && !(matches!(
                 surface,
                 Surface::ChatCompletions | Surface::Messages | Surface::Responses
             ) && self.outputs("transcription"))
-    }
-
-    fn supports_endpoint(&self, surface: Surface) -> bool {
-        if !matches!(
-            surface,
-            Surface::Speech | Surface::Rerank | Surface::ImageEdits
-        ) {
-            return true;
-        }
-        self.string_array("supported_endpoints")
-            .iter()
-            .any(|endpoint| endpoint == surface.path())
     }
 
     fn outputs(&self, modality: &str) -> bool {
@@ -257,6 +273,16 @@ impl CatalogModel {
     }
 }
 
+/// The service lists models in no particular order. Newest first, then by
+/// id, pickers lead with what was just added and a reordered list is the same
+/// catalog.
+fn sort_newest_first(models: &mut [CatalogModel]) {
+    models.sort_by(|a, b| {
+        let created = |model: &CatalogModel| model.remote.extra.get("created")?.as_u64();
+        created(b).cmp(&created(a)).then_with(|| a.id().cmp(b.id()))
+    });
+}
+
 /// The name people see; requests always use the unchanged `id`. `[TEE]` marks
 /// models the service reports with `is_tee`, which the RedPill and Phala
 /// presets set on every model. A custom ACI service may also route to
@@ -342,6 +368,23 @@ impl Catalog {
         if models.is_empty() {
             return Err("the service returned no models".to_string());
         }
+        Self::from_models(models, fetched_at)
+    }
+
+    /// This catalog with `extra` models it does not already list, under a
+    /// revision that covers them.
+    pub fn with_models(&self, extra: &[CatalogModel]) -> Result<Self, String> {
+        let mut models = self.models.clone();
+        for model in extra {
+            if self.get(model.id()).is_none() {
+                models.push(model.clone());
+            }
+        }
+        sort_newest_first(&mut models);
+        Self::from_models(models, self.fetched_at)
+    }
+
+    fn from_models(models: Vec<CatalogModel>, fetched_at: u64) -> Result<Self, String> {
         let mut hasher = Sha256::new();
         for model in &models {
             let canonical = serde_json::to_vec(model).map_err(|error| error.to_string())?;
@@ -379,13 +422,7 @@ impl Catalog {
                 remote: entry,
             });
         }
-        // The service lists models in no particular order. Newest first,
-        // then by id, pickers lead with what was just added and a reordered
-        // list is the same catalog.
-        models.sort_by(|a, b| {
-            let created = |model: &CatalogModel| model.remote.extra.get("created")?.as_u64();
-            created(b).cmp(&created(a)).then_with(|| a.id().cmp(b.id()))
-        });
+        sort_newest_first(&mut models);
         Ok(models)
     }
 

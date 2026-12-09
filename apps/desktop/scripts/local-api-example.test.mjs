@@ -53,27 +53,28 @@ test("without a key, the curl example reads it from PAP_API_KEY", { skip: proces
 });
 
 test("each example kind offers the models the Local API routes to its endpoint", () => {
+  const text = ["/v1/chat/completions", "/v1/messages", "/v1/responses"];
   const models = [
-    { id: "any", supportedEndpoints: undefined, outputModalities: ["text"] },
-    { id: "chat", supportedEndpoints: ["/v1/chat/completions"], outputModalities: ["text"] },
-    { id: "responses", supportedEndpoints: ["/v1/responses"], outputModalities: ["text"] },
-    { id: "decisions", supportedEndpoints: [], outputModalities: ["decisions"] },
-    { id: "image", supportedEndpoints: [], outputModalities: ["image"] },
-    { id: "text-and-image", supportedEndpoints: undefined, outputModalities: ["text", "image"] },
-    { id: "transcription", supportedEndpoints: [], inputModalities: ["audio"], outputModalities: ["transcription"] },
-    { id: "audio-in", supportedEndpoints: undefined, inputModalities: ["text", "audio", "image"], outputModalities: ["text"] },
-    { id: "embeddings", supportedEndpoints: [], outputModalities: ["embeddings"] },
-    { id: "speech", supportedEndpoints: ["/v1/audio/speech"], outputModalities: ["speech"] },
-    { id: "rerank", supportedEndpoints: ["/v1/rerank"], outputModalities: ["rerank"] },
-  ].map((entry) => ({ name: entry.id, inputModalities: ["text"], capabilities: [], ...entry }));
-  assert.deepEqual(exampleModels("chat", models).map((entry) => entry.id), ["any", "chat", "text-and-image", "audio-in"]);
-  assert.deepEqual(exampleModels("images", models).map((entry) => entry.id), ["image", "text-and-image"]);
-  assert.deepEqual(exampleModels("transcription", models).map((entry) => entry.id), ["transcription"]);
-  assert.deepEqual(exampleModels("embeddings", models).map((entry) => entry.id), ["embeddings"]);
-  assert.deepEqual(exampleModels("decisions", models).map((entry) => entry.id), ["decisions"]);
-  assert.deepEqual(exampleModels("speech", models).map((entry) => entry.id), ["speech"]);
-  assert.deepEqual(exampleModels("rerank", models).map((entry) => entry.id), ["rerank"]);
-  assert.deepEqual(exampleModels("decisions", models.slice(0, 3)), []);
+    // A summary from a backend that predates the paths lists a text model.
+    { id: "unlisted", supportedEndpoints: undefined },
+    { id: "chat", supportedEndpoints: text },
+    { id: "decisions", supportedEndpoints: ["/v1/systemone"] },
+    { id: "image", supportedEndpoints: ["/v1/images/generations", "/v1/images/edits"] },
+    { id: "image-edits", supportedEndpoints: ["/v1/images/edits"] },
+    { id: "text-and-image", supportedEndpoints: [...text, "/v1/images/generations"] },
+    { id: "transcription", supportedEndpoints: ["/v1/audio/transcriptions"] },
+    { id: "embeddings", supportedEndpoints: ["/v1/embeddings"] },
+    { id: "speech", supportedEndpoints: ["/v1/audio/speech"] },
+    { id: "rerank", supportedEndpoints: ["/v1/rerank"] },
+  ].map((entry) => ({ name: entry.id, inputModalities: ["text"], outputModalities: [], capabilities: [], ...entry }));
+  const ids = (kind) => exampleModels(kind, models).map((entry) => entry.id);
+  assert.deepEqual(ids("chat"), ["unlisted", "chat", "text-and-image"]);
+  assert.deepEqual(ids("images"), ["image", "text-and-image"]);
+  assert.deepEqual(ids("transcription"), ["transcription"]);
+  assert.deepEqual(ids("embeddings"), ["embeddings"]);
+  assert.deepEqual(ids("decisions"), ["decisions"]);
+  assert.deepEqual(ids("speech"), ["speech"]);
+  assert.deepEqual(ids("rerank"), ["rerank"]);
 });
 
 test("the decisions curl example posts the System One body", { skip: process.platform === "win32" }, () => {

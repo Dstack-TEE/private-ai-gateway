@@ -421,6 +421,35 @@ impl ProxyState {
         Ok(catalog)
     }
 
+    /// Read the separate embedding model list through the verifier of
+    /// `generation`, as OpenRouter lists embedding models apart. A service
+    /// without that list, such as a direct upstream, has no embedding models.
+    pub async fn fetch_embedding_models(
+        &self,
+        generation: u64,
+        epoch: u64,
+    ) -> Result<Vec<CatalogModel>, String> {
+        let changed = || "The gateway's identity changed while reading the model list".to_string();
+        let service = {
+            let session = read(&self.session);
+            if session.generation != generation || session.epoch != epoch {
+                return Err(changed());
+            }
+            session.service.clone().ok_or("Protection is not running")?
+        };
+        let key = read(&self.credentials).api_key.clone();
+        let models = match fetch_model_list(service, key.as_deref(), EMBEDDING_MODELS_PATH).await {
+            Ok(body) => Catalog::models_from_remote(&body)?,
+            Err(error) if error.status == StatusCode::NOT_FOUND => Vec::new(),
+            Err(error) => return Err(error.message),
+        };
+        let session = read(&self.session);
+        if session.generation != generation || session.epoch != epoch {
+            return Err(changed());
+        }
+        Ok(models)
+    }
+
     /// Serialize only embedding catalog reads. Regular discovery and session
     /// publication never wait for this optional request.
     async fn check_embedding_catalog(

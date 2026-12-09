@@ -149,7 +149,15 @@ export type CatalogSummary = { revision: string, fetchedAt: number, models: Arra
  * Ids served by an earlier refresh that the service no longer lists.
  */
 removed: Array<string>, };
-export type ModelSummary = { id: string, name: string, supportedEndpoints?: Array<string>, contextLength?: number, maxOutputLength?: number, isTee?: boolean, inputPricePerMillion?: number, outputPricePerMillion?: number, cacheReadPricePerMillion?: number, cacheWritePricePerMillion?: number,
+export type ModelSummary = { id: string, name: string,
+/**
+ * The Local API paths that serve the model.
+ */
+supportedEndpoints?: Array<string>, contextLength?: number, maxOutputLength?: number, isTee?: boolean,
+/**
+ * The service marks the model uncensored.
+ */
+uncensored?: boolean, inputPricePerMillion?: number, outputPricePerMillion?: number, cacheReadPricePerMillion?: number, cacheWritePricePerMillion?: number,
 /**
  * USD per generated image, for image models.
  */

@@ -108,8 +108,9 @@ function ModelRow({ model, columns, copied, onCopy, onOpen }: { model: ModelSumm
         <Hint content={name}>
           <Button variant="ghost" className="h-auto min-w-0 shrink justify-start p-0 text-left whitespace-normal hover:bg-transparent" aria-haspopup="dialog" aria-label={`${name}. View details`} onClick={(event) => { stopRowClick(event); onOpen(); }}><span className="line-clamp-2">{name}</span></Button>
         </Hint>
-        {(model.isTee || model.deprecationDate) && <span className="flex shrink-0 items-center gap-1.5">
+        {(model.isTee || model.uncensored || model.deprecationDate) && <span className="flex shrink-0 items-center gap-1.5">
           {model.isTee && <Badge variant="outline">TEE</Badge>}
+          {model.uncensored && <Badge variant="outline">Uncensored</Badge>}
           <LifecycleBadge model={model} />
         </span>}
       </div>
@@ -143,7 +144,7 @@ function ModelDialog({ model, ...control }: { model: ModelSummary } & DialogCont
   const tokens = (count: number) => `${count.toLocaleString()} tokens`;
   const labels = (values: string[]) => values.map(catalogLabel).join(", ");
   return (
-    <AppDialog {...control} title={displayName(model)} description={[kind?.label ?? model.kind, model.isTee && "TEE"].filter(Boolean).join(" · ")} className="sm:max-w-xl">
+    <AppDialog {...control} title={displayName(model)} description={[kind?.label ?? model.kind, model.isTee && "TEE", model.uncensored && "Uncensored"].filter(Boolean).join(" · ")} className="sm:max-w-xl">
       <AppDialogBody className="flex flex-col gap-5" label="Model details">
         {model.description && <p className="text-sm whitespace-pre-line text-muted-foreground select-text">{model.description}</p>}
         <dl className="grid grid-cols-[96px_minmax(0,1fr)] gap-x-4 gap-y-4.5 text-sm max-[440px]:grid-cols-1">
