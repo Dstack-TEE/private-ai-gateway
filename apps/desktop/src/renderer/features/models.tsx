@@ -16,7 +16,7 @@ import { Hint } from "../components/hint";
 import { useCopy } from "../hooks/use-copy";
 import { errorMessage } from "../lib/error-message";
 import { countOf, formatCalendarDate } from "../lib/format";
-import { catalogLabel, hasContextWindow, MODEL_KINDS, modelColumns, modelLifecycle, modelMatches, modelPrices, type ModelColumn } from "../lib/models";
+import { catalogLabel, hasContextWindow, hasOutputTokens, MODEL_KINDS, modelColumns, modelLifecycle, modelMatches, modelPrices, type ModelColumn } from "../lib/models";
 import { useShell } from "../lib/shell";
 import { cn } from "../lib/utils";
 
@@ -160,7 +160,7 @@ function ModelDialog({ model, ...control }: { model: ModelSummary } & DialogCont
           {model.inputModalities.length > 0 && <><EvidenceTerm>Inputs</EvidenceTerm><EvidenceValue>{labels(model.inputModalities)}</EvidenceValue></>}
           {model.outputModalities.length > 0 && <><EvidenceTerm>Outputs</EvidenceTerm><EvidenceValue>{labels(model.outputModalities)}</EvidenceValue></>}
           {hasContextWindow(model) && model.contextLength ? <><EvidenceTerm>Context</EvidenceTerm><EvidenceValue>{tokens(model.contextLength)}</EvidenceValue></> : null}
-          {hasContextWindow(model) && model.maxOutputLength ? <><EvidenceTerm>Max output</EvidenceTerm><EvidenceValue>{tokens(model.maxOutputLength)}</EvidenceValue></> : null}
+          {hasOutputTokens(model) && model.maxOutputLength ? <><EvidenceTerm>Max output</EvidenceTerm><EvidenceValue>{tokens(model.maxOutputLength)}</EvidenceValue></> : null}
           {model.capabilities.length > 0 && <><EvidenceTerm>Capabilities</EvidenceTerm><EvidenceValue>{labels(model.capabilities)}</EvidenceValue></>}
           <EvidenceTerm>Price</EvidenceTerm>
           <EvidenceValue>

@@ -62,12 +62,14 @@ export function modelColumns(kind: ModelKind, models: ModelSummary[]): ModelColu
 export function modelPrices(model: ModelSummary): { label: string; value: string }[] {
   const unit = unitPrice(model);
   if (unit) return unit.value === undefined ? [] : [{ label: unit.label, value: unit.value }];
-  const perMillion = (label: string, price: number | undefined) => price === undefined ? [] : [{ label, value: `${currency(price)} / 1M tokens` }];
+  // The rates the kind's table shows: embeddings and rerank models return no output tokens.
+  const perMillion = (column: ModelColumn, label: string, price: number | undefined) =>
+    price === undefined || !KIND_COLUMNS[model.kind].includes(column) ? [] : [{ label, value: `${currency(price)} / 1M tokens` }];
   return [
-    ...perMillion("Input", model.inputPricePerMillion),
-    ...perMillion("Output", model.outputPricePerMillion),
-    ...perMillion("Cache read", model.cacheReadPricePerMillion || undefined),
-    ...perMillion("Cache write", model.cacheWritePricePerMillion || undefined),
+    ...perMillion(input, "Input", model.inputPricePerMillion),
+    ...perMillion(output, "Output", model.outputPricePerMillion),
+    ...perMillion(cacheRead, "Cache read", model.cacheReadPricePerMillion || undefined),
+    ...perMillion(cacheWrite, "Cache write", model.cacheWritePricePerMillion || undefined),
   ];
 }
 
@@ -119,4 +121,9 @@ export function catalogLabel(value: string): string {
 /** Whether a token context window applies: image and transcription models take a prompt or a file. */
 export function hasContextWindow(model: ModelSummary): boolean {
   return model.kind !== "image" && model.kind !== "transcription";
+}
+
+/** Whether the model returns tokens, as its kind's table has an output rate. */
+export function hasOutputTokens(model: ModelSummary): boolean {
+  return KIND_COLUMNS[model.kind].includes(output);
 }
