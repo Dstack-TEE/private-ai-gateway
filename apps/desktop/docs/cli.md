@@ -452,7 +452,7 @@ session stays on, so the background service keeps retrying with backoff until `s
 ```text
 Not protected (verification failed; retrying)
 …
-Checks: 5 passed, 1 failed, 0 skipped
+Checks: 5/7 passed, 1 failed, 0 skipped, 1 note
   Failed: id-6 the channel actually used is bound to the attested keyset (TLS SPKI or E2EE key) [9.1(6)]
 …
 Retry: verifying again (attempt in progress)
@@ -757,6 +757,14 @@ that status may still be reconnecting or show why protection could not start
 or verify. A profile without a credential is refused while protection is on,
 and neither the active profile nor protection changes.
 
+`pap profiles show ID` writes `Verified at` as a local time and adds, for a
+RedPill account the service can read, what the app shows beside the profile:
+the account balance with any promo credits, and the weekly subscription usage
+or `Subscription inactive`. With `--json` they are `subscriptionInactive` and,
+when the account reports them, `balanceUsd`, `grantedUsd` (decimal strings as
+the service reports them), `planName`, `usedPercent` and `resetsAt`; a field
+the account does not report is left out.
+
 `--key-stdin` is for a pipe or redirected file, not a terminal.
 
 ## Automation
@@ -877,7 +885,7 @@ directory with the home directory shown as `~`.
 | Profile sign-in, inspection, verification and selection | `profiles login/list/show/add/edit/verify/use/remove` |
 | Credential replacement and removal | `profiles verify --key-stdin`, `token clear-credential` |
 | Agent configuration review and restoration | `agents list/connect/disconnect/disconnect-all` |
-| Verified model catalog | `models list --refresh` |
+| Verified model catalog | `models list [--refresh] [--kind] [--search]`, `models show` |
 | Usage, signed receipts, filtering, pagination, CSV and deletion | `usage list/show [--receipt]/export/clear` |
 | Settings (`config.toml`) and its schema | `settings show/set/schema` |
 | Local inference token | `token show/rotate` |
@@ -887,19 +895,41 @@ directory with the home directory shown as `~`.
 | Installation and connection diagnostics | `doctor` |
 | Package upgrades | `update` |
 
-`models list` shows each model's id, name, kind (`chat`, `embeddings`,
-`decisions`, `image`, `transcription`, `speech` or `rerank`) and price in the
-kind's unit: per million input and output tokens (with non-zero cache read
-and write rates), per image, per minute of audio, or per million speech
-characters.
+`models list` shows each model's id, name (with `(Deprecated)` or
+`(Deprecating <date>)` once the service sets a deprecation date, a calendar
+date written in UTC as in the app), kind as the
+app labels it (`Text`, `Embeddings`, `Decisions`, `Images`, `Transcription`,
+`Speech` or `Rerank`) and price in the kind's unit, with the rates the app's
+table for that kind shows: per million input and output tokens for text and
+decisions models (and non-zero cache read and write rates for text models), per
+million input tokens for embeddings and rerank models, per image, per minute of
+audio, or per million speech characters. `--kind` takes the catalog's kind id
+(`chat`, `embeddings`, `decisions`, `image`, `transcription`, `speech` or
+`rerank`) and `--search` matches the name or id without regard to case, as the
+Models page's tabs and search do; both filter the `--json` `models` too.
+`models show <id>` prints the details dialog: kind, TEE, description,
+deprecation, inputs and outputs, context and maximum output (not for image or
+transcription models), capabilities, and every price that applies.
 
-`usage list` shows each record's id, model (or path), HTTP status, result (as
-the app shows it, such as `Protected`, `Cancelled` or `Upstream failed`),
-usage and reported cost. Usage is the token count, billed images, audio
-duration, or speech characters of a media request. `status` adds a `Media` line
-to the session usage once the session has billed images, audio, or speech.
+`usage list` starts with the Usage page's summary of the matching records
+(requests, failed or rejected, billed media, tokens, reported cost and the
+protected share of forwarded requests), then shows each record's id, local
+time, agent (`Local API` for the Local API's own key), model (or path), usage,
+reported cost and result (as the app shows it, such as `Protected`, `Cancelled`
+or `Upstream failed`). Usage is billed images, audio duration, or speech
+characters of a media request, then its token count. `usage show <id>` prints
+the receipt dialog: verdict, request, outcome, network, usage, cost, receipt
+ID, notes and verification details. `status` adds a `Media` line to the
+session usage once the session has billed images, audio, or speech, and prints
+`Warning:` with the check's id, title and spec section for each check that
+passed with a caveat. Costs, here and in the app, are exact to six decimals
+with at least two, such as `$0.40`, `$0.000035`, `$1,234.50` or `-$1.50`; the
+CLI always groups digits in English style, while the app follows the system
+locale.
 
-Usage time filters are Unix seconds. List pagination uses `--cursor` and
+Usage time filters take Unix seconds or a duration before now, such as `30m`,
+`24h` or `7d`. Without `--since` the CLI covers all records; the app's Usage
+page starts at the last 7 days. List pagination uses `--cursor` and
 `--limit`; CSV export covers all records matching its filters, not just the
 currently displayed page, and ends with the `image_count`, `audio_seconds`,
 and `speech_characters` columns. Exports refuse existing destination files.

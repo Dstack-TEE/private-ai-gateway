@@ -15,7 +15,7 @@ import { StateLabel, StatusDot } from "../components/state-label";
 import { Hint } from "../components/hint";
 import { useCopy } from "../hooks/use-copy";
 import { errorMessage } from "../lib/error-message";
-import { countOf, formatDate } from "../lib/format";
+import { countOf, formatCalendarDate } from "../lib/format";
 import { catalogLabel, hasContextWindow, MODEL_KINDS, modelColumns, modelLifecycle, modelMatches, modelPrices, type ModelColumn } from "../lib/models";
 import { useShell } from "../lib/shell";
 import { cn } from "../lib/utils";
@@ -127,7 +127,7 @@ function LifecycleBadge({ model }: { model: ModelSummary }): React.JSX.Element |
   const lifecycle = modelLifecycle(model);
   if (!lifecycle) return null;
   if (lifecycle.status === "deprecated") return <StateLabel tone="danger" text="Deprecated" />;
-  const date = formatDate(lifecycle.date);
+  const date = formatCalendarDate(lifecycle.date);
   return <Hint content={`Will be deprecated on ${date}`}>
     <Badge variant="outline" render={<button type="button" onClick={stopRowClick} />} className="text-muted-foreground">
       <StatusDot tone="warning" />Deprecating<span className="sr-only"> on {date}</span>
@@ -154,7 +154,7 @@ function ModelDialog({ model, ...control }: { model: ModelSummary } & DialogCont
           </EvidenceValue>
           {lifecycle && <>
             <EvidenceTerm>Deprecation</EvidenceTerm>
-            <EvidenceValue>{lifecycle.status === "deprecated" ? "Deprecated" : "Will be deprecated"} on {formatDate(lifecycle.date)}</EvidenceValue>
+            <EvidenceValue>{lifecycle.status === "deprecated" ? "Deprecated" : "Will be deprecated"} on {formatCalendarDate(lifecycle.date)}</EvidenceValue>
           </>}
           {model.inputModalities.length > 0 && <><EvidenceTerm>Inputs</EvidenceTerm><EvidenceValue>{labels(model.inputModalities)}</EvidenceValue></>}
           {model.outputModalities.length > 0 && <><EvidenceTerm>Outputs</EvidenceTerm><EvidenceValue>{labels(model.outputModalities)}</EvidenceValue></>}

@@ -1,7 +1,7 @@
 import { lazy, Suspense, useMemo } from "react";
 import { differenceInCalendarDays, eachDayOfInterval, eachMonthOfInterval, format, parseISO, startOfDay, subDays } from "date-fns";
 import type { UsagePage } from "../../shared/contracts";
-import { currency } from "../lib/usage-presentation";
+import { currency } from "../lib/format";
 
 export type UsageMetric = "tokens" | "cost" | "requests";
 const UsagePlot = lazy(() => import("./usage-chart-plot"));

@@ -1,10 +1,10 @@
 import { useMemo, type ReactNode } from "react";
 import { rowPaginationFeature, tableFeatures, useTable, type ColumnDef } from "@tanstack/react-table";
 import type { RequestActivity } from "../../shared/contracts";
-import { agentName, currency, formatAudioDuration, hasMediaUsage, outcomeOf, usageParts, usageTokens } from "../lib/usage-presentation";
+import { agentName, formatAudioDuration, hasMediaUsage, outcomeOf, usageParts, usageTokens } from "../lib/usage-presentation";
 import { StateLabel } from "./state-label";
 import { EmptyState } from "./detail";
-import { formatDay, formatTimestamp } from "../lib/format";
+import { currency, formatDay, formatTimestamp } from "../lib/format";
 import { Button } from "./ui/button";
 import { Hint, HoverDetails } from "./hint";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table";

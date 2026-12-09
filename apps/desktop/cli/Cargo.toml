@@ -34,6 +34,7 @@ axum = "0.8"
 backon = { version = "1", default-features = false, features = ["std", "tokio-sleep"] }
 base64 = "0.23"
 bytes = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive"] }
 clap_complete = "4"
 dcap-qvl = { version = "0.7.0", default-features = false, features = ["std", "report", "rustcrypto"] }

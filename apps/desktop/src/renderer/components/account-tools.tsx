@@ -2,7 +2,7 @@ import { useId } from "react";
 import { ArrowLeftRight, Ellipsis, ExternalLink } from "lucide-react";
 import type { AccountBalance, AccountFunding, AccountImages, AccountScope, ServiceProvider } from "../../shared/contracts";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { currency } from "../lib/usage-presentation";
+import { currency } from "../lib/format";
 import { Avatar, AvatarFallback, AvatarImage } from "./ui/avatar";
 import { Button } from "./ui/button";
 import { Hint } from "./hint";

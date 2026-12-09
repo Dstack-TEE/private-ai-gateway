@@ -1,6 +1,6 @@
 import { AudioLines, Database, ImageIcon, ListChecks, Mic, ScanSearch, Type, type LucideIcon } from "lucide-react";
 import type { ModelKind, ModelSummary } from "../../shared/contracts";
-import { formatCompact } from "./format";
+import { currency, formatCompact } from "./format";
 
 /** The model kinds in the RedPill web models page's order, with its labels and icons. */
 export const MODEL_KINDS: { value: ModelKind; label: string; icon: LucideIcon }[] = [
@@ -12,8 +12,6 @@ export const MODEL_KINDS: { value: ModelKind; label: string; icon: LucideIcon }[
   { value: "speech", label: "Speech", icon: AudioLines },
   { value: "rerank", label: "Rerank", icon: ScanSearch },
 ];
-
-const usd = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 6 });
 
 /** A figure column in a kind's models table; the header carries the unit. */
 export interface ModelColumn {
@@ -29,7 +27,7 @@ const rate = (label: string, price: (model: ModelSummary) => number | undefined,
   label,
   value: (model) => {
     const amount = price(model);
-    return amount === undefined ? undefined : usd.format(amount);
+    return amount === undefined ? undefined : currency(amount);
   },
   ...options,
 });
@@ -64,7 +62,7 @@ export function modelColumns(kind: ModelKind, models: ModelSummary[]): ModelColu
 export function modelPrices(model: ModelSummary): { label: string; value: string }[] {
   const unit = unitPrice(model);
   if (unit) return unit.value === undefined ? [] : [{ label: unit.label, value: unit.value }];
-  const perMillion = (label: string, price: number | undefined) => price === undefined ? [] : [{ label, value: `${usd.format(price)} / 1M tokens` }];
+  const perMillion = (label: string, price: number | undefined) => price === undefined ? [] : [{ label, value: `${currency(price)} / 1M tokens` }];
   return [
     ...perMillion("Input", model.inputPricePerMillion),
     ...perMillion("Output", model.outputPricePerMillion),
@@ -80,9 +78,9 @@ export function modelPrices(model: ModelSummary): { label: string; value: string
 function unitPrice(model: ModelSummary): { label: string; value: string | undefined } | undefined {
   const format = (price: number | undefined, text: (price: number) => string) => price === undefined ? undefined : text(price);
   switch (model.kind) {
-    case "image": return { label: "Image", value: format(model.imagePrice, (price) => `${usd.format(price)} / image`) };
-    case "transcription": return { label: "Audio", value: format(model.audioPricePerSecond, (price) => `${usd.format(price * 60)} / min`) };
-    case "speech": return { label: "Speech", value: format(model.speechPricePerCharacter, (price) => `${usd.format(price * 1_000_000)} / 1M characters`) };
+    case "image": return { label: "Image", value: format(model.imagePrice, (price) => `${currency(price)} / image`) };
+    case "transcription": return { label: "Audio", value: format(model.audioPricePerSecond, (price) => `${currency(price * 60)} / min`) };
+    case "speech": return { label: "Speech", value: format(model.speechPricePerCharacter, (price) => `${currency(price * 1_000_000)} / 1M characters`) };
     default: return undefined;
   }
 }
