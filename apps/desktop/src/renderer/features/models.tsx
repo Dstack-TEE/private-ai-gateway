@@ -15,20 +15,14 @@ import { StateLabel, StatusDot } from "../components/state-label";
 import { Hint } from "../components/hint";
 import { useCopy } from "../hooks/use-copy";
 import { errorMessage } from "../lib/error-message";
-import { countOf, formatCompact, formatDate } from "../lib/format";
-import { catalogLabel, formatUsd, hasContextWindow, MODEL_KINDS, modelLifecycle, modelMatches, modelPrice, modelPrices, PRICE_COLUMNS } from "../lib/models";
+import { countOf, formatDate } from "../lib/format";
+import { catalogLabel, hasContextWindow, MODEL_KINDS, modelColumns, modelLifecycle, modelMatches, modelPrices, type ModelColumn } from "../lib/models";
 import { useShell } from "../lib/shell";
 import { cn } from "../lib/utils";
 
-// A narrow table merges the context and price columns into one price in the
-// kind's unit, so it fits without scrolling sideways. More price columns need
-// a wider container before the table splits them out.
-const LAYOUTS = {
-  few: { wide: "@max-[640px]/models:hidden", narrow: "hidden @max-[640px]/models:table-cell", model: "min-w-52 @max-[640px]/models:min-w-0" },
-  many: { wide: "@max-[880px]/models:hidden", narrow: "hidden @max-[880px]/models:table-cell", model: "min-w-52 @max-[880px]/models:min-w-0" },
-};
-type Layout = (typeof LAYOUTS)[keyof typeof LAYOUTS];
 const FIGURE = "px-2 text-right tabular-nums";
+// A narrow table keeps the model and its price columns, without scrolling sideways.
+const SECONDARY = "@max-[640px]/models:hidden";
 
 export function ModelsPage(): React.JSX.Element {
   const { state } = useShell();
@@ -39,8 +33,11 @@ export function ModelsPage(): React.JSX.Element {
   const searchInput = useRef<HTMLInputElement>(null);
   const filter = kinds.some((kind) => kind.value === selected) ? selected : "all";
   const shown = models.filter((model) => (filter === "all" || model.kind === filter) && modelMatches(model, search));
-  const priceColumns = PRICE_COLUMNS.filter((column) => !column.optional || shown.some((model) => column.price(model) !== undefined));
-  const layout = priceColumns.length > 4 ? LAYOUTS.many : LAYOUTS.few;
+  // One table per kind, in the tabs' order, so a column's prices share a unit.
+  const sections = kinds.flatMap((kind) => {
+    const listed = shown.filter((model) => model.kind === kind.value);
+    return listed.length ? [{ kind, models: listed }] : [];
+  });
   const { copy, error, isCopied, status } = useCopy();
   const details = useDialog<ModelSummary>();
   const verified = state.status === "verified";
@@ -69,15 +66,20 @@ export function ModelsPage(): React.JSX.Element {
             ? <EmptyState text="No verified catalog yet. Models appear here once protection verifies the service." />
             : shown.length === 0
               ? <EmptyState text="No models match this search." action={<Button variant="outline" size="sm" onClick={() => { searchInput.current?.focus(); setSearch(""); }}>Clear Search</Button>} />
-              : <Table aria-label="Models">
-                <TableHeader><TableRow>
-                  <TableHead>Model</TableHead>
-                  <TableHead className={cn(FIGURE, layout.wide)}>Context</TableHead>
-                  {priceColumns.map((column) => <TableHead key={column.label} className={cn(FIGURE, layout.wide)}>{column.label}</TableHead>)}
-                  <TableHead className={cn(FIGURE, layout.narrow)}>Price</TableHead>
-                </TableRow></TableHeader>
-                <TableBody>{shown.map((model) => <ModelRow key={model.id} model={model} layout={layout} priceColumns={priceColumns} copied={isCopied(model.id)} onCopy={() => copy("Model id", model.id)} onOpen={() => details.show(model)} />)}</TableBody>
-              </Table>}
+              : <div className="grid gap-5">{sections.map(({ kind, models: listed }) => {
+                const columns = modelColumns(kind.value, listed);
+                const headingId = `models-${kind.value}`;
+                return <section key={kind.value} aria-labelledby={filter === "all" ? headingId : undefined}>
+                  {filter === "all" && <h3 id={headingId} className="flex items-center gap-1.5 px-3 text-sm font-semibold"><kind.icon className="size-4 text-muted-foreground" aria-hidden />{kind.label}<span className="font-normal text-muted-foreground">{listed.length.toLocaleString()}</span></h3>}
+                  <Table aria-label={`${kind.label} models`}>
+                    <TableHeader><TableRow>
+                      <TableHead>Model</TableHead>
+                      {columns.map((column) => <TableHead key={column.label} className={cn(FIGURE, column.secondary && SECONDARY)}>{column.label}</TableHead>)}
+                    </TableRow></TableHeader>
+                    <TableBody>{listed.map((model) => <ModelRow key={model.id} model={model} columns={columns} copied={isCopied(model.id)} onCopy={() => copy("Model id", model.id)} onOpen={() => details.show(model)} />)}</TableBody>
+                  </Table>
+                </section>;
+              })}</div>}
           {error && <FieldError>Could not copy the model id. {errorMessage(error)}</FieldError>}
           {status}
         </CardContent>
@@ -95,33 +97,27 @@ function displayName(model: ModelSummary): string {
 // Controls inside a clickable row act alone, without also opening the details.
 const stopRowClick = (event: React.MouseEvent) => event.stopPropagation();
 
-function ModelRow({ model, layout, priceColumns, copied, onCopy, onOpen }: { model: ModelSummary; layout: Layout; priceColumns: typeof PRICE_COLUMNS; copied: boolean; onCopy(): void; onOpen(): void }): React.JSX.Element {
+function ModelRow({ model, columns, copied, onCopy, onOpen }: { model: ModelSummary; columns: ModelColumn[]; copied: boolean; onCopy(): void; onOpen(): void }): React.JSX.Element {
   const name = displayName(model);
-  const figure = (value: string | undefined) => value ?? <span className="text-muted-foreground">—</span>;
-  // The model cell takes the width the figures leave, at least enough for a
-  // name and its badges, and truncates its name and id in it.
+  // The model cell takes the width the figures leave. The name wraps to two
+  // lines and the badges below it, rather than shrinking it to a few letters.
   return <TableRow onClick={onOpen}>
-    <TableCell className={cn("w-full max-w-0", layout.model)}>
-      <div className="flex min-w-0 items-center gap-1.5">
+    <TableCell className="w-full max-w-0 min-w-32">
+      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
         <Hint content={name}>
-          <Button variant="ghost" className="block h-auto min-w-0 shrink truncate p-0 text-left hover:bg-transparent" aria-haspopup="dialog" aria-label={`${name}. View details`} onClick={(event) => { stopRowClick(event); onOpen(); }}>{name}</Button>
+          <Button variant="ghost" className="h-auto min-w-0 shrink justify-start p-0 text-left whitespace-normal hover:bg-transparent" aria-haspopup="dialog" aria-label={`${name}. View details`} onClick={(event) => { stopRowClick(event); onOpen(); }}><span className="line-clamp-2">{name}</span></Button>
         </Hint>
-        <span className="flex shrink-0 items-center gap-1.5">
+        {(model.isTee || model.deprecationDate) && <span className="flex shrink-0 items-center gap-1.5">
           {model.isTee && <Badge variant="outline">TEE</Badge>}
           <LifecycleBadge model={model} />
-        </span>
+        </span>}
       </div>
       <div className="mt-0.5 flex min-w-0 items-center gap-1">
         <code className="min-w-0 truncate font-mono text-xs text-muted-foreground select-text">{model.id}</code>
         <IconButton variant="ghost" size="icon-xs" label={`Copy ${model.id}`} onClick={(event) => { stopRowClick(event); onCopy(); }}>{copied ? <Check /> : <Copy />}</IconButton>
       </div>
     </TableCell>
-    <TableCell className={cn(FIGURE, layout.wide)}>{figure(hasContextWindow(model) && model.contextLength ? formatCompact(model.contextLength) : undefined)}</TableCell>
-    {priceColumns.map((column) => {
-      const price = column.price(model);
-      return <TableCell key={column.label} className={cn(FIGURE, layout.wide)}>{figure(price === undefined ? undefined : formatUsd(price))}</TableCell>;
-    })}
-    <TableCell className={cn(FIGURE, layout.narrow, "min-w-32 whitespace-normal")}>{figure(modelPrice(model))}</TableCell>
+    {columns.map((column) => <TableCell key={column.label} className={cn(FIGURE, column.secondary && SECONDARY)}>{column.value(model) ?? <span className="text-muted-foreground">—</span>}</TableCell>)}
   </TableRow>;
 }
 

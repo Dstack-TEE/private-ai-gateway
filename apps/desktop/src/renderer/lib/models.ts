@@ -1,5 +1,6 @@
 import { AudioLines, Database, ImageIcon, ListChecks, Mic, ScanSearch, Type, type LucideIcon } from "lucide-react";
 import type { ModelKind, ModelSummary } from "../../shared/contracts";
+import { formatCompact } from "./format";
 
 /** The model kinds in the RedPill web models page's order, with its labels and icons. */
 export const MODEL_KINDS: { value: ModelKind; label: string; icon: LucideIcon }[] = [
@@ -14,42 +15,49 @@ export const MODEL_KINDS: { value: ModelKind; label: string; icon: LucideIcon }[
 
 const usd = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 6 });
 
-/**
- * A model's price in its kind's unit, as the RedPill web shows it: per image,
- * per minute of audio, or per million input and output tokens. Image and
- * transcription models bill by their unit, so their token rates are not shown.
- */
-export function modelPrice(model: ModelSummary): string | undefined {
-  const unit = unitPrice(model);
-  if (unit) return unit.value;
-  const rates = [[model.inputPricePerMillion, "in"], [model.outputPricePerMillion, "out"]] as const;
-  const listed = rates.flatMap(([price, side]) => price === undefined ? [] : [`${usd.format(price)} ${side}`]);
-  return listed.length ? `${listed.join(" · ")} / 1M tokens` : undefined;
+/** A figure column in a kind's models table; the header carries the unit. */
+export interface ModelColumn {
+  label: string;
+  value(model: ModelSummary): string | undefined;
+  /** Shown only while a model in the table has a value. */
+  optional?: boolean;
+  /** Left out of a narrow table, which keeps the price columns. */
+  secondary?: boolean;
 }
 
+const rate = (label: string, price: (model: ModelSummary) => number | undefined, options: Partial<ModelColumn> = {}): ModelColumn => ({
+  label,
+  value: (model) => {
+    const amount = price(model);
+    return amount === undefined ? undefined : usd.format(amount);
+  },
+  ...options,
+});
+const context: ModelColumn = { label: "Context", value: (model) => model.contextLength ? formatCompact(model.contextLength) : undefined, secondary: true };
+const input = rate("Input/M", (model) => model.inputPricePerMillion);
+const output = rate("Output/M", (model) => model.outputPricePerMillion);
+// A zero cache rate means the service does not price the cache, as on the RedPill web.
+const cacheRead = rate("Cache read/M", (model) => model.cacheReadPricePerMillion || undefined, { optional: true, secondary: true });
+const cacheWrite = rate("Cache write/M", (model) => model.cacheWritePricePerMillion || undefined, { optional: true, secondary: true });
+
 /**
- * The Models table's price columns, as on the RedPill web: the header carries
- * the unit and a cell only the amount. Token rates apply to models billed by
- * tokens, a unit price to its kind. An `optional` column shows only while a
- * listed model has its price; a zero cache rate means none, as on the web.
+ * Each kind's columns, as the RedPill web pricing table groups models by kind
+ * so every price in a column shares its unit. Image and transcription models
+ * take a prompt or a file, so they have no context window.
  */
-export const PRICE_COLUMNS: { label: string; optional: boolean; price(model: ModelSummary): number | undefined }[] = [
-  { label: "Input/M", optional: false, price: (model) => tokenRate(model, model.inputPricePerMillion) },
-  { label: "Output/M", optional: false, price: (model) => tokenRate(model, model.outputPricePerMillion) },
-  { label: "Cache read/M", optional: true, price: (model) => tokenRate(model, model.cacheReadPricePerMillion || undefined) },
-  { label: "Cache write/M", optional: true, price: (model) => tokenRate(model, model.cacheWritePricePerMillion || undefined) },
-  { label: "Image", optional: true, price: (model) => model.kind === "image" ? model.imagePrice : undefined },
-  { label: "Audio/min", optional: true, price: (model) => model.kind === "transcription" && model.audioPricePerSecond !== undefined ? model.audioPricePerSecond * 60 : undefined },
-  { label: "Speech/M chars", optional: true, price: (model) => model.kind === "speech" && model.speechPricePerCharacter !== undefined ? model.speechPricePerCharacter * 1_000_000 : undefined },
-];
+const KIND_COLUMNS: Record<ModelKind, ModelColumn[]> = {
+  chat: [context, input, output, cacheRead, cacheWrite],
+  embeddings: [context, input],
+  rerank: [context, input],
+  decisions: [input, output],
+  image: [rate("Price / image", (model) => model.imagePrice)],
+  transcription: [rate("Price / min", (model) => model.audioPricePerSecond === undefined ? undefined : model.audioPricePerSecond * 60)],
+  speech: [rate("Price / 1M characters", (model) => model.speechPricePerCharacter === undefined ? undefined : model.speechPricePerCharacter * 1_000_000)],
+};
 
-function tokenRate(model: ModelSummary, price: number | undefined): number | undefined {
-  return unitPrice(model) ? undefined : price;
-}
-
-/** An amount in US dollars, with two to six decimals. */
-export function formatUsd(value: number): string {
-  return usd.format(value);
+/** The columns of a table of one kind's models. */
+export function modelColumns(kind: ModelKind, models: ModelSummary[]): ModelColumn[] {
+  return KIND_COLUMNS[kind].filter((column) => !column.optional || models.some((model) => column.value(model) !== undefined));
 }
 
 /** Every price that applies to the model's kind, labelled for a details list. */
