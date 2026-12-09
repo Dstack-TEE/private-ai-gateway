@@ -290,6 +290,8 @@ class ReleaseNotesTests(unittest.TestCase):
         old["release"] = "gateway-prod-2026-05-31"
         new = copy.deepcopy(EXPECTED)
         new["release"] = "gateway-stable-2026-06-01"
+        # Release notes name the app contract chain, so use the published Base KMS CA.
+        old["kms"]["root_key"] = new["kms"]["ca_public_key"] = gm.BASE_KMS_CA
         new["app"]["compose_hash"] = "ab" * 32
         removed_domain = "inference.phala.com"
         new["domains"].remove(removed_domain)
@@ -363,26 +365,56 @@ class ReleaseNotesTests(unittest.TestCase):
             "4c730d7177e89262d71b1cdbb6140eafc05c183cbc1e15a256e3f8ca9a451648",
         )
 
-    def test_fast_eth_kms_release_notes_name_the_ethereum_app_contract(self):
-        fixtures = FIXTURES / "gateway-release-notes"
-        new = gm.read_json(fixtures / "gateway-stable-2026-12-01.json")
-        new["release"] = "gateway-stable-2026-12-10"
-        new["kms"]["ca_public_key"] = gm.FAST_ETHEREUM_KMS_CA
+    def render_stable_release(self, previous, new):
         with tempfile.TemporaryDirectory() as tmp:
-            current = Path(tmp) / "measurements.json"
+            paths = {name: Path(tmp) / f"{name}.json" for name in ("previous", "measurements")}
+            paths["previous"].write_text(gm.json_text(previous), encoding="utf-8")
+            paths["measurements"].write_text(gm.json_text(new), encoding="utf-8")
             changes_file = Path(tmp) / "changes.md"
-            current.write_text(gm.json_text(new), encoding="utf-8")
             changes_file.write_text("- Move to the fast-eth KMS.\n", encoding="utf-8")
-            notes = self.render_cli(
-                "render", str(current), "--format", "stable-release",
-                "--previous", str(fixtures / "gateway-stable-2026-12-01.json"), "--changes-file", str(changes_file),
+            return self.render_cli(
+                "render", str(paths["measurements"]), "--format", "stable-release",
+                "--previous", str(paths["previous"]), "--changes-file", str(changes_file),
                 "--rolled-out-at", "2026-12-10T09:47:00-08:00", "--previous-hash-state", "rollback",
                 "--docker-compose-sha256", "ab" * 32,
             )
-        self.assertIn(f"| App ID (Ethereum app contract, chain 1) | `{new['app']['app_id']}` | Unchanged |", notes)
+
+    def fast_eth_snapshot(self, release):
+        snapshot = gm.read_json(FIXTURES / "gateway-release-notes" / "gateway-stable-2026-12-01.json")
+        snapshot["release"] = release
+        snapshot["kms"]["ca_public_key"] = gm.FAST_ETHEREUM_KMS_CA.upper()
+        snapshot["app"]["app_id"] = "fc" * 20
+        return snapshot
+
+    def test_base_to_fast_eth_release_names_each_app_contract_chain(self):
+        old = gm.read_json(FIXTURES / "gateway-release-notes" / "gateway-stable-2026-12-01.json")
+        new = self.fast_eth_snapshot("gateway-stable-2026-12-10")
+        notes = self.render_stable_release(old, new)
+        self.assertIn(f"| App ID (app contract) | `{old['app']['app_id']}` (Base, chain 8453) | "
+                      f"`{new['app']['app_id']}` (Ethereum, chain 1) |", notes)
+        self.assertIn(f"| KMS CA public key (P-256) | `{old['kms']['ca_public_key']}` | "
+                      f"`{new['kms']['ca_public_key']}` |", notes)
         self.assertIn("Check the on-chain allowlist on Ethereum:", notes)
-        self.assertIn("curl -s https://ethereum-rpc.publicnode.com -H", notes)
-        self.assertNotIn("Base", notes)
+        self.assertIn(f"curl -s https://ethereum-rpc.publicnode.com -H 'content-type: application/json' "
+                      f"-d '{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"eth_call\",\"params\":[{{\"to\":"
+                      f"\"0x{new['app']['app_id']}\"", notes)
+        self.assertNotIn("mainnet.base.org", notes)
+
+    def test_same_chain_release_keeps_the_single_app_id_label(self):
+        notes = self.render_stable_release(self.fast_eth_snapshot("gateway-stable-2026-12-10"),
+                                           self.fast_eth_snapshot("gateway-stable-2026-12-11"))
+        self.assertIn("| App ID (Ethereum app contract, chain 1) | `" + "fc" * 20 + "` | Unchanged |", notes)
+
+    def test_release_notes_reject_an_unknown_kms_ca(self):
+        old = gm.read_json(FIXTURES / "gateway-release-notes" / "gateway-stable-2026-12-01.json")
+        new = self.fast_eth_snapshot("gateway-stable-2026-12-10")
+        for snapshot in (old, new):
+            with self.subTest(release=snapshot["release"]):
+                previous, current = copy.deepcopy(old), copy.deepcopy(new)
+                target = previous if snapshot is old else current
+                target["kms"]["ca_public_key"] = EXPECTED["kms"]["ca_public_key"]
+                with self.assertRaisesRegex(AssertionError, "no known app contract chain"):
+                    self.render_stable_release(previous, current)
 
     def test_status_reports_the_window_and_removed_previous_hash(self):
         status = self.render_cli(

@@ -53,14 +53,27 @@ FIELDS_BY_SCHEMA = {
 FIELDS = FIELDS_BY_SCHEMA[SCHEMA]
 CUSTODY_PURPOSE = "aci.receipt.ed25519.v1"
 DSTACK_RUNTIME_EVENT_TYPE = 0x08000001
-# The app contracts of the Phala fast-eth KMS (CA public key below, DER SPKI hex) live on
-# Ethereum mainnet; the release notes otherwise describe Base app contracts.
+# Published on-chain KMS root CA public keys (DER SPKI hex, cloud.phala.com/reference-values)
+# -> (name, chain id, public RPC) of the chain that holds their app contracts.
+BASE_KMS_CA = (
+    "3059301306072a8648ce3d020106082a8648ce3d030107034200048bf84f52911056474c207cb50b4e8010"
+    "d984f8975ea57b8f0c8b17502181c283e93a68a9864ad19f629508cc699f125be3871ec2e26ab0597e5bca4e29b7425f"
+)
+ETHEREUM_KMS_CA = (
+    "3059301306072a8648ce3d020106082a8648ce3d03010703420004daad2c8833eae6d5912fdc9b1d088caa"
+    "771120fab387a019acced35f40951561a97621078a66008aaa15c51420086960be14b24dc326b5c012038fdd68812710"
+)
 FAST_ETHEREUM_KMS_CA = (
     "3059301306072a8648ce3d020106082a8648ce3d03010703420004ea1c6e8bc884ba04d64ca8ffe6ceb7d9"
     "e23d8e85fb261f31e31dd60bde7a28181ce327c6989d3263a2ca9abbe81dfa218dd7027df22eab479176396b0f4c637e"
 )
 BASE_CHAIN = ("Base", 8453, "https://mainnet.base.org")
 ETHEREUM_CHAIN = ("Ethereum", 1, "https://ethereum-rpc.publicnode.com")
+KMS_APP_CHAINS = {
+    BASE_KMS_CA: BASE_CHAIN,
+    ETHEREUM_KMS_CA: ETHEREUM_CHAIN,
+    FAST_ETHEREUM_KMS_CA: ETHEREUM_CHAIN,
+}
 
 
 def require(condition, message):
@@ -483,7 +496,9 @@ def superseded_line(tag, rolled_out_at, hash_state):
 def app_chain(measurements):
     """(name, chain id, public RPC) of the chain holding the measured app contract."""
     kms = measurements["kms"]
-    return ETHEREUM_CHAIN if kms.get("ca_public_key", kms.get("root_key")) == FAST_ETHEREUM_KMS_CA else BASE_CHAIN
+    chain = KMS_APP_CHAINS.get(text(kms.get("ca_public_key", kms.get("root_key"))).lower())
+    require(chain is not None, f"{measurements['release']}: KMS CA public key has no known app contract chain")
+    return chain
 
 
 def render_comparison(current, new, *, scheduled):
@@ -493,11 +508,14 @@ def render_comparison(current, new, *, scheduled):
             rows["kms.ca_public_key"] = rows.pop("kms.root_key")
     os_values = new["os"]
     gib = os_values["memory_bytes"] / (1 << 30)
-    chain_name, chain_id, _ = app_chain(new)
+    old_chain, new_chain = app_chain(current), app_chain(new)
+    cross_chain = old_chain != new_chain
+    app_id_label = ("App ID (app contract)" if cross_chain
+                    else f"App ID ({new_chain[0]} app contract, chain {new_chain[1]})")
     labels = {
         "app.compose_hash": "Compose hash `sha256(app_compose)`",
         "app.repo_commit": "Gateway source commit",
-        "app.app_id": f"App ID ({chain_name} app contract, chain {chain_id})",
+        "app.app_id": app_id_label,
         "app.launcher_image": "Launcher image",
         "os.image": "OS image",
         "os.image_hash": "OS image hash",
@@ -516,6 +534,11 @@ def render_comparison(current, new, *, scheduled):
     for field, label in labels.items():
         old_value, new_value = current_rows.get(field), new_rows.get(field)
         if old_value is None and new_value is None:
+            continue
+        if field == "app.app_id" and cross_chain:
+            # The app moves to another chain: name each column's chain, never "Unchanged".
+            table.append(f"| {label} | {table_value(old_value)} ({old_chain[0]}, chain {old_chain[1]}) | "
+                         f"{table_value(new_value)} ({new_chain[0]}, chain {new_chain[1]}) |")
             continue
         old_cell = table_value(old_value) if old_value is not None else "—"
         if new_value is None:
@@ -551,6 +574,8 @@ def render_release_notes(args):
     previous = read_json(args.previous)
     validate(measurements)
     validate(previous)
+    chain_name, _, rpc_url = app_chain(measurements)
+    app_chain(previous)
     rapid = args.format == "rapid-release"
     scheduled = args.format == "stable-notice"
     channel = "Rapid" if rapid else "Stable"
@@ -626,7 +651,6 @@ def render_release_notes(args):
     rpc = {"jsonrpc": "2.0", "id": 1, "method": "eth_call",
            "params": [{"to": f"0x{app['app_id']}", "data": f"0x{selector}{compose_hash}"}, "latest"]}
     payload = json.dumps(rpc, separators=(",", ":"))
-    chain_name, _, rpc_url = app_chain(measurements)
     sections.extend((
         f"Check the on-chain allowlist on {chain_name}:\n\n"
         "```bash\n"
