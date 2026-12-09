@@ -169,10 +169,11 @@ function UsageStats({ page }: { page?: UsagePage }): React.JSX.Element {
   const protectedRate = forwarded ? (summary?.protected ?? 0) / forwarded : 0;
   const failedOrRejected = (summary?.blockedLocally ?? 0) + (summary?.failedProof ?? 0);
   const stats = [
-    ["Requests", summary ? summary.requests.toLocaleString() : "—", summary ? `${failedOrRejected.toLocaleString()} failed or rejected` : "—"],
-    ["Tokens", summary ? formatTokens(totalTokens) : "—", summary
-      ? [`${formatTokens(summary.inputTokens)} in · ${formatTokens(summary.outputTokens)} out`, formatMediaUsage(summary)].filter(Boolean).join(" · ")
+    // Billed media goes with the requests, as on the RedPill web.
+    ["Requests", summary ? summary.requests.toLocaleString() : "—", summary
+      ? [`${failedOrRejected.toLocaleString()} failed or rejected`, formatMediaUsage(summary)].filter(Boolean).join(" · ")
       : "—"],
+    ["Tokens", summary ? formatTokens(totalTokens) : "—", summary ? `${formatTokens(summary.inputTokens)} in · ${formatTokens(summary.outputTokens)} out` : "—"],
     ["Cost", summary ? currency(summary.costUsd) : "—", "As reported by the service"],
     ["Protected", forwarded ? `${Math.round(protectedRate * 100)}%` : "—", summary ? `${summary.protected.toLocaleString()} of ${forwarded.toLocaleString()} responses` : "—"],
   ];

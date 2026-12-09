@@ -7,7 +7,7 @@ export const MODEL_KINDS: { value: ModelKind; label: string; icon: LucideIcon }[
   { value: "embeddings", label: "Embeddings", icon: Database },
   { value: "decisions", label: "Decisions", icon: ListChecks },
   { value: "image", label: "Images", icon: ImageIcon },
-  { value: "transcription", label: "Audio", icon: Mic },
+  { value: "transcription", label: "Transcription", icon: Mic },
   { value: "speech", label: "Speech", icon: AudioLines },
   { value: "rerank", label: "Rerank", icon: ScanSearch },
 ];

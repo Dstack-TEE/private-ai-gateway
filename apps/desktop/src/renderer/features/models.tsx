@@ -38,11 +38,11 @@ export function ModelsPage(): React.JSX.Element {
         </CardHeader>
         <CardContent>
           {/* Filters only when there is more than one kind to choose between; a narrow window scrolls them. */}
-          {kinds.length > 1 && <Tabs className="mb-2 overflow-x-auto" value={filter} onValueChange={(value) => setSelected(kinds.find((kind) => kind.value === value)?.value ?? "all")}>
-            <TabsList aria-label="Model kind">
+          {kinds.length > 1 && <Tabs className="mb-2" value={filter} onValueChange={(value) => setSelected(kinds.find((kind) => kind.value === value)?.value ?? "all")}>
+            <div className="overflow-x-auto"><TabsList aria-label="Model kind" className="min-w-max">
               <TabsTrigger value="all">All</TabsTrigger>
               {kinds.map((kind) => <TabsTrigger key={kind.value} value={kind.value}><kind.icon className="@max-[640px]/models:hidden" aria-hidden />{kind.label}</TabsTrigger>)}
-            </TabsList>
+            </TabsList></div>
           </Tabs>}
           {shown.length === 0
             ? <EmptyState text="No verified catalog yet. Models appear here once protection verifies the service." />
