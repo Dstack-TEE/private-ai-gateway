@@ -66,6 +66,7 @@ use crate::{
 /// Request bodies are buffered up to this size; the verifier applies the same
 /// limit. Responses stream.
 pub const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
+pub const IMAGE_EDITS_MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_IN_FLIGHT: usize = 64;
 /// Connections the Local API holds open at once; later ones wait to be accepted.
 const MAX_CONNECTIONS: usize = 128;
@@ -196,6 +197,7 @@ pub struct ProxyEvent {
     pub cost_usd: Option<f64>,
     pub image_count: Option<u64>,
     pub audio_seconds: Option<u64>,
+    pub speech_characters: Option<u64>,
 }
 
 #[derive(Default)]
@@ -769,8 +771,12 @@ async fn relay(
     if let Err(rejection) = state.current_key(&auth) {
         return reject(&state, Some(agent), "POST", path, None, surface, rejection);
     }
-    let bytes = match tokio::time::timeout(BODY_READ_TIMEOUT, to_bytes(body, MAX_BODY_BYTES)).await
-    {
+    let body_limit = if surface == Surface::ImageEdits {
+        IMAGE_EDITS_MAX_BODY_BYTES
+    } else {
+        MAX_BODY_BYTES
+    };
+    let bytes = match tokio::time::timeout(BODY_READ_TIMEOUT, to_bytes(body, body_limit)).await {
         Ok(Ok(bytes)) => bytes,
         Ok(Err(_)) => {
             let rejection = Rejection::new(
@@ -1127,6 +1133,7 @@ async fn forward(
         cost_usd: None,
         image_count: None,
         audio_seconds: None,
+        speech_characters: None,
     });
     let dropped = hop_by_hop_names(upstream.headers());
     let mut builder = Response::builder().status(upstream.status().as_u16());
@@ -1171,6 +1178,7 @@ async fn forward(
                 cost_usd: None,
                 image_count: None,
                 audio_seconds: None,
+                speech_characters: None,
             },
         })
     });
@@ -1427,6 +1435,7 @@ fn reject_with_context(
         cost_usd: None,
         image_count: None,
         audio_seconds: None,
+        speech_characters: None,
     });
     rejection.response(surface)
 }

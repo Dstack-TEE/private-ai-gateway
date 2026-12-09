@@ -94,6 +94,9 @@ async fn mock_upstream() -> String {
         .route("/v1/systemone", post(echo))
         .route("/v1/images/generations", post(echo))
         .route("/v1/audio/transcriptions", post(echo))
+        .route("/v1/audio/speech", post(echo))
+        .route("/v1/rerank", post(echo))
+        .route("/v1/images/edits", post(echo))
         .route(
             "/v1/models",
             get(|| async {
@@ -1207,6 +1210,76 @@ async fn images_are_local_tools_only_and_require_advertised_image_output() {
     assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
     let error: Value = unknown.json().await.unwrap();
     assert_eq!(error["error"]["code"], "model_not_found");
+}
+
+#[tokio::test]
+async fn speech_rerank_and_image_edit_routes_are_local_tools_only() {
+    let (state, mut events) = state();
+    state.set_tokens(tokens());
+    let upstream = mock_upstream().await;
+    verified(&state, &upstream, 1, 1).await;
+    state.set_api_key(Some("sk-real".to_string()));
+    let proxy = spawn(router(state.clone())).await;
+    let client = reqwest::Client::new();
+    let cases = [
+        (
+            "/v1/audio/speech",
+            "speech",
+            r#"{"model":"openai/gpt-oss-20b","input":"Hello","voice":"alloy"}"#,
+            "application/json",
+        ),
+        (
+            "/v1/rerank",
+            "rerank",
+            r#"{"model":"openai/gpt-oss-20b","query":"hello","documents":["hello"]}"#,
+            "application/json",
+        ),
+        (
+            "/v1/images/edits",
+            "image",
+            "--edit-boundary\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nopenai/gpt-oss-20b\r\n--edit-boundary--\r\n",
+            "multipart/form-data; boundary=edit-boundary",
+        ),
+    ];
+    for (path, modality, body, content_type) in cases {
+        let mut session = state.session();
+        let model = &mut session.catalog.as_mut().unwrap().models[0];
+        model
+            .remote
+            .extra
+            .insert("output_modalities".into(), json!([modality]));
+        model
+            .remote
+            .extra
+            .insert("supported_endpoints".into(), json!([path]));
+        state.publish(session);
+        for token in ["codex-token", "claude-token", "opencode-token"] {
+            let response = client
+                .post(format!("{proxy}{path}"))
+                .bearer_auth(token)
+                .header("content-type", content_type)
+                .body(body)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path} / {token}");
+        }
+        let response = client
+            .post(format!("{proxy}{path}"))
+            .bearer_auth("local-tools-token")
+            .header("content-type", content_type)
+            .body(body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert_eq!(response.headers()["x-receipt-id"], "rcpt-1");
+        let forwarded: Value = response.json().await.unwrap();
+        assert_eq!(forwarded["path"], path);
+        assert_eq!(forwarded["authorization"], "Bearer sk-real");
+        let _ = events.recv().await;
+        let _ = events.recv().await;
+    }
 }
 
 #[tokio::test]

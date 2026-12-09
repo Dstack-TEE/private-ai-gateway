@@ -181,6 +181,7 @@ pub(super) fn merge_activity(state: &mut AppState, mut incoming: RequestActivity
         incoming.cost_usd = incoming.cost_usd.or(existing.cost_usd);
         incoming.image_count = incoming.image_count.or(existing.image_count);
         incoming.audio_seconds = incoming.audio_seconds.or(existing.audio_seconds);
+        incoming.speech_characters = incoming.speech_characters.or(existing.speech_characters);
         *existing = incoming;
     } else {
         state.activity.insert(0, incoming);

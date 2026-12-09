@@ -42,11 +42,11 @@ export function formatAudioDuration(totalSeconds: number): string {
   return `${hours.toLocaleString()}h ${String(minutes).padStart(2, "0")}m ${remainder}s`;
 }
 
-type UsageFigures = Pick<RequestActivity, "inputTokens" | "outputTokens" | "imageCount" | "audioSeconds">;
+type UsageFigures = Pick<RequestActivity, "inputTokens" | "outputTokens" | "imageCount" | "audioSeconds" | "speechCharacters">;
 
 /** Whether a record or summary reports billed images or audio. */
 export function hasMediaUsage(item: UsageFigures): boolean {
-  return (item.imageCount ?? 0) > 0 || (item.audioSeconds ?? 0) > 0;
+  return (item.imageCount ?? 0) > 0 || (item.audioSeconds ?? 0) > 0 || (item.speechCharacters ?? 0) > 0;
 }
 
 /**
@@ -58,17 +58,23 @@ export function usageParts(item: UsageFigures): { value: string; unit: string }[
   const parts: { value: string; unit: string }[] = [];
   if (item.imageCount) parts.push({ value: item.imageCount.toLocaleString(), unit: item.imageCount === 1 ? "image" : "images" });
   if (item.audioSeconds) parts.push({ value: formatAudioDuration(item.audioSeconds), unit: "audio" });
+  if (item.speechCharacters) parts.push({ value: item.speechCharacters.toLocaleString(), unit: "characters" });
   const tokens = usageTokens(item);
   if (tokens !== undefined && (tokens > 0 || parts.length === 0)) parts.push({ value: formatTokens(tokens), unit: "tokens" });
   return parts;
 }
 
 /** The billed images and audio of a summary, such as "2 images · 1m 05s audio"; each figure stays on one line. */
-export function formatMediaUsage(summary: Pick<UsageFigures, "imageCount" | "audioSeconds">): string {
-  return usageParts({ imageCount: summary.imageCount, audioSeconds: summary.audioSeconds }).map((part) => `${part.value} ${part.unit}`.replaceAll(" ", "\u00a0")).join(" · ");
+export function formatMediaUsage(summary: Pick<UsageFigures, "imageCount" | "audioSeconds" | "speechCharacters">): string {
+  return usageParts({ imageCount: summary.imageCount, audioSeconds: summary.audioSeconds, speechCharacters: summary.speechCharacters }).map((part) => `${part.value} ${part.unit}`.replaceAll(" ", "\u00a0")).join(" · ");
 }
 
+const cents = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 });
+// Two significant digits, which below $0.0995 (where they would round to
+// $0.1) always show at least cents.
+const small = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", maximumSignificantDigits: 2 });
+
+/** A US dollar amount: cents from $0.10, two significant digits below, so a small cost reads as itself ($0.015, $0.000035). */
 export function currency(value: number): string {
-  const digits = value > 0 && value < 0.01 ? 4 : 2;
-  return new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", minimumFractionDigits: digits, maximumFractionDigits: digits }).format(value);
+  return value !== 0 && Math.abs(value) < 0.0995 ? small.format(value) : cents.format(value);
 }

@@ -1,6 +1,7 @@
 import { lazy, Suspense, useMemo } from "react";
 import { differenceInCalendarDays, eachDayOfInterval, eachMonthOfInterval, format, parseISO, startOfDay, subDays } from "date-fns";
 import type { UsagePage } from "../../shared/contracts";
+import { currency } from "../lib/usage-presentation";
 
 export type UsageMetric = "tokens" | "cost" | "requests";
 const UsagePlot = lazy(() => import("./usage-chart-plot"));
@@ -48,9 +49,7 @@ export function UsageChart({ page, loading, range, bounds, metric }: {
     page ?? { modelSeries: [], series: [] }, range, metric,
     { start: start === undefined ? undefined : new Date(start), end: new Date(end) },
   ), [page, range, metric, start, end]);
-  const formatValue = useMemo(() => new Intl.NumberFormat(undefined, metric === "cost"
-    ? { style: "currency", currency: "USD", maximumFractionDigits: 6 }
-    : {}).format, [metric]);
+  const formatValue = useMemo(() => metric === "cost" ? currency : new Intl.NumberFormat().format, [metric]);
   return <figure className="relative m-0 min-h-62.5 max-[440px]:min-h-43" aria-busy={loading} aria-label={`${metric} usage by model${monthly ? " per month" : " per day"}`}>
         {!page ? <div className="h-72 flex items-center justify-center text-sm text-muted-foreground" role="status">{loading ? null : "Usage data unavailable."}</div> : <Suspense fallback={<div className="h-72" aria-busy="true" />}><UsagePlot rows={rows} series={series} monthly={monthly} metric={metric} formatValue={formatValue} /></Suspense>}
         {page?.summary.requests === 0 && <p className="text-sm text-muted-foreground">No usage in this range.</p>}

@@ -17,6 +17,9 @@ pub fn router(state: Arc<ProxyState>) -> Router {
             Surface::AudioTranscriptions.path(),
             post(audio_transcriptions),
         )
+        .route(Surface::Speech.path(), post(speech))
+        .route(Surface::Rerank.path(), post(rerank))
+        .route(Surface::ImageEdits.path(), post(image_edits))
         .fallback(not_found)
         .with_state(state)
 }
@@ -35,6 +38,9 @@ async fn draining(State(state): State<Arc<ProxyState>>, headers: HeaderMap, uri:
         "/v1/systemone" => Surface::SystemOne,
         "/v1/images/generations" => Surface::Images,
         "/v1/audio/transcriptions" => Surface::AudioTranscriptions,
+        "/v1/audio/speech" => Surface::Speech,
+        "/v1/rerank" => Surface::Rerank,
+        "/v1/images/edits" => Surface::ImageEdits,
         _ => Surface::ChatCompletions,
     };
     if let Err(rejection) = state.authorize(&headers, path) {
@@ -297,16 +303,70 @@ async fn audio_transcriptions(
     .await
 }
 
+async fn speech(
+    State(state): State<Arc<ProxyState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Body,
+) -> Response {
+    relay(
+        state,
+        headers,
+        uri,
+        body,
+        Surface::Speech,
+        Surface::Speech.path(),
+    )
+    .await
+}
+
+async fn rerank(
+    State(state): State<Arc<ProxyState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Body,
+) -> Response {
+    relay(
+        state,
+        headers,
+        uri,
+        body,
+        Surface::Rerank,
+        Surface::Rerank.path(),
+    )
+    .await
+}
+
+async fn image_edits(
+    State(state): State<Arc<ProxyState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Body,
+) -> Response {
+    relay(
+        state,
+        headers,
+        uri,
+        body,
+        Surface::ImageEdits,
+        Surface::ImageEdits.path(),
+    )
+    .await
+}
+
 async fn not_found() -> Response {
     error_response(
         Surface::ChatCompletions,
         StatusCode::NOT_FOUND,
         "not_found",
         &format!(
-            "{PRODUCT_NAME} serves /v1/models, /v1/usage, /v1/chat/completions, /v1/messages, /v1/messages/count_tokens, /v1/responses, /v1/responses/compact, /v1/systemone, {}, {}, and {}",
+            "{PRODUCT_NAME} serves /v1/models, /v1/usage, /v1/chat/completions, /v1/messages, /v1/messages/count_tokens, /v1/responses, /v1/responses/compact, /v1/systemone, {}, {}, {}, {}, {}, and {}",
             Surface::Embeddings.path(),
             Surface::Images.path(),
-            Surface::AudioTranscriptions.path()
+            Surface::AudioTranscriptions.path(),
+            Surface::Speech.path(),
+            Surface::Rerank.path(),
+            Surface::ImageEdits.path()
         ),
     )
 }

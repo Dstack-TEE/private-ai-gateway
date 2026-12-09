@@ -252,13 +252,13 @@ function SessionSummary({ summary, active }: { summary: UsageSummary; active: bo
       <CardHeader><CardTitle><h2 id="session-usage-heading" className="text-base font-medium">Current session</h2></CardTitle></CardHeader>
     <CardContent className="mt-auto flex min-w-0 items-stretch gap-3" role="group" aria-label="Usage in this session">
       {[
-        ["Requests", active ? summary.requests.toLocaleString() : "—"],
-        // Billed images and audio, once the session has some, go under the tokens.
-        ["Tokens", active ? formatTokens(totalTokens) : "—", active ? formatMediaUsage(summary) : ""],
+        // Billed media, once the session has some, goes under the requests, as on the RedPill web.
+        ["Requests", active ? summary.requests.toLocaleString() : "—", active ? formatMediaUsage(summary) : ""],
+        ["Tokens", active ? formatTokens(totalTokens) : "—"],
         ["Cost", active ? currency(summary.costUsd) : "—"],
       ].map(([label, value, detail], index) => <React.Fragment key={label}>
         {index > 0 && <Separator orientation="vertical" className="h-auto self-stretch" />}
-        <div className="flex min-w-0 flex-1 flex-col justify-between gap-2">
+        <div className="flex min-w-0 flex-1 flex-col gap-2">
           <span className="text-xs text-muted-foreground">{label}</span>
           <span className="grid gap-0.5">
             <strong className="truncate text-xl font-semibold tabular-nums">{value}</strong>

@@ -169,10 +169,11 @@ function UsageStats({ page }: { page?: UsagePage }): React.JSX.Element {
   const protectedRate = forwarded ? (summary?.protected ?? 0) / forwarded : 0;
   const failedOrRejected = (summary?.blockedLocally ?? 0) + (summary?.failedProof ?? 0);
   const stats = [
-    ["Requests", summary ? summary.requests.toLocaleString() : "—", summary ? `${failedOrRejected.toLocaleString()} failed or rejected` : "—"],
-    ["Tokens", summary ? formatTokens(totalTokens) : "—", summary
-      ? [`${formatTokens(summary.inputTokens)} in · ${formatTokens(summary.outputTokens)} out`, formatMediaUsage(summary)].filter(Boolean).join(" · ")
+    // Billed media goes with the requests, as on the RedPill web.
+    ["Requests", summary ? summary.requests.toLocaleString() : "—", summary
+      ? [`${failedOrRejected.toLocaleString()} failed or rejected`, formatMediaUsage(summary)].filter(Boolean).join(" · ")
       : "—"],
+    ["Tokens", summary ? formatTokens(totalTokens) : "—", summary ? `${formatTokens(summary.inputTokens)} in · ${formatTokens(summary.outputTokens)} out` : "—"],
     ["Cost", summary ? currency(summary.costUsd) : "—", "As reported by the service"],
     ["Protected", forwarded ? `${Math.round(protectedRate * 100)}%` : "—", summary ? `${summary.protected.toLocaleString()} of ${forwarded.toLocaleString()} responses` : "—"],
   ];
@@ -231,6 +232,7 @@ function Evidence({ activity }: { activity: RequestActivity }): React.JSX.Elemen
         <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-2 tabular-nums">
           {activity.imageCount !== undefined && <><EvidenceTerm>Images</EvidenceTerm><EvidenceValue className="text-right">{activity.imageCount.toLocaleString()}</EvidenceValue></>}
           {activity.audioSeconds !== undefined && <><EvidenceTerm>Audio</EvidenceTerm><EvidenceValue className="text-right">{formatAudioDuration(activity.audioSeconds)}</EvidenceValue></>}
+          {activity.speechCharacters !== undefined && <><EvidenceTerm>Characters</EvidenceTerm><EvidenceValue className="text-right">{activity.speechCharacters.toLocaleString()}</EvidenceValue></>}
           {/* A media request's zero token counts are left out, as on the RedPill web. */}
           {(!hasMediaUsage(activity) || Boolean(usageTokens(activity))) && <>
             <EvidenceTerm>Input tokens</EvidenceTerm><EvidenceValue className="text-right">{activity.inputTokens?.toLocaleString() ?? <MissingUsage activity={activity} />}</EvidenceValue>

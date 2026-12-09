@@ -13,6 +13,9 @@ use sha2::{Digest, Sha256};
 pub(crate) const IMAGES_GENERATIONS_PATH: &str = "/v1/images/generations";
 pub(crate) const AUDIO_TRANSCRIPTIONS_PATH: &str = "/v1/audio/transcriptions";
 pub(crate) const EMBEDDINGS_PATH: &str = "/v1/embeddings";
+pub(crate) const AUDIO_SPEECH_PATH: &str = "/v1/audio/speech";
+pub(crate) const RERANK_PATH: &str = "/v1/rerank";
+pub(crate) const IMAGE_EDITS_PATH: &str = "/v1/images/edits";
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct RemoteModel {
@@ -38,6 +41,9 @@ pub enum Surface {
     Images,
     AudioTranscriptions,
     Embeddings,
+    Speech,
+    Rerank,
+    ImageEdits,
 }
 
 impl Surface {
@@ -50,6 +56,9 @@ impl Surface {
             Surface::Images => IMAGES_GENERATIONS_PATH,
             Surface::AudioTranscriptions => AUDIO_TRANSCRIPTIONS_PATH,
             Surface::Embeddings => EMBEDDINGS_PATH,
+            Surface::Speech => AUDIO_SPEECH_PATH,
+            Surface::Rerank => RERANK_PATH,
+            Surface::ImageEdits => IMAGE_EDITS_PATH,
         }
     }
 
@@ -59,6 +68,9 @@ impl Surface {
             Surface::Images => "image",
             Surface::AudioTranscriptions => "transcription",
             Surface::Embeddings => "embeddings",
+            Surface::Speech => "speech",
+            Surface::Rerank => "rerank",
+            Surface::ImageEdits => "image",
             Surface::ChatCompletions | Surface::Messages | Surface::Responses => "text",
         }
     }
@@ -73,10 +85,23 @@ pub struct CatalogModel {
 impl CatalogModel {
     pub fn supports(&self, surface: Surface) -> bool {
         self.outputs(surface.output_modality())
+            && self.supports_endpoint(surface)
             && !(matches!(
                 surface,
                 Surface::ChatCompletions | Surface::Messages | Surface::Responses
             ) && self.outputs("transcription"))
+    }
+
+    fn supports_endpoint(&self, surface: Surface) -> bool {
+        if !matches!(
+            surface,
+            Surface::Speech | Surface::Rerank | Surface::ImageEdits
+        ) {
+            return true;
+        }
+        self.string_array("supported_endpoints")
+            .iter()
+            .any(|endpoint| endpoint == surface.path())
     }
 
     fn outputs(&self, modality: &str) -> bool {
@@ -174,7 +199,11 @@ impl CatalogModel {
         // A catalog without modality metadata lists text models only.
         let outputs = self.string_array("output_modalities");
         let lists = |modality: &str| outputs.iter().any(|listed| listed == modality);
-        if lists("decisions") {
+        if lists("speech") {
+            ModelKind::Speech
+        } else if lists("rerank") {
+            ModelKind::Rerank
+        } else if lists("decisions") {
             ModelKind::Decisions
         } else if lists("embeddings") {
             ModelKind::Embeddings

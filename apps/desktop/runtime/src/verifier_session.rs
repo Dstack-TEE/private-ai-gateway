@@ -716,6 +716,7 @@ impl SessionManager {
             cost_usd: event.cost_usd,
             image_count: event.image_count,
             audio_seconds: event.audio_seconds,
+            speech_characters: event.speech_characters,
         };
         let summary = self
             .usage
@@ -1050,7 +1051,14 @@ fn catalog_summary(catalog: &Catalog, previous: Option<&CatalogSummary>) -> Cata
         .map(|model| {
             // None means every text surface; an explicit empty list keeps
             // models without text output out of the renderer's text pickers.
-            let supported_endpoints = (!model.supports(Surface::ChatCompletions)).then(Vec::new);
+            let supported_endpoints = (!model.supports(Surface::ChatCompletions)).then(|| {
+                [Surface::Speech, Surface::Rerank, Surface::ImageEdits]
+                    .into_iter()
+                    .filter(|surface| model.supports(*surface))
+                    .map(|surface| surface.path().to_string())
+                    .collect()
+            });
+            let kind = model.kind();
             ModelSummary {
                 id: model.id().to_string(),
                 name: model.display_name().to_string(),
@@ -1064,7 +1072,8 @@ fn catalog_summary(catalog: &Catalog, previous: Option<&CatalogSummary>) -> Cata
                 cache_write_price_per_million: model.price_per_million("input_cache_write"),
                 image_price: model.price("image_generation", 0),
                 audio_price_per_second: model.price("audio_transcription", 0),
-                kind: model.kind(),
+                speech_price_per_character: model.price("speech", 0),
+                kind,
                 input_modalities: model.string_array("input_modalities"),
                 output_modalities: model.string_array("output_modalities"),
                 capabilities: model.string_array("supported_features"),

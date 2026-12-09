@@ -1103,6 +1103,7 @@ async fn stale_verifier_generation_cannot_record_activity() {
         cost_usd: None,
         image_count: None,
         audio_seconds: None,
+        speech_characters: None,
     });
 
     assert!(manager.snapshot().activity.is_empty());
@@ -1154,6 +1155,7 @@ async fn a_verdict_saves_the_checked_receipt_with_its_record() {
         cost_usd: None,
         image_count: None,
         audio_seconds: None,
+        speech_characters: None,
     });
 
     assert_eq!(
@@ -1199,6 +1201,7 @@ async fn response_interruption_survives_usage_updates_and_revocation_takes_prece
         cost_usd: None,
         image_count: None,
         audio_seconds: None,
+        speech_characters: None,
     };
     let check = |expected| {
         let stored = manager.usage.get("request-1").unwrap().unwrap();
@@ -1251,6 +1254,7 @@ fn receipt_activity(id: &str, session_id: &str, status: u16, detail: &str) -> Re
         cost_usd: None,
         image_count: None,
         audio_seconds: None,
+        speech_characters: None,
     }
 }
 
@@ -1283,6 +1287,7 @@ fn proxy_receipt_and_usage_events_merge_into_one_complete_activity() {
             cost_usd: None,
             image_count: None,
             audio_seconds: None,
+            speech_characters: None,
         },
     );
 
@@ -1315,6 +1320,7 @@ fn proxy_receipt_and_usage_events_merge_into_one_complete_activity() {
             cost_usd: Some(0.0042),
             image_count: None,
             audio_seconds: None,
+            speech_characters: None,
         },
     );
 

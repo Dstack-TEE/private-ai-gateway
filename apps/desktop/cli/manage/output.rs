@@ -410,7 +410,11 @@ fn status(value: &Value) -> String {
                 text(&usage["cacheReadTokens"]),
                 text(&usage["cacheWriteTokens"])
             ));
-            let media = media_usage(&usage["imageCount"], &usage["audioSeconds"]);
+            let media = media_usage(
+                &usage["imageCount"],
+                &usage["audioSeconds"],
+                &usage["speechCharacters"],
+            );
             if !media.is_empty() {
                 lines.push(format!("Media: {}", media.join(" | ")));
             }
@@ -494,7 +498,11 @@ fn record_usage(row: &Value) -> String {
     let tokens = (row["inputTokens"].is_u64() || row["outputTokens"].is_u64()).then(|| {
         row["inputTokens"].as_u64().unwrap_or(0) + row["outputTokens"].as_u64().unwrap_or(0)
     });
-    let media = media_usage(&row["imageCount"], &row["audioSeconds"]);
+    let media = media_usage(
+        &row["imageCount"],
+        &row["audioSeconds"],
+        &row["speechCharacters"],
+    );
     let mut parts = Vec::new();
     if let Some(tokens) = tokens.filter(|tokens| *tokens > 0 || media.is_empty()) {
         parts.push(format!("{tokens} tokens"));
@@ -507,8 +515,8 @@ fn record_usage(row: &Value) -> String {
     }
 }
 
-/// Non-zero billed images and audio, such as `2 images` and `1m 05s audio`.
-fn media_usage(images: &Value, seconds: &Value) -> Vec<String> {
+/// Non-zero billed images, audio, or speech characters.
+fn media_usage(images: &Value, seconds: &Value, characters: &Value) -> Vec<String> {
     let mut parts = Vec::new();
     match images.as_u64() {
         Some(1) => parts.push("1 image".into()),
@@ -517,6 +525,9 @@ fn media_usage(images: &Value, seconds: &Value) -> Vec<String> {
     }
     if let Some(seconds) = seconds.as_u64().filter(|seconds| *seconds > 0) {
         parts.push(format!("{} audio", audio_duration(seconds)));
+    }
+    if let Some(characters) = characters.as_u64().filter(|characters| *characters > 0) {
+        parts.push(format!("{characters} characters"));
     }
     parts
 }
@@ -549,8 +560,7 @@ fn models_list(value: &Value) -> String {
     lines.join("\n")
 }
 
-/// A model's price in its kind's unit: per image, per minute of audio, or
-/// per million input and output tokens.
+/// A model's price in its kind's unit.
 fn model_price(row: &Value) -> String {
     let price = |key: &str| row[key].as_f64();
     match row["kind"].as_str() {
@@ -558,6 +568,8 @@ fn model_price(row: &Value) -> String {
         Some("transcription") => {
             price("audioPricePerSecond").map(|price| format!("{} / min audio", usd(price * 60.0)))
         }
+        Some("speech") => price("speechPricePerCharacter")
+            .map(|price| format!("{} / 1M characters", usd(price * 1_000_000.0))),
         _ => {
             let parts: Vec<String> = [
                 ("inputPricePerMillion", "in"),
