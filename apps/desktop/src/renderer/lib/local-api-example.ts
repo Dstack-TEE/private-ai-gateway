@@ -14,21 +14,10 @@ const paths: Record<ExampleKind, string> = {
   rerank: "/v1/rerank",
 };
 
-// Media models need an explicit output modality, as the Local API routes them.
-const outputs = (modality: string) => (model: ModelSummary) => model.outputModalities.includes(modality);
-const accepts: Record<ExampleKind, (model: ModelSummary) => boolean> = {
-  chat: (model) => model.supportedEndpoints?.includes(paths.chat) ?? true,
-  images: outputs("image"),
-  transcription: outputs("transcription"),
-  embeddings: outputs("embeddings"),
-  decisions: outputs("decisions"),
-  speech: (model) => outputs("speech")(model) && (model.supportedEndpoints?.includes(paths.speech) ?? false),
-  rerank: (model) => outputs("rerank")(model) && (model.supportedEndpoints?.includes(paths.rerank) ?? false),
-};
-
-/** The catalog models an example of this kind can call. */
+/** The catalog models an example of this kind can call: those the Local API serves on its path. */
 export function exampleModels(kind: ExampleKind, models: ModelSummary[]): ModelSummary[] {
-  return models.filter(accepts[kind]);
+  // A summary without paths predates them and lists a text model.
+  return models.filter((model) => model.supportedEndpoints?.includes(paths[kind]) ?? kind === "chat");
 }
 
 const imagePrompt = "A watercolor lighthouse at dawn";

@@ -246,9 +246,22 @@ The verified live catalog (`GET /v1/models` through the ACI verifier) supplies
 the app's model list. Every listed model is offered on the Chat Completions,
 Messages and Responses surfaces unless its `output_modalities` excludes text;
 image and transcription surfaces require an explicit `image` or
-`transcription` output modality. Models are listed newest first (the entry's
+`transcription` output modality. A model that lists `supported_endpoints`, as
+OpenRouter's `endpoints` and LiteLLM's `supported_endpoints` do, is offered on
+exactly those paths instead (`/v1/chat/completions` also covers Messages and
+Responses); this decides the routes, the Local API examples and the agents'
+pickers. Models are listed newest first (the entry's
 `created` time), then by id, wherever the catalog is shown: `GET /v1/models`,
 the app, and connected agents' pickers.
+
+After verification the app also reads the gateway's `/v1/embeddings/models`
+through the verifier and shows those models on the Models page, in the
+Embeddings example and in `pap models list`, under a catalog revision that
+covers both lists. Verification never waits for that list: if it is slow or
+fails, the app shows the main catalog and logs a warning. Agents call no
+embedding models, so it does not change their catalog or rewrite their
+configuration. A model the service marks `uncensored: true` shows an
+Uncensored badge next to TEE.
 
 The app's Models page and `pap models list` give each model a kind, derived
 from `output_modalities` in the RedPill web catalog's order: `decisions`,

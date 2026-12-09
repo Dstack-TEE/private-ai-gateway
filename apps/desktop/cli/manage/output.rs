@@ -652,8 +652,14 @@ fn models_list(value: &Value) -> String {
             Some((false, date)) => format!(" (Deprecating {date})"),
             None => String::new(),
         };
+        // The name carries `[TEE]`; Uncensored follows it the same way.
+        let uncensored = if row["uncensored"] == true {
+            " [Uncensored]"
+        } else {
+            ""
+        };
         format!(
-            "{}  |  {}{lifecycle}  |  {}  |  {}",
+            "{}  |  {}{uncensored}{lifecycle}  |  {}  |  {}",
             text(&row["id"]),
             text(&row["name"]),
             kind_label(&row["kind"]),
@@ -673,6 +679,9 @@ fn model_details(model: &Value) -> String {
     let mut kind = kind_label(&model["kind"]);
     if model["isTee"] == true {
         kind.push_str(" · TEE");
+    }
+    if model["uncensored"] == true {
+        kind.push_str(" · Uncensored");
     }
     let mut lines = vec![name, kind];
     if let Some(description) = model["description"]
@@ -702,18 +711,19 @@ fn model_details(model: &Value) -> String {
     };
     // Image and transcription models take a prompt or a file, so they have no context window.
     let context = !matches!(model["kind"].as_str(), Some("image" | "transcription"));
-    let tokens = |key: &str| {
+    let output = kind_rates(model).contains(&"out");
+    let tokens = |key: &str, shown: bool| {
         model[key]
             .as_u64()
-            .filter(|count| context && *count > 0)
+            .filter(|count| context && shown && *count > 0)
             .map(|count| format!("{count} tokens"))
             .unwrap_or_default()
     };
     for (label, value) in [
         ("Inputs", labels("inputModalities")),
         ("Outputs", labels("outputModalities")),
-        ("Context", tokens("contextLength")),
-        ("Max output", tokens("maxOutputLength")),
+        ("Context", tokens("contextLength", true)),
+        ("Max output", tokens("maxOutputLength", output)),
         ("Capabilities", labels("capabilities")),
     ] {
         if !value.is_empty() {
@@ -782,6 +792,17 @@ fn model_lifecycle(model: &Value) -> Option<(bool, String)> {
 
 /// A token-priced model's per-million rates, with its long and short labels.
 /// Cache rates only when the service charges one, as on the RedPill web.
+/// The token rates the Models page's table for the model's kind shows:
+/// embeddings and rerank models return no output tokens.
+fn kind_rates(model: &Value) -> &'static [&'static str] {
+    match model["kind"].as_str() {
+        Some("embeddings" | "rerank") => &["in"],
+        Some("decisions") => &["in", "out"],
+        _ => &["in", "out", "cache read", "cache write"],
+    }
+}
+
+/// The model's token prices among its kind's rates.
 fn token_prices(model: &Value) -> Vec<(&'static str, &'static str, f64)> {
     [
         ("Input", "in", "inputPricePerMillion", false),
@@ -795,6 +816,7 @@ fn token_prices(model: &Value) -> Vec<(&'static str, &'static str, f64)> {
         ),
     ]
     .into_iter()
+    .filter(|(_, short, _, _)| kind_rates(model).contains(short))
     .filter_map(|(label, short, key, cache)| {
         let price = model[key].as_f64().filter(|price| !cache || *price > 0.0)?;
         Some((label, short, price))
@@ -840,14 +862,8 @@ fn model_price(row: &Value) -> String {
     if let Some((_, price)) = unit_price(row) {
         return price.unwrap_or_else(|| "-".into());
     }
-    let shown: &[&str] = match row["kind"].as_str() {
-        Some("embeddings" | "rerank") => &["in"],
-        Some("decisions") => &["in", "out"],
-        _ => &["in", "out", "cache read", "cache write"],
-    };
     let parts: Vec<String> = token_prices(row)
         .into_iter()
-        .filter(|(_, short, _)| shown.contains(short))
         .map(|(_, short, price)| format!("{} {short}", usd(price)))
         .collect();
     if parts.is_empty() {
@@ -1450,7 +1466,7 @@ mod tests {
             {"id": "e", "name": "Embed", "kind": "embeddings", "inputPricePerMillion": 0.02, "outputPricePerMillion": 0.0},
             {"id": "i", "name": "Image", "kind": "image", "imagePrice": 0.04, "inputPricePerMillion": 5.0},
             {"id": "t", "name": "Audio", "kind": "transcription", "audioPricePerSecond": 0.0001},
-            {"id": "d", "name": "Decide", "kind": "decisions"}
+            {"id": "d", "name": "Decide", "kind": "decisions", "uncensored": true}
         ]);
         assert_eq!(
             models_list(&models),
@@ -1459,7 +1475,7 @@ mod tests {
              e  |  Embed  |  Embeddings  |  $0.02 in / 1M tokens\n\
              i  |  Image  |  Images  |  $0.04 / image\n\
              t  |  Audio  |  Transcription  |  $0.006 / min\n\
-             d  |  Decide  |  Decisions  |  -"
+             d  |  Decide [Uncensored]  |  Decisions  |  -"
         );
     }
 
@@ -1493,14 +1509,14 @@ mod tests {
     #[test]
     fn models_show_mirrors_the_details_dialog() {
         let model = serde_json::json!({
-            "id": "q", "name": "Qwen [TEE]", "kind": "chat", "isTee": true, "description": "A model.",
+            "id": "q", "name": "Qwen [TEE]", "kind": "chat", "isTee": true, "uncensored": true, "description": "A model.",
             "contextLength": 131072, "maxOutputLength": 8192, "inputModalities": ["text", "image"],
             "outputModalities": ["text"], "capabilities": ["tools", "structured_outputs"],
             "inputPricePerMillion": 0.4, "outputPricePerMillion": 1.6, "cacheReadPricePerMillion": 0.0
         });
         assert_eq!(
             model_details(&model),
-            "Qwen\nText · TEE\nA model.\nId: q\nInputs: Text, Image\nOutputs: Text\n\
+            "Qwen\nText · TEE · Uncensored\nA model.\nId: q\nInputs: Text, Image\nOutputs: Text\n\
              Context: 131072 tokens\nMax output: 8192 tokens\nCapabilities: Tool use, Structured outputs\n\
              Price:\n  Input: $0.40 / 1M tokens\n  Output: $1.60 / 1M tokens"
         );
@@ -1511,6 +1527,16 @@ mod tests {
         assert_eq!(
             model_details(&model),
             "Whisper\nTranscription\nId: w\nPrice: Not listed"
+        );
+        // Embeddings return no output tokens, as the kind's table shows.
+        let model = serde_json::json!({
+            "id": "e", "name": "Embed", "kind": "embeddings", "contextLength": 32768,
+            "maxOutputLength": 32768, "inputModalities": [], "outputModalities": [], "capabilities": [],
+            "inputPricePerMillion": 0.01, "outputPricePerMillion": 0.0
+        });
+        assert_eq!(
+            model_details(&model),
+            "Embed\nEmbeddings\nId: e\nContext: 32768 tokens\nPrice:\n  Input: $0.01 / 1M tokens"
         );
     }
 }

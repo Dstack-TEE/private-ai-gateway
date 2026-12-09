@@ -895,7 +895,8 @@ directory with the home directory shown as `~`.
 | Installation and connection diagnostics | `doctor` |
 | Package upgrades | `update` |
 
-`models list` shows each model's id, name (with `(Deprecated)` or
+`models list` shows each model's id, name (with `[Uncensored]` when the
+service marks the model `uncensored`, and `(Deprecated)` or
 `(Deprecating <date>)` once the service sets a deprecation date, a calendar
 date written in UTC as in the app), kind as the
 app labels it (`Text`, `Embeddings`, `Decisions`, `Images`, `Transcription`,
@@ -907,7 +908,7 @@ audio, or per million speech characters. `--kind` takes the catalog's kind id
 (`chat`, `embeddings`, `decisions`, `image`, `transcription`, `speech` or
 `rerank`) and `--search` matches the name or id without regard to case, as the
 Models page's tabs and search do; both filter the `--json` `models` too.
-`models show <id>` prints the details dialog: kind, TEE, description,
+`models show <id>` prints the details dialog: kind, TEE, Uncensored, description,
 deprecation, inputs and outputs, context and maximum output (not for image or
 transcription models), capabilities, and every price that applies.
 

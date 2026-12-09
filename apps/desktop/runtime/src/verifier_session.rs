@@ -20,7 +20,7 @@ use std::{
 use crate::usage::UsageStore;
 use crate::Error;
 use aci_protocol::types::ServiceCapabilities;
-use agent_bridge::catalog::{Catalog, Surface};
+use agent_bridge::catalog::{Catalog, CatalogModel, Surface};
 use agent_bridge::proxy::{ProxyEvent, ProxyState, Session, VerifiedService};
 use desktop_core::config as settings_config;
 use desktop_core::contracts::{
@@ -168,6 +168,14 @@ struct RuntimeState {
     session_id: String,
     /// Last published catalog, kept across sessions to report removed models.
     last_catalog: Option<CatalogSummary>,
+    /// The last embedding model list read, shown with the catalog. It is
+    /// read after verification, which never waits for it, and kept as long
+    /// as `last_catalog`.
+    embedding_models: Vec<CatalogModel>,
+    /// Bumped by each embedding list read a published catalog starts, and
+    /// when the service changes; only the latest read may publish. A failed
+    /// catalog refresh leaves the pending read in place.
+    embedding_read: u64,
     /// The verifier's failure behind `state.error`, as the verifier typed it.
     failure: Option<Error>,
     state: AppState,
@@ -260,6 +268,8 @@ impl SessionManager {
                 verification_only: false,
                 session_id,
                 last_catalog: None,
+                embedding_models: Vec::new(),
+                embedding_read: 0,
                 failure: None,
                 state,
             }),
@@ -330,6 +340,7 @@ impl SessionManager {
         runtime.failure = None;
         if reset_catalog_history {
             runtime.last_catalog = None;
+            runtime.embedding_models.clear();
         }
         // A retry keeps showing the failed verification it retries until its
         // own result replaces it.
@@ -603,6 +614,9 @@ impl SessionManager {
         runtime.state.identity = None;
         runtime.state.checks.clear();
         runtime.state.error = None;
+        // The previous service's embedding models are not the new one's.
+        runtime.embedding_models.clear();
+        runtime.embedding_read += 1;
         if retain_catalog {
             runtime.last_catalog = runtime.state.catalog.clone();
         } else {
@@ -837,7 +851,7 @@ impl SessionManager {
         Ok(self.snapshot())
     }
 
-    async fn load_catalog(&self, generation: u64, epoch: u64) -> Result<(), String> {
+    async fn load_catalog(self: &Arc<Self>, generation: u64, epoch: u64) -> Result<(), String> {
         let read = {
             let mut runtime = self.lock()?;
             if runtime.generation != generation || runtime.epoch != epoch || !runtime.identity_ready
@@ -859,6 +873,7 @@ impl SessionManager {
         if runtime.service.is_none() {
             return Ok(());
         }
+        let mut embedding_read = None;
         let outcome = match result {
             Ok(catalog) => {
                 // A refresh leaves an error other work reported in place.
@@ -868,10 +883,15 @@ impl SessionManager {
                 runtime.state.status = VerificationStatus::Verified;
                 runtime.state.reconnecting = false;
                 runtime.state.progress = None;
-                let summary = catalog_summary(&catalog, runtime.last_catalog.as_ref());
+                let shown = catalog
+                    .with_models(&runtime.embedding_models)
+                    .unwrap_or_else(|_| catalog.clone());
+                let summary = catalog_summary(&shown, runtime.last_catalog.as_ref());
                 runtime.last_catalog = Some(summary.clone());
                 runtime.state.catalog = Some(summary);
                 runtime.catalog = Some(catalog.clone());
+                runtime.embedding_read += 1;
+                embedding_read = Some(runtime.embedding_read);
                 if !runtime.verification_only {
                     runtime.state.protected_since.get_or_insert_with(now_secs);
                     self.proxy.publish(Session {
@@ -903,7 +923,55 @@ impl SessionManager {
         };
         drop(runtime);
         self.publish();
+        if let Some(read) = embedding_read {
+            let manager = Arc::clone(self);
+            self.task_runtime.spawn(async move {
+                manager.load_embedding_models(generation, epoch, read).await;
+            });
+        }
         outcome
+    }
+
+    /// Add the embedding model list of read `read` to the shown catalog,
+    /// unless a later read started or the service changed. Agents
+    /// call no embedding models, so it stays out of the proxy's catalog and
+    /// their revision; the proxy admits embedding requests from its own read.
+    async fn load_embedding_models(&self, generation: u64, epoch: u64, read: u64) {
+        let result = self.proxy.fetch_embedding_models(generation, epoch).await;
+        let Ok(mut runtime) = self.lock() else {
+            return;
+        };
+        if runtime.generation != generation
+            || runtime.epoch != epoch
+            || runtime.embedding_read != read
+        {
+            return;
+        }
+        let models = match result {
+            Ok(models) => models,
+            Err(error) => {
+                tracing::warn!("Cannot read the verified embedding model list: {error}");
+                return;
+            }
+        };
+        let Some(Ok(catalog)) = runtime
+            .catalog
+            .as_ref()
+            .map(|catalog| catalog.with_models(&models))
+        else {
+            return;
+        };
+        runtime.embedding_models = models;
+        let summary = catalog_summary(&catalog, runtime.last_catalog.as_ref());
+        if runtime.state.catalog.as_ref().is_some_and(|shown| {
+            shown.revision == summary.revision && shown.removed == summary.removed
+        }) {
+            return;
+        }
+        runtime.last_catalog = Some(summary.clone());
+        runtime.state.catalog = Some(summary);
+        drop(runtime);
+        self.publish();
     }
 
     fn update(&self, change: impl FnOnce(&mut AppState)) {
@@ -1049,15 +1117,13 @@ fn catalog_summary(catalog: &Catalog, previous: Option<&CatalogSummary>) -> Cata
         .models
         .iter()
         .map(|model| {
-            // None means every text surface; an explicit empty list keeps
-            // models without text output out of the renderer's text pickers.
-            let supported_endpoints = (!model.supports(Surface::ChatCompletions)).then(|| {
-                [Surface::Speech, Surface::Rerank, Surface::ImageEdits]
+            let supported_endpoints = Some(
+                Surface::ALL
                     .into_iter()
                     .filter(|surface| model.supports(*surface))
                     .map(|surface| surface.path().to_string())
-                    .collect()
-            });
+                    .collect(),
+            );
             let kind = model.kind();
             ModelSummary {
                 id: model.id().to_string(),
@@ -1066,6 +1132,7 @@ fn catalog_summary(catalog: &Catalog, previous: Option<&CatalogSummary>) -> Cata
                 context_length: model.remote.context_length,
                 max_output_length: model.remote.max_output_length,
                 is_tee: model.bool_field("is_tee"),
+                uncensored: model.bool_field("uncensored"),
                 input_price_per_million: model.price_per_million("prompt"),
                 output_price_per_million: model.price_per_million("completion"),
                 cache_read_price_per_million: model.price_per_million("input_cache_read"),

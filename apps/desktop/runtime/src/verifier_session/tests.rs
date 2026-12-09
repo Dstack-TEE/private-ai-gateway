@@ -236,6 +236,175 @@ impl VerifierLauncher for WaitingSidecar {
     }
 }
 
+/// A verified session against `app`, which serves the gateway's model lists.
+async fn embedding_session(
+    app: axum::Router,
+) -> (
+    Arc<SessionManager>,
+    Arc<ProxyState>,
+    tokio::task::JoinHandle<()>,
+) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (events, _received) = tokio::sync::mpsc::channel(16);
+    let proxy = ProxyState::new(events, Duration::ZERO).unwrap();
+    let manager = Arc::new(SessionManager::new(
+        proxy.clone(),
+        Arc::new(UsageStore::memory().unwrap()),
+        Arc::new(WaitingSidecar),
+        Handle::current(),
+        AppState::default(),
+    ));
+    let remote_url = "https://rapid.inference.phala.com".to_string();
+    manager
+        .start(StartConfig {
+            remote_url: remote_url.clone(),
+        })
+        .unwrap();
+    let identity = identity_event(json!({
+        "tee_type": "tdx", "trust_level": "hardware_verified",
+        "keyset_digest": "sha256:keyset", "keyset_not_after": 2_000_000_000_u64,
+        "source_provenance": {},
+        "service_capabilities": {"serving": "aggregator", "supported_e2ee_versions": []},
+        "verification": {"checks": []}
+    }));
+    manager
+        .handle_event(
+            proxy.session().generation,
+            VerifierEvent::Ready {
+                identity,
+                remote_url,
+                service: http_service(&base),
+            },
+        )
+        .unwrap();
+    (manager, proxy, server)
+}
+
+/// The revision and model ids of the first shown catalog that `done` accepts.
+async fn shown_catalog(
+    manager: &SessionManager,
+    done: impl Fn(&[String]) -> bool,
+) -> (String, Vec<String>) {
+    let shown = |state: &AppState| {
+        state.catalog.as_ref().map(|catalog| {
+            let ids: Vec<_> = catalog
+                .models
+                .iter()
+                .map(|model| model.id.clone())
+                .collect();
+            (catalog.revision.clone(), ids)
+        })
+    };
+    let mut states = manager.subscribe();
+    let state = tokio::time::timeout(
+        Duration::from_secs(2),
+        states.wait_for(|state| shown(state).is_some_and(|(_, ids)| done(&ids))),
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .clone();
+    shown(&state).unwrap()
+}
+
+/// Serves `chat` and, from the embedding list, `embed-<n>` for the n-th
+/// read; the first read answers only once `release` is notified.
+fn embedding_lists(release: Arc<tokio::sync::Notify>, main_ok: fn(usize) -> bool) -> axum::Router {
+    use axum::{http::StatusCode, response::IntoResponse, routing::get, Json, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let main_reads = Arc::new(AtomicUsize::new(0));
+    let embedding_reads = Arc::new(AtomicUsize::new(0));
+    Router::new()
+        .route(
+            "/v1/models",
+            get(move || {
+                let read = main_reads.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    if main_ok(read) {
+                        Json(json!({"data": [{"id": "chat"}]})).into_response()
+                    } else {
+                        StatusCode::INTERNAL_SERVER_ERROR.into_response()
+                    }
+                }
+            }),
+        )
+        .route(
+            "/v1/embeddings/models",
+            get(move || {
+                let read = embedding_reads.fetch_add(1, Ordering::SeqCst);
+                let release = release.clone();
+                async move {
+                    if read == 0 {
+                        release.notified().await;
+                    }
+                    Json(json!({"data": [
+                        {"id": format!("embed-{read}"), "output_modalities": ["embeddings"]},
+                        {"id": "chat"}
+                    ]}))
+                }
+            }),
+        )
+}
+
+#[tokio::test]
+async fn the_embedding_model_list_joins_the_shown_catalog_only() {
+    let release = Arc::new(tokio::sync::Notify::new());
+    release.notify_one();
+    let (manager, proxy, server) = embedding_session(embedding_lists(release, |_| true)).await;
+    let (revision, ids) = shown_catalog(&manager, |ids| ids.len() == 2).await;
+
+    assert_eq!(ids, ["chat", "embed-0"]);
+    // Agents call no embedding models: the proxy's catalog and revision
+    // stay those of the main list.
+    let catalog = proxy.session().catalog.unwrap();
+    assert_eq!(catalog.models.len(), 1);
+    assert_ne!(catalog.revision, revision);
+
+    // Another service's embedding models are not carried over to it.
+    manager.set_service_configuration(
+        StartConfig {
+            remote_url: "https://other.example".into(),
+        },
+        Vec::new(),
+        String::new(),
+        true,
+    );
+    assert!(manager.lock().unwrap().embedding_models.is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn an_older_embedding_read_never_replaces_a_newer_one() {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let (manager, _proxy, server) =
+        embedding_session(embedding_lists(release.clone(), |_| true)).await;
+    shown_catalog(&manager, |ids| ids == ["chat"]).await;
+    manager.refresh_catalog().await.unwrap();
+    shown_catalog(&manager, |ids| ids == ["chat", "embed-1"]).await;
+
+    release.notify_one();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let (_, ids) = shown_catalog(&manager, |_| true).await;
+    assert_eq!(ids, ["chat", "embed-1"]);
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_failed_refresh_keeps_the_pending_embedding_read() {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let (manager, _proxy, server) =
+        embedding_session(embedding_lists(release.clone(), |read| read == 0)).await;
+    shown_catalog(&manager, |ids| ids == ["chat"]).await;
+    assert!(manager.refresh_catalog().await.is_err());
+
+    release.notify_one();
+    shown_catalog(&manager, |ids| ids == ["chat", "embed-0"]).await;
+    server.abort();
+}
+
 #[tokio::test]
 async fn a_stalled_embedding_catalog_leaves_start_refresh_and_chat_available() {
     use agent_bridge::tokens::{TokenSet, LOCAL_TOOLS_AGENT};
@@ -1596,30 +1765,39 @@ fn a_stop_keeps_the_session_and_settings_but_not_the_verification() {
 }
 
 #[test]
-fn catalog_summary_gates_chat_endpoints_by_output_modality() {
+fn catalog_summary_lists_the_paths_each_model_serves() {
     let catalog = Catalog::from_remote(
         &json!({ "data": [
             { "id": "kev-4b", "output_modalities": ["decisions"] },
-            { "id": "chat", "output_modalities": ["text"] },
-            { "id": "legacy" }
+            { "id": "chat", "output_modalities": ["text"], "uncensored": true },
+            { "id": "legacy" },
+            // A listed `supported_endpoints` decides over the modalities.
+            { "id": "flux", "output_modalities": ["image"],
+              "supported_endpoints": ["/v1/images/edits"] },
+            { "id": "listed-chat", "supported_endpoints": ["/v1/chat/completions"],
+              "uncensored": false }
         ]}),
         1,
     )
     .unwrap();
     let summary = catalog_summary(&catalog, None);
+    let model = |id| summary.models.iter().find(|model| model.id == id).unwrap();
+    let endpoints = |id| model(id).supported_endpoints.clone().unwrap();
+    let text = ["/v1/chat/completions", "/v1/messages", "/v1/responses"];
 
-    let endpoints = |id| {
-        summary
-            .models
-            .iter()
-            .find(|model| model.id == id)
-            .unwrap()
-            .supported_endpoints
-            .clone()
-    };
-    assert_eq!(endpoints("kev-4b"), Some(Vec::new()));
-    assert_eq!(endpoints("chat"), None);
-    assert_eq!(endpoints("legacy"), None);
+    assert_eq!(endpoints("kev-4b"), ["/v1/systemone"]);
+    assert_eq!(endpoints("chat"), text);
+    // The Local API routes a model without modality metadata as text and
+    // decisions.
+    assert_eq!(
+        endpoints("legacy"),
+        [&text[..], &["/v1/systemone"]].concat()
+    );
+    assert_eq!(endpoints("flux"), ["/v1/images/edits"]);
+    assert_eq!(endpoints("listed-chat"), text);
+    assert_eq!(model("chat").uncensored, Some(true));
+    assert_eq!(model("listed-chat").uncensored, Some(false));
+    assert_eq!(model("legacy").uncensored, None);
 }
 
 #[test]

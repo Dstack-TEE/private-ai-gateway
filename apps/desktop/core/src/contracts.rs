@@ -138,6 +138,7 @@ pub struct UsageSummary {
 pub struct ModelSummary {
     pub id: String,
     pub name: String,
+    /// The Local API paths that serve the model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supported_endpoints: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -146,6 +147,9 @@ pub struct ModelSummary {
     pub max_output_length: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_tee: Option<bool>,
+    /// The service marks the model uncensored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uncensored: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input_price_per_million: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
