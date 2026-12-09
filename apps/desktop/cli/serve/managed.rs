@@ -272,6 +272,8 @@ pub(super) fn managed_reporter(events: tokio::sync::mpsc::Sender<ProxyEvent>) ->
             cache_read_tokens: None,
             cache_write_tokens: None,
             cost_usd: None,
+            image_count: None,
+            audio_seconds: None,
         });
     })
 }

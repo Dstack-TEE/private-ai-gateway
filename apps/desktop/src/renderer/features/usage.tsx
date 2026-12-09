@@ -11,7 +11,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "../components/ui/tabs"
 import { UsageChart, type UsageMetric } from "../components/usage-chart";
 import { StateLabel } from "../components/state-label";
 import { HoverDetails } from "../components/hint";
-import { agentName, currency, formatTokens, isStreamCancelled, outcomeOf, usageTokens } from "../lib/usage-presentation";
+import { agentName, currency, formatAudioDuration, formatMediaUsage, formatTokens, hasMediaUsage, isStreamCancelled, outcomeOf, usageParts, usageTokens } from "../lib/usage-presentation";
 import { USAGE_PAGE_SIZES, USAGE_SEARCH_DEFAULTS, usageDateBounds, usageDateLabel, usageDateSearch, usageDateSelection, type UsageSearch } from "../lib/usage-dates";
 import { Field, FieldError, FieldLabel, FieldSet, FieldLegend } from "../components/ui/field";
 import { Alert, AlertDescription, AlertTitle } from "../components/ui/alert";
@@ -33,7 +33,8 @@ const UsageTable = lazy(() => import("../components/usage-table").then((module) 
 
 export function UsageRow({ activity, onOpen }: { activity: RequestActivity; onOpen(): void }): React.JSX.Element {
   const outcome = outcomeOf(activity);
-  const tokens = usageTokens(activity);
+  // The row has room for one figure: billed media first, as it is what the request paid for.
+  const usage = usageParts(activity)[0];
   const timestamp = new Date(activity.at * 1_000);
   const actionId = useId();
   // The visible text names the row; the hidden commas pause between its parts.
@@ -47,7 +48,7 @@ export function UsageRow({ activity, onOpen }: { activity: RequestActivity; onOp
         <StateLabel tone={outcome.tone} text={outcome.label} />{pause}
         <code className="block flex-[1_0_100%] truncate text-xs wrap-anywhere text-muted-foreground">{activity.model ?? activity.path}{pause}</code>
       </span>
-      <UsageAmount value={tokens === undefined ? "—" : formatTokens(tokens)} unit="tokens" pause={pause} />
+      <UsageAmount value={usage?.value ?? "—"} unit={usage?.unit ?? "tokens"} pause={pause} />
       <UsageAmount value={activity.costUsd === undefined ? "—" : currency(activity.costUsd)} unit="cost" pause={pause} className="max-[620px]:hidden @max-[480px]:hidden" />
       <time className="grid min-w-17.5 flex-none text-right text-xs whitespace-nowrap text-muted-foreground tabular-nums max-[620px]:order-4 max-[620px]:flex-[1_0_100%] max-[620px]:pl-11 max-[440px]:pl-0" dateTime={timestamp.toISOString()}><span>{formatDay(timestamp.getTime())}</span><span>{formatTimestamp(timestamp.getTime())}</span></time>
       <span id={actionId} hidden>View receipt</span>
@@ -169,8 +170,10 @@ function UsageStats({ page }: { page?: UsagePage }): React.JSX.Element {
   const failedOrRejected = (summary?.blockedLocally ?? 0) + (summary?.failedProof ?? 0);
   const stats = [
     ["Requests", summary ? summary.requests.toLocaleString() : "—", summary ? `${failedOrRejected.toLocaleString()} failed or rejected` : "—"],
-    ["Tokens", summary ? formatTokens(totalTokens) : "—", summary ? `${formatTokens(summary.inputTokens)} in · ${formatTokens(summary.outputTokens)} out` : "—"],
-    ["Estimated cost", summary ? currency(summary.costUsd) : "—", "Based on model prices"],
+    ["Tokens", summary ? formatTokens(totalTokens) : "—", summary
+      ? [`${formatTokens(summary.inputTokens)} in · ${formatTokens(summary.outputTokens)} out`, formatMediaUsage(summary)].filter(Boolean).join(" · ")
+      : "—"],
+    ["Cost", summary ? currency(summary.costUsd) : "—", "As reported by the service"],
     ["Protected", forwarded ? `${Math.round(protectedRate * 100)}%` : "—", summary ? `${summary.protected.toLocaleString()} of ${forwarded.toLocaleString()} responses` : "—"],
   ];
   return <div className="mt-4 grid grid-cols-4 gap-4 @max-[800px]/usage:grid-cols-2">
@@ -226,8 +229,13 @@ function Evidence({ activity }: { activity: RequestActivity }): React.JSX.Elemen
       <EvidenceTerm>Usage</EvidenceTerm>
       <EvidenceValue>
         <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-2 tabular-nums">
-          <EvidenceTerm>Input tokens</EvidenceTerm><EvidenceValue className="text-right">{activity.inputTokens?.toLocaleString() ?? <MissingUsage activity={activity} />}</EvidenceValue>
-          <EvidenceTerm>Output tokens</EvidenceTerm><EvidenceValue className="text-right">{activity.outputTokens?.toLocaleString() ?? <MissingUsage activity={activity} />}</EvidenceValue>
+          {activity.imageCount !== undefined && <><EvidenceTerm>Images</EvidenceTerm><EvidenceValue className="text-right">{activity.imageCount.toLocaleString()}</EvidenceValue></>}
+          {activity.audioSeconds !== undefined && <><EvidenceTerm>Audio</EvidenceTerm><EvidenceValue className="text-right">{formatAudioDuration(activity.audioSeconds)}</EvidenceValue></>}
+          {/* A media request's zero token counts are left out, as on the RedPill web. */}
+          {(!hasMediaUsage(activity) || Boolean(usageTokens(activity))) && <>
+            <EvidenceTerm>Input tokens</EvidenceTerm><EvidenceValue className="text-right">{activity.inputTokens?.toLocaleString() ?? <MissingUsage activity={activity} />}</EvidenceValue>
+            <EvidenceTerm>Output tokens</EvidenceTerm><EvidenceValue className="text-right">{activity.outputTokens?.toLocaleString() ?? <MissingUsage activity={activity} />}</EvidenceValue>
+          </>}
           {activity.cacheReadTokens !== undefined && <><EvidenceTerm>Cache read</EvidenceTerm><EvidenceValue className="text-right">{activity.cacheReadTokens.toLocaleString()}</EvidenceValue></>}
           {activity.cacheWriteTokens !== undefined && <><EvidenceTerm>Cache write</EvidenceTerm><EvidenceValue className="text-right">{activity.cacheWriteTokens.toLocaleString()}</EvidenceValue></>}
           {activity.costUsd !== undefined && <><EvidenceTerm>Cost</EvidenceTerm><EvidenceValue className="text-right">{currency(activity.costUsd)}</EvidenceValue></>}
@@ -336,6 +344,8 @@ function MissingUsage({ activity }: { activity: Pick<RequestActivity, "leftDevic
     ? "This request was blocked locally before forwarding. There is no provider token usage to report."
     : activity.path === "/v1/messages/count_tokens"
       ? "This endpoint counts a prompt’s tokens; it does not return an inference usage report."
-      : "No token count was recorded. The provider may omit usage, or the response may be incomplete or too large to capture. Missing counts are not estimated.";
+      : /^\/v1\/(images|audio)\//.test(activity.path)
+        ? "No usage was recorded for this response. It may have failed or been incomplete. Missing usage is not estimated."
+        : "No token count was recorded. The provider may omit usage, or the response may be incomplete or too large to capture. Missing counts are not estimated.";
   return <HoverDetails value={<span className="text-muted-foreground">{notApplicable ? "Not applicable" : "Unavailable"}</span>}>{explanation}</HoverDetails>;
 }

@@ -101,7 +101,7 @@ pub(super) fn render(action: &Action, value: &Value) -> String {
         },
         Action::Models {
             command: Models::List { .. },
-        } => list(&value["models"], &["id", "name"], "No models."),
+        } => models_list(&value["models"]),
         Action::Usage { command } => match command {
             Usage::List { .. } => {
                 let mut lines = usage_list(&value["items"]);
@@ -410,6 +410,10 @@ fn status(value: &Value) -> String {
                 text(&usage["cacheReadTokens"]),
                 text(&usage["cacheWriteTokens"])
             ));
+            let media = media_usage(&usage["imageCount"], &usage["audioSeconds"]);
+            if !media.is_empty() {
+                lines.push(format!("Media: {}", media.join(" | ")));
+            }
             if let Some(cost) = usage["costUsd"].as_f64() {
                 lines.push(format!("Reported cost: ${cost:.6} USD"));
             }
@@ -439,28 +443,140 @@ fn usage_list(value: &Value) -> String {
     let Some(rows) = value.as_array().filter(|rows| !rows.is_empty()) else {
         return "No usage records.".into();
     };
-    let mut lines =
-        vec!["Id  |  Model  |  HTTP  |  Verification  |  Input tokens  |  Output tokens".into()];
+    let mut lines = vec!["Id  |  Model  |  HTTP  |  Result  |  Usage  |  Cost".into()];
     lines.extend(rows.iter().map(|row| {
-        let verdict = if row["leftDevice"] == false {
-            "Blocked locally"
-        } else if row["verified"] == true {
-            "Verified"
-        } else if row["verified"] == false {
-            "Failed"
+        let model = if row["model"].is_string() {
+            &row["model"]
         } else {
-            "Unverified"
+            &row["path"]
         };
+        let cost = row["costUsd"].as_f64().map_or_else(|| "-".into(), usd);
         format!(
-            "{}  |  {}  |  {}  |  {verdict}  |  {}  |  {}",
+            "{}  |  {}  |  {}  |  {}  |  {}  |  {cost}",
             text(&row["id"]),
-            text(&row["model"]),
+            text(model),
             text(&row["status"]),
-            text(&row["inputTokens"]),
-            text(&row["outputTokens"])
+            outcome(row),
+            record_usage(row)
         )
     }));
     lines.join("\n")
+}
+
+/// The outcome the app shows for a usage record (the renderer's `outcomeOf`).
+fn outcome(row: &Value) -> &'static str {
+    let success = row["status"]
+        .as_u64()
+        .is_some_and(|status| (200..300).contains(&status));
+    if row["leftDevice"] == false {
+        "Blocked locally"
+    } else if row["verified"].is_null()
+        && row["receiptId"].is_string()
+        && row["responseInterruption"] == "clientCancelled"
+    {
+        "Cancelled"
+    } else if row["verified"] == false {
+        "Verification failed"
+    } else if !success {
+        "Upstream failed"
+    } else if row["verified"] == true {
+        "Protected"
+    } else if row["receiptId"].is_string() {
+        "Receipt not verified"
+    } else {
+        "Receipt unavailable"
+    }
+}
+
+/// A record's reported usage: tokens, and images or audio for media requests.
+/// A media record's zero token counts are left out, as the app does.
+fn record_usage(row: &Value) -> String {
+    let tokens = (row["inputTokens"].is_u64() || row["outputTokens"].is_u64()).then(|| {
+        row["inputTokens"].as_u64().unwrap_or(0) + row["outputTokens"].as_u64().unwrap_or(0)
+    });
+    let media = media_usage(&row["imageCount"], &row["audioSeconds"]);
+    let mut parts = Vec::new();
+    if let Some(tokens) = tokens.filter(|tokens| *tokens > 0 || media.is_empty()) {
+        parts.push(format!("{tokens} tokens"));
+    }
+    parts.extend(media);
+    if parts.is_empty() {
+        "-".into()
+    } else {
+        parts.join(" · ")
+    }
+}
+
+/// Non-zero billed images and audio, such as `2 images` and `1m 05s audio`.
+fn media_usage(images: &Value, seconds: &Value) -> Vec<String> {
+    let mut parts = Vec::new();
+    match images.as_u64() {
+        Some(1) => parts.push("1 image".into()),
+        Some(images) if images > 0 => parts.push(format!("{images} images")),
+        _ => {}
+    }
+    if let Some(seconds) = seconds.as_u64().filter(|seconds| *seconds > 0) {
+        parts.push(format!("{} audio", audio_duration(seconds)));
+    }
+    parts
+}
+
+/// A billed audio duration such as `45s`, `2m 05s` or `1h 02m 05s`, as the
+/// RedPill web usage table writes it.
+fn audio_duration(seconds: u64) -> String {
+    let (hours, minutes, seconds) = (seconds / 3600, seconds % 3600 / 60, seconds % 60);
+    match (hours, minutes) {
+        (0, 0) => format!("{seconds}s"),
+        (0, _) => format!("{minutes}m {seconds:02}s"),
+        _ => format!("{hours}h {minutes:02}m {seconds:02}s"),
+    }
+}
+
+fn models_list(value: &Value) -> String {
+    let Some(rows) = value.as_array().filter(|rows| !rows.is_empty()) else {
+        return "No models.".into();
+    };
+    let mut lines = vec!["Id  |  Name  |  Kind  |  Price".into()];
+    lines.extend(rows.iter().map(|row| {
+        format!(
+            "{}  |  {}  |  {}  |  {}",
+            text(&row["id"]),
+            text(&row["name"]),
+            text(&row["kind"]),
+            model_price(row)
+        )
+    }));
+    lines.join("\n")
+}
+
+/// A model's price in its kind's unit: per image, per minute of audio, or
+/// per million input and output tokens.
+fn model_price(row: &Value) -> String {
+    let price = |key: &str| row[key].as_f64();
+    match row["kind"].as_str() {
+        Some("image") => price("imagePrice").map(|price| format!("{} / image", usd(price))),
+        Some("transcription") => {
+            price("audioPricePerSecond").map(|price| format!("{} / min audio", usd(price * 60.0)))
+        }
+        _ => {
+            let parts: Vec<String> = [
+                ("inputPricePerMillion", "in"),
+                ("outputPricePerMillion", "out"),
+            ]
+            .into_iter()
+            .filter_map(|(key, side)| price(key).map(|price| format!("{} {side}", usd(price))))
+            .collect();
+            (!parts.is_empty()).then(|| format!("{} / 1M tokens", parts.join(" · ")))
+        }
+    }
+    .unwrap_or_else(|| "-".into())
+}
+
+/// US dollars with two to six decimals: `$0.40`, `$0.006`.
+fn usd(value: f64) -> String {
+    let text = format!("{value:.6}");
+    let (whole, decimals) = text.split_once('.').unwrap_or((&text, ""));
+    format!("${whole}.{:0<2}", decimals.trim_end_matches('0'))
 }
 
 fn list(value: &Value, columns: &[&str], empty: &str) -> String {
@@ -726,5 +842,50 @@ mod tests {
             assert!(lines.contains(&"Progress: Starting the verifier"));
             assert!(!rendered.contains("Retry:"));
         }
+    }
+
+    #[test]
+    fn usage_list_shows_the_app_outcome_and_media_usage() {
+        let rows = serde_json::json!([
+            {"id": "a", "model": "chat", "status": 200, "leftDevice": true, "verified": true,
+             "receiptId": "r", "inputTokens": 1200, "outputTokens": 34, "costUsd": 0.0125},
+            {"id": "b", "model": "image", "status": 200, "leftDevice": true, "verified": null,
+             "receiptId": "r", "inputTokens": 0, "outputTokens": 0, "imageCount": 2, "costUsd": 0.08},
+            {"id": "c", "path": "/v1/audio/transcriptions", "status": 200, "leftDevice": true,
+             "verified": null, "receiptId": "r", "responseInterruption": "clientCancelled", "audioSeconds": 65},
+            {"id": "d", "model": "chat", "status": 502, "leftDevice": true, "verified": null},
+            {"id": "e", "model": "chat", "status": 0, "leftDevice": false, "verified": null}
+        ]);
+        assert_eq!(
+            usage_list(&rows),
+            "Id  |  Model  |  HTTP  |  Result  |  Usage  |  Cost\n\
+             a  |  chat  |  200  |  Protected  |  1234 tokens  |  $0.0125\n\
+             b  |  image  |  200  |  Receipt not verified  |  2 images  |  $0.08\n\
+             c  |  /v1/audio/transcriptions  |  200  |  Cancelled  |  1m 05s audio  |  -\n\
+             d  |  chat  |  502  |  Upstream failed  |  -  |  -\n\
+             e  |  chat  |  0  |  Blocked locally  |  -  |  -"
+        );
+        assert_eq!(audio_duration(3725), "1h 02m 05s");
+        assert_eq!(audio_duration(45), "45s");
+    }
+
+    #[test]
+    fn models_list_prices_each_kind_in_its_unit() {
+        let models = serde_json::json!([
+            {"id": "c", "name": "Chat", "kind": "chat", "inputPricePerMillion": 0.4, "outputPricePerMillion": 1.6},
+            {"id": "e", "name": "Embed", "kind": "embeddings", "inputPricePerMillion": 0.02},
+            {"id": "i", "name": "Image", "kind": "image", "imagePrice": 0.04, "inputPricePerMillion": 5.0},
+            {"id": "t", "name": "Audio", "kind": "transcription", "audioPricePerSecond": 0.0001},
+            {"id": "d", "name": "Decide", "kind": "decisions"}
+        ]);
+        assert_eq!(
+            models_list(&models),
+            "Id  |  Name  |  Kind  |  Price\n\
+             c  |  Chat  |  chat  |  $0.40 in · $1.60 out / 1M tokens\n\
+             e  |  Embed  |  embeddings  |  $0.02 in / 1M tokens\n\
+             i  |  Image  |  image  |  $0.04 / image\n\
+             t  |  Audio  |  transcription  |  $0.006 / min audio\n\
+             d  |  Decide  |  decisions  |  -"
+        );
     }
 }

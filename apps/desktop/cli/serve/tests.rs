@@ -1632,6 +1632,8 @@ fn proxy_event(generation: u64, request_id: &str) -> ProxyEvent {
         cache_read_tokens: None,
         cache_write_tokens: None,
         cost_usd: None,
+        image_count: None,
+        audio_seconds: None,
     }
 }
 

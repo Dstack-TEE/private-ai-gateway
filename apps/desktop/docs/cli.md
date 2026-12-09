@@ -887,9 +887,20 @@ directory with the home directory shown as `~`.
 | Installation and connection diagnostics | `doctor` |
 | Package upgrades | `update` |
 
+`models list` shows each model's id, name, kind (`chat`, `embeddings`,
+`decisions`, `image` or `transcription`) and price in the kind's unit: per
+million input and output tokens, per image, or per minute of audio.
+
+`usage list` shows each record's id, model (or path), HTTP status, result (as
+the app shows it, such as `Protected`, `Cancelled` or `Upstream failed`),
+usage and reported cost. Usage is the token count, or the billed images or
+audio duration of a media request. `status` adds a `Media` line to the session
+usage once the session has billed images or audio.
+
 Usage time filters are Unix seconds. List pagination uses `--cursor` and
 `--limit`; CSV export covers all records matching its filters, not just the
-currently displayed page. Exports refuse existing destination files.
+currently displayed page, and ends with the `image_count` and `audio_seconds`
+columns. Exports refuse existing destination files.
 
 `usage show <id> --receipt` prints the signed receipt document (ACI spec §7.2)
 the record's audit checked, byte for byte as the service returned it, to archive

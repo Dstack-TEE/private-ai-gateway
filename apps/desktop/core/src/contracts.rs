@@ -104,6 +104,12 @@ pub struct RequestActivity {
     pub cache_write_tokens: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<f64>,
+    /// Images an image generation returned, as billed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_count: Option<u64>,
+    /// Billed seconds of audio a transcription reported.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio_seconds: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, TS)]
@@ -114,6 +120,8 @@ pub struct UsageSummary {
     pub output_tokens: u64,
     pub cache_read_tokens: u64,
     pub cache_write_tokens: u64,
+    pub image_count: u64,
+    pub audio_seconds: u64,
     pub cost_usd: f64,
     pub protected: u64,
     pub blocked_locally: u64,
@@ -142,11 +150,30 @@ pub struct ModelSummary {
     pub cache_read_price_per_million: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_write_price_per_million: Option<f64>,
+    /// USD per generated image, for image models.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_price: Option<f64>,
+    /// USD per second of input audio, for transcription models.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio_price_per_second: Option<f64>,
+    pub kind: ModelKind,
     pub input_modalities: Vec<String>,
     pub output_modalities: Vec<String>,
     pub capabilities: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+}
+
+/// What a model returns, and so the endpoint that calls it; derived from its
+/// output modalities in the order the RedPill web catalog uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ModelKind {
+    Chat,
+    Image,
+    Transcription,
+    Embeddings,
+    Decisions,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
@@ -723,6 +750,7 @@ pub enum NavigationTarget {
     Overview,
     Agents,
     Usage,
+    Models,
     Settings,
     Profiles,
     ProfileSetup,
@@ -883,6 +911,7 @@ mod typescript {
             UsageSummary,
             CatalogSummary,
             ModelSummary,
+            ModelKind,
             ServiceProvider,
             ServiceProviderInfo,
             ProfileAuth,

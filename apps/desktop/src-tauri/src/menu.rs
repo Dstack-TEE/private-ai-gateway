@@ -1,10 +1,10 @@
 //! The macOS menu bar, laid out like Tauri's default menu so every standard
 //! item keeps its system role and shortcut, with Check for Updates… (in builds
 //! that update themselves), Settings…, Stop Background Service and Quit…, the pages in View
-//! with ⌘1–⌘4 in sidebar order, a Protection menu with the tray's commands,
+//! with ⌘1–⌘5 in sidebar order, a Protection menu with the tray's commands,
 //! and a Help menu (documentation, then the source link). Every command the
 //! window or the tray offers is reachable from it (HIG: The menu bar). Other
-//! platforms are tray-only; the window handles Ctrl+1–4 there.
+//! platforms are tray-only; the window handles Ctrl+1–5 there.
 
 use desktop_core::{
     brand::AboutLink, contracts::NavigationTarget, ui_api::CHECK_FOR_UPDATES_EVENT,
@@ -66,7 +66,8 @@ pub fn menu_bar(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>>
         .item(&page("overview", "Overview", 1)?)
         .item(&page("agents", "Agents", 2)?)
         .item(&page("usage", "Usage", 3)?)
-        .item(&page("settings-page", "Settings", 4)?)
+        .item(&page("models", "Models", 4)?)
+        .item(&page("settings-page", "Settings", 5)?)
         .separator()
         .fullscreen()
         .build()?;
@@ -105,6 +106,7 @@ pub fn handle_event(app: &AppHandle, event: MenuEvent) {
         "check-updates" => check_for_updates(app),
         "overview" => crate::window::navigate(app, NavigationTarget::Overview),
         "usage" => crate::window::navigate(app, NavigationTarget::Usage),
+        "models" => crate::window::navigate(app, NavigationTarget::Models),
         "settings-page" => crate::window::navigate(app, NavigationTarget::Settings),
         id => crate::tray::handle_menu_event(app, id),
     }

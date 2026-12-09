@@ -714,6 +714,8 @@ impl SessionManager {
             cache_read_tokens: event.cache_read_tokens,
             cache_write_tokens: event.cache_write_tokens,
             cost_usd: event.cost_usd,
+            image_count: event.image_count,
+            audio_seconds: event.audio_seconds,
         };
         let summary = self
             .usage
@@ -1060,6 +1062,9 @@ fn catalog_summary(catalog: &Catalog, previous: Option<&CatalogSummary>) -> Cata
                 output_price_per_million: model.price_per_million("completion"),
                 cache_read_price_per_million: model.price_per_million("input_cache_read"),
                 cache_write_price_per_million: model.price_per_million("input_cache_write"),
+                image_price: model.price("image_generation", 0),
+                audio_price_per_second: model.price("audio_transcription", 0),
+                kind: model.kind(),
                 input_modalities: model.string_array("input_modalities"),
                 output_modalities: model.string_array("output_modalities"),
                 capabilities: model.string_array("supported_features"),

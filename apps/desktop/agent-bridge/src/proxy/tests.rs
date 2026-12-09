@@ -1356,6 +1356,7 @@ async fn large_image_responses_pass_through_and_record_usage() {
     assert_eq!(usage.input_tokens, Some(12));
     assert_eq!(usage.output_tokens, Some(34));
     assert_eq!(usage.cost_usd, Some(0.02));
+    assert_eq!(usage.image_count, Some(1));
 }
 
 #[tokio::test]
@@ -1562,6 +1563,42 @@ fn usage_capture_parses_streamed_and_json_usage_without_inventing_values() {
     assert_eq!(usage.output_tokens, Some(21));
     assert_eq!(usage.cache_read_tokens, Some(32));
     assert_eq!(usage.cache_write_tokens, Some(8));
+}
+
+#[test]
+fn usage_capture_records_billed_images_and_audio_seconds() {
+    let mut images = UsageCapture::new(false, Surface::Images);
+    images.push(br#"{"data":[{"b64_json":"QQ=="},{"b64_json":"Qg=="}],"usage":{"input_tokens":0,"output_tokens":0,"cost":"0.08"}}"#);
+    let usage = images.finish();
+    assert_eq!(usage.image_count, Some(2));
+    assert_eq!(usage.input_tokens, Some(0));
+    assert_eq!(usage.cost_usd, Some(0.08));
+
+    // Embeddings also answer with `data`; those are vectors, not images.
+    let mut embeddings = UsageCapture::new(false, Surface::Embeddings);
+    embeddings.push(br#"{"data":[{"embedding":[0.1]}],"usage":{"prompt_tokens":3}}"#);
+    assert_eq!(embeddings.finish().image_count, None);
+
+    let mut audio = UsageCapture::new(false, Surface::AudioTranscriptions);
+    audio.push(br#"{"text":"hi","usage":{"type":"duration","seconds":65,"cost":0.0065}}"#);
+    let usage = audio.finish();
+    assert_eq!(usage.audio_seconds, Some(65));
+    assert_eq!(usage.input_tokens, None);
+    assert_eq!(usage.cost_usd, Some(0.0065));
+
+    // A non-array `data` is not an item list and leaves the usage readable.
+    let mut odd = UsageCapture::new(false, Surface::Images);
+    odd.push(br#"{"data":{"url":"x"},"usage":{"input_tokens":4,"cost":"0.01"}}"#);
+    let usage = odd.finish();
+    assert_eq!(usage.image_count, None);
+    assert_eq!(usage.input_tokens, Some(4));
+    assert_eq!(usage.cost_usd, Some(0.01));
+
+    let mut tokens = UsageCapture::new(false, Surface::AudioTranscriptions);
+    tokens.push(br#"{"text":"hi","usage":{"type":"tokens","seconds":65,"input_tokens":9}}"#);
+    let usage = tokens.finish();
+    assert_eq!(usage.audio_seconds, None);
+    assert_eq!(usage.input_tokens, Some(9));
 }
 
 #[test]

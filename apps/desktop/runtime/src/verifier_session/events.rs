@@ -179,6 +179,8 @@ pub(super) fn merge_activity(state: &mut AppState, mut incoming: RequestActivity
         incoming.cache_read_tokens = incoming.cache_read_tokens.or(existing.cache_read_tokens);
         incoming.cache_write_tokens = incoming.cache_write_tokens.or(existing.cache_write_tokens);
         incoming.cost_usd = incoming.cost_usd.or(existing.cost_usd);
+        incoming.image_count = incoming.image_count.or(existing.image_count);
+        incoming.audio_seconds = incoming.audio_seconds.or(existing.audio_seconds);
         *existing = incoming;
     } else {
         state.activity.insert(0, incoming);

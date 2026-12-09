@@ -19,6 +19,7 @@ const model = `vendor/"model" \\ é`;
 const decisions = { model, state: { ticket: "App crashes on login after update" }, questions: { bug: { type: "noul", instructions: "Is this a bug report?" } } };
 const answers = { bug: { type: "noul", noul: 0.87 } };
 const image = { model, prompt: "A watercolor lighthouse at dawn", n: 1, size: "512x512" };
+const embedding = { model, input: "Private AI Proxy keeps requests verified" };
 const png = Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), Buffer.from("PNG stand-in")]).toString("base64");
 const jpeg = Buffer.concat([Buffer.from("ffd8ffe0", "hex"), Buffer.from("JPEG stand-in")]).toString("base64");
 
@@ -59,10 +60,12 @@ test("each example kind offers the models the Local API routes to its endpoint",
     { id: "text-and-image", supportedEndpoints: undefined, outputModalities: ["text", "image"] },
     { id: "transcription", supportedEndpoints: [], inputModalities: ["audio"], outputModalities: ["transcription"] },
     { id: "audio-in", supportedEndpoints: undefined, inputModalities: ["text", "audio", "image"], outputModalities: ["text"] },
+    { id: "embeddings", supportedEndpoints: [], outputModalities: ["embeddings"] },
   ].map((entry) => ({ name: entry.id, inputModalities: ["text"], capabilities: [], ...entry }));
   assert.deepEqual(exampleModels("chat", models).map((entry) => entry.id), ["any", "chat", "text-and-image", "audio-in"]);
   assert.deepEqual(exampleModels("images", models).map((entry) => entry.id), ["image", "text-and-image"]);
   assert.deepEqual(exampleModels("transcription", models).map((entry) => entry.id), ["transcription"]);
+  assert.deepEqual(exampleModels("embeddings", models).map((entry) => entry.id), ["embeddings"]);
   assert.deepEqual(exampleModels("decisions", models).map((entry) => entry.id), ["decisions"]);
   assert.deepEqual(exampleModels("decisions", models.slice(0, 3)), []);
 });
@@ -139,6 +142,17 @@ test("the images curl example posts the generation body", { skip: process.platfo
   assert.deepEqual(JSON.parse(example.slice(example.indexOf("<<'JSON'\n") + 9, -"\nJSON".length)), image);
 });
 
+test("the embeddings curl example posts the input", { skip: process.platform === "win32" }, () => {
+  const example = localApiExample("embeddings", "curl", "http://127.0.0.1:4190", model, key);
+  assert.deepEqual(curlArguments(example), [
+    "--fail-with-body", "--max-time", "60", "--request", "POST", "http://127.0.0.1:4190/v1/embeddings",
+    "--header", `Authorization: Bearer ${key}`,
+    "--header", "Content-Type: application/json",
+    "--data", "@-",
+  ]);
+  assert.deepEqual(JSON.parse(example.slice(example.indexOf("<<'JSON'\n") + 9, -"\nJSON".length)), embedding);
+});
+
 test("the transcription curl example uploads the file and passes the model literally", { skip: process.platform === "win32" }, () => {
   const example = localApiExample("transcription", "curl", "http://127.0.0.1:4190", `${model};type=text/plain`, key);
   assert.deepEqual(curlArguments(example), [
@@ -177,6 +191,7 @@ process.on("exit", () => console.log(JSON.stringify(calls)));
 export default class OpenAI {
   constructor(config) { calls.push(config); }
   images = { generate: async (request) => { calls.push(request); return { data: [{ b64_json: ${JSON.stringify(b64)} }] }; } };
+  embeddings = { create: async (request) => { calls.push(request); return { data: [{ embedding: [0.1, 0.2, 0.3] }] }; } };
   audio = { transcriptions: { create: async ({ file, ...request }) => { calls.push({ ...request, file: file.path }); return { text: "Hello there" }; } } };
 }
 `);
@@ -194,10 +209,14 @@ class OpenAI:
     def __init__(self, **kwargs):
         calls.append(kwargs)
         self.images = types.SimpleNamespace(generate=self.generate)
+        self.embeddings = types.SimpleNamespace(create=self.embed)
         self.audio = types.SimpleNamespace(transcriptions=types.SimpleNamespace(create=self.transcribe))
     def generate(self, **kwargs):
         calls.append(kwargs)
         return types.SimpleNamespace(data=[types.SimpleNamespace(b64_json=${JSON.stringify(b64)})])
+    def embed(self, **kwargs):
+        calls.append(kwargs)
+        return types.SimpleNamespace(data=[types.SimpleNamespace(embedding=[0.1, 0.2, 0.3])])
     def transcribe(self, file, **kwargs):
         calls.append({**kwargs, "file": file.name, "content": file.read().decode()})
         return types.SimpleNamespace(text="Hello there")
@@ -221,6 +240,12 @@ for (const [language, run, call] of [
       assert.deepEqual(JSON.parse(output[1]), [call, image]);
       assert.deepEqual(saved, { [file]: b64 });
     }
+  });
+
+  test(`the embeddings ${language} example prints the vector size`, { skip: language === "Python" && process.platform === "win32" }, () => {
+    const { output } = run(localApiExample("embeddings", language.toLowerCase(), "http://127.0.0.1:4190", model, key));
+    assert.equal(output[0], "3 dimensions");
+    assert.deepEqual(JSON.parse(output[1]), [call, embedding]);
   });
 }
 
