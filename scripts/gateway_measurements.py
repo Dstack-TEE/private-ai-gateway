@@ -53,6 +53,14 @@ FIELDS_BY_SCHEMA = {
 FIELDS = FIELDS_BY_SCHEMA[SCHEMA]
 CUSTODY_PURPOSE = "aci.receipt.ed25519.v1"
 DSTACK_RUNTIME_EVENT_TYPE = 0x08000001
+# The app contracts of the Phala fast-eth KMS (CA public key below, DER SPKI hex) live on
+# Ethereum mainnet; the release notes otherwise describe Base app contracts.
+FAST_ETHEREUM_KMS_CA = (
+    "3059301306072a8648ce3d020106082a8648ce3d03010703420004ea1c6e8bc884ba04d64ca8ffe6ceb7d9"
+    "e23d8e85fb261f31e31dd60bde7a28181ce327c6989d3263a2ca9abbe81dfa218dd7027df22eab479176396b0f4c637e"
+)
+BASE_CHAIN = ("Base", 8453, "https://mainnet.base.org")
+ETHEREUM_CHAIN = ("Ethereum", 1, "https://ethereum-rpc.publicnode.com")
 
 
 def require(condition, message):
@@ -472,6 +480,12 @@ def superseded_line(tag, rolled_out_at, hash_state):
     )
 
 
+def app_chain(measurements):
+    """(name, chain id, public RPC) of the chain holding the measured app contract."""
+    kms = measurements["kms"]
+    return ETHEREUM_CHAIN if kms.get("ca_public_key", kms.get("root_key")) == FAST_ETHEREUM_KMS_CA else BASE_CHAIN
+
+
 def render_comparison(current, new, *, scheduled):
     current_rows, new_rows = (measurement_rows(snapshot) for snapshot in (current, new))
     for rows in (current_rows, new_rows):
@@ -479,10 +493,11 @@ def render_comparison(current, new, *, scheduled):
             rows["kms.ca_public_key"] = rows.pop("kms.root_key")
     os_values = new["os"]
     gib = os_values["memory_bytes"] / (1 << 30)
+    chain_name, chain_id, _ = app_chain(new)
     labels = {
         "app.compose_hash": "Compose hash `sha256(app_compose)`",
         "app.repo_commit": "Gateway source commit",
-        "app.app_id": "App ID (Base app contract, chain 8453)",
+        "app.app_id": f"App ID ({chain_name} app contract, chain {chain_id})",
         "app.launcher_image": "Launcher image",
         "os.image": "OS image",
         "os.image_hash": "OS image hash",
@@ -611,10 +626,11 @@ def render_release_notes(args):
     rpc = {"jsonrpc": "2.0", "id": 1, "method": "eth_call",
            "params": [{"to": f"0x{app['app_id']}", "data": f"0x{selector}{compose_hash}"}, "latest"]}
     payload = json.dumps(rpc, separators=(",", ":"))
+    chain_name, _, rpc_url = app_chain(measurements)
     sections.extend((
-        "Check the on-chain allowlist on Base:\n\n"
+        f"Check the on-chain allowlist on {chain_name}:\n\n"
         "```bash\n"
-        f"curl -s https://mainnet.base.org -H 'content-type: application/json' -d '{payload}'\n"
+        f"curl -s {rpc_url} -H 'content-type: application/json' -d '{payload}'\n"
         '# "result" ends in ...0001 when the hash is allowed.\n'
         "```",
         "Check that the attached files are the ones this release published (GitHub signs immutable releases):\n\n"

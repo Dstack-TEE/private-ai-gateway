@@ -363,6 +363,27 @@ class ReleaseNotesTests(unittest.TestCase):
             "4c730d7177e89262d71b1cdbb6140eafc05c183cbc1e15a256e3f8ca9a451648",
         )
 
+    def test_fast_eth_kms_release_notes_name_the_ethereum_app_contract(self):
+        fixtures = FIXTURES / "gateway-release-notes"
+        new = gm.read_json(fixtures / "gateway-stable-2026-12-01.json")
+        new["release"] = "gateway-stable-2026-12-10"
+        new["kms"]["ca_public_key"] = gm.FAST_ETHEREUM_KMS_CA
+        with tempfile.TemporaryDirectory() as tmp:
+            current = Path(tmp) / "measurements.json"
+            changes_file = Path(tmp) / "changes.md"
+            current.write_text(gm.json_text(new), encoding="utf-8")
+            changes_file.write_text("- Move to the fast-eth KMS.\n", encoding="utf-8")
+            notes = self.render_cli(
+                "render", str(current), "--format", "stable-release",
+                "--previous", str(fixtures / "gateway-stable-2026-12-01.json"), "--changes-file", str(changes_file),
+                "--rolled-out-at", "2026-12-10T09:47:00-08:00", "--previous-hash-state", "rollback",
+                "--docker-compose-sha256", "ab" * 32,
+            )
+        self.assertIn(f"| App ID (Ethereum app contract, chain 1) | `{new['app']['app_id']}` | Unchanged |", notes)
+        self.assertIn("Check the on-chain allowlist on Ethereum:", notes)
+        self.assertIn("curl -s https://ethereum-rpc.publicnode.com -H", notes)
+        self.assertNotIn("Base", notes)
+
     def test_status_reports_the_window_and_removed_previous_hash(self):
         status = self.render_cli(
             "status", "--previous", str(FIXTURES / "gateway-measurements.json"),

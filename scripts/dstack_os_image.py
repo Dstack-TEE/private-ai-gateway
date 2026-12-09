@@ -36,6 +36,11 @@ DEFAULT_DOWNLOAD_URL_TEMPLATE = "https://download.dstack.org/os-images/mr_{}.tar
 # Seed map of os_image_hash -> verified metadata. Each entry was checked against
 # the published image archive's sha256sum.txt and metadata.json.
 KNOWN_OS_IMAGES: dict[str, dict[str, Any]] = {
+    "e6cd2f2dad00b90830f6e4b647d98056e580590adbf70b3449830c6e69de7ca5": {
+        "is_dev": False,
+        "version": "0.6.7",
+        "git_revision": "cff41d01d247e0815e1bb81d591cd942e1150d78",
+    },
     "5aa762ee7cddc62174c13e1081d56f7ab2a9aebc513973a1d63b3775fda250ec": {
         "is_dev": False,
         "version": "0.6.6",

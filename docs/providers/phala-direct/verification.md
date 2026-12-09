@@ -173,7 +173,7 @@ The check is bound to the attestation, so the image download server cannot chang
 3. `resolve_os_image` in `scripts/dstack_os_image.py` looks the hash up in the reviewed `KNOWN_OS_IMAGES` map, then in an on-disk cache, and otherwise downloads `https://download.dstack.org/os-images/mr_<os_image_hash>.tar.gz`. It checks both digest equalities before it reads `is_dev`.
 4. A development image (`is_dev: true`, with SSH and a serial console) is rejected. A hash that cannot be resolved, for example because the download fails, is rejected too.
 
-Production dstack versions 0.6.6, 0.6.5, 0.6.3, and 0.5.15 resolve locally by their verified hashes.
+Production dstack versions 0.6.7, 0.6.6, 0.6.5, 0.6.3, and 0.5.15 resolve locally by their verified hashes.
 
 Check an image, or produce a new `KNOWN_OS_IMAGES` entry, with:
 
