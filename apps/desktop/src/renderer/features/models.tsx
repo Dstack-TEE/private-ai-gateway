@@ -138,7 +138,7 @@ function ModelDialog({ model, ...control }: { model: ModelSummary } & DialogCont
   const labels = (values: string[]) => values.map(catalogLabel).join(", ");
   return (
     <AppDialog {...control} title={displayName(model)} description={[kind?.label ?? model.kind, model.isTee && "TEE"].filter(Boolean).join(" · ")} className="sm:max-w-xl">
-      <AppDialogBody className="flex flex-col gap-5">
+      <AppDialogBody className="flex flex-col gap-5" label="Model details">
         {model.description && <p className="text-sm whitespace-pre-line text-muted-foreground select-text">{model.description}</p>}
         <dl className="grid grid-cols-[96px_minmax(0,1fr)] gap-x-4 gap-y-4.5 text-sm max-[440px]:grid-cols-1">
           <EvidenceTerm>Id</EvidenceTerm>
