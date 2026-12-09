@@ -275,7 +275,8 @@ fn a_model_is_retired_from_its_deprecation_date() {
         &json!({"data": [
             {"id": "retiring", "deprecation_date": "2026-11-20T00:00:00Z"},
             {"id": "undated"},
-            {"id": "malformed", "deprecation_date": "soon"}
+            {"id": "malformed", "deprecation_date": "soon"},
+            {"id": "ancient", "deprecation_date": "1969-12-31T23:59:59Z"}
         ]}),
         1,
     )
@@ -289,4 +290,5 @@ fn a_model_is_retired_from_its_deprecation_date() {
     assert!(!model("malformed").deprecated_at(u64::MAX));
     assert_eq!(model("retiring").deprecation_date(), Some(1_795_132_800));
     assert_eq!(model("malformed").deprecation_date(), None);
+    assert_eq!(model("ancient").deprecation_date(), None);
 }

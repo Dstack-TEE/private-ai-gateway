@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { Check, Copy, Search } from "lucide-react";
 import type { ModelKind, ModelSummary } from "../../shared/contracts";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "../components/ui/card";
@@ -31,6 +31,7 @@ export function ModelsPage(): React.JSX.Element {
   const kinds = MODEL_KINDS.filter((kind) => models.some((model) => model.kind === kind.value));
   const [selected, setSelected] = useState<ModelKind | "all">("all");
   const [search, setSearch] = useState("");
+  const searchInput = useRef<HTMLInputElement>(null);
   const filter = kinds.some((kind) => kind.value === selected) ? selected : "all";
   const shown = models.filter((model) => (filter === "all" || model.kind === filter) && modelMatches(model, search));
   const { copy, error, isCopied, status } = useCopy();
@@ -54,13 +55,13 @@ export function ModelsPage(): React.JSX.Element {
             </Tabs>}
             <InputGroup className="w-60 @max-[640px]/models:w-full">
               <InputGroupAddon><Search aria-hidden /></InputGroupAddon>
-              <InputGroupInput type="search" aria-label="Search models" placeholder="Search by name or id" autoComplete="off" spellCheck={false} value={search} onChange={(event) => setSearch(event.target.value)} />
+              <InputGroupInput ref={searchInput} type="search" aria-label="Search models" placeholder="Search by name or id" autoComplete="off" spellCheck={false} value={search} onChange={(event) => setSearch(event.target.value)} />
             </InputGroup>
           </div>}
           {models.length === 0
             ? <EmptyState text="No verified catalog yet. Models appear here once protection verifies the service." />
             : shown.length === 0
-              ? <EmptyState text="No models match this search." action={<Button variant="outline" size="sm" onClick={() => setSearch("")}>Clear Search</Button>} />
+              ? <EmptyState text="No models match this search." action={<Button variant="outline" size="sm" onClick={() => { searchInput.current?.focus(); setSearch(""); }}>Clear Search</Button>} />
               : <Table aria-label="Models">
                 <TableHeader><TableRow>
                   <TableHead><span className={NARROW_ONLY}>Name and id</span><span className={WIDE_ONLY}>Name</span></TableHead>
@@ -137,7 +138,7 @@ function ModelDialog({ model, ...control }: { model: ModelSummary } & DialogCont
   const labels = (values: string[]) => values.map(catalogLabel).join(", ");
   return (
     <AppDialog {...control} title={displayName(model)} description={[kind?.label ?? model.kind, model.isTee && "TEE"].filter(Boolean).join(" · ")} className="sm:max-w-xl">
-      <AppDialogBody className="flex flex-col gap-5" label="Model details">
+      <AppDialogBody className="flex flex-col gap-5">
         {model.description && <p className="text-sm whitespace-pre-line text-muted-foreground select-text">{model.description}</p>}
         <dl className="grid grid-cols-[96px_minmax(0,1fr)] gap-x-4 gap-y-4.5 text-sm max-[440px]:grid-cols-1">
           <EvidenceTerm>Id</EvidenceTerm>

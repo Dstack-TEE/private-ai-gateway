@@ -20,9 +20,8 @@ const usd = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD
  * transcription models bill by their unit, so their token rates are not shown.
  */
 export function modelPrice(model: ModelSummary): string | undefined {
-  if (model.kind === "image") return model.imagePrice === undefined ? undefined : `${usd.format(model.imagePrice)} / image`;
-  if (model.kind === "transcription") return model.audioPricePerSecond === undefined ? undefined : `${usd.format(model.audioPricePerSecond * 60)} / min`;
-  if (model.kind === "speech") return model.speechPricePerCharacter === undefined ? undefined : `${usd.format(model.speechPricePerCharacter * 1_000_000)} / 1M characters`;
+  const unit = unitPrice(model);
+  if (unit) return unit.value;
   return tokenRates(model, [[model.inputPricePerMillion, "in"], [model.outputPricePerMillion, "out"]]);
 }
 
@@ -31,7 +30,7 @@ export function modelPrice(model: ModelSummary): string | undefined {
  * the service does not price the cache, so the RedPill web leaves it out.
  */
 export function modelCachePrice(model: ModelSummary): string | undefined {
-  if (!hasTokenPrices(model)) return undefined;
+  if (unitPrice(model)) return undefined;
   const rates = tokenRates(model, [[model.cacheReadPricePerMillion || undefined, "read"], [model.cacheWritePricePerMillion || undefined, "write"]]);
   return rates && `Cache ${rates}`;
 }
@@ -43,11 +42,9 @@ function tokenRates(model: ModelSummary, rates: [number | undefined, string][]):
 
 /** Every price that applies to the model's kind, labelled for a details list. */
 export function modelPrices(model: ModelSummary): { label: string; value: string }[] {
-  const unit = (label: string, price: number | undefined, value: (price: number) => string) => price === undefined ? [] : [{ label, value: value(price) }];
-  const perMillion = (label: string, price: number | undefined) => unit(label, price, (price) => `${usd.format(price)} / 1M tokens`);
-  if (model.kind === "image") return unit("Image", model.imagePrice, (price) => `${usd.format(price)} / image`);
-  if (model.kind === "transcription") return unit("Audio", model.audioPricePerSecond, (price) => `${usd.format(price * 60)} / min`);
-  if (model.kind === "speech") return unit("Speech", model.speechPricePerCharacter, (price) => `${usd.format(price * 1_000_000)} / 1M characters`);
+  const unit = unitPrice(model);
+  if (unit) return unit.value === undefined ? [] : [{ label: unit.label, value: unit.value }];
+  const perMillion = (label: string, price: number | undefined) => price === undefined ? [] : [{ label, value: `${usd.format(price)} / 1M tokens` }];
   return [
     ...perMillion("Input", model.inputPricePerMillion),
     ...perMillion("Output", model.outputPricePerMillion),
@@ -56,9 +53,18 @@ export function modelPrices(model: ModelSummary): { label: string; value: string
   ];
 }
 
-/** Whether the model bills by tokens rather than by image, minute or character. */
-function hasTokenPrices(model: ModelSummary): boolean {
-  return model.kind !== "image" && model.kind !== "transcription" && model.kind !== "speech";
+/**
+ * The price of a model billed per image, minute of audio or speech character,
+ * labelled; undefined for a model billed by tokens.
+ */
+function unitPrice(model: ModelSummary): { label: string; value: string | undefined } | undefined {
+  const format = (price: number | undefined, text: (price: number) => string) => price === undefined ? undefined : text(price);
+  switch (model.kind) {
+    case "image": return { label: "Image", value: format(model.imagePrice, (price) => `${usd.format(price)} / image`) };
+    case "transcription": return { label: "Audio", value: format(model.audioPricePerSecond, (price) => `${usd.format(price * 60)} / min`) };
+    case "speech": return { label: "Speech", value: format(model.speechPricePerCharacter, (price) => `${usd.format(price * 1_000_000)} / 1M characters`) };
+    default: return undefined;
+  }
 }
 
 /**

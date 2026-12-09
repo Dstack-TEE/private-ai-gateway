@@ -171,7 +171,7 @@ pub struct ModelSummary {
     pub description: Option<String>,
     /// When the service retires the model, in Unix seconds.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub deprecation_date: Option<i64>,
+    pub deprecation_date: Option<u64>,
 }
 
 /// What a model returns, and so the endpoint that calls it; derived from its
