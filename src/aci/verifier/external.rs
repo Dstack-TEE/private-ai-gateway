@@ -30,7 +30,6 @@ use crate::aggregator::session::EvidenceRef;
 use crate::aggregator::upstream_config::AttestationScope;
 
 const NEAR_AI_MODEL_MISMATCH_TTL: Duration = Duration::from_secs(60);
-const NEAR_AI_EVIDENCE_UNAVAILABLE_TTL: Duration = Duration::from_secs(10);
 
 /// Sample the monotonic clock first so conversion never extends validity.
 fn freshness_deadline(unix_seconds: u64) -> Option<Instant> {
@@ -147,7 +146,7 @@ pub(super) struct ExternalProviderVerifier {
     options: HashMap<String, String>,
     timeout_seconds: u64,
     cache_ttl_seconds: u64,
-    near_ai_unavailable_ttl: Duration,
+    unavailable_ttl: Duration,
     cache: Arc<RwLock<HashMap<ExternalProviderVerifierCacheKey, CachedProviderEvent>>>,
     verify_locks: Arc<Mutex<VerifyLocks>>,
     chutes_session_store: Option<Arc<ChutesSessionStore>>,
@@ -187,7 +186,7 @@ impl ExternalProviderVerifier {
             options: HashMap::new(),
             timeout_seconds,
             cache_ttl_seconds,
-            near_ai_unavailable_ttl: NEAR_AI_EVIDENCE_UNAVAILABLE_TTL,
+            unavailable_ttl: Duration::ZERO,
             cache: Arc::new(RwLock::new(HashMap::new())),
             verify_locks: Default::default(),
             chutes_session_store: None,
@@ -215,7 +214,7 @@ impl ExternalProviderVerifier {
             options: HashMap::new(),
             timeout_seconds,
             cache_ttl_seconds: 0,
-            near_ai_unavailable_ttl: NEAR_AI_EVIDENCE_UNAVAILABLE_TTL,
+            unavailable_ttl: Duration::ZERO,
             cache: Arc::new(RwLock::new(HashMap::new())),
             verify_locks: Default::default(),
             chutes_session_store: None,
@@ -250,8 +249,8 @@ impl ExternalProviderVerifier {
         self
     }
 
-    pub(super) fn with_near_ai_refresh_lead(mut self, lead: Duration) -> Self {
-        self.near_ai_unavailable_ttl = NEAR_AI_EVIDENCE_UNAVAILABLE_TTL.min(lead);
+    pub(super) fn with_unavailable_ttl(mut self, ttl: Duration) -> Self {
+        self.unavailable_ttl = ttl;
         self
     }
 
@@ -352,6 +351,16 @@ impl ExternalProviderVerifier {
     ) -> UpstreamVerifiedEvent {
         let lock = self.verify_lock(&request);
         let _verify_guard = lock.lock().await;
+        // A Chutes background refresh can queue behind a cold request. Reuse its
+        // cached failure while still allowing a refresh of a verified entry.
+        if self.provider == "chutes" {
+            if let Some(event) = self.cached_event(&request).filter(|event| {
+                event.result == VerificationResult::Failed
+                    && event.failure == VerificationFailure::EvidenceUnavailable
+            }) {
+                return event;
+            }
+        }
         self.verify_uncached(request).await
     }
 
@@ -440,9 +449,9 @@ impl ExternalProviderVerifier {
                 now + NEAR_AI_MODEL_MISMATCH_TTL
             }
             (VerificationResult::Failed, VerificationFailure::EvidenceUnavailable)
-                if self.provider == "near-ai" && !self.near_ai_unavailable_ttl.is_zero() =>
+                if !self.unavailable_ttl.is_zero() =>
             {
-                now + self.near_ai_unavailable_ttl
+                now + self.unavailable_ttl
             }
             _ => return,
         };
