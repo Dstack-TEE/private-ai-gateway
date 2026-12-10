@@ -1332,6 +1332,8 @@ async fn refusal_names_the_cause_and_never_the_verifiers_own_words() {
     assert_eq!(resp.status, StatusCode::SERVICE_UNAVAILABLE);
     let reason = "upstream verification failed: the upstream's attestation evidence could not \
                   be obtained";
+    assert_eq!(error_type(&resp), "upstream_verification_failed");
+    assert!(h.upstream_calls.lock().unwrap().is_empty());
     assert_eq!(json_body(&resp)["error"]["message"], reason);
     assert_eq!(json_body(&resp)["error"]["code"], "evidence_unavailable");
     let receipt = h

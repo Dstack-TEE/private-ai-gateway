@@ -523,16 +523,20 @@ async def _verify_chutes(request: dict[str, Any]) -> None:
     ]
 
     nonce = secrets.token_hex(32)
-    with requests.get(
-        attestation_url,
-        params={"nonce": nonce},
-        headers=headers,
-        timeout=timeout,
-        stream=True,
-    ) as response:
-        response.raise_for_status()
-        evidence_body = read_bounded_body(response, MAX_EVIDENCE_BYTES, "Chutes instance evidence")
-        evidence_type = response_content_type(response)
+    try:
+        with requests.get(
+            attestation_url,
+            params={"nonce": nonce},
+            headers=headers,
+            timeout=timeout,
+            stream=True,
+        ) as response:
+            response.raise_for_status()
+            evidence_body = read_bounded_body(response, MAX_EVIDENCE_BYTES, "Chutes instance evidence")
+            evidence_type = response_content_type(response)
+    except requests.RequestException as exc:
+        failed(provider, f"Chutes instance evidence fetch failed: {exc}", failure="evidence_unavailable")
+        return
     evidence_data = json.loads(evidence_body.decode("utf-8"))
     evidence_items = evidence_data.get("evidence") or []
     raw_items.append(
@@ -553,15 +557,19 @@ async def _verify_chutes(request: dict[str, Any]) -> None:
     for round_index in range(discovery_rounds):
         if round_index > 0 and discovery_interval > 0:
             time.sleep(discovery_interval)
-        with requests.get(
-            pubkeys_url,
-            headers=headers,
-            timeout=timeout,
-            stream=True,
-        ) as response:
-            response.raise_for_status()
-            pubkeys_body = read_bounded_body(response, MAX_PUBLIC_KEYS_BYTES, "Chutes public keys")
-            pubkeys_type = response_content_type(response)
+        try:
+            with requests.get(
+                pubkeys_url,
+                headers=headers,
+                timeout=timeout,
+                stream=True,
+            ) as response:
+                response.raise_for_status()
+                pubkeys_body = read_bounded_body(response, MAX_PUBLIC_KEYS_BYTES, "Chutes public keys")
+                pubkeys_type = response_content_type(response)
+        except requests.RequestException as exc:
+            failed(provider, f"Chutes E2EE instances fetch failed: {exc}", failure="evidence_unavailable")
+            return
         pubkeys_data = json.loads(pubkeys_body.decode("utf-8"))
         pubkeys_responses.append(pubkeys_data)
         raw_items.append(

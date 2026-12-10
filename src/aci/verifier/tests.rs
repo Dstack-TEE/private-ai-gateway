@@ -999,7 +999,7 @@ esac"#;
         300,
     )
     .unwrap()
-    .with_near_ai_refresh_lead(refresh_lead);
+    .with_unavailable_ttl(NearAiProviderVerifier::EVIDENCE_UNAVAILABLE_TTL.min(refresh_lead));
     let request = |upstream_name: &str, model_id: &str| UpstreamVerificationRequest {
         upstream_name: upstream_name.to_string(),
         url_origin: Some("https://router.example".to_string()),
@@ -1083,6 +1083,114 @@ esac"#;
     assert!(std::fs::read_to_string(calls)
         .unwrap()
         .ends_with("unavailable\nalias\n"));
+}
+
+#[tokio::test]
+async fn chutes_caches_unavailable_evidence_across_requests_and_refresh() {
+    use std::time::Duration;
+
+    let directory = tempfile::tempdir().unwrap();
+    let calls = directory.path().join("calls");
+    let release = directory.path().join("release");
+    let recovered = directory.path().join("recovered");
+    let verified = json!({
+        "result": "verified",
+        "attested_scope": "instance",
+        "evidence": {
+            "digest": crate::aci::digest::sha256_hex(b"evidence"),
+            "data": "data:text/plain;base64,ZXZpZGVuY2U=",
+        },
+        "channel_bindings": [{
+            "type": "e2ee_public_key_sha256",
+            "provider": "chutes",
+            "key_id": "instance-a",
+            "algorithm": "chutes-ml-kem-768",
+            "public_key_sha256": "aa".repeat(32),
+        }],
+    });
+    let script = r#"cat >/dev/null
+printf '1' >> "$1"
+while [ ! -f "$2" ]; do sleep 0.01; done
+if [ -f "$3" ]; then
+    printf '%s' "$4"
+else
+    printf '%s' '{"result":"failed","failure":"evidence_unavailable"}'
+fi"#;
+    let verifier = ExternalProviderVerifier::with_command_and_cache(
+        "chutes",
+        AttestationScope::PerInstance,
+        vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            script.into(),
+            "chutes-negative-cache-test".into(),
+            calls.display().to_string(),
+            release.display().to_string(),
+            recovered.display().to_string(),
+            verified.to_string(),
+        ],
+        10,
+        300,
+    )
+    .unwrap()
+    .with_unavailable_ttl(ChutesProviderVerifier::EVIDENCE_UNAVAILABLE_TTL);
+    let request = UpstreamVerificationRequest {
+        upstream_name: "chutes-upstream".into(),
+        url_origin: Some("https://router.example".into()),
+        model_id: "chute-a".into(),
+        forwarded_body_hash: crate::aci::digest::sha256_hex(b""),
+        required: true,
+    };
+
+    let (failed, (queued, background)) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(verifier.verify(request.clone()), async {
+            while !calls.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let mut queued = Box::pin(verifier.verify(request.clone()));
+            let mut background = Box::pin(verifier.refresh(request.clone()));
+            assert!(futures_util::poll!(&mut queued).is_pending());
+            assert!(futures_util::poll!(&mut background).is_pending());
+            std::fs::write(&release, "").unwrap();
+            tokio::join!(queued, background)
+        })
+    })
+    .await
+    .expect("the request and queued callers must finish");
+    for event in [failed, queued, background] {
+        assert_eq!(event.result, VerificationResult::Failed);
+        assert_eq!(event.failure, VerificationFailure::EvidenceUnavailable);
+    }
+    assert!(verifier.cached(&request).is_none());
+    assert!(verifier.cache_remaining(&request).is_none());
+
+    std::fs::write(&recovered, "").unwrap();
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(59)).await;
+    assert_eq!(
+        verifier.verify(request.clone()).await.failure,
+        VerificationFailure::EvidenceUnavailable
+    );
+    assert_eq!(std::fs::read_to_string(&calls).unwrap(), "1");
+    tokio::time::advance(Duration::from_secs(1)).await;
+    tokio::time::resume();
+
+    assert_eq!(
+        verifier.verify(request.clone()).await.result,
+        VerificationResult::Verified
+    );
+    assert_eq!(std::fs::read_to_string(&calls).unwrap(), "11");
+
+    std::fs::remove_file(recovered).unwrap();
+    assert_eq!(
+        verifier.refresh(request.clone()).await.failure,
+        VerificationFailure::EvidenceUnavailable
+    );
+    assert_eq!(
+        verifier.verify(request).await.result,
+        VerificationResult::Verified
+    );
+    assert_eq!(std::fs::read_to_string(calls).unwrap(), "111");
 }
 
 #[tokio::test]

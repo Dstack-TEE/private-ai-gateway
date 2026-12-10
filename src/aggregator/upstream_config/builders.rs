@@ -345,6 +345,10 @@ fn build_upstream_verifier(
                 cache_seconds,
                 session_store,
             );
+            if let Some(period) = verification_refresh_seconds(cfg, options) {
+                verifier = verifier
+                    .with_refresh_lead(Duration::from_secs(cache_seconds.saturating_sub(period)));
+            }
             if let Some(token) = &cfg.bearer_token {
                 verifier = verifier.with_api_key(token.clone());
             }
