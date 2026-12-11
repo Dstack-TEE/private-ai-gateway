@@ -140,7 +140,7 @@ const apiKey = process.env.ACI_API_KEY;
 if (!apiKey) throw new Error('ACI_API_KEY is required');
 
 const aci = await connectAci({
-  baseURL: 'https://tee.redpill.ai/v1',
+  baseURL: 'https://api.redpill.ai/v1',
   serving: {
     // Every successful POST must carry a receipt and cite verified serving.
     requireVerified: true,

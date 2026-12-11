@@ -65,7 +65,7 @@ extracts them from an attestation report and attaches them. Check a deployment
 against them yourself, with the pins from `measurements.json`:
 
 ```sh
-pap verify https://tee.redpill.ai \
+pap verify https://api.redpill.ai \
   --accept-compose <app.compose_hash> \
   --accept-subject app-id:0x<app.app_id> \
   --accept-dstack-kms-root-public-key <kms.k256_public_key>
@@ -109,7 +109,7 @@ following commands.
 ```sh
 uv sync --locked
 uv run --locked python scripts/gateway_measurements.py extract \
-  --url https://tee.redpill.ai --release gateway-stable-YYYY-MM-DD \
+  --url https://api.redpill.ai --release gateway-stable-YYYY-MM-DD \
   --domains api.redpill.ai,tee.redpill.ai,inference.phala.com \
   --out /tmp/gateway-release
 uv run --locked python scripts/gateway_measurements.py render \
@@ -130,7 +130,7 @@ and prints the measurements JSON. By default, `render` prints a Markdown values
 table. A maintainer reviews the assets and attaches them to the matching release.
 
 For captured public evidence, replace `--url` with `--attestation report.json`.
-For a specific replica, add `--resolve tee.redpill.ai:IP_ADDRESS` to `--url`.
+For a specific replica, add `--resolve api.redpill.ai:IP_ADDRESS` to `--url`.
 This connects directly, bypassing environment proxies, while retaining the
 hostname for HTTP, TLS SNI, and certificate validation.
 
@@ -254,7 +254,7 @@ the first field (`k256Pubkey`) of `kmsInfo()` on the KMS contract. The CA public
 key is the other value on that page.
 
 ```sh
-pap verify https://tee.redpill.ai \
+pap verify https://api.redpill.ai \
   --accept-subject app-id:0x<app.app_id> \
   --accept-dstack-kms-root-public-key <kms.k256_public_key>
 ```

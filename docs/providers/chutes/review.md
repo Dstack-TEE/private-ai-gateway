@@ -68,7 +68,7 @@ Nonce discovery throughput and unbound served weights remain limits on use.
 ### Production gateway observation (2026-11-23 20:15 PST)
 
 The production gateway's public session listing showed Chutes sessions verified
-with the current adapter. [Public session listing](https://tee.redpill.ai/v1/aci/sessions)
+with the current adapter. [Public session listing](https://api.redpill.ai/v1/aci/sessions)
 
 ### Provenance and open findings
 
