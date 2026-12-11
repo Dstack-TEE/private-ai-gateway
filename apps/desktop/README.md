@@ -74,18 +74,42 @@ audited afterward; an audit failure updates Usage but cannot retract bytes that
 were already delivered. Usage keeps each checked receipt, shown in the request's
 receipt details and printed by [`pap usage show <id> --receipt`](docs/cli.md#coverage).
 
-The Local API exposes `GET /v1/models`, plus `POST /v1/chat/completions`,
-`POST /v1/messages`, `POST /v1/messages/count_tokens`, `POST /v1/responses`,
-`POST /v1/responses/compact`, `POST /v1/systemone`,
-`POST /v1/images/generations`, and `POST /v1/audio/transcriptions`. System One,
-image generation, and audio transcription are available only to the local-tools
-token; all inference routes require a verified session and a model from its catalog.
+The Local API exposes `GET /v1/models` and `GET /v1/usage`, plus
+`POST /v1/chat/completions`, `POST /v1/messages`, `POST /v1/messages/count_tokens`,
+`POST /v1/responses`, `POST /v1/responses/compact`, `POST /v1/systemone`,
+`POST /v1/embeddings`, `POST /v1/images/generations`, `POST /v1/images/edits`,
+`POST /v1/audio/transcriptions`, `POST /v1/audio/speech`, and `POST /v1/rerank`.
+System One, embeddings, image generation and edits, audio transcription,
+speech, and rerank are available only to the local-tools token. All inference
+routes require a verified session and a model from its catalog.
+
+`GET /v1/usage` accepts any active Local API token and reads the profile key's
+usage from the verified gateway. The Local API forwards the query and returns
+the gateway's status, body, and `Cache-Control` without caching or recording
+the lookup in Usage. The response body stops streaming if credentials or the
+verified session are revoked during delivery.
+
+Embeddings use the OpenAI buffered JSON format. Choose a model from the
+gateway's `/v1/embeddings/models` catalog or one that advertises `embeddings`
+in `/v1/models` under `output_modalities`. When an embeddings request needs
+a model absent from the regular catalog, the Local API loads the separate
+embedding catalog and caches it for the verified session. Unknown embedding
+models can trigger a refresh at most once a minute. Usage records the
+gateway's reported prompt tokens and cost on responses up to 64 MiB. The
+verifier audits the signed receipt after delivery. The Local API requests
+uncompressed inference responses so it can read usage from the same bytes
+that the receipt covers.
+
 System One and image generation accept native buffered JSON.
 Image generation additionally requires the model to advertise `image` in
 `output_modalities` and the remote gateway to support the endpoint. Image
 responses pass through unchanged, including `data[].b64_json`; usage and cost
 are captured when reported by the service, with a 64 MiB capture limit for
-image responses. Missing usage is not estimated. The request body limit is
+image responses. Usage also records the images a successful response returned
+(`len(data)`, which the gateway bills), and a transcription's billed seconds
+(`usage.seconds` when `usage.type` is `duration`); the app and
+`pap usage list` show them in place of a media request's zero token counts.
+Missing usage is not estimated. The request body limit is
 32 MiB and the upstream call timeout is 660 seconds.
 
 Audio transcription accepts multipart/form-data with a unique UTF-8 `model`
@@ -96,7 +120,14 @@ chat, Messages, and Responses. Models such as Gemini that accept audio and text
 and advertise only `text` output keep their chat endpoints.
 Multipart inspection is bounded to 16 parts and 64 KiB of aggregate
 text within the existing 32 MiB body limit. File parts are drained without
-collecting another file buffer. Other Local API routes reject multipart.
+collecting another file buffer. JSON and speech/rerank routes reject multipart.
+
+Image edits use the gateway's multipart surface with a 64 MiB body limit,
+up to 16 PNG, JPEG, or WebP images, and a 1 MiB aggregate text limit. Speech
+accepts the JSON request used by OpenAI's `audio.speech.create` and returns
+binary audio unchanged. Its billed Unicode scalar count comes only from the
+accepted receipt's signed `usage.reported` event. Rerank accepts JSON
+`model`, `query`, and `documents` fields and records provider token usage.
 
 Multipart bytes, Content-Type, and the `X-ACI-Provider` serving constraints are
 preserved for verification. All Local API inference routes, including JSON
@@ -142,7 +173,7 @@ Requirements:
 
 - Node.js 22.22.2 or later in the 22.x series, 24.15.0 or later in the 24.x series, or 26 and newer
 - npm 12.2.3
-- Current Rust stable toolchain (1.98 or newer)
+- Rust 1.100.1 with rustfmt and clippy
 - Tauri platform dependencies for the host OS
 - Xcode 26 or newer when generating the adaptive macOS icon
 
@@ -211,13 +242,39 @@ credential.
 
 ## Model Catalog
 
-The verified live catalog (`GET /v1/models` through the ACI verifier) is the
-only model list. Every listed model is offered on the Chat Completions,
+The verified live catalog (`GET /v1/models` through the ACI verifier) supplies
+the app's model list. Every listed model is offered on the Chat Completions,
 Messages and Responses surfaces unless its `output_modalities` excludes text;
 image and transcription surfaces require an explicit `image` or
-`transcription` output modality. Models are listed newest first (the entry's
+`transcription` output modality. A model that lists `supported_endpoints`, as
+OpenRouter's `endpoints` and LiteLLM's `supported_endpoints` do, is offered on
+exactly those paths instead (`/v1/chat/completions` also covers Messages and
+Responses); this decides the routes, the Local API examples and the agents'
+pickers. Models are listed newest first (the entry's
 `created` time), then by id, wherever the catalog is shown: `GET /v1/models`,
 the app, and connected agents' pickers.
+
+After verification the app also reads the gateway's `/v1/embeddings/models`
+through the verifier and shows those models on the Models page, in the
+Embeddings example and in `pap models list`, under a catalog revision that
+covers both lists. Verification never waits for that list: if it is slow or
+fails, the app shows the main catalog and logs a warning. Agents call no
+embedding models, so it does not change their catalog or rewrite their
+configuration. A model the service marks `uncensored: true` shows an
+Uncensored badge next to TEE.
+
+The app's Models page and `pap models list` give each model a kind, derived
+from `output_modalities` in the RedPill web catalog's order: `decisions`,
+`embeddings`, `transcription`, then `image` for a model that outputs images
+but no text, with `speech` and `rerank` selected from their explicit output
+modalities. Everything else is a chat model.
+Prices are shown in the kind's unit: per million input and output tokens, per
+image (`image_generation`), per minute of audio (`audio_transcription`), or
+per million speech characters (`speech`). A token-priced model also shows its
+non-zero cache read and write rates. The Models page searches by name or id,
+marks a model Deprecated or Deprecating from its `deprecation_date`, and opens
+a model's details (description, modalities, context, max output, capabilities
+and every price) when its row is clicked.
 
 The catalog is read when a session is verified and again every 10 minutes
 while it is protected (`pap models list --refresh` reads it at once). A request

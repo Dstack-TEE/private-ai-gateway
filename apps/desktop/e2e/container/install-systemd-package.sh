@@ -43,10 +43,10 @@ upgrade_signed_rpm() {
 }
 
 case "$row" in
-  ubuntu-deb-opencode)
+  *-deb-opencode)
     DEBIAN_FRONTEND=noninteractive apt-get install -y "$packages"/private-ai-proxy-cli-*.deb
     ;;
-  fedora-rpm-bun|fedora43-rpm-bun)
+  *-rpm-bun)
     package="$packages/private-ai-proxy-cli-$version-linux-x64.rpm"
     if [[ "$row" == fedora43-rpm-bun && "$action" == upgrade && -n "${PAP_E2E_PUBLISHED_TAG:-}" ]]; then
       # Read the signature metadata without enforcing verification on the query.
@@ -61,12 +61,13 @@ case "$row" in
     dnf -y "$action" "$package"
     ;;
   arch-pacman-opencode)
-    pacman -U --noconfirm "$packages"/private-ai-proxy-cli-*.pkg.tar.zst
+    bash /e2e/container/install-pacman-repo.sh "$action" "$packages/private-ai-proxy-cli-$version-linux-x64.pkg.tar.zst"
     ;;
   ubuntu-script-npm)
     channel=stable
     case "$version" in *-beta.*) channel=beta ;; esac
     # The installer runs the extracted CLI to verify its version. /tmp is noexec.
+    # shellcheck disable=SC2016
     "${as_tester[@]}" TMPDIR=/var/tmp PATH=/home/tester/.local/bin:/usr/local/bin:/usr/bin:/bin \
       XDG_RUNTIME_DIR="/run/user/$(id -u tester)" \
       bash -ec '
@@ -82,9 +83,11 @@ case "$row" in
       ' _ "$channel" "$version" "$packages"
     ;;
   ubuntu-npm-nvm)
+    # shellcheck disable=SC2016
     "${as_tester[@]}" bash -ec '
       . "$HOME/.nvm/nvm.sh"
       nvm use "$1"
+      node /e2e/wait-for-npm-tarballs.mjs "$2"
       npm install --global "private-ai-proxy@$2"
     ' _ "$NODE_VERSION" "$version"
     ;;

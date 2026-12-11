@@ -34,11 +34,11 @@ use desktop_core::{
     config::{
         self, Config, Invalid, Parsed, CONFIG_FILE, CONFIG_HEADER, CREDENTIALS_FILE, SCHEMA_FILE,
     },
-    contracts::{ConfidentialProfile, ConfigFiles},
+    contracts::{ConfidentialProfile, ConfigFiles, ServiceProvider},
     private_fs,
 };
 use indexmap::IndexMap;
-use serde::{Deserialize, Serialize};
+use serde::{de::value::StrDeserializer, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use toml_edit::{Decor, DocumentMut, Item, RawString, Table, TableLike};
 
@@ -381,13 +381,11 @@ pub(crate) fn write<T: Serialize>(
         |value: &T| toml_edit::ser::to_document(value).map_err(|_| format!("Cannot encode {name}"));
     let (from, to) = (encode(from)?, encode(to)?);
     let current = read(dir, name)?;
-    // These settings were accepted by older desktop releases but no longer
-    // have a client-side meaning. Remove them the next time config.toml is
-    // written, while preserving all other unknown keys and user formatting.
+    // Persist config migrations on the next write, preserving user formatting.
     let editable_current = if name == CONFIG_FILE {
         current
             .as_deref()
-            .map(|text| remove_removed_os_policy_keys(text).unwrap_or_else(|| text.to_string()))
+            .map(|text| migrate_config_document(text).unwrap_or_else(|| text.to_string()))
     } else {
         current.clone()
     };
@@ -448,7 +446,7 @@ pub(crate) fn write<T: Serialize>(
     Ok(())
 }
 
-fn remove_removed_os_policy_keys(text: &str) -> Option<String> {
+fn migrate_config_document(text: &str) -> Option<String> {
     let mut document: DocumentMut = text.parse().ok()?;
     let root = document.as_table_mut();
     root.remove("require-production-os");
@@ -456,10 +454,24 @@ fn remove_removed_os_policy_keys(text: &str) -> Option<String> {
         for (_, profile) in profiles.iter_mut() {
             if let Some(profile) = profile.as_table_like_mut() {
                 profile.remove("require-production-os");
+                migrate_profile_url(profile);
             }
         }
     }
     Some(document.to_string())
+}
+
+fn migrate_profile_url(profile: &mut dyn TableLike) -> Option<()> {
+    let provider = profile.get("provider")?.as_str()?;
+    let provider =
+        ServiceProvider::deserialize(StrDeserializer::<serde::de::value::Error>::new(provider))
+            .ok()?;
+    let url = profile.get_mut("remote-url")?.as_value_mut()?;
+    let replacement = config::migrated_preset_url(provider, url.as_str()?)?;
+    let decor = url.decor().clone();
+    *url = toml_edit::Value::from(replacement);
+    *url.decor_mut() = decor;
+    Some(())
 }
 
 /// Applies the change from `from` to `to` to a file (`None` when it does not

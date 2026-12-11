@@ -1,9 +1,9 @@
 import React from "react";
-import { Check, LockOpen, RefreshCw, ShieldCheck, ShieldX } from "lucide-react";
+import { Check, LockOpen, RefreshCw, ShieldCheck, ShieldX, TriangleAlert } from "lucide-react";
 import { AppDialog, AppDialogBody, DoneFooter, type DialogControl } from "../components/app-dialog";
 import { Alert, AlertDescription, AlertTitle } from "../components/ui/alert";
 import type { AppState, Tone, VerificationCheck } from "../../shared/contracts";
-import { checkTitle, hasLiveVerification } from "../lib/protection";
+import { checkTitle, detailWithoutWarning, hasLiveVerification } from "../lib/protection";
 import { useShell } from "../lib/shell";
 import { formatTimestamp, hardwareName, shorten, trustName } from "../lib/format";
 import { Detail } from "../components/detail";
@@ -18,6 +18,7 @@ const CHECK_PRESENTATION: Record<VerificationCheck["status"], { iconClass: strin
   skip: { iconClass: "bg-warning/10 text-warning", tone: "warning" },
   info: { iconClass: "bg-warning/10 text-warning", tone: "warning" },
 };
+const WARNED_PASS: { iconClass: string; tone: Tone } = { iconClass: "bg-warning/10 text-warning", tone: "warning" };
 
 export function PrivacyDialog(control: DialogControl): React.JSX.Element {
   const { state } = useShell();
@@ -52,7 +53,7 @@ function PrivacyVerification({ state }: { state: AppState }): React.JSX.Element 
       ok: verified && identity?.trustLevel === "hardware_verified",
       title: "Service identity",
       detail: verified && identity
-        ? `Hardware attestation checked: ${hardwareName(identity.teeType)}, ${trustName(identity.trustLevel).toLowerCase()}, built from source ${identity.source.repoCommit ? shorten(identity.source.repoCommit, 11) : "(unknown)"}.`
+        ? `Hardware attestation checked: ${hardwareName(identity.teeType)}, ${trustName(identity.trustLevel).toLowerCase()}; the service reports source commit ${identity.source.repoCommit ? shorten(identity.source.repoCommit, 11) : "(unknown)"}.`
         : "No current identity verification. Any retained evidence below is historical.",
     },
     {
@@ -93,14 +94,14 @@ function PrivacyVerification({ state }: { state: AppState }): React.JSX.Element 
           <div className="grid grid-cols-2 gap-x-5 gap-y-4 p-3.5">
             <Detail label="Hardware" value={hardwareName(identity.teeType)} />
             <Detail label="Trust" value={trustName(identity.trustLevel)} />
-            <Detail label="Source commit" value={identity.source.repoCommit ?? "Unknown"} mono wide />
+            <Detail label="Reported source commit" value={identity.source.repoCommit ?? "Unknown"} mono wide />
             <Detail label="Valid until" value={formatTimestamp(identity.keysetNotAfter * 1_000, true)} />
             <Detail label="Serving mode" value={identity.serving} />
             <Detail label="Channel" value={verified && passed("id-6") ? "SPKI-pinned attested TLS" : "Not established"} />
             <Detail label="Keyset digest" value={identity.keysetDigest} mono wide />
             {identity.tlsSpki && <Detail label="TLS public key" value={identity.tlsSpki} mono wide />}
-            {identity.source.repoUrl && <Detail label="Source repository" value={identity.source.repoUrl} mono wide />}
-            {identity.source.imageDigest && <Detail label="Image digest" value={identity.source.imageDigest} mono wide />}
+            {identity.source.repoUrl && <Detail label="Reported repository" value={identity.source.repoUrl} mono wide />}
+            {identity.source.imageDigest && <Detail label="Reported image digest" value={identity.source.imageDigest} mono wide />}
           </div>
         </section>
       )}
@@ -116,14 +117,21 @@ function PrivacyVerification({ state }: { state: AppState }): React.JSX.Element 
 
 function CheckRow({ check }: { check: VerificationCheck }): React.JSX.Element {
   const title = checkTitle(check);
-  const presentation = CHECK_PRESENTATION[check.status];
+  // A passed check with a caveat keeps its status and takes the warning tone.
+  const warning = check.status === "pass" ? check.warning : undefined;
+  const presentation = warning ? WARNED_PASS : CHECK_PRESENTATION[check.status];
+  const detail = warning ? detailWithoutWarning(check.detail, warning) : check.detail;
   return (
     <div className="grid min-h-9 grid-cols-[18px_minmax(0,_1fr)_auto] items-start gap-3 border-b border-border px-3.5 py-3 last:border-b-0">
       <span className={cn(CHECK_ICON_CLASS, presentation.iconClass)} aria-hidden="true">
-        {check.status === "pass" && <Check size={12} />}
+        {warning ? <TriangleAlert size={11} /> : check.status === "pass" && <Check size={12} />}
       </span>
-      <span className="grid min-w-0 gap-1.25"><span className="font-medium">{title}</span><span className="select-text text-xs text-muted-foreground wrap-anywhere">{check.detail}</span></span>
-      <span className={cn("flex-none text-xs font-semibold", toneTextClass[presentation.tone])}>{checkStatusLabel(check.status)}</span>
+      <span className="grid min-w-0 gap-1.25">
+        <span className="font-medium">{title}</span>
+        {warning && <span className="select-text text-xs font-medium text-warning wrap-anywhere">Warning: {warning}</span>}
+        {detail && <span className="select-text text-xs text-muted-foreground wrap-anywhere">{detail}</span>}
+      </span>
+      <span className={cn("flex-none text-xs font-semibold", toneTextClass[presentation.tone])}>{warning ? "Pass with warning" : checkStatusLabel(check.status)}</span>
     </div>
   );
 }

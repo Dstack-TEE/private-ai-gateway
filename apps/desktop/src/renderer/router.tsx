@@ -1,10 +1,11 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { createBrowserHistory, createMemoryHistory, createRootRouteWithContext, createRoute, createRouter, redirect, stripSearchParams } from "@tanstack/react-router";
-import { Bot, ChartNoAxesColumn, LayoutGrid, Settings, type LucideIcon } from "lucide-react";
+import { Bot, Boxes, ChartNoAxesColumn, LayoutGrid, Settings, type LucideIcon } from "lucide-react";
 import { AppLayout } from "./app";
 import { PageError, PageNotFound, WindowError } from "./components/route-error";
 import { SignInPage } from "./components/sign-in";
 import { AgentsPage } from "./features/agents";
+import { ModelsPage } from "./features/models";
 import { OverviewPage } from "./features/overview";
 import { SettingsPage } from "./features/settings";
 import { UsagePage } from "./features/usage";
@@ -67,6 +68,7 @@ const usageRoute = createRoute({
   component: UsagePage,
   staticData: { title: "Usage", icon: ChartNoAxesColumn },
 });
+const modelsRoute = createRoute({ getParentRoute: () => appRoute, path: "/models", component: ModelsPage, staticData: { title: "Models", icon: Boxes } });
 const settingsRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "/settings",
@@ -80,7 +82,7 @@ const settingsRoute = createRoute({
 export const router = createRouter({
   routeTree: rootRoute.addChildren([
     signInRoute,
-    appRoute.addChildren([overviewRoute, agentsRoute, usageRoute, settingsRoute]),
+    appRoute.addChildren([overviewRoute, agentsRoute, usageRoute, modelsRoute, settingsRoute]),
   ]),
   context: { queryClient },
   // Pages load on intent; TanStack Query decides whether the data is fresh.

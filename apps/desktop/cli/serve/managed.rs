@@ -5,7 +5,8 @@ use std::future::Future;
 use std::sync::Arc;
 
 use agent_bridge::proxy::{
-    ForwardContext, ProxyEvent, VerifiedResponse, VerifiedService, MAX_BODY_BYTES,
+    ForwardContext, ProxyEvent, VerifiedResponse, VerifiedService, IMAGE_EDITS_MAX_BODY_BYTES,
+    MAX_BODY_BYTES,
 };
 use axum::body::{to_bytes, Body};
 use axum::http::StatusCode;
@@ -13,6 +14,7 @@ use desktop_core::protocol::{self, ErrorCode};
 use desktop_runtime::verifier_session::{
     VerifierConfig, VerifierEvent, VerifierEventSink, VerifierLauncher, VerifierTask,
 };
+use serde_json::Value;
 
 use super::{initialize, proxy_request, text_response, ProxyState, Reporter, VerifierOptions};
 use crate::checks::VerifierPolicy;
@@ -27,6 +29,11 @@ impl VerifiedService for ProxyState {
     ) -> VerifiedResponse {
         Box::pin(async move {
             let (parts, body) = request.into_parts();
+            let body_limit = if parts.uri.path() == "/v1/images/edits" {
+                IMAGE_EDITS_MAX_BODY_BYTES
+            } else {
+                MAX_BODY_BYTES
+            };
             let body = match tokio::select! {
                 _ = self.shutdown.cancelled() => {
                     return text_response(
@@ -34,7 +41,7 @@ impl VerifiedService for ProxyState {
                         "verifier stopped before the request could be read\n",
                     );
                 }
-                result = to_bytes(body, MAX_BODY_BYTES) => result,
+                result = to_bytes(body, body_limit) => result,
             } {
                 Ok(body) => body,
                 Err(_) => {
@@ -248,6 +255,15 @@ pub(super) fn managed_reporter(events: tokio::sync::mpsc::Sender<ProxyEvent>) ->
         let Some(context) = outcome.context else {
             return;
         };
+        let speech_characters = (outcome.verified == Some(true)
+            && outcome.path == "/v1/audio/speech")
+            .then(|| {
+                outcome
+                    .receipt
+                    .as_deref()
+                    .and_then(receipt_speech_characters)
+            })
+            .flatten();
         let _ = verdicts.send(ProxyEvent {
             generation: context.generation,
             request_id: context.request_id,
@@ -261,6 +277,7 @@ pub(super) fn managed_reporter(events: tokio::sync::mpsc::Sender<ProxyEvent>) ->
             receipt_id: outcome.receipt_id,
             receipt: outcome.receipt,
             verified: outcome.verified,
+            response_interruption: outcome.response_interruption,
             detail: outcome.detail,
             at: context.at,
             local_policy_applied: Some(outcome.local_policy_applied),
@@ -271,8 +288,25 @@ pub(super) fn managed_reporter(events: tokio::sync::mpsc::Sender<ProxyEvent>) ->
             cache_read_tokens: None,
             cache_write_tokens: None,
             cost_usd: None,
+            image_count: None,
+            audio_seconds: None,
+            speech_characters,
         });
     })
+}
+
+fn receipt_speech_characters(receipt: &str) -> Option<u64> {
+    let value: Value = serde_json::from_str(receipt).ok()?;
+    value
+        .get("event_log")?
+        .as_array()?
+        .iter()
+        .find(|event| event.get("type").and_then(Value::as_str) == Some("usage.reported"))
+        .and_then(|event| event.get("usage"))
+        .filter(|usage| usage.get("type").and_then(Value::as_str) == Some("characters"))
+        .and_then(|usage| usage.get("characters"))
+        .and_then(Value::as_u64)
+        .and_then(|characters| (1..=4096).contains(&characters).then_some(characters))
 }
 
 #[cfg(test)]
@@ -313,5 +347,24 @@ mod tests {
             rejection(&transcript),
             "Service verification failed: id-6 the channel actually used is bound to the attested keyset (TLS SPKI or E2EE key) [9.1(6)] — observed SPKI sha256:ab for https://tee.example is NOT an attested entry clients pin. The service's TLS certificate is not in its attested keyset. The operator must restart or fix the gateway; protection stays off."
         );
+    }
+
+    #[test]
+    fn speech_usage_reads_only_the_signed_receipt_event_shape() {
+        let receipt = r#"{"event_log":[{"type":"response.returned"},{"type":"usage.reported","usage":{"type":"characters","characters":42}}]}"#;
+        assert_eq!(receipt_speech_characters(receipt), Some(42));
+        assert_eq!(
+            receipt_speech_characters(
+                r#"{"event_log":[{"type":"usage.reported","usage":{"type":"tokens","characters":42}}]}"#
+            ),
+            None
+        );
+        assert_eq!(
+            receipt_speech_characters(
+                r#"{"event_log":[{"type":"usage.reported","usage":{"type":"characters","characters":4097}}]}"#
+            ),
+            None
+        );
+        assert_eq!(receipt_speech_characters("not json"), None);
     }
 }

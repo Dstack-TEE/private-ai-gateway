@@ -20,7 +20,12 @@ sequence: number, clientKeyRevision: number, clientKeyAvailable?: boolean,
  * Client connection state; the backend leaves this unset. `false`
  * without an `error` while the client is still starting the backend.
  */
-backendConnected?: boolean, wakeMonitorAvailable?: boolean, status: VerificationStatus,
+backendConnected?: boolean,
+/**
+ * Client state; the backend leaves this unset. `true` once a newer
+ * backend of this installation answers: the client must restart.
+ */
+appOutdated?: boolean, wakeMonitorAvailable?: boolean, status: VerificationStatus,
 /**
  * True while Settings is verifying a candidate configuration without
  * opening the forwarding session or turning protection on.
@@ -84,21 +89,30 @@ export type Protection = { phase: ProtectionPhase, title: string, tone: Tone, ac
 /**
  * What protection is doing, as the user sees it.
  */
-export type ProtectionPhase = "starting" | "reconnecting" | "localApiUnavailable" | "verifyingConfiguration" | "verifying" | "verificationFailed" | "interrupted" | "profileRequired" | "notProtected" | "configurationVerified" | "apiKeyRequired" | "protected";
+export type ProtectionPhase = "starting" | "reconnecting" | "appUpdated" | "localApiUnavailable" | "verifyingConfiguration" | "verifying" | "verificationFailed" | "interrupted" | "profileRequired" | "notProtected" | "configurationVerified" | "apiKeyRequired" | "protected";
 export type ProtectionAction = { operation: ProtectionOperation, label: string, enabled: boolean, };
 /**
  * What the protection switch and the tray's protection item do.
  */
 export type ProtectionOperation = "start" | "stop" | "setUpProfile";
 export type Tone = "success" | "warning" | "danger" | "neutral";
-export type VerificationCheck = { id: string, section: string, title: string, status: "pass" | "fail" | "skip" | "info", detail: string, };
+export type VerificationCheck = { id: string, section: string, title: string, status: "pass" | "fail" | "skip" | "info", detail: string,
+/**
+ * A passed check's caveat, such as a TCB status that needs attention.
+ */
+warning?: string, };
 export type ServiceIdentity = { teeType: string, trustLevel: string, keysetDigest: string, keysetNotAfter: number, tlsSpki?: string, source: SourceProvenance, serving: string, supportedE2eeVersions: Array<string>, };
 export type SourceProvenance = { repoUrl?: string, repoCommit?: string, imageDigest?: string, };
+/**
+ * Why response delivery ended early. The values are stored in the usage
+ * database, with revocation taking precedence when both causes are reported.
+ */
+export type ResponseInterruption = "clientCancelled" | "protectionRevoked";
 /**
  * One request seen by the local proxy: forwarded through the verifier (with
  * its receipt verdict) or answered locally (rejected before any receipt).
  */
-export type RequestActivity = { id: string, sessionId: string, method: string, path: string, model?: string, status: number, streamed: boolean, receiptId?: string, verified: boolean | null, detail: string, at: number,
+export type RequestActivity = { id: string, sessionId: string, method: string, path: string, model?: string, status: number, streamed: boolean, receiptId?: string, verified: boolean | null, responseInterruption?: ResponseInterruption, detail: string, at: number,
 /**
  * The connected agent that sent it, when it presented a token.
  */
@@ -116,14 +130,55 @@ rewritten?: boolean,
  * False means the request was rejected by the local proxy before any
  * bytes left the device.
  */
-leftDevice: boolean, inputTokens?: number, outputTokens?: number, cacheReadTokens?: number, cacheWriteTokens?: number, costUsd?: number, };
-export type UsageSummary = { requests: number, inputTokens: number, outputTokens: number, cacheReadTokens: number, cacheWriteTokens: number, costUsd: number, protected: number, blockedLocally: number, failedProof: number, };
+leftDevice: boolean, inputTokens?: number, outputTokens?: number, cacheReadTokens?: number, cacheWriteTokens?: number, costUsd?: number,
+/**
+ * Images an image generation returned, as billed.
+ */
+imageCount?: number,
+/**
+ * Billed seconds of audio a transcription reported.
+ */
+audioSeconds?: number,
+/**
+ * Unicode scalar characters billed by speech synthesis, from the signed receipt.
+ */
+speechCharacters?: number, };
+export type UsageSummary = { requests: number, inputTokens: number, outputTokens: number, cacheReadTokens: number, cacheWriteTokens: number, imageCount: number, audioSeconds: number, speechCharacters: number, costUsd: number, protected: number, blockedLocally: number, failedProof: number, };
 export type CatalogSummary = { revision: string, fetchedAt: number, models: Array<ModelSummary>,
 /**
  * Ids served by an earlier refresh that the service no longer lists.
  */
 removed: Array<string>, };
-export type ModelSummary = { id: string, name: string, supportedEndpoints?: Array<string>, contextLength?: number, maxOutputLength?: number, isTee?: boolean, inputPricePerMillion?: number, outputPricePerMillion?: number, cacheReadPricePerMillion?: number, cacheWritePricePerMillion?: number, inputModalities: Array<string>, outputModalities: Array<string>, capabilities: Array<string>, description?: string, };
+export type ModelSummary = { id: string, name: string,
+/**
+ * The Local API paths that serve the model.
+ */
+supportedEndpoints?: Array<string>, contextLength?: number, maxOutputLength?: number, isTee?: boolean,
+/**
+ * The service marks the model uncensored.
+ */
+uncensored?: boolean, inputPricePerMillion?: number, outputPricePerMillion?: number, cacheReadPricePerMillion?: number, cacheWritePricePerMillion?: number,
+/**
+ * USD per generated image, for image models.
+ */
+imagePrice?: number,
+/**
+ * USD per second of input audio, for transcription models.
+ */
+audioPricePerSecond?: number,
+/**
+ * USD per generated speech character.
+ */
+speechPricePerCharacter?: number, kind: ModelKind, inputModalities: Array<string>, outputModalities: Array<string>, capabilities: Array<string>, description?: string,
+/**
+ * When the service retires the model, in Unix seconds.
+ */
+deprecationDate?: number, };
+/**
+ * What a model returns, and so the endpoint that calls it; derived from its
+ * output modalities in the order the RedPill web catalog uses.
+ */
+export type ModelKind = "chat" | "image" | "transcription" | "embeddings" | "decisions" | "speech" | "rerank";
 export type ServiceProvider = "phala" | "redpill" | "custom";
 /**
  * A provider as the profile editor presents it.
@@ -145,7 +200,7 @@ export type ConfidentialProfileInput = { id: string, name: string, provider: Ser
 export type AccountWorkspace = { id: number, name: string, isDefault: boolean, };
 export type AccountLoginDetails = { auth: ProfileAuth, workspaces: Array<AccountWorkspace>, };
 export type AccountFunding = "credits" | "subscription";
-export type AccountBalance = { balanceUsd: string, canTopUp: boolean, organizationId: string | null, grantedUsd: string | null, scope: AccountScope, usedPercent: number | null, resetsAt: string | null, };
+export type AccountBalance = { balanceUsd: string | null, canTopUp: boolean, organizationId: string | null, grantedUsd: string | null, scope: AccountScope, usedPercent: number | null, resetsAt: string | null, planName: string | null, subscriptionInactive: boolean, };
 export type AccountBalanceTarget = { "kind": "login", id: string, } | { "kind": "profile", profileId: string, };
 export type LoginPresentation = { id: string, url: string, userCode: string | null, };
 export type StartConfig = { remoteUrl: string, };
@@ -231,7 +286,7 @@ alertsEnabled?: boolean, };
 /**
  * What a tray or menu item asks the main window to show or open.
  */
-export type NavigationTarget = "overview" | "agents" | "usage" | "settings" | "profiles" | "profile-setup" | "confirm-stop-all" | "confirm-codex-service-stop";
+export type NavigationTarget = "overview" | "agents" | "usage" | "models" | "settings" | "profiles" | "profile-setup" | "confirm-stop-all" | "confirm-codex-service-stop";
 /**
  * An action the tray or the menu bar started that failed, which the main
  * window reports.
@@ -452,11 +507,11 @@ export type UiEvent = keyof UiEventPayloads;
 export const ABOUT_LINKS: Record<AboutLink, string> = {"documentation":"https://github.com/Dstack-TEE/private-ai-gateway/blob/main/docs/quickstart.md","github":"https://github.com/Dstack-TEE/private-ai-gateway","aci":"https://github.com/Dstack-TEE/private-ai-gateway/blob/main/docs/attested-confidential-inference.md"};
 export const AGENTS: ReadonlyArray<{ id: string, name: string, website: string }> = [{"id":"claude-code","name":"Claude Code","website":"https://code.claude.com"},{"id":"codex","name":"Codex","website":"https://developers.openai.com/codex/cli/"},{"id":"dsh","name":"DeepSeek Harness","website":"https://deepseek-harness.github.io/deepseek-harness/"},{"id":"hermes","name":"Hermes Agent","website":"https://hermes-agent.nousresearch.com"},{"id":"pi","name":"Pi","website":"https://pi.dev"},{"id":"oh-my-pi","name":"Oh My Pi","website":"https://omp.sh"},{"id":"opencode","name":"OpenCode","website":"https://opencode.ai"},{"id":"openclaw","name":"OpenClaw","website":"https://openclaw.ai"}];
 export const API_KEY_PAGES: Partial<Record<ServiceProvider, string>> = {"phala":"https://cloud.phala.com/dashboard","redpill":"https://www.redpill.ai/dashboard"};
-export const SERVICE_PROVIDERS: Readonly<Record<ServiceProvider, ServiceProviderInfo>> = {"phala":{"id":"phala","label":"Phala","presetUrl":"https://inference.phala.com","keyLabel":"Phala API key","accountLogin":true,"workspaces":false},"redpill":{"id":"redpill","label":"RedPill","presetUrl":"https://tee.redpill.ai","keyLabel":"RedPill API key","accountLogin":true,"workspaces":true},"custom":{"id":"custom","label":"Custom","presetUrl":null,"keyLabel":"API key","accountLogin":false,"workspaces":false}};
+export const SERVICE_PROVIDERS: Readonly<Record<ServiceProvider, ServiceProviderInfo>> = {"phala":{"id":"phala","label":"Phala","presetUrl":"https://rapid.inference.phala.com","keyLabel":"Phala API key","accountLogin":true,"workspaces":false},"redpill":{"id":"redpill","label":"RedPill","presetUrl":"https://rapid.api.redpill.ai","keyLabel":"RedPill API key","accountLogin":true,"workspaces":true},"custom":{"id":"custom","label":"Custom","presetUrl":null,"keyLabel":"API key","accountLogin":false,"workspaces":false}};
 export const DEFAULT_SERVICE_PROVIDER: ServiceProvider = "redpill";
 export const BYLINE: string = "by dstack TEE";
-export const LOADING_STATE: AppState = {"sequence":0,"clientKeyRevision":0,"backendConnected":false,"status":"stopped","configurationVerification":false,"checks":[],"activity":[],"reconnecting":false,"verificationFailed":false,"sessionActive":false,"sessionUsage":{"requests":0,"inputTokens":0,"outputTokens":0,"cacheReadTokens":0,"cacheWriteTokens":0,"costUsd":0.0,"protected":0,"blockedLocally":0,"failedProof":0},"usageRevision":0,"config":{"remoteUrl":"https://tee.redpill.ai"},"profiles":[],"activeProfileId":"","localApi":{"listenAddress":"127.0.0.1","allowNetworkAccess":false,"port":4180},"apiKeySaved":false,"webUi":{"enabled":false,"listenAddress":"127.0.0.1","allowNetworkAccess":false,"port":4182},"configFiles":{"configPath":"","credentialsPath":"","warnings":[],"revision":0},"agentsRevision":0,"protection":{"phase":"starting","title":"Starting…","tone":"neutral","action":{"operation":"setUpProfile","label":"Add Profile…","enabled":false}}};
-export const UNAVAILABLE_STATE: AppState = {"sequence":0,"clientKeyRevision":0,"backendConnected":false,"status":"error","configurationVerification":false,"endpointError":"The background service stopped.","checks":[],"activity":[],"reconnecting":false,"verificationFailed":false,"sessionActive":false,"sessionUsage":{"requests":0,"inputTokens":0,"outputTokens":0,"cacheReadTokens":0,"cacheWriteTokens":0,"costUsd":0.0,"protected":0,"blockedLocally":0,"failedProof":0},"usageRevision":0,"error":"The background service is unavailable.","config":{"remoteUrl":"https://tee.redpill.ai"},"profiles":[],"activeProfileId":"","localApi":{"listenAddress":"127.0.0.1","allowNetworkAccess":false,"port":4180},"apiKeySaved":false,"webUi":{"enabled":false,"listenAddress":"127.0.0.1","allowNetworkAccess":false,"port":4182},"configFiles":{"configPath":"","credentialsPath":"","warnings":[],"revision":0},"agentsRevision":0,"protection":{"phase":"localApiUnavailable","title":"Local API unavailable","tone":"danger","action":{"operation":"setUpProfile","label":"Add Profile…","enabled":false}}};
+export const LOADING_STATE: AppState = {"sequence":0,"clientKeyRevision":0,"backendConnected":false,"status":"stopped","configurationVerification":false,"checks":[],"activity":[],"reconnecting":false,"verificationFailed":false,"sessionActive":false,"sessionUsage":{"requests":0,"inputTokens":0,"outputTokens":0,"cacheReadTokens":0,"cacheWriteTokens":0,"imageCount":0,"audioSeconds":0,"speechCharacters":0,"costUsd":0.0,"protected":0,"blockedLocally":0,"failedProof":0},"usageRevision":0,"config":{"remoteUrl":"https://rapid.api.redpill.ai"},"profiles":[],"activeProfileId":"","localApi":{"listenAddress":"127.0.0.1","allowNetworkAccess":false,"port":4180},"apiKeySaved":false,"webUi":{"enabled":false,"listenAddress":"127.0.0.1","allowNetworkAccess":false,"port":4182},"configFiles":{"configPath":"","credentialsPath":"","warnings":[],"revision":0},"agentsRevision":0,"protection":{"phase":"starting","title":"Starting…","tone":"neutral","action":{"operation":"setUpProfile","label":"Add Profile…","enabled":false}}};
+export const UNAVAILABLE_STATE: AppState = {"sequence":0,"clientKeyRevision":0,"backendConnected":false,"status":"error","configurationVerification":false,"endpointError":"The background service stopped.","checks":[],"activity":[],"reconnecting":false,"verificationFailed":false,"sessionActive":false,"sessionUsage":{"requests":0,"inputTokens":0,"outputTokens":0,"cacheReadTokens":0,"cacheWriteTokens":0,"imageCount":0,"audioSeconds":0,"speechCharacters":0,"costUsd":0.0,"protected":0,"blockedLocally":0,"failedProof":0},"usageRevision":0,"error":"The background service is unavailable.","config":{"remoteUrl":"https://rapid.api.redpill.ai"},"profiles":[],"activeProfileId":"","localApi":{"listenAddress":"127.0.0.1","allowNetworkAccess":false,"port":4180},"apiKeySaved":false,"webUi":{"enabled":false,"listenAddress":"127.0.0.1","allowNetworkAccess":false,"port":4182},"configFiles":{"configPath":"","credentialsPath":"","warnings":[],"revision":0},"agentsRevision":0,"protection":{"phase":"localApiUnavailable","title":"Background service stopped","tone":"danger","action":{"operation":"setUpProfile","label":"Add Profile…","enabled":false}}};
 export const WEB_UI_PASSWORD_MIN_LENGTH: number = 12;
 export const WEB_DISTRIBUTION: DistributionCapabilities = {"channel":"web","nativeUpdates":false,"cliRegistration":false,"accountPortalLinks":true,"sandboxHomeAccess":false,"launchAtLogin":false,"backgroundAtLogin":false,"notifications":false,"webUi":true};
 export const DEFAULT_LOCAL_API_CONFIG: ListenConfig = {"listenAddress":"127.0.0.1","allowNetworkAccess":false,"port":4180};

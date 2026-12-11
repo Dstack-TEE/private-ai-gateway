@@ -1,7 +1,7 @@
 //! The standalone `serve` control endpoint: list recorded exchanges and
 //! re-verify one on demand.
 
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use axum::body::Body;
 use axum::extract::Path;
@@ -25,7 +25,10 @@ pub(super) fn build_control_router(state: Arc<ProxyState>) -> Router {
 async fn control_list(
     axum::extract::State(state): axum::extract::State<Arc<ProxyState>>,
 ) -> Json<Value> {
-    let recorded = state.recorded.lock().expect("recorded ring poisoned");
+    let recorded = state
+        .recorded
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     Json(Value::Array(
         recorded
             .iter()
@@ -37,7 +40,7 @@ async fn control_list(
                     "status": exchange.status,
                     "streamed": exchange.streamed,
                     "truncated": matches!(&exchange.delivery, ResponseDelivery::Failed(_)),
-                    "cancelled": matches!(&exchange.delivery, ResponseDelivery::Cancelled),
+                    "cancelled": exchange.delivery.interruption().is_some(),
                     "at": exchange.at,
                     "verified": exchange.verified,
                 })
@@ -54,7 +57,10 @@ async fn control_verify(
     headers: HeaderMap,
 ) -> Response {
     let exchange = {
-        let recorded = state.recorded.lock().expect("recorded ring poisoned");
+        let recorded = state
+            .recorded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         recorded
             .iter()
             .rev()
@@ -81,6 +87,7 @@ async fn control_verify(
             receipt_id: Some(exchange.receipt_id.clone()),
             receipt,
             verified,
+            response_interruption: exchange.delivery.interruption(),
             detail,
             context: exchange.context.clone(),
             rewritten,
@@ -94,7 +101,7 @@ async fn control_verify(
             if let Some(entry) = state
                 .recorded
                 .lock()
-                .expect("recorded ring poisoned")
+                .unwrap_or_else(PoisonError::into_inner)
                 .iter_mut()
                 .rev()
                 .find(|entry| entry.receipt_id == id)
@@ -111,7 +118,7 @@ async fn control_verify(
             if let Some(entry) = state
                 .recorded
                 .lock()
-                .expect("recorded ring poisoned")
+                .unwrap_or_else(PoisonError::into_inner)
                 .iter_mut()
                 .rev()
                 .find(|entry| entry.receipt_id == id)

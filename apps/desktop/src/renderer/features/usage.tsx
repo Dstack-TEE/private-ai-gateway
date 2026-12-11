@@ -11,7 +11,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "../components/ui/tabs"
 import { UsageChart, type UsageMetric } from "../components/usage-chart";
 import { StateLabel } from "../components/state-label";
 import { HoverDetails } from "../components/hint";
-import { agentName, currency, formatTokens, outcomeOf, usageTokens } from "../lib/usage-presentation";
+import { agentName, formatAudioDuration, formatMediaUsage, formatTokens, hasMediaUsage, isStreamCancelled, outcomeOf, usageParts, usageTokens } from "../lib/usage-presentation";
 import { USAGE_PAGE_SIZES, USAGE_SEARCH_DEFAULTS, usageDateBounds, usageDateLabel, usageDateSearch, usageDateSelection, type UsageSearch } from "../lib/usage-dates";
 import { Field, FieldError, FieldLabel, FieldSet, FieldLegend } from "../components/ui/field";
 import { Alert, AlertDescription, AlertTitle } from "../components/ui/alert";
@@ -22,10 +22,10 @@ import { desktopApi } from "../lib/environment";
 import { ChoiceSelect } from "../components/choice-select";
 import type { RequestActivity, UsagePage } from "../../shared/contracts";
 import { useShell } from "../lib/shell";
-import { countOf, formatDay, formatTimestamp } from "../lib/format";
+import { countOf, currency, formatDay, formatTimestamp } from "../lib/format";
 import { VerificationVerdict } from "../components/verification-verdict";
 import { cn } from "../lib/utils";
-import { EmptyState } from "../components/detail";
+import { EmptyState, EvidenceCode, EvidenceTerm, EvidenceValue } from "../components/detail";
 
 const UsageDatePicker = lazy(() => import("../components/usage-date-picker").then((module) => ({ default: module.UsageDatePicker })));
 
@@ -33,7 +33,8 @@ const UsageTable = lazy(() => import("../components/usage-table").then((module) 
 
 export function UsageRow({ activity, onOpen }: { activity: RequestActivity; onOpen(): void }): React.JSX.Element {
   const outcome = outcomeOf(activity);
-  const tokens = usageTokens(activity);
+  // The row has room for one figure: billed media first, as it is what the request paid for.
+  const usage = usageParts(activity)[0];
   const timestamp = new Date(activity.at * 1_000);
   const actionId = useId();
   // The visible text names the row; the hidden commas pause between its parts.
@@ -47,7 +48,7 @@ export function UsageRow({ activity, onOpen }: { activity: RequestActivity; onOp
         <StateLabel tone={outcome.tone} text={outcome.label} />{pause}
         <code className="block flex-[1_0_100%] truncate text-xs wrap-anywhere text-muted-foreground">{activity.model ?? activity.path}{pause}</code>
       </span>
-      <UsageAmount value={tokens === undefined ? "—" : formatTokens(tokens)} unit="tokens" pause={pause} />
+      <UsageAmount value={usage?.value ?? "—"} unit={usage?.unit ?? "tokens"} pause={pause} />
       <UsageAmount value={activity.costUsd === undefined ? "—" : currency(activity.costUsd)} unit="cost" pause={pause} className="max-[620px]:hidden @max-[480px]:hidden" />
       <time className="grid min-w-17.5 flex-none text-right text-xs whitespace-nowrap text-muted-foreground tabular-nums max-[620px]:order-4 max-[620px]:flex-[1_0_100%] max-[620px]:pl-11 max-[440px]:pl-0" dateTime={timestamp.toISOString()}><span>{formatDay(timestamp.getTime())}</span><span>{formatTimestamp(timestamp.getTime())}</span></time>
       <span id={actionId} hidden>View receipt</span>
@@ -107,7 +108,7 @@ export function UsagePage(): React.JSX.Element {
     : <EmptyState text={`No requests in the ${usageDateLabel(range).toLowerCase()}. Requests appear here once your agents or tools use the Local API with protection on.`} />;
 
   return (
-    <div className="mx-auto min-h-full max-w-230">
+    <div className="mx-auto min-h-full max-w-230 @container/usage">
       <div className="grid grid-cols-[minmax(150px,0.8fr)_minmax(210px,1.25fr)_auto] items-end gap-2.5 max-[780px]:grid-cols-2 max-[440px]:grid-cols-1" role="group" aria-label="Usage filters">
         <Field><FieldLabel htmlFor="usage-agent">Agent</FieldLabel><ChoiceSelect id="usage-agent" label="Agent" className="w-full" value={agent} onChange={(value) => filter({ agent: value || undefined })} options={[{ value: "", label: "All agents" }, ...agentOptions.map((entry) => ({ value: entry, label: agentName(entry) }))]} /></Field>
         <Field><FieldLabel htmlFor="usage-model">Model</FieldLabel><ChoiceSelect id="usage-model" label="Model" className="w-full" value={model} onChange={(value) => filter({ model: value || undefined })} options={[{ value: "", label: "All models" }, ...modelOptions.map((entry) => ({ value: entry, label: entry }))]} /></Field>
@@ -144,7 +145,7 @@ export function UsagePage(): React.JSX.Element {
           <span role="status" aria-live="polite" className="min-w-32 text-center text-muted-foreground">
             Page {cursors.length}
             {page && page.items.length > 0
-              ? ` · ${(cursors.length - 1) * pageSize + 1}-${(cursors.length - 1) * pageSize + page.items.length} of ${page.summary.requests}`
+              ? ` · ${((cursors.length - 1) * pageSize + 1).toLocaleString()}–${((cursors.length - 1) * pageSize + page.items.length).toLocaleString()} of ${page.summary.requests.toLocaleString()}`
               : ""}
           </span>
           <IconButton
@@ -168,20 +169,24 @@ function UsageStats({ page }: { page?: UsagePage }): React.JSX.Element {
   const protectedRate = forwarded ? (summary?.protected ?? 0) / forwarded : 0;
   const failedOrRejected = (summary?.blockedLocally ?? 0) + (summary?.failedProof ?? 0);
   const stats = [
-    ["Requests", summary ? summary.requests.toLocaleString() : "—", summary ? `${failedOrRejected.toLocaleString()} failed or rejected` : "—"],
+    // Billed media goes with the requests, as on the RedPill web.
+    ["Requests", summary ? summary.requests.toLocaleString() : "—", summary
+      ? [`${failedOrRejected.toLocaleString()} failed or rejected`, formatMediaUsage(summary)].filter(Boolean).join(" · ")
+      : "—"],
     ["Tokens", summary ? formatTokens(totalTokens) : "—", summary ? `${formatTokens(summary.inputTokens)} in · ${formatTokens(summary.outputTokens)} out` : "—"],
-    ["Estimated cost", summary ? currency(summary.costUsd) : "—", "Based on model prices"],
-    ["Protected", forwarded ? `${Math.round(protectedRate * 100)}%` : "—", summary ? `${summary.protected} of ${forwarded} responses` : "—"],
+    ["Cost", summary ? currency(summary.costUsd) : "—", "As reported by the service"],
+    ["Protected", forwarded ? `${Math.round(protectedRate * 100)}%` : "—", summary ? `${summary.protected.toLocaleString()} of ${forwarded.toLocaleString()} responses` : "—"],
   ];
-  return <div className="mt-4 grid grid-cols-4 gap-4 max-[780px]:grid-cols-2">
-    {stats.map(([label, value, detail]) => <Card key={label} size="sm" className="min-w-0"><CardContent className="grid gap-1"><span className="text-xs text-muted-foreground">{label}</span><strong className="truncate text-xl font-semibold tabular-nums">{value}</strong><small className="truncate text-xs text-muted-foreground">{detail}</small></CardContent></Card>)}
+  return <div className="mt-4 grid grid-cols-4 gap-4 @max-[800px]/usage:grid-cols-2">
+    {stats.map(([label, value, detail]) => <Card key={label} size="sm" className="min-w-0"><CardContent className="grid gap-1"><span className="text-xs text-muted-foreground">{label}</span><strong className="truncate text-xl font-semibold tabular-nums">{value}</strong><small className="text-xs text-muted-foreground">{detail}</small></CardContent></Card>)}
   </div>;
 }
 
 function Evidence({ activity }: { activity: RequestActivity }): React.JSX.Element {
   const outcome = outcomeOf(activity);
+  const cancelled = isStreamCancelled(activity);
   const receiptVerified = activity.leftDevice && activity.verified === true && Boolean(activity.receiptId);
-  const ReceiptIcon = !activity.leftDevice ? Ban : receiptVerified ? ShieldCheck : ShieldX;
+  const ReceiptIcon = cancelled ? outcome.icon : !activity.leftDevice ? Ban : receiptVerified ? ShieldCheck : ShieldX;
   const failed = activity.leftDevice && (activity.status < 200 || activity.status >= 300);
   const deliveryUnconfirmed = activity.leftDevice
     && activity.verified !== false
@@ -200,8 +205,8 @@ function Evidence({ activity }: { activity: RequestActivity }): React.JSX.Elemen
     <VerificationVerdict
       tone={verdictTone}
       icon={ReceiptIcon}
-      title={!activity.leftDevice ? "Request kept on this device" : receiptVerified ? "Signed receipt verified" : activity.verified === false ? "Receipt verification failed" : "No verified receipt"}
-      detail={!activity.leftDevice ? "Nothing was sent to the provider. No remote receipt is needed." : activity.verified === false ? "Receipt audit failed. Content may already have reached the client and cannot be retracted. See the recorded reason below." : receiptVerified ? "The signed receipt matches the request and response bytes recorded by the verifier." : "No successful verification result is recorded for this request."}
+      title={cancelled ? "Response stream cancelled" : !activity.leftDevice ? "Request kept on this device" : receiptVerified ? "Signed receipt verified" : activity.verified === false ? "Receipt verification failed" : "No verified receipt"}
+      detail={cancelled ? activity.detail : !activity.leftDevice ? "Nothing was sent to the provider. No remote receipt is needed." : activity.verified === false ? "Receipt audit failed. Content may already have reached the client and cannot be retracted. See the recorded reason below." : receiptVerified ? "The signed receipt matches the request and response bytes recorded by the verifier." : "No successful verification result is recorded for this request."}
     />
     <dl className="grid grid-cols-[82px_minmax(0,1fr)] gap-x-4 gap-y-4.5 text-sm max-[440px]:grid-cols-1">
       <EvidenceTerm>Request</EvidenceTerm>
@@ -225,8 +230,14 @@ function Evidence({ activity }: { activity: RequestActivity }): React.JSX.Elemen
       <EvidenceTerm>Usage</EvidenceTerm>
       <EvidenceValue>
         <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-2 tabular-nums">
-          <EvidenceTerm>Input tokens</EvidenceTerm><EvidenceValue className="text-right">{activity.inputTokens?.toLocaleString() ?? <MissingUsage activity={activity} />}</EvidenceValue>
-          <EvidenceTerm>Output tokens</EvidenceTerm><EvidenceValue className="text-right">{activity.outputTokens?.toLocaleString() ?? <MissingUsage activity={activity} />}</EvidenceValue>
+          {activity.imageCount !== undefined && <><EvidenceTerm>Images</EvidenceTerm><EvidenceValue className="text-right">{activity.imageCount.toLocaleString()}</EvidenceValue></>}
+          {activity.audioSeconds !== undefined && <><EvidenceTerm>Audio</EvidenceTerm><EvidenceValue className="text-right">{formatAudioDuration(activity.audioSeconds)}</EvidenceValue></>}
+          {activity.speechCharacters !== undefined && <><EvidenceTerm>Characters</EvidenceTerm><EvidenceValue className="text-right">{activity.speechCharacters.toLocaleString()}</EvidenceValue></>}
+          {/* A media request's zero token counts are left out, as on the RedPill web. */}
+          {(!hasMediaUsage(activity) || Boolean(usageTokens(activity))) && <>
+            <EvidenceTerm>Input tokens</EvidenceTerm><EvidenceValue className="text-right">{activity.inputTokens?.toLocaleString() ?? <MissingUsage activity={activity} />}</EvidenceValue>
+            <EvidenceTerm>Output tokens</EvidenceTerm><EvidenceValue className="text-right">{activity.outputTokens?.toLocaleString() ?? <MissingUsage activity={activity} />}</EvidenceValue>
+          </>}
           {activity.cacheReadTokens !== undefined && <><EvidenceTerm>Cache read</EvidenceTerm><EvidenceValue className="text-right">{activity.cacheReadTokens.toLocaleString()}</EvidenceValue></>}
           {activity.cacheWriteTokens !== undefined && <><EvidenceTerm>Cache write</EvidenceTerm><EvidenceValue className="text-right">{activity.cacheWriteTokens.toLocaleString()}</EvidenceValue></>}
           {activity.costUsd !== undefined && <><EvidenceTerm>Cost</EvidenceTerm><EvidenceValue className="text-right">{currency(activity.costUsd)}</EvidenceValue></>}
@@ -245,7 +256,7 @@ function Evidence({ activity }: { activity: RequestActivity }): React.JSX.Elemen
         </>
       )}
     </dl>
-    {activity.detail && (activity.leftDevice && [402, 403, 429].includes(activity.status)
+    {!cancelled && activity.detail && (activity.leftDevice && [402, 403, 429].includes(activity.status)
       ? <p className="text-sm break-words">{activity.detail}</p>
       : <ProofNote label="Verification details" title="Verification details" className="break-words whitespace-pre-wrap">{activity.detail}</ProofNote>)}
     {activity.leftDevice && <ProofNote label="Verification scope" title="What verification checks">
@@ -253,18 +264,6 @@ function Evidence({ activity }: { activity: RequestActivity }): React.JSX.Elemen
     </ProofNote>}
     </>
   );
-}
-
-function EvidenceTerm({ children }: React.PropsWithChildren): React.JSX.Element {
-  return <dt className="font-semibold text-muted-foreground max-[440px]:mt-1.25">{children}</dt>;
-}
-
-function EvidenceValue({ className, children }: React.PropsWithChildren<{ className?: string }>): React.JSX.Element {
-  return <dd className={cn("min-w-0 select-text wrap-anywhere text-muted-foreground", className)}>{children}</dd>;
-}
-
-function EvidenceCode({ children }: React.PropsWithChildren): React.JSX.Element {
-  return <code className="mt-0.5 block text-muted-foreground">{children}</code>;
 }
 
 function ProofNote({ label, title, className, children }: React.PropsWithChildren<{ label: string; title: string; className?: string }>): React.JSX.Element {
@@ -335,6 +334,8 @@ function MissingUsage({ activity }: { activity: Pick<RequestActivity, "leftDevic
     ? "This request was blocked locally before forwarding. There is no provider token usage to report."
     : activity.path === "/v1/messages/count_tokens"
       ? "This endpoint counts a prompt’s tokens; it does not return an inference usage report."
-      : "No token count was recorded. The provider may omit usage, or the response may be incomplete or too large to capture. Missing counts are not estimated.";
+      : /^\/v1\/(images|audio)\//.test(activity.path)
+        ? "No usage was recorded for this response. It may have failed or been incomplete. Missing usage is not estimated."
+        : "No token count was recorded. The provider may omit usage, or the response may be incomplete or too large to capture. Missing counts are not estimated.";
   return <HoverDetails value={<span className="text-muted-foreground">{notApplicable ? "Not applicable" : "Unavailable"}</span>}>{explanation}</HoverDetails>;
 }

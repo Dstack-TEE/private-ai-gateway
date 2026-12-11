@@ -34,6 +34,8 @@ Minimal container configuration:
 | `state_dir` | string | `/var/lib/private-ai-gateway` | Writable directory owned by one gateway process. An empty string is rejected. |
 | `upstream_config_seed_path` | string | unset | Read-only upstream JSON copied to `<state_dir>/upstreams.json` only when the active file is missing or whitespace-only. |
 | `upstream_pull` | object | unset | Authenticated HTTPS source for the complete runtime upstream config. See [Upstream pull](#upstream-pull). |
+| `accepted_releases` | object | unset | A signed list of accepted `phala-direct` releases: where it is published and which workflow must have signed it. Requires `accepted_releases_seed_path`. See [Accepted releases](#accepted-releases). |
+| `accepted_releases_seed_path` | string | unset | Read-only copy of the list to start from. Its `sequence` is the lowest the gateway will ever put in force. Required with `accepted_releases`, and a startup error without it. |
 | `admin_token` | string | unset | Bearer token for the upstream admin API. Admin routes return `404` when unset. |
 | `admin_token_sha256` | hex string | unset | SHA-256 the admin token must match, whether it comes from `admin_token`, `PRIVATE_AI_GATEWAY_ADMIN_TOKEN`, or `PRIVATE_AI_GATEWAY_ADMIN_TOKEN_FILE`. Startup fails on a missing or mismatched token. |
 | `keyset_not_after_seconds` | positive integer | `2592000` | Lifetime of a sealed workload keyset. The gateway re-seals the same keys with a fresh `not_after` once half the lifetime has passed, so the served keyset digest changes then. Zero is rejected. |
@@ -46,7 +48,7 @@ Minimal container configuration:
 | `middleware` | object | unset | Enables the in-process middleware and external control-plane client. See [Middleware fields](#middleware-fields). |
 | `privatemode_proxy` | object | unset | Static policy for an official Privatemode proxy co-deployed in the measured Compose. Required before a `privatemode` route can load. See [Privatemode proxy](#privatemode-proxy). |
 | `allow_stale_tcb` | boolean | `false` | Admit a `phala-direct` upstream whose platform TCB status is not `UpToDate`, as long as it is not `Revoked`. The session records the stale status and refutes `tcb_up_to_date`. When false, any status other than `UpToDate` fails verification. Upstream config cannot set this. See [Phala direct verification](providers/phala-direct/verification.md#verification-algorithm). |
-| `accepted_dstack_kms_root_ca_public_keys` | string array | The Phala, Base and Ethereum KMSes published at [cloud.phala.com/reference-values](https://cloud.phala.com/reference-values) | Root CA public keys, as lowercase hex of the DER SubjectPublicKeyInfo, of the dstack KMSes a `phala-direct` upstream may boot its keys from. An upstream that booted from any other key provider fails verification. Setting it replaces the default; an empty list rejects every `phala-direct` upstream. Upstream config cannot set this. Not the same as the per-upstream `accepted_dstack_kms_root_public_keys`, which holds KMS root signing keys for `aci-service`. See [Phala direct verification](providers/phala-direct/verification.md#kms). |
+| `accepted_dstack_kms_root_ca_public_keys` | string array | The Phala, Base, Ethereum and Fast Ethereum KMSes published at [cloud.phala.com/reference-values](https://cloud.phala.com/reference-values) | Root CA public keys, as lowercase hex of the DER SubjectPublicKeyInfo, of the dstack KMSes a `phala-direct` upstream may boot its keys from. An upstream that booted from any other key provider fails verification. Setting it replaces the default; an empty list rejects every `phala-direct` upstream. Upstream config cannot set this. Not the same as the per-upstream `accepted_dstack_kms_root_public_keys`, which holds KMS root signing keys for `aci-service`. See [Phala direct verification](providers/phala-direct/verification.md#kms). |
 | `accepted_dstack_app_ids` | object | unset | dstack app IDs a `phala-direct` upstream may run as, keyed by the root CA public key of the KMS that serves them. Each key must also be in `accepted_dstack_kms_root_ca_public_keys`; each value is a list of 20-byte app IDs as 40 lowercase hex characters without `0x`. When set, the RTMR3-measured app ID must be listed under the attested KMS. Unset leaves the app ID unchecked, and the gateway logs a warning at startup. An empty object rejects every `phala-direct` upstream. Upstream config cannot set this, and per-upstream `app-id:` subjects do not widen it. See [Phala direct verification](providers/phala-direct/verification.md#app-id). |
 | `allow_non_tee_domains` | string array | `[]` | Hostnames whose requests may reach non-TEE upstreams. Every other hostname is TEE-only. Entries are hostnames without a scheme, port, or path, matched lowercase; an invalid entry is a startup error. See [TEE-only hostnames](#tee-only-hostnames). |
 | `upstream_verification_concurrency` | positive integer | `4` | Maximum concurrent background verifier-cache refreshes, including initial verification. Limits pressure on the shared verifier sidecar; request-time verification is independent. |
@@ -136,6 +138,109 @@ file and in-memory router are atomically replaced. Invalid responses and HTTP
 or TLS failures retain the last valid local config. An unchanged digest is not
 rewritten. On a new replica whose local config is empty, failure of the initial
 pull aborts startup so an empty router cannot enter the load-balancer pool.
+When a pull installs a new configuration, added and edited upstreams with
+verifier routes start with empty caches. Editing any field, including model
+mappings and routing fields, rebuilds that upstream's verifier. Upstreams whose
+full configuration is unchanged retain their caches, and warm successful
+entries keep their expiry-based schedule. Failing targets lose retry deferral.
+In-flight refreshes are canceled, and targets that are still due are retried
+under the new configuration.
+
+## Accepted releases
+
+Upstream routes and their `accepted_subjects` are runtime config: they come
+from the admin API or `upstream_pull`. `accepted_releases` adds a check whose
+policy does not: the static, measured config names a list published elsewhere
+and the workflow that signs it, and the gateway holds `phala-direct` upstreams
+to what that list says.
+
+| Field | Type | Default | Contract |
+| --- | --- | --- | --- |
+| `accepted_releases.url` | string | required | HTTPS URL of the list. |
+| `accepted_releases.signer_identity` | string | required | Identity of the GitHub Actions workflow that signs the list, as written in the signing certificate: `https://github.com/<owner>/<repo>/.github/workflows/<file>.yml@refs/heads/<branch>`. The repository in it is also where the signature is fetched from. Any other shape is a startup error. |
+| `accepted_releases.refresh_seconds` | positive integer | `300` | Polling cadence. Replicas apply ±10% jitter; failures retry with bounded exponential backoff. |
+| `accepted_releases.request_timeout_seconds` | positive integer | `30` | Timeout of each fetch. |
+
+The list:
+
+```json
+{
+  "schema": "accepted-releases/v1",
+  "sequence": 7,
+  "workloads": {
+    "example": {
+      "models": ["org/model"],
+      "enforce": true,
+      "releases": [
+        {
+          "release": "example/2026-01-01",
+          "apps": [
+            {"kms": "base", "app_id": "<40 lowercase hex>", "compose_hash": "<64 lowercase hex>"}
+          ]
+        }
+      ]
+    }
+  }
+}
+```
+
+A workload names the models it serves, the releases accepted for them, and for
+each release the dstack apps it covers, each named by its KMS and app ID, with
+the compose hash it measures to there. The gateway holds an upstream to the
+compose hashes; the KMS and app ID are checked for shape only. A list with an unknown
+member or another `schema` is refused whole. A model named by two workloads
+accepts the releases of both, and the two must agree on `enforce`.
+
+**The check.** For a request that requires verification and asks for a model
+whose workload has `enforce: true`, the upstream that serves it must be a
+verified `phala-direct` upstream whose measured compose hash is one of that
+model's accepted hashes. Any other upstream is refused before the request
+leaves the gateway, with the failure `provenance_not_accepted`; in middleware
+mode the next candidate is tried. The key is the model the client asked for,
+compared without regard to case, and not the route or upstream type chosen for
+the request, so the check cannot be stepped around by routing the model
+elsewhere. It holds for the names the list gives a model: list every name a
+model is served under, because a request under another name is not held to the
+list. A request that names no model is held to the list by the model of
+the upstream chosen for it. A model the list does not name, a workload with
+`enforce: false`, and a request that does not require verification are never
+refused by this check. Per-upstream `accepted_subjects` still apply: an
+upstream must pass both.
+
+**The signature.** The gateway fetches the list, then the GitHub artifact
+attestation for its SHA-256 from
+`https://api.github.com/repos/<owner>/<repo>/attestations/sha256:<digest>`,
+and accepts the list only if a Sigstore bundle shows that `signer_identity`
+signed exactly those bytes on a GitHub-hosted runner. Nothing is trusted
+because of where it was fetched from. Sigstore's trust root is refreshed when
+it can be reached and otherwise taken from the copy already on disk.
+The attestation is fetched only when the list's digest changes.
+
+**Sequence.** `sequence` only moves forward: a verified list whose bytes
+differ from the one in force is refused unless its `sequence` is higher. Every
+change to the list, a revocation included, must raise it. The seed is the floor, so a
+gateway that lost its state cannot be handed an older signed list in which a
+since-revoked release is still accepted. The seed is part of the measured
+deployment and is not signature-checked. Ship a seed at least as new as the
+last revocation.
+
+**Failures.** A failed fetch or verification keeps the list in force; there
+is no expiry. A verified list is kept at `<state_dir>/accepted-releases.json`
+and used at the next start when it was verified for the same `signer_identity`
+and is not older than the seed (the first refresh after a restart still
+verifies the signature once); failing to write it does not stop the list taking
+effect. Startup waits at most 20 seconds for the first refresh and continues on
+the list it has.
+
+**What clients see.** `GET /v1/accepted-releases` returns the list in force
+and `verified_at`, the Unix time a refresh last confirmed it is the signed
+list now published; `null` means the gateway has not confirmed it since it
+started. A client matches the `compose_hash` in a `phala-direct` session
+against the list to see which release an upstream runs.
+
+Accept a new release before revoking the one it replaces, and turn `enforce`
+on only after every node of the workload runs an accepted release: once it is
+on, a node running anything else serves no request that requires verification.
 
 ## Downstream TLS binding
 

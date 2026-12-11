@@ -1,9 +1,10 @@
-import React, { memo } from "react";
-import { ChevronDown, CircleHelp, Info, Plus, RefreshCw, Settings } from "lucide-react";
+import React, { memo, useSyncExternalStore } from "react";
+import { ChevronDown, CircleHelp, Info, Plus, RefreshCw, RotateCw, Settings, TriangleAlert } from "lucide-react";
 import { Link } from "@tanstack/react-router";
 import { Button, buttonVariants } from "../components/ui/button";
 import { StateLabel } from "../components/state-label";
-import { currency, formatTokens } from "../lib/usage-presentation";
+import { formatMediaUsage, formatTokens } from "../lib/usage-presentation";
+import { currency } from "../lib/format";
 import { Card, CardHeader, CardTitle, CardDescription, CardAction, CardContent } from "../components/ui/card";
 import { Separator } from "../components/ui/separator";
 import { IconButton } from "../components/controls";
@@ -17,8 +18,9 @@ import { ProtectedControl, ProtectionStatus } from "../components/protection";
 import { ServiceLogo } from "../components/brand";
 import { AccountBalanceValue } from "../components/account-tools";
 import { toneTextClass } from "../lib/tone";
-import { activeProfile, checkTitle } from "../lib/protection";
+import { activeProfile, checkSubject } from "../lib/protection";
 import { cn } from "../lib/utils";
+import { brand } from "../brand/brand";
 
 const TLS_TRACKS = [
   "17 03 03 00 f4   9f3a c1e0 7b42 d5a8 0e6f 2c91 4d17 e8b3 5a0c f9d2 61b7 a3e4 b8c5 0f2e 93d1 7a46 e5b0 1c8d",
@@ -59,7 +61,7 @@ export function OverviewPage(): React.JSX.Element {
           <div className="grid grid-rows-[repeat(4,minmax(calc(2rem+1.25rem+2px),auto))] gap-3">
             {/* Explains Home access before the system asks for it, as the Agents page does. */}
             {agents.accessStatus !== "authorized" ? <AgentAccessNotice className="row-span-full self-start" status={agents.accessStatus} busy={agents.authorizing} onAuthorize={agents.requestAccess} />
-              : !agents.agents.some((agent) => agent.installed) ? <EmptyState className="row-span-full" text={agents.problem ? "Agent detection unavailable" : "No agents detected"} />
+              : !agents.agents.some((agent) => agent.installed) ? <EmptyState className="row-span-full" text={agents.problem ? "Agent detection unavailable" : agents.detecting ? "Detecting agents…" : "No agents detected"} />
               : previewAgents.map((agent) => (
               <AgentRow
                 key={agent.id}
@@ -98,9 +100,13 @@ function StatusSurface(): React.JSX.Element {
   const protection = state.protection;
   const protectedNow = protection.phase === "protected";
   const profile = activeProfile(state);
-  // The card names the failed check and the start of its reason; the privacy dialog has the full reason.
+  // The card names the failed check and its reason; the privacy dialog has every check.
   const failedCheck = protection.phase === "verificationFailed" ? state.checks.find((check) => check.status === "fail") : undefined;
+  // A check can pass with a caveat, such as a TCB status that needs attention.
+  const warning = protectedNow ? state.checks.find((check) => check.status === "pass" && check.warning)?.warning : undefined;
   const backendDown = state.backendConnected === false;
+  // A newer backend replaced the one this app started with: only a relaunch catches up.
+  const appUpdated = state.appOutdated === true;
   return (
     <Card size="sm" role="region" className={cn(
       "relative isolate min-h-36 min-w-0 transition-colors duration-200 ease-out motion-reduce:transition-none",
@@ -110,44 +116,75 @@ function StatusSurface(): React.JSX.Element {
       <CardContent className="relative z-2 grid w-full flex-1 grid-cols-[minmax(0,1fr)_44px] grid-rows-[auto_1fr] gap-x-3 gap-y-2">
         <div className={cn("col-start-1 row-start-1 min-w-0 transition-colors duration-200 ease-out motion-reduce:transition-none", toneTextClass[protection.tone])}>
           <ProtectionStatus state={state} variant="card" />
-          {failedCheck && <p className="mt-1 truncate text-xs text-muted-foreground">Failed check: {checkTitle(failedCheck)} — {failedCheck.detail}</p>}
+          {failedCheck && <div className="mt-1 grid gap-0.5 text-xs text-muted-foreground wrap-anywhere">
+            <p className="font-medium text-foreground">Check did not pass: {checkSubject(failedCheck)}</p>
+            <p className="select-text">{failedCheck.detail}</p>
+          </div>}
+          {warning && <p className="mt-1 flex items-start gap-1.5 text-xs text-warning wrap-anywhere"><TriangleAlert size={14} className="flex-none" aria-hidden="true" /><span><span className="sr-only">Warning: </span>{warning}</span></p>}
           {/* The problem is the title; the cause and the way out follow it (Windows' error message guidelines). */}
           {backendDown && state.error && <div className="mt-1 grid gap-0.5 text-xs text-muted-foreground wrap-anywhere">
-            {state.endpointError && <p className="font-medium text-foreground">{state.endpointError}</p>}
-            <p>Details: {state.error}</p>
-            <p>Start the background service to continue. If it keeps stopping, export diagnostics from Settings and report the problem.</p>
+            {appUpdated ? <>
+              <p className="font-medium text-foreground">{brand.productName} was updated.</p>
+              <p>Restart the app to use the new version. The background service keeps running.</p>
+            </> : <>
+              <p>Details: {state.error}</p>
+              <p>Start the background service to continue. If it keeps stopping, export diagnostics from Settings and report the problem.</p>
+            </>}
           </div>}
         </div>
+        {/* Before the row below in the DOM, so focus follows the visual order. */}
+        <ProtectedControl variant="card" className="col-start-2 row-start-1 min-h-8 self-start justify-self-end" state={state} pending={shell.protectionPending} onToggle={shell.toggleProtection} />
         <div className="col-span-full row-start-2 flex min-w-0 items-center gap-2 self-end">
-        {backendDown ? <Button variant="outline" size="sm" disabled={shell.startingBackend} onClick={shell.startBackend}><RefreshCw className={shell.startingBackend ? "animate-control-spin" : undefined} aria-hidden="true" />{shell.startingBackend ? "Starting…" : "Start Background Service"}</Button> : <>
+        {appUpdated && shell.relaunch ? <Button variant="outline" size="sm" onClick={shell.relaunch}><RotateCw aria-hidden="true" />Restart App</Button>
+        : backendDown ? <Button variant="outline" size="sm" disabled={shell.startingBackend} onClick={shell.startBackend}><RefreshCw className={shell.startingBackend ? "animate-control-spin" : undefined} aria-hidden="true" />{shell.startingBackend ? "Starting…" : "Start Background Service"}</Button> : <>
         {/* On the card's surface in both themes, without the outline button's light hover fill. */}
         <Button id="overview-profile" variant="outline" size="sm" className="w-[min(140px,100%)] min-w-0 bg-card hover:bg-card dark:bg-card" aria-label={profile ? `Profiles: ${profile.name}` : "Add Profile…"} aria-haspopup="dialog" onClick={shell.openProfiles}>
           {profile ? <ServiceLogo provider={profile.provider} className="size-5" /> : <Plus aria-hidden="true" />}
           <span className="min-w-0 flex-1 truncate text-left">{profile?.name ?? "Add Profile…"}</span>
           {profile && <ChevronDown aria-hidden="true" />}
         </Button>
-        {profile?.auth.kind === "oauth" && <AccountBalanceValue provider={profile.provider} target={{ kind: "profile", profileId: profile.id }} credentialRef={profile.credentialRef} funding={profile.auth.funding} enabled={protectedNow} />}
+        {profile && (profile.auth.kind === "oauth" || (protectedNow && profile.credentialSaved)) && <AccountBalanceValue
+          provider={profile.provider} target={{ kind: "profile", profileId: profile.id }} credentialRef={profile.credentialRef}
+          funding={profile.auth.kind === "oauth" ? profile.auth.funding : undefined}
+          gatewayUrl={profile.auth.kind === "apiKey" ? profile.remoteUrl : undefined} enabled={protectedNow} />}
         <IconButton size="icon-sm" label="Privacy verification" aria-haspopup="dialog" onClick={() => shell.openDialog({ kind: "privacy" })}><Info aria-hidden="true" /></IconButton>
         </>}
         </div>
-        <ProtectedControl variant="card" className="col-start-2 row-start-1 min-h-8 self-start justify-self-end" state={state} pending={shell.protectionPending} onToggle={shell.toggleProtection} />
       </CardContent>
     </Card>
   );
 }
 
 /**
- * Encrypted records behind the protected status. It stays still: moving
- * decoration that runs over five seconds would need a pause control (WCAG
- * 2.2.2 Pause, Stop, Hide). Alternate rows end at the right edge.
+ * Encrypted records drifting behind the protected status, alternate rows in
+ * opposite directions. Only transform moves; the stream pauses while the
+ * window is hidden or protection is off. Under reduced motion it stands still
+ * with alternate rows ending at the right edge, and forced colors hide it.
  */
 const TrackLayer = memo(function TrackLayer({ active }: { active: boolean }): React.JSX.Element {
+  const visible = useSyncExternalStore(subscribeVisibility, () => !document.hidden);
   return (
-    <div className={cn("pointer-events-none absolute inset-0 z-1 grid grid-rows-11 items-center overflow-hidden py-2 text-[color-mix(in_srgb,var(--muted-foreground)_5%,var(--card))] [mask-image:linear-gradient(to_right,transparent,#000_12%,#000_88%,transparent)] transition-opacity duration-500 motion-reduce:transition-none", active ? "opacity-100" : "opacity-0")} aria-hidden="true">
-      {TLS_TRACKS.map((line, index) => <div key={line} className={cn("flex min-w-0 overflow-hidden font-mono text-xs leading-4.5 whitespace-nowrap", index % 2 === 1 && "justify-end")}>{line}</div>)}
+    <div className={cn("pointer-events-none absolute inset-0 z-1 grid grid-rows-11 forced-colors:hidden items-center overflow-hidden py-2 text-[color-mix(in_srgb,var(--muted-foreground)_5%,var(--card))] [mask-image:linear-gradient(to_right,transparent,#000_12%,#000_88%,transparent)] transition-opacity duration-500 motion-reduce:transition-none", active ? "opacity-100" : "opacity-0")} aria-hidden="true">
+      {TLS_TRACKS.map((line, index) => <TrackRow key={line} text={line} reverse={index % 2 === 1} running={active && visible} />)}
     </div>
   );
 });
+
+function subscribeVisibility(onChange: () => void): () => void {
+  document.addEventListener("visibilitychange", onChange);
+  return () => document.removeEventListener("visibilitychange", onChange);
+}
+
+/** Two copies of the record side by side, so a shift by half the width loops seamlessly. */
+function TrackRow({ text, reverse, running }: { text: string; reverse: boolean; running: boolean }): React.JSX.Element {
+  return (
+    <div className={cn("flex min-w-0 items-center overflow-hidden font-mono text-xs leading-4.5 whitespace-nowrap", reverse && "motion-reduce:justify-end")}>
+      <div className={cn("flex w-max motion-reduce:animate-none", reverse ? "animate-track-right" : "animate-track-left", running ? "[animation-play-state:running]" : "[animation-play-state:paused]")}>
+        <span className="flex-none pr-8 motion-reduce:pr-0">{text}</span><span className="flex-none pr-8 motion-reduce:hidden">{text}</span>
+      </div>
+    </div>
+  );
+}
 
 function OverviewModule({
   title,
@@ -216,14 +253,18 @@ function SessionSummary({ summary, active }: { summary: UsageSummary; active: bo
       <CardHeader><CardTitle><h2 id="session-usage-heading" className="text-base font-medium">Current session</h2></CardTitle></CardHeader>
     <CardContent className="mt-auto flex min-w-0 items-stretch gap-3" role="group" aria-label="Usage in this session">
       {[
-        ["Requests", active ? summary.requests.toLocaleString() : "—"],
+        // Billed media, once the session has some, goes under the requests, as on the RedPill web.
+        ["Requests", active ? summary.requests.toLocaleString() : "—", active ? formatMediaUsage(summary) : ""],
         ["Tokens", active ? formatTokens(totalTokens) : "—"],
-        ["Estimated cost", active ? currency(summary.costUsd) : "—"],
-      ].map(([label, value], index) => <React.Fragment key={label}>
+        ["Cost", active ? currency(summary.costUsd) : "—"],
+      ].map(([label, value, detail], index) => <React.Fragment key={label}>
         {index > 0 && <Separator orientation="vertical" className="h-auto self-stretch" />}
-        <div className="flex min-w-0 flex-1 flex-col justify-between gap-2">
+        <div className="flex min-w-0 flex-1 flex-col gap-2">
           <span className="text-xs text-muted-foreground">{label}</span>
-          <strong className="truncate text-xl font-semibold tabular-nums">{value}</strong>
+          <span className="grid gap-0.5">
+            <strong className="truncate text-xl font-semibold tabular-nums">{value}</strong>
+            {detail && <small className="text-xs text-muted-foreground">{detail}</small>}
+          </span>
         </div>
       </React.Fragment>)}
     </CardContent>

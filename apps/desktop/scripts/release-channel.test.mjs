@@ -12,8 +12,8 @@ import {
 import { runtimeBuildVersion } from "./distribution.mjs";
 
 test("channels require canonical matching versions and release metadata", () => {
-  assert.equal(releaseChannel("0.2.0-beta.1").feedTag, "desktop-updates-beta");
-  assert.equal(releaseChannel("0.2.0", "stable").feedTag, "desktop-updates-stable");
+  assert.equal(releaseChannel("0.2.0-beta.1").tag, "desktop-v0.2.0-beta.1");
+  assert.equal(releaseChannel("0.2.0", "stable").tag, "desktop-v0.2.0");
   for (const version of ["0.2.0", "v0.2.0-beta.1", "0.2.0-beta.0", "0.2.0-beta.01", "0.2.0-rc.1", "0.2.0-beta.1+build", "01.2.0-beta.1"]) assert.throws(() => releaseChannel(version));
   assert.throws(() => releaseChannel("0.2.0-beta.1", "stable"));
   assert.throws(() => releaseChannel("0.2.0", "unknown"));
@@ -49,16 +49,21 @@ test("release-please bumps every manifest that carries the app version", async (
   }
 });
 
-test("feeds advance using SemVer; the beta feed also carries stable releases", () => {
-  assert.equal(shouldAdvance("0.2.0-beta.10", "0.2.0-beta.2", "beta"), true);
-  assert.equal(shouldAdvance("0.2.0-beta.2", "0.2.0-beta.10", "beta"), false);
-  assert.equal(shouldAdvance("0.2.0-beta.2", "0.2.0-beta.2", "beta"), false);
+test("shared feed rules", async () => {
+  const fixtures = new URL("../tests/fixtures/release-feed-rules.json", import.meta.url);
+  const cases = JSON.parse(await readFile(fixtures, "utf8"));
+  for (const { version, channel, current, expected } of cases) {
+    const description = `${channel} feed: ${current} -> ${version}`;
+    if (expected === "reject") {
+      assert.throws(() => shouldAdvance(version, current, channel), description);
+    } else {
+      assert.equal(shouldAdvance(version, current, channel) ? "advance" : "hold", expected, description);
+    }
+  }
+});
+
+test("publishing validates the current feed version and can bootstrap a feed", () => {
   assert.equal(shouldAdvance("0.2.0-beta.1", undefined, "beta"), true);
-  assert.equal(shouldAdvance("0.2.0", "0.1.9", "stable"), true);
-  assert.equal(shouldAdvance("0.2.0", "0.2.0-beta.10", "beta"), true);
-  assert.equal(shouldAdvance("0.2.1-beta.1", "0.2.0", "beta"), true);
-  assert.equal(shouldAdvance("0.1.9", "0.2.0-beta.1", "beta"), false);
   assert.throws(() => shouldAdvance("0.2.0", "0.2.0-beta.1", "stable"));
   assert.throws(() => shouldAdvance("0.2.0-beta.1", undefined, "stable"));
-  assert.throws(() => shouldAdvance("0.2.0-rc.1", undefined, "beta"));
 });

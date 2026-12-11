@@ -101,3 +101,78 @@ assert.equal(readFileSync(signature, "utf8"), "fixture signature");
   }));
   assert.throws(packageRelease, /Missing signed release checksums/);
 });
+
+test("WinGet submission waits for open pull requests per package", {
+  skip: process.platform === "win32" || spawnSync("jq", ["--version"]).status !== 0,
+}, async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "pap-winget-submit-test-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const desktop = "DstackTEE.PrivateAIProxy";
+  const cli = `${desktop}.CLI`;
+  const version = "1.2.3";
+  for (const id of [desktop, cli]) {
+    const directory = path.join(root, "manifests", "d", ...id.split("."), version);
+    await mkdir(directory, { recursive: true });
+    await writeFile(path.join(directory, `${id}.installer.yaml`), "");
+  }
+
+  await writeFile(path.join(root, "gh"), `#!/usr/bin/env bash
+query='^q=repo:microsoft/winget-pkgs is:pr is:open in:title "DstackTEE\\.PrivateAIProxy(\\.CLI)?"$'
+if [[ "$*" != "api --method GET search/issues "* || ! "\${!#}" =~ $query ]]; then
+  echo "Unexpected GitHub command: $*" >&2
+  exit 1
+fi
+if [[ "$SEARCH_RESPONSE" == error ]]; then
+  echo 'GitHub API unavailable' >&2
+  exit 1
+fi
+printf '%s\\n' "$SEARCH_RESPONSE"
+`, { mode: 0o755 });
+  await writeFile(path.join(root, "komac"), `#!/usr/bin/env bash
+if [[ "$*" != "submit --dry-run --yes $VALIDATE_DIRECTORY" ]]; then
+  echo "Unexpected Komac validation: $*" >&2
+  exit 1
+fi
+`, { mode: 0o755 });
+
+  const openPr = (id, number) => ({
+    title: `Update: ${id} to 1.0.0`,
+    html_url: `https://github.com/microsoft/winget-pkgs/pull/${number}`,
+  });
+  const response = (items, incomplete = false) => JSON.stringify({
+    total_count: items.length, incomplete_results: incomplete, items,
+  });
+  const run = (mode, searchResponse, validateDirectory = "") => spawnSync("bash", [
+    fileURLToPath(new URL("./submit-winget.sh", import.meta.url)), root, "fixture-org", mode,
+  ], {
+    encoding: "utf8",
+    env: {
+      ...process.env, PATH: `${root}${path.delimiter}${process.env.PATH}`,
+      SEARCH_RESPONSE: searchResponse, VALIDATE_DIRECTORY: validateDirectory,
+    },
+  });
+  const desktopDirectory = path.join(root, "manifests", "d", ...desktop.split("."), version);
+
+  await t.test("dry run skips an older CLI PR and still validates the desktop", () => {
+    const result = run("--dry-run", response([openPr(cli, 2)]), desktopDirectory);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /Skipping WinGet package DstackTEE\.PrivateAIProxy\.CLI 1\.2\.3 .*\/pull\/2/);
+    assert.match(result.stdout, /Validated .*PrivateAIProxy\/1\.2\.3 in Komac\. Would push/);
+  });
+
+  await t.test("submit skips both packages before validation and fork setup", () => {
+    const result = run("--submit", response([openPr(desktop, 1), openPr(cli, 2)]));
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /Skipping WinGet package DstackTEE\.PrivateAIProxy 1\.2\.3 .*\/pull\/1/);
+    assert.match(result.stdout, /Skipping WinGet package DstackTEE\.PrivateAIProxy\.CLI 1\.2\.3 .*\/pull\/2/);
+  });
+
+  await t.test("submit fails when the lookup fails or returns incomplete results", () => {
+    for (const searchResponse of ["error", response([], true)]) {
+      const result = run("--submit", searchResponse);
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stderr, /Could not check open WinGet pull requests for DstackTEE\.PrivateAIProxy/);
+      assert.equal(result.stdout, "");
+    }
+  });
+});

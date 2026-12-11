@@ -381,13 +381,14 @@ impl UpstreamVerifier for SecretAiProviderVerifier {
 ///
 /// (Named "direct" because it is expected to be superseded by an ACI-compatible
 /// server; see [`AciServiceUpstreamVerifier`].)
-/// Root CA public keys (DER SPKI hex) of the Phala, Base and Ethereum KMSes
+/// Root CA public keys (DER SPKI hex) of the Phala, Base, Ethereum and Fast Ethereum KMSes
 /// published at cloud.phala.com/reference-values. The default PhalaDirect KMS
 /// allowlist; the static gateway config can replace it.
-pub const PUBLISHED_DSTACK_KMS_ROOT_CA_PUBLIC_KEYS: [&str; 3] = [
+pub const PUBLISHED_DSTACK_KMS_ROOT_CA_PUBLIC_KEYS: [&str; 4] = [
     "3059301306072a8648ce3d020106082a8648ce3d03010703420004e8e325a477b0bf22800dc927a46c68638938d283fe73d1f9028eeac7028193f3470122193875f598b7addc503e534712ab437b4120776bbac32ddf8897f844ee",
     "3059301306072a8648ce3d020106082a8648ce3d030107034200048bf84f52911056474c207cb50b4e8010d984f8975ea57b8f0c8b17502181c283e93a68a9864ad19f629508cc699f125be3871ec2e26ab0597e5bca4e29b7425f",
     "3059301306072a8648ce3d020106082a8648ce3d03010703420004daad2c8833eae6d5912fdc9b1d088caa771120fab387a019acced35f40951561a97621078a66008aaa15c51420086960be14b24dc326b5c012038fdd68812710",
+    "3059301306072a8648ce3d020106082a8648ce3d03010703420004ea1c6e8bc884ba04d64ca8ffe6ceb7d9e23d8e85fb261f31e31dd60bde7a28181ce327c6989d3263a2ca9abbe81dfa218dd7027df22eab479176396b0f4c637e",
 ];
 
 #[derive(Debug, Clone)]

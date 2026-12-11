@@ -108,10 +108,9 @@ impl Claim {
 pub struct SessionClaims {
     /// A genuine CPU TEE, with the recorded identity bound to the channel.
     pub tee_attested: Claim,
-    /// The provider's NVIDIA confidential-computing GPU attestation, when
-    /// verified and nonce-bound. Attests a genuine CC GPU, not (on its own)
-    /// that GPU's binding to the serving CPU TEE.
-    pub gpu_attested: Claim,
+    /// No accelerator (GPU or NVSwitch) attached to the TEE is outside a
+    /// verified confidential-computing attestation; a CPU-only TEE satisfies it.
+    pub no_unattested_accelerators: Claim,
     /// Platform TCB freshness (TDX/SGX `TcbStatus`, SEV reported TCB).
     pub tcb_up_to_date: Claim,
     /// Platform/OS provenance (guest OS, kernel, firmware).

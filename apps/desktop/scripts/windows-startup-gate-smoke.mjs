@@ -96,9 +96,11 @@ try {
   const nsisEnv = Object.fromEntries(Object.entries(env).filter(
     ([key]) => !["NSISDIR", "NSISCONFDIR"].includes(key.toUpperCase()),
   ));
+  const productKey = `Software\\${path.basename(scratch)}`;
   const buildFixture = (output, defines = []) => execute(makeNsis, [
     `-DBUNDLEID=${identifier}`,
     `-DHOOKS_DIR=${path.join(appRoot, "src-tauri/installer")}`,
+    `-DMANUPRODUCTKEY=${productKey}`,
     `-DOUTPUT=${output}`,
     ...defines,
     path.join(appRoot, "src-tauri/installer/windows-startup-gate-fixture.nsi"),
@@ -112,19 +114,39 @@ try {
   const launchRegistration = (pidFile = "", timeout = 10_000) => execute(fixture, ["/S"], {
     env: { ...env, PAP_TEST_CLI_DIR: failedInstall, PAP_TEST_CLI_PID: pidFile }, timeout, windowsHide: true,
   });
-  await launchRegistration();
-  await buildFixture(path.join(failedInstall, "private-ai-proxy.exe"), ["-DPAP_CLI_STUB"]);
-  await launchRegistration();
+  const cliStub = path.join(failedInstall, "private-ai-proxy.exe");
+  const stopCalls = path.join(scratch, "stop-calls");
+  const registryKey = `HKCU\\${productKey}`;
+  const registryOptions = { timeout: 10_000, windowsHide: true };
+  await execute("reg.exe", ["add", registryKey, "/ve", "/d", failedInstall, "/f"], registryOptions);
   try {
-    await launchRegistration(childPidFile, 40_000);
-    const child = Number(await readFile(childPidFile, "utf8"));
-    assert.ok(Number.isInteger(child) && child > 0);
-    assert.throws(() => process.kill(child, 0), { code: "ESRCH" });
-  } finally {
-    const child = Number(await readFile(childPidFile, "utf8").catch(() => ""));
-    if (child > 0) {
-      try { process.kill(child); } catch (error) { if (error.code !== "ESRCH") throw error; }
+    await launchRegistration();
+    await buildFixture(cliStub, ["-DPAP_CLI_STUB"]);
+    await launchRegistration();
+    try {
+      await launchRegistration(childPidFile, 40_000);
+      const child = Number(await readFile(childPidFile, "utf8"));
+      assert.ok(Number.isInteger(child) && child > 0);
+      assert.throws(() => process.kill(child, 0), { code: "ESRCH" });
+    } finally {
+      const child = Number(await readFile(childPidFile, "utf8").catch(() => ""));
+      if (child > 0) {
+        try { process.kill(child); } catch (error) { if (error.code !== "ESRCH") throw error; }
+      }
     }
+
+    // An older CLI can refuse both the resume command and the fallback stop.
+    const originalCli = await readFile(cliStub);
+    await assert.rejects(execute(fixture, ["/S"], {
+      env: { ...env, PAP_TEST_UPGRADE_DIR: failedInstall, PAP_TEST_STOP_CALLS: stopCalls },
+      timeout: 10_000, windowsHide: true,
+    }), { code: 1 });
+    const [prepare, stop] = (await readFile(stopCalls, "utf8")).trimEnd().split(/\r?\n/);
+    assert.match(prepare, /^service installer-restart --resume-marker /);
+    assert.equal(stop, "--yes service stop");
+    assert.deepEqual(await readFile(cliStub), originalCli, "The installer replaced files after service stop failed");
+  } finally {
+    await execute("reg.exe", ["delete", registryKey, "/f"], registryOptions);
   }
 
   gate = spawn(fixture, ["/S"], { env, stdio: "ignore", windowsHide: true });

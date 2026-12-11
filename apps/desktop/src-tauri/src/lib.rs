@@ -59,7 +59,7 @@ pub fn run() {
     desktop_core::logging::init();
     // desktop_core's update check (the pacman notice) uses reqwest's rustls
     // without a built-in crypto provider.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             // The account return link reopens the window itself.

@@ -48,25 +48,27 @@ function AgentMark({ agent }: { agent: Pick<AgentStatus, "id" | "name"> }): Reac
 
 export function AgentsPage(): React.JSX.Element {
   const { agents: integrations, applying } = useShell();
-  const { agents, accessStatus, authorizing, detectionLabel, problem } = integrations;
+  const { agents, accessStatus, authorizing, detectionLabel, detecting, problem } = integrations;
   const locked = applying || integrations.controlsLocked;
   // Until access is granted and detection works, every agent is listed, locked.
   const label = detectionLabel ?? (problem ? "Detection unavailable" : undefined);
   const installed = agents.filter((agent) => agent.installed);
+  // Before the first result nothing is known to be missing, so only the loading state shows.
+  const listed = !label && !detecting;
   return (
     <div className="mx-auto min-h-full max-w-230">
       <AgentAccessNotice status={accessStatus} busy={authorizing} onAuthorize={integrations.requestAccess} />
-      <SettingsSection title={label ? "Agents" : "Detected"} detail={label ? undefined : `${installed.filter((agent) => agent.connected).length} connected`}>
+      <SettingsSection title={label ? "Agents" : "Detected"} detail={listed ? `${installed.filter((agent) => agent.connected).length} connected` : undefined}>
         {label ? agents.map((agent) => <AgentRow key={agent.id} agent={agent} detectionLabel={label} disabled />)
-          : installed.length === 0 ? <EmptyState text="No agents detected" />
+          : installed.length === 0 ? <EmptyState text={detecting ? "Detecting agents…" : "No agents detected"} />
           : installed.map((agent) => <AgentRow key={agent.id} agent={agent} disabled={locked} />)}
       </SettingsSection>
-      {!label && installed.length < agents.length && <SettingsSection title="Not detected">
+      {listed && installed.length < agents.length && <SettingsSection title="Not detected">
         {agents.filter((agent) => !agent.installed).map((agent) => (
           <AgentRow key={agent.id} agent={agent} disabled={locked} />
         ))}
       </SettingsSection>}
-      {!label && <p className="mx-0.5 mt-3 text-xs leading-5 text-muted-foreground">
+      {listed && <p className="mx-0.5 mt-3 text-xs leading-5 text-muted-foreground">
         Agents are detected by the configuration folder each one creates on first run, such as ~/.codex, however it was installed. Run a new agent once to list it here; an uninstalled agent stays listed while its folder remains.
       </p>}
     </div>

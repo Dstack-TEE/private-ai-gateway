@@ -23,19 +23,23 @@ use desktop_core::agents::Agent;
 
 use crate::{
     agents::AgentIntegration,
-    catalog::{Surface, AUDIO_TRANSCRIPTIONS_PATH, IMAGES_GENERATIONS_PATH},
+    catalog::{
+        Surface, AUDIO_SPEECH_PATH, AUDIO_TRANSCRIPTIONS_PATH, EMBEDDINGS_PATH,
+        IMAGES_GENERATIONS_PATH, IMAGE_EDITS_PATH, RERANK_PATH,
+    },
 };
 
 const TOKEN_BYTES: usize = 32;
 pub const LOCAL_TOOLS_AGENT: &str = "local-tools";
 
-/// Which local paths a token issued to `agent` may call. `/v1/models` is
-/// shared; inference and its helpers are per agent.
+/// Which local paths a token issued to `agent` may call. `/v1/models` and
+/// `/v1/usage` are shared. Inference and its helpers are per agent.
 pub fn agent_allows(agent: &str, path: &str) -> bool {
     if agent == LOCAL_TOOLS_AGENT {
         return matches!(
             path,
             "/v1/models"
+                | "/v1/usage"
                 | "/v1/responses"
                 | "/v1/responses/compact"
                 | "/v1/messages"
@@ -44,13 +48,17 @@ pub fn agent_allows(agent: &str, path: &str) -> bool {
                 | "/v1/systemone"
                 | IMAGES_GENERATIONS_PATH
                 | AUDIO_TRANSCRIPTIONS_PATH
+                | EMBEDDINGS_PATH
+                | AUDIO_SPEECH_PATH
+                | RERANK_PATH
+                | IMAGE_EDITS_PATH
         );
     }
     let Ok(agent) = Agent::from_id(agent) else {
         return false;
     };
     let surface = match path {
-        "/v1/models" => return true,
+        "/v1/models" | "/v1/usage" => return true,
         "/v1/responses" | "/v1/responses/compact" => Surface::Responses,
         "/v1/messages" | "/v1/messages/count_tokens" => Surface::Messages,
         "/v1/chat/completions" => Surface::ChatCompletions,
@@ -352,9 +360,17 @@ mod tests {
         assert!(agent_allows(LOCAL_TOOLS_AGENT, "/v1/systemone"));
         assert!(agent_allows(LOCAL_TOOLS_AGENT, "/v1/images/generations"));
         assert!(agent_allows(LOCAL_TOOLS_AGENT, "/v1/audio/transcriptions"));
+        assert!(agent_allows(LOCAL_TOOLS_AGENT, EMBEDDINGS_PATH));
+        assert!(agent_allows(LOCAL_TOOLS_AGENT, "/v1/audio/speech"));
+        assert!(agent_allows(LOCAL_TOOLS_AGENT, "/v1/rerank"));
+        assert!(agent_allows(LOCAL_TOOLS_AGENT, "/v1/images/edits"));
         for agent in Agent::ALL {
             assert!(!agent_allows(agent.id(), "/v1/images/generations"));
             assert!(!agent_allows(agent.id(), "/v1/audio/transcriptions"));
+            assert!(!agent_allows(agent.id(), EMBEDDINGS_PATH));
+            assert!(!agent_allows(agent.id(), "/v1/audio/speech"));
+            assert!(!agent_allows(agent.id(), "/v1/rerank"));
+            assert!(!agent_allows(agent.id(), "/v1/images/edits"));
         }
         assert!(!agent_allows("codex", "/v1/systemone"));
         assert!(!agent_allows("claude-code", "/v1/systemone"));

@@ -40,9 +40,26 @@ where
 /// This workspace's crates (targets are module paths, matched by prefix:
 /// `private_ai_proxy` also covers the service and desktop binaries).
 fn app_events() -> Targets {
+    app_events_at(if debug_enabled() {
+        LevelFilter::DEBUG
+    } else {
+        LevelFilter::INFO
+    })
+}
+
+fn app_events_at(level: LevelFilter) -> Targets {
     Targets::new().with_targets(
-        ["desktop_core", "desktop_runtime", "private_ai_proxy"]
-            .map(|target| (target, LevelFilter::INFO)),
+        ["desktop_core", "desktop_runtime", "private_ai_proxy"].map(|target| (target, level)),
+    )
+}
+
+/// `PRIVATE_AI_PROXY_DEBUG=1` (or `true`) enables application debug events. Events at this
+/// level are authored without request bodies, prompts, responses, keys or
+/// tokens, and that rule applies to new debug instrumentation as well.
+fn debug_enabled() -> bool {
+    matches!(
+        std::env::var("PRIVATE_AI_PROXY_DEBUG").as_deref(),
+        Ok("1") | Ok("true") | Ok("TRUE") | Ok("yes") | Ok("on")
     )
 }
 
@@ -97,6 +114,13 @@ mod tests {
         let file = logged(file_events());
         assert!(file.contains("app info") && file.contains("library warning"));
         assert!(!file.contains("app debug") && !file.contains("library info"));
+    }
+
+    #[test]
+    fn debug_filter_includes_debug_events_when_enabled() {
+        let debug = logged(app_events_at(LevelFilter::DEBUG));
+        assert!(debug.contains("app debug"));
+        assert!(!debug.contains("library"));
     }
 
     struct Capture(Arc<Mutex<Vec<u8>>>);

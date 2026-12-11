@@ -162,11 +162,7 @@ fn choose_funding(
     login_id: &str,
     requested: Option<AccountFunding>,
 ) -> Result<Option<AccountFunding>, String> {
-    let Some(AccountBalance {
-        used_percent: Some(used),
-        resets_at,
-        ..
-    }) = client
+    let Some((balance, used)) = client
         .call(rpc::GetAccountBalance {
             target: AccountBalanceTarget::Login {
                 id: login_id.into(),
@@ -174,12 +170,13 @@ fn choose_funding(
         })
         .ok()
         .flatten()
+        .and_then(|balance| balance.used_percent.map(|used| (balance, used)))
     else {
         return Ok(requested);
     };
-    eprintln!("Weekly subscription usage: {used}% used.");
-    if let Some(reset) = resets_at {
-        eprintln!("Resets at {reset}.");
+    eprintln!("{}", weekly_usage_line(balance.plan_name.as_deref(), used));
+    if let Some(reset) = balance.resets_at.as_deref() {
+        eprintln!("Resets at {}.", crate::safe(reset));
     }
     if requested.is_some() || !global.interactive() {
         return Ok(requested);
@@ -201,6 +198,15 @@ fn choose_funding(
         "balance" => Ok(Some(AccountFunding::Credits)),
         _ => Err("Choose Subscription or Balance with --funding and retry login.".into()),
     }
+}
+
+pub(super) fn weekly_usage_line(plan_name: Option<&str>, used: u8) -> String {
+    let plan = plan_name
+        .map(crate::safe)
+        .filter(|plan| !plan.is_empty())
+        .map(|plan| format!("{plan} · "))
+        .unwrap_or_default();
+    format!("{plan}Weekly subscription usage · {used}% used")
 }
 
 /// The explicit flag, or the saved choice of a subscription profile.
@@ -307,12 +313,24 @@ mod tests {
     use clap::Parser;
 
     #[test]
+    fn weekly_usage_line_includes_plan_only_when_present() {
+        assert_eq!(
+            weekly_usage_line(Some("Pro"), 20),
+            "Pro · Weekly subscription usage · 20% used"
+        );
+        assert_eq!(
+            weekly_usage_line(None, 20),
+            "Weekly subscription usage · 20% used"
+        );
+    }
+
+    #[test]
     fn relogin_keeps_saved_balance_without_a_funding_flag() {
         let profile: ConfidentialProfile = serde_json::from_value(serde_json::json!({
             "id": "work",
             "name": "Work",
             "provider": "redpill",
-            "remoteUrl": "https://tee.redpill.ai",
+            "remoteUrl": "https://rapid.api.redpill.ai",
             "auth": {"kind": "oauth", "accountId": "test", "funding": "credits"},
             "credentialSaved": true
         }))
@@ -335,7 +353,7 @@ mod tests {
                 "id": "work",
                 "name": "Work",
                 "provider": "redpill",
-                "remoteUrl": "https://tee.redpill.ai",
+                "remoteUrl": "https://rapid.api.redpill.ai",
                 "auth": {"kind": "oauth", "accountId": "test", "funding": funding, "overflowToCredits": true},
                 "credentialSaved": true
             }))

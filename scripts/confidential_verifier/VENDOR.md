@@ -27,6 +27,12 @@ Keep this list current so we can diff against upstream and re-sync deliberately.
   `_tdx_report_data_hex` and fails when the nonce, signing address, or `report_data` is missing.
   Upstream read `report_data` from the dstack verifier result, which never contains it, so the
   binding check never ran.
+- `verifiers/nearai.py`: `verify_gateway_component` treats the gateway as a CPU-only TD. It runs no
+  NVIDIA check and rejects GPU evidence when the attested `vm_config` has no GPUs. Model components
+  keep the upstream NVIDIA check.
+- `verifiers/dstack.py`: added `attested_gpu_count`, `attested_nvswitch_count` and
+  `attested_hotplug_off`, which read `vm_config` with dstack's defaults. The NEAR AI gateway rule uses
+  the GPU count; the PhalaDirect bridge uses all three.
 - `providers/nearai.py`: `NearaiProvider` takes an optional `api_key` and sends it as a bearer token
   when fetching the attestation report. The gateway bridge uses `fetch_raw_report` so
   it can verify the gateway component when a correctly named model report lacks

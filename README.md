@@ -26,8 +26,8 @@ curl -fsSL https://redpill.ai/private-ai-proxy/install.sh | sh
 
 On Windows, run `irm https://redpill.ai/private-ai-proxy/install.ps1 | iex` in
 PowerShell. The [install guide](docs/private-ai-proxy-install.md) covers
-Homebrew, npm, GitHub Releases, signed APT and RPM repositories, and the Mac App
-Store. You also need system `curl`.
+Homebrew, npm, GitHub Releases, signed APT, RPM, and pacman repositories, and
+the Mac App Store. You also need system `curl`.
 
 For help with Private AI Proxy, email [support@redpill.ai](mailto:support@redpill.ai).
 
@@ -55,7 +55,7 @@ Abridged transcript:
 
 ```text
 PASS  id-1  hardware quote verifies to TEE vendor root and binds report_data
-PASS  id-4  source provenance connects workload to public code — compose-hash=7c1e…40db
+PASS  id-4  source provenance connects workload to public code — compose-hash=7c1e…40db measured into RTMR3; … (published, not rebuilt)
 SKIP  id-5  private-key custody and subject per policy — no custody policy configured
 PASS  id-6  the channel actually used is bound to the attested keyset
 VERIFIED (5 pass, 1 skipped: no custody policy configured)

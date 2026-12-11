@@ -143,7 +143,7 @@ fn completed_authorization_is_staged_until_explicit_save_and_bound_to_its_provid
             id: "profile-test".into(),
             name: "Phala".into(),
             provider: ServiceProvider::Phala,
-            remote_url: "https://inference.phala.com".into(),
+            remote_url: "https://rapid.inference.phala.com".into(),
         };
         let auth = ProfileAuth::OAuth {
             account_id: "account-test".into(),
@@ -198,7 +198,7 @@ fn completed_authorization_is_staged_until_explicit_save_and_bound_to_its_provid
         assert!(runtime.state().profiles.is_empty());
         let different_provider = ConfidentialProfileInput {
             provider: ServiceProvider::Redpill,
-            remote_url: "https://tee.redpill.ai".into(),
+            remote_url: "https://rapid.api.redpill.ai".into(),
             ..profile
         };
         assert_eq!(
@@ -263,7 +263,7 @@ fn offline_removal_queues_cleanup_and_uncommitted_retirement_preserves_active_ke
                 settings_config::Profile {
                     name: "Test".into(),
                     provider: ServiceProvider::Redpill,
-                    remote_url: "https://tee.redpill.ai".into(),
+                    remote_url: "https://rapid.api.redpill.ai".into(),
                     auth: ProfileAuth::OAuth {
                         account_id: "user_test".into(),
                         account_name: None,
@@ -291,6 +291,7 @@ fn offline_removal_queues_cleanup_and_uncommitted_retirement_preserves_active_ke
         provider: ServiceProvider::Redpill,
         key: key.into(),
         revoke: true,
+        extra: Default::default(),
     };
     runtime.queue_retired(retired("old-secret")).unwrap();
     runtime.queue_retired(retired("old-secret")).unwrap();
@@ -514,7 +515,7 @@ fn busy_save_is_a_definite_rejection_not_an_unknown_operation() {
         id: "profile-test".into(),
         name: "Test".into(),
         provider: desktop_core::contracts::ServiceProvider::Redpill,
-        remote_url: "https://tee.redpill.ai".into(),
+        remote_url: "https://rapid.api.redpill.ai".into(),
     };
     let result = runtime
         .begin_account_save(
@@ -564,7 +565,11 @@ fn shutdown_blocks_later_configuration_changes() {
     let directory = tempfile::tempdir().unwrap();
     let runtime = test_runtime(&executor, directory.path());
     executor
-        .block_on(runtime.shutdown(desktop_core::protocol::ShutdownMode::Quit, true))
+        .block_on(runtime.shutdown(
+            desktop_core::protocol::ShutdownMode::Quit,
+            true,
+            Instant::now() + crate::server::LOCAL_API_DRAIN_BUDGET,
+        ))
         .unwrap();
     let state = runtime.state();
     assert_eq!(state.status, VerificationStatus::Stopped);
@@ -612,6 +617,7 @@ fn shutdown_stops_waiting_for_a_stuck_command_after_its_bound() {
             &admission,
             desktop_core::protocol::ShutdownMode::Quit,
             true,
+            started + crate::server::LOCAL_API_DRAIN_BUDGET,
         )
         .await
         .unwrap();
@@ -659,7 +665,13 @@ fn update_restart_preserves_only_an_active_protection_session() {
             });
         }
 
-        executor.block_on(runtime.shutdown(mode, true)).unwrap();
+        executor
+            .block_on(runtime.shutdown(
+                mode,
+                true,
+                Instant::now() + crate::server::LOCAL_API_DRAIN_BUDGET,
+            ))
+            .unwrap();
 
         let state = runtime.state();
         assert_eq!(state.status, VerificationStatus::Stopped);
@@ -671,7 +683,7 @@ fn update_restart_preserves_only_an_active_protection_session() {
 }
 
 #[test]
-fn finished_local_listener_can_restart_at_the_same_address() {
+fn local_api_drains_streams_and_releases_its_port_on_shutdown() {
     // Other tests in this binary spawn child processes. On macOS std marks a
     // new socket close-on-exec in a second call after creating it
     // (rust-lang/rust#24237), so a child spawned in between inherits the
@@ -682,7 +694,7 @@ fn finished_local_listener_can_restart_at_the_same_address() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "controller::tests::finished_local_listener_can_restart_at_the_same_address",
+                "controller::tests::local_api_drains_streams_and_releases_its_port_on_shutdown",
                 "--nocapture",
             ])
             .env(CHILD, "1")
@@ -697,31 +709,200 @@ fn finished_local_listener_can_restart_at_the_same_address() {
         );
         return;
     }
-    let executor = tokio::runtime::Runtime::new().unwrap();
+    assert_local_api_drain(true, false);
+    assert_local_api_drain(false, false);
+}
+
+#[test]
+fn local_api_stop_releases_port_and_drains_in_flight_stream() {
+    assert_local_api_drain(true, true);
+}
+
+#[test]
+fn local_api_shutdown_closes_idle_keep_alive_connections_promptly() {
+    use desktop_core::protocol::ShutdownMode;
+    use std::time::Duration;
+
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
     let directory = tempfile::tempdir().unwrap();
     let runtime = test_runtime(&executor, directory.path());
     executor.block_on(async {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let config = ListenConfig {
-            port: listener.local_addr().unwrap().port(),
-            ..Default::default()
-        };
-        let resolved = settings_config::resolve_local_api(config.clone()).unwrap();
+        let listener = proxy::bind_std("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = listener.local_addr().unwrap();
         runtime
             .endpoint
             .start(
                 runtime.manager.clone(),
                 runtime.proxy.clone(),
                 listener,
-                config,
+                ListenConfig::default(),
             )
             .unwrap();
-        // Stopping releases the port at once.
-        runtime.endpoint.stop().await.unwrap();
-        runtime.restore_endpoint(&resolved).unwrap();
-        assert!(std::net::TcpListener::bind(resolved.bind).is_err());
-        assert!(runtime.restore_endpoint(&resolved).is_err());
-        runtime.endpoint.stop().await.unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let response = client
+            .get(format!("http://{address}/health"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        response.text().await.unwrap();
+
+        let deadline = Instant::now() + crate::server::LOCAL_API_DRAIN_BUDGET;
+        let started = std::time::Instant::now();
+        runtime
+            .shutdown(ShutdownMode::Quit, true, deadline)
+            .await
+            .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(proxy::bind_std(address).is_ok());
+    });
+}
+
+fn assert_local_api_drain(finish_in_time: bool, stop_endpoint: bool) {
+    use axum::{
+        body::{Body, Bytes},
+        http::Request,
+        response::Response,
+    };
+    use desktop_core::protocol::ShutdownMode;
+    use std::{convert::Infallible, time::Duration};
+    use tokio::sync::oneshot;
+
+    struct StreamingService(Mutex<Option<oneshot::Receiver<()>>>);
+    impl proxy::VerifiedService for StreamingService {
+        fn call(
+            self: Arc<Self>,
+            _: Request<Body>,
+            _: Option<proxy::ForwardContext>,
+        ) -> proxy::VerifiedResponse {
+            let finish = self.0.lock().unwrap().take().unwrap();
+            Box::pin(async move {
+                Response::new(Body::from_stream(async_stream::stream! {
+                    yield Ok::<_, Infallible>(Bytes::from_static(b"first"));
+                    finish.await.unwrap();
+                    yield Ok(Bytes::from_static(b"last"));
+                }))
+            })
+        }
+    }
+
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = test_runtime(&executor, directory.path());
+    executor.block_on(async {
+        let (finish, waiting) = oneshot::channel();
+        let token = runtime.client_key().unwrap();
+        let mut tokens = TokenSet::default();
+        tokens.insert(token.clone(), LOCAL_TOOLS_AGENT.to_string());
+        runtime.proxy.set_tokens(tokens);
+        runtime.proxy.set_api_key(Some("provider-key".into()));
+        runtime.proxy.publish(proxy::Session {
+            service: Some(Arc::new(StreamingService(Mutex::new(Some(waiting))))),
+            verified: true,
+            catalog: Some(
+                Catalog::from_remote(&serde_json::json!({"data": [{"id": "test/model"}]}), 1)
+                    .unwrap(),
+            ),
+            ..Default::default()
+        });
+        let listener = proxy::bind_std("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = listener.local_addr().unwrap();
+        runtime
+            .endpoint
+            .start(
+                runtime.manager.clone(),
+                runtime.proxy.clone(),
+                listener,
+                ListenConfig::default(),
+            )
+            .unwrap();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(25))
+            .build()
+            .unwrap();
+        let mut response = client
+            .get(format!("http://{address}/v1/usage"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        assert_eq!(response.chunk().await.unwrap().unwrap(), "first");
+
+        if stop_endpoint {
+            runtime.endpoint.stop().await.unwrap();
+            assert!(proxy::bind_std(address).is_ok());
+            finish.send(()).unwrap();
+            assert_eq!(response.chunk().await.unwrap().unwrap(), "last");
+            assert!(response.chunk().await.unwrap().is_none());
+            return;
+        }
+
+        let budget = crate::server::LOCAL_API_DRAIN_BUDGET;
+        let deadline = Instant::now() + budget;
+        let worker = runtime.clone();
+        let mut shutdown =
+            tokio::spawn(async move { worker.shutdown(ShutdownMode::Quit, true, deadline).await });
+        let retry = tokio::time::timeout(Duration::from_secs(5), async {
+            while !runtime.proxy.draining() {
+                tokio::task::yield_now().await;
+            }
+            loop {
+                match client
+                    .get(format!("http://{address}/v1/usage"))
+                    .bearer_auth(&token)
+                    .send()
+                    .await
+                {
+                    Ok(response) => break response,
+                    Err(error) if error.is_connect() => tokio::task::yield_now().await,
+                    Err(error) => panic!("request during drain failed: {error}"),
+                }
+            }
+        })
+        .await
+        .expect("Local API did not respond during drain within 5 seconds");
+        assert_eq!(retry.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(retry.headers()[reqwest::header::RETRY_AFTER], "1");
+        assert_eq!(retry.headers()[reqwest::header::CONNECTION], "close");
+        assert!(proxy::bind_std(address).is_err());
+        assert!(!shutdown.is_finished());
+        assert!(runtime.proxy.session().verified);
+        if finish_in_time {
+            finish.send(()).unwrap();
+            assert_eq!(response.chunk().await.unwrap().unwrap(), "last");
+            assert!(response.chunk().await.unwrap().is_none());
+        } else {
+            // A paused clock can auto-advance while waiting for loopback I/O.
+            // Start one second before the original deadline after the request completes.
+            let before_deadline = deadline - Duration::from_secs(1);
+            tokio::time::pause();
+            tokio::time::advance(before_deadline - Instant::now()).await;
+            assert!(!shutdown.is_finished());
+            assert!(runtime.proxy.session().verified);
+            tokio::time::advance(Duration::from_secs(1)).await;
+            tokio::time::timeout_at(deadline + Duration::from_millis(100), &mut shutdown)
+                .await
+                .expect("Local API exceeded its drain budget")
+                .unwrap()
+                .unwrap();
+            assert!(finish.send(()).is_err());
+            assert!(!runtime.proxy.session().verified);
+            tokio::time::resume();
+        }
+        if finish_in_time {
+            shutdown.await.unwrap().unwrap();
+            assert!(!runtime.proxy.session().verified);
+        }
+        assert!(proxy::bind_std(address).is_ok());
     });
 }
 
@@ -800,7 +981,7 @@ fn recovery_keeps_agent_routes_and_tokens_but_pauses_their_requests() {
         api_key_saved: true,
         session_active: true,
         config: StartConfig {
-            remote_url: "https://inference.phala.com".into(),
+            remote_url: "https://rapid.inference.phala.com".into(),
         },
         ..Default::default()
     };
@@ -968,7 +1149,11 @@ fn recovery_keeps_agent_routes_and_tokens_but_pauses_their_requests() {
         .unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), moved);
     executor
-        .block_on(runtime.shutdown(desktop_core::protocol::ShutdownMode::UpdateRestart, true))
+        .block_on(runtime.shutdown(
+            desktop_core::protocol::ShutdownMode::UpdateRestart,
+            true,
+            Instant::now() + crate::server::LOCAL_API_DRAIN_BUDGET,
+        ))
         .unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), moved);
 }
@@ -1146,7 +1331,7 @@ fn network_loss_revokes_session_and_manual_stop_cancels_recovery() {
             ..Default::default()
         },
         config: StartConfig {
-            remote_url: "https://inference.phala.com".into(),
+            remote_url: "https://rapid.inference.phala.com".into(),
         },
         ..Default::default()
     });
@@ -1533,7 +1718,7 @@ fn an_address_change_reconnects_only_a_remote_service() {
     }
     runtime
         .manager
-        .restore_snapshot(verified("https://inference.phala.com"));
+        .restore_snapshot(verified("https://rapid.inference.phala.com"));
     runtime.system_resumed();
     assert!(runtime
         .recover_network()
@@ -1571,13 +1756,17 @@ fn clearing_an_account_key_queues_its_revocation() {
         .update_config(|settings| {
             settings.upsert(
                 "account".into(),
-                profile(ServiceProvider::Redpill, "https://tee.redpill.ai", account),
+                profile(
+                    ServiceProvider::Redpill,
+                    "https://rapid.api.redpill.ai",
+                    account,
+                ),
             )?;
             settings.upsert(
                 "manual".into(),
                 profile(
                     ServiceProvider::Phala,
-                    "https://inference.phala.com",
+                    "https://rapid.inference.phala.com",
                     ProfileAuth::ApiKey,
                 ),
             )?;
@@ -1620,6 +1809,7 @@ fn clearing_an_account_key_queues_its_revocation() {
             provider: ServiceProvider::Redpill,
             key: "account-secret".into(),
             revoke: true,
+            extra: Default::default(),
         }]
     );
 
@@ -1769,7 +1959,7 @@ impl proxy::VerifiedService for AnsweringService {
 
     fn call(
         self: Arc<Self>,
-        _: axum::http::Request<axum::body::Body>,
+        request: axum::http::Request<axum::body::Body>,
         _: Option<proxy::ForwardContext>,
     ) -> proxy::VerifiedResponse {
         use axum::response::IntoResponse;
@@ -1779,6 +1969,14 @@ impl proxy::VerifiedService for AnsweringService {
                 std::future::pending::<()>().await;
             }
             if answers == ANSWERS {
+                if request.uri().path() == "/v1/usage" {
+                    assert_eq!(
+                        request.headers()["authorization"],
+                        "Bearer sk-test-key-0123456789"
+                    );
+                    return axum::Json(serde_json::json!({"unit": "USD", "remaining": 5}))
+                        .into_response();
+                }
                 axum::Json(serde_json::json!({"data": [{"id": "model"}]})).into_response()
             } else {
                 let mut refused = axum::http::StatusCode::BAD_GATEWAY.into_response();
@@ -1825,6 +2023,57 @@ impl VerifierLauncher for AnsweringVerifier {
     }
 }
 
+#[test]
+fn key_usage_requires_the_protected_gateway_even_when_cached() {
+    use desktop_core::contracts::AccountBalanceTarget;
+
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let launcher = Arc::new(AnsweringVerifier {
+        answers: Arc::new(std::sync::atomic::AtomicU8::new(ANSWERS)),
+    });
+    let runtime = test_runtime_with(&executor, directory.path(), launcher);
+    let input = ConfidentialProfileInput {
+        id: "work".into(),
+        name: "Work".into(),
+        provider: ServiceProvider::Custom,
+        remote_url: "https://tee.invalid".into(),
+    };
+    let balance = || {
+        executor
+            .block_on(runtime.account_balance(AccountBalanceTarget::Profile {
+                profile_id: "work".into(),
+            }))
+            .unwrap()
+    };
+    executor
+        .block_on(runtime.save_configuration(input, Some("sk-test-key-0123456789".into())))
+        .unwrap();
+    assert!(balance().is_none());
+
+    let started = runtime.start(runtime.state().config).unwrap();
+    executor
+        .block_on(runtime.manager.wait_for_verification(
+            started.session_id.as_deref().unwrap(),
+            std::time::Duration::from_secs(5),
+        ))
+        .unwrap();
+    assert_eq!(balance().unwrap().balance_usd.as_deref(), Some("5"));
+
+    // Simulate a settings change before the new gateway reaches the verifier.
+    for url in ["https://other.invalid", "https://tee.invalid"] {
+        runtime
+            .update_config(|config| {
+                config.profiles.get_mut("work").unwrap().remote_url = url.into();
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(balance().is_some(), url == "https://tee.invalid");
+    }
+    runtime.stop().unwrap();
+    assert!(balance().is_none());
+}
+
 /// Containers, VPNs and temporary addresses change the address list all the
 /// time. A verified session whose service still answers is left alone: a
 /// restart would end every request in flight.
@@ -1842,7 +2091,7 @@ fn an_address_change_restarts_only_a_session_whose_service_stopped_answering() {
         let started = runtime
             .manager
             .start(StartConfig {
-                remote_url: "https://inference.phala.com".into(),
+                remote_url: "https://rapid.inference.phala.com".into(),
             })
             .unwrap();
         executor
@@ -1884,7 +2133,7 @@ fn verifying_the_protecting_profile_does_not_interrupt_it() {
         id: "work".into(),
         name: "Work".into(),
         provider: ServiceProvider::Custom,
-        remote_url: "https://inference.phala.com".into(),
+        remote_url: "https://rapid.inference.phala.com".into(),
     };
     executor
         .block_on(runtime.save_configuration(input(), Some("sk-test-key-0123456789".into())))

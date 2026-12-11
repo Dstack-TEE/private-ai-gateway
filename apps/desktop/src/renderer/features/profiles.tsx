@@ -2,7 +2,8 @@ import React, { useRef, useState } from "react";
 import { skipToken, useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAccountLogin } from "../lib/use-account-login";
 import { afterVerification, useSetAppState } from "../lib/use-app-state";
-import { AccountTools, accountBalanceQuery, balanceCacheKey, useAccountBalance } from "../components/account-tools";
+import { AccountTools, useAccountBalance } from "../components/account-tools";
+import { accountBalanceQuery, balanceCacheKey } from "../lib/account-balance";
 import { ToggleGroup, ToggleGroupItem } from "../components/ui/toggle-group";
 import { AuthoredError, errorMessage } from "../lib/error-message";
 import { useCopy } from "../hooks/use-copy";
@@ -83,13 +84,13 @@ export function ProfilesDialog({ repair, onClose, ...control }: {
           return (
             <div role="listitem" key={profile.id} className={cn("grid min-w-0 grid-cols-[minmax(0,1fr)_52px] items-center border-b last:border-b-0", selected && "bg-muted")}>
               <ActionItem
-                className={cn("col-span-full row-start-1 min-w-0 pr-17", selected && "hover:bg-transparent")}
+                className={cn("col-span-full row-start-1 min-w-0 flex-nowrap pr-17", selected && "hover:bg-transparent")}
                 aria-current={selected || undefined}
                 disabled={frozen || Boolean(workingProfileId)}
                 onClick={() => select(profile)}
               >
                 <ServiceLogo provider={profile.provider} size="large" />
-                <ItemContent className="min-w-0 flex-auto gap-0.5">
+                <ItemContent className="min-w-0 flex-1 basis-0 gap-0.5">
                   <ItemTitle className="w-full line-clamp-none truncate leading-5 font-semibold">{profile.name}</ItemTitle>
                   <ItemDescription className="line-clamp-none truncate text-xs">{serviceHost(profile.remoteUrl)} · {status}</ItemDescription>
                 </ItemContent>
@@ -284,7 +285,7 @@ export function ProfileEditorDialog({ profile, startAfterSave = false, onClose, 
       if (draft.provider === "redpill") {
         const signedInBalance = await client.fetchQuery(accountBalanceQuery({
           ...balanceIdentity, target: { kind: "login", id: signedIn.login.id },
-        })).catch(() => undefined);
+        }, desktopApi.getAccountBalance)).catch(() => undefined);
         if (signedInBalance?.usedPercent != null) return;
       }
       // As the form does, saving waits while protection verifies.
@@ -358,12 +359,12 @@ export function ProfileEditorDialog({ profile, startAfterSave = false, onClose, 
               <FieldGroup className="gap-4">
                 {login && !authorized ? <div className="space-y-3">
                   <div className="flex items-center justify-between gap-3" role="status" aria-live="polite">
-                  <div className="space-y-1 text-sm"><p>Continue in your browser</p>{login.userCode && <p className="font-mono text-muted-foreground">{login.userCode}</p>}</div>
+                  <div className="space-y-1 text-sm"><p className="flex items-center gap-1.5"><LoaderCircle className="animate-control-spin" size={14} aria-hidden="true" />Continue in your browser</p>{login.userCode && <p className="font-mono text-muted-foreground">{login.userCode}</p>}</div>
                   <div className="flex items-center gap-1">
                     <IconButton size="icon-sm" label="Copy sign-in link" onClick={() => copy("Sign-in link", login.url)}>{isCopied(login.url) ? <Check aria-hidden /> : <Copy aria-hidden />}</IconButton>
                     {/* A browser may block the tab the web UI opens once the sign-in starts; only secure links open. */}
                     {web && login.url.startsWith("https://") && <a href={login.url} target="_blank" rel="noopener noreferrer" className={buttonVariants({ variant: "ghost", size: "sm" })}>Open Sign-In Page<ExternalLink aria-hidden="true" /></a>}
-                    <Button type="button" variant="ghost" size="sm" disabled={account.working} onClick={() => void account.cancel()}>Cancel</Button>
+                    <Button type="button" variant="ghost" size="sm" disabled={account.working} onClick={() => void account.cancel()}>Cancel Sign-In</Button>
                   </div>
                   </div>
                 </div> : selectedAccount ? <>

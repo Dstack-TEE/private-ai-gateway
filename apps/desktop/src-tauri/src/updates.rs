@@ -211,7 +211,7 @@ pub async fn prepare_update(
                 return Err(error.into());
             };
             tracing::warn!("{error}; the prepared update stays ready");
-            ready(&app, &dir, &feed, &mut info, &version);
+            ready(&app, &dir, &mut info, &version);
             return Ok(info);
         }
     };
@@ -222,7 +222,7 @@ pub async fn prepare_update(
     if prepared.lock().await.as_ref().is_some_and(|download| {
         download.channel == channel && download.update.version == update.version
     }) {
-        ready(&app, &dir, &feed, &mut info, &update.version);
+        ready(&app, &dir, &mut info, &update.version);
         return Ok(info);
     }
     // The plugin applies the check's timeout to the whole download as well,
@@ -257,15 +257,15 @@ pub async fn prepare_update(
     }
     let version = update.version.clone();
     *prepared.lock().await = Some(DownloadedUpdate { channel, update });
-    ready(&app, &dir, &feed, &mut info, &version);
+    ready(&app, &dir, &mut info, &version);
     Ok(info)
 }
 
 /// Shows that `version` is ready: in `info`, in the tray, and once in a
 /// notification.
-fn ready(app: &AppHandle, dir: &Path, feed: &str, info: &mut UpdateInfo, version: &str) {
+fn ready(app: &AppHandle, dir: &Path, info: &mut UpdateInfo, version: &str) {
     info.version = Some(version.to_owned());
-    info.release_url = updates::release_page(feed, version).ok().map(Into::into);
+    info.release_url = updates::release_page(version).ok().map(Into::into);
     crate::tray::show_update(app, Some(version));
     if stage::release(dir).is_some_and(|staged| !staged.notified)
         && crate::notifications::show_update_ready(app, version)

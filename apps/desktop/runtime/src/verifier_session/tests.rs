@@ -1,4 +1,5 @@
 use super::*;
+use desktop_core::contracts::ResponseInterruption;
 
 struct HttpService {
     base_url: String,
@@ -235,6 +236,326 @@ impl VerifierLauncher for WaitingSidecar {
     }
 }
 
+/// A verified session against `app`, which serves the gateway's model lists.
+async fn embedding_session(
+    app: axum::Router,
+) -> (
+    Arc<SessionManager>,
+    Arc<ProxyState>,
+    tokio::task::JoinHandle<()>,
+) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (events, _received) = tokio::sync::mpsc::channel(16);
+    let proxy = ProxyState::new(events, Duration::ZERO).unwrap();
+    let manager = Arc::new(SessionManager::new(
+        proxy.clone(),
+        Arc::new(UsageStore::memory().unwrap()),
+        Arc::new(WaitingSidecar),
+        Handle::current(),
+        AppState::default(),
+    ));
+    let remote_url = "https://rapid.inference.phala.com".to_string();
+    manager
+        .start(StartConfig {
+            remote_url: remote_url.clone(),
+        })
+        .unwrap();
+    let identity = identity_event(json!({
+        "tee_type": "tdx", "trust_level": "hardware_verified",
+        "keyset_digest": "sha256:keyset", "keyset_not_after": 2_000_000_000_u64,
+        "source_provenance": {},
+        "service_capabilities": {"serving": "aggregator", "supported_e2ee_versions": []},
+        "verification": {"checks": []}
+    }));
+    manager
+        .handle_event(
+            proxy.session().generation,
+            VerifierEvent::Ready {
+                identity,
+                remote_url,
+                service: http_service(&base),
+            },
+        )
+        .unwrap();
+    (manager, proxy, server)
+}
+
+/// The revision and model ids of the first shown catalog that `done` accepts.
+async fn shown_catalog(
+    manager: &SessionManager,
+    done: impl Fn(&[String]) -> bool,
+) -> (String, Vec<String>) {
+    let shown = |state: &AppState| {
+        state.catalog.as_ref().map(|catalog| {
+            let ids: Vec<_> = catalog
+                .models
+                .iter()
+                .map(|model| model.id.clone())
+                .collect();
+            (catalog.revision.clone(), ids)
+        })
+    };
+    let mut states = manager.subscribe();
+    let state = tokio::time::timeout(
+        Duration::from_secs(2),
+        states.wait_for(|state| shown(state).is_some_and(|(_, ids)| done(&ids))),
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .clone();
+    shown(&state).unwrap()
+}
+
+/// Serves `chat` and, from the embedding list, `embed-<n>` for the n-th
+/// read; the first read answers only once `release` is notified.
+fn embedding_lists(release: Arc<tokio::sync::Notify>, main_ok: fn(usize) -> bool) -> axum::Router {
+    use axum::{http::StatusCode, response::IntoResponse, routing::get, Json, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let main_reads = Arc::new(AtomicUsize::new(0));
+    let embedding_reads = Arc::new(AtomicUsize::new(0));
+    Router::new()
+        .route(
+            "/v1/models",
+            get(move || {
+                let read = main_reads.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    if main_ok(read) {
+                        Json(json!({"data": [{"id": "chat"}]})).into_response()
+                    } else {
+                        StatusCode::INTERNAL_SERVER_ERROR.into_response()
+                    }
+                }
+            }),
+        )
+        .route(
+            "/v1/embeddings/models",
+            get(move || {
+                let read = embedding_reads.fetch_add(1, Ordering::SeqCst);
+                let release = release.clone();
+                async move {
+                    if read == 0 {
+                        release.notified().await;
+                    }
+                    Json(json!({"data": [
+                        {"id": format!("embed-{read}"), "output_modalities": ["embeddings"]},
+                        {"id": "chat"}
+                    ]}))
+                }
+            }),
+        )
+}
+
+#[tokio::test]
+async fn the_embedding_model_list_joins_the_shown_catalog_only() {
+    let release = Arc::new(tokio::sync::Notify::new());
+    release.notify_one();
+    let (manager, proxy, server) = embedding_session(embedding_lists(release, |_| true)).await;
+    let (revision, ids) = shown_catalog(&manager, |ids| ids.len() == 2).await;
+
+    assert_eq!(ids, ["chat", "embed-0"]);
+    // Agents call no embedding models: the proxy's catalog and revision
+    // stay those of the main list.
+    let catalog = proxy.session().catalog.unwrap();
+    assert_eq!(catalog.models.len(), 1);
+    assert_ne!(catalog.revision, revision);
+
+    // Another service's embedding models are not carried over to it.
+    manager.set_service_configuration(
+        StartConfig {
+            remote_url: "https://other.example".into(),
+        },
+        Vec::new(),
+        String::new(),
+        true,
+    );
+    assert!(manager.lock().unwrap().embedding_models.is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn an_older_embedding_read_never_replaces_a_newer_one() {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let (manager, _proxy, server) =
+        embedding_session(embedding_lists(release.clone(), |_| true)).await;
+    shown_catalog(&manager, |ids| ids == ["chat"]).await;
+    manager.refresh_catalog().await.unwrap();
+    shown_catalog(&manager, |ids| ids == ["chat", "embed-1"]).await;
+
+    release.notify_one();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let (_, ids) = shown_catalog(&manager, |_| true).await;
+    assert_eq!(ids, ["chat", "embed-1"]);
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_failed_refresh_keeps_the_pending_embedding_read() {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let (manager, _proxy, server) =
+        embedding_session(embedding_lists(release.clone(), |read| read == 0)).await;
+    shown_catalog(&manager, |ids| ids == ["chat"]).await;
+    assert!(manager.refresh_catalog().await.is_err());
+
+    release.notify_one();
+    shown_catalog(&manager, |ids| ids == ["chat", "embed-0"]).await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_stalled_embedding_catalog_leaves_start_refresh_and_chat_available() {
+    use agent_bridge::tokens::{TokenSet, LOCAL_TOOLS_AGENT};
+    use axum::{
+        body::Body,
+        http::{header, Request, StatusCode},
+        routing::{get, post},
+        Json, Router,
+    };
+    use tower::ServiceExt;
+
+    let reading_embeddings = Arc::new(tokio::sync::Notify::new());
+    let app = Router::new()
+        .route(
+            "/v1/models",
+            get(|| async { Json(json!({"data": [{"id": "chat"}]})) }),
+        )
+        .route(
+            "/v1/embeddings/models",
+            get({
+                let reading_embeddings = reading_embeddings.clone();
+                move || async move {
+                    reading_embeddings.notify_one();
+                    std::future::pending::<StatusCode>().await
+                }
+            }),
+        )
+        .route(
+            "/v1/chat/completions",
+            post(|| async { Json(json!({"choices": []})) }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let (events, _received) = tokio::sync::mpsc::channel(16);
+    let proxy = ProxyState::new(events, Duration::ZERO).unwrap();
+    let mut tokens = TokenSet::default();
+    tokens.insert("local-token".into(), LOCAL_TOOLS_AGENT.into());
+    proxy.set_tokens(tokens);
+    proxy.set_api_key(Some("profile-key".into()));
+    let manager = Arc::new(SessionManager::new(
+        proxy.clone(),
+        Arc::new(UsageStore::memory().unwrap()),
+        Arc::new(WaitingSidecar),
+        Handle::current(),
+        AppState::default(),
+    ));
+    let remote_url = "https://rapid.inference.phala.com".to_string();
+    let started = manager
+        .start(StartConfig {
+            remote_url: remote_url.clone(),
+        })
+        .unwrap();
+    let identity = identity_event(json!({
+        "tee_type": "tdx", "trust_level": "hardware_verified",
+        "keyset_digest": "sha256:keyset", "keyset_not_after": 2_000_000_000_u64,
+        "source_provenance": {},
+        "service_capabilities": {"serving": "aggregator", "supported_e2ee_versions": []},
+        "verification": {"checks": []}
+    }));
+    let generation = proxy.session().generation;
+    manager
+        .handle_event(
+            generation,
+            VerifierEvent::Ready {
+                identity: identity.clone(),
+                remote_url,
+                service: http_service(&base),
+            },
+        )
+        .unwrap();
+    let deadline = Duration::from_secs(2);
+    let wait_verified =
+        || manager.wait_for_verification(started.session_id.as_deref().unwrap(), deadline);
+    assert_eq!(
+        wait_verified().await.unwrap().status,
+        VerificationStatus::Verified
+    );
+
+    let local = agent_bridge::proxy::router(proxy);
+    let request = |path, model| {
+        Request::post(path)
+            .header(header::AUTHORIZATION, "Bearer local-token")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({"model": model}).to_string()))
+            .unwrap()
+    };
+    let embeddings = tokio::spawn(local.clone().oneshot(request("/v1/embeddings", "embed")));
+    tokio::time::timeout(deadline, reading_embeddings.notified())
+        .await
+        .unwrap();
+    let chat = || {
+        local
+            .clone()
+            .oneshot(request("/v1/chat/completions", "chat"))
+    };
+    assert_eq!(
+        tokio::time::timeout(deadline, chat())
+            .await
+            .unwrap()
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        tokio::time::timeout(deadline, manager.refresh_catalog())
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        VerificationStatus::Verified
+    );
+    assert!(!embeddings.is_finished());
+
+    manager
+        .handle_event(
+            generation,
+            VerifierEvent::IdentityUpdated {
+                identity: IdentityEvent {
+                    keyset_digest: "sha256:replacement".into(),
+                    ..identity
+                },
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        wait_verified().await.unwrap().status,
+        VerificationStatus::Verified
+    );
+    let response = tokio::time::timeout(deadline, embeddings)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(response.headers().contains_key(header::RETRY_AFTER));
+    assert_eq!(
+        tokio::time::timeout(deadline, chat())
+            .await
+            .unwrap()
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+
+    manager.stop().unwrap();
+    server.abort();
+    let _ = server.await;
+}
+
 #[tokio::test]
 async fn ready_event_loads_catalog_before_opening_the_session() {
     use axum::{routing::get, Json, Router};
@@ -263,7 +584,7 @@ async fn ready_event_loads_catalog_before_opening_the_session() {
     ));
     let started = manager
         .start(StartConfig {
-            remote_url: "https://inference.phala.com".into(),
+            remote_url: "https://rapid.inference.phala.com".into(),
         })
         .unwrap();
     let identity = identity_event(serde_json::json!({
@@ -287,7 +608,7 @@ async fn ready_event_loads_catalog_before_opening_the_session() {
             proxy.session().generation,
             VerifierEvent::Ready {
                 identity,
-                remote_url: "https://inference.phala.com".into(),
+                remote_url: "https://rapid.inference.phala.com".into(),
                 service: http_service(&base),
             },
         )
@@ -368,7 +689,7 @@ async fn a_failed_reverification_retires_the_verifier_for_a_retry() {
     ));
     let started = manager
         .start(StartConfig {
-            remote_url: "https://inference.phala.com".into(),
+            remote_url: "https://rapid.inference.phala.com".into(),
         })
         .unwrap();
     let session_id = started.session_id.unwrap();
@@ -624,7 +945,7 @@ fn unexpected_termination_revokes_forwarding_and_requests_reconnect() {
     ));
     manager
         .start(StartConfig {
-            remote_url: "https://inference.phala.com".into(),
+            remote_url: "https://rapid.inference.phala.com".into(),
         })
         .unwrap();
     let generation = proxy.session().generation;
@@ -663,7 +984,7 @@ fn explicit_stop_stops_the_task_and_ends_the_session() {
     ));
     manager
         .start(StartConfig {
-            remote_url: "https://inference.phala.com".into(),
+            remote_url: "https://rapid.inference.phala.com".into(),
         })
         .unwrap();
     let state = manager.stop().unwrap();
@@ -686,7 +1007,7 @@ async fn silent_verifier_times_out_without_stopping_a_completed_verification() {
         AppState::default(),
     ));
     let config = StartConfig {
-        remote_url: "https://inference.phala.com".into(),
+        remote_url: "https://rapid.inference.phala.com".into(),
     };
     manager.start(config.clone()).unwrap();
     tokio::task::yield_now().await;
@@ -731,7 +1052,7 @@ fn keyset_change_requests_fresh_verification_without_ending_the_session() {
     ));
     manager
         .start(StartConfig {
-            remote_url: "https://inference.phala.com".into(),
+            remote_url: "https://rapid.inference.phala.com".into(),
         })
         .unwrap();
     manager
@@ -766,7 +1087,7 @@ fn a_lost_verification_keeps_the_session_until_stopped() {
             AppState::default(),
         ));
         let config = StartConfig {
-            remote_url: "https://inference.phala.com".into(),
+            remote_url: "https://rapid.inference.phala.com".into(),
         };
         manager.start(config.clone()).unwrap();
         if verification_only {
@@ -833,7 +1154,7 @@ fn reconnection_preserves_session_history_but_requires_fresh_verification() {
         AppState::default(),
     ));
     let config = StartConfig {
-        remote_url: "https://inference.phala.com".into(),
+        remote_url: "https://rapid.inference.phala.com".into(),
     };
     manager.restore_snapshot(AppState {
         status: VerificationStatus::Verified,
@@ -880,7 +1201,7 @@ fn reconnection_preserves_session_history_but_requires_fresh_verification() {
     assert!(retried.session_active);
     manager.stop_with_reconnect(true).unwrap();
     let candidate = StartConfig {
-        remote_url: "https://tee.redpill.ai".into(),
+        remote_url: "https://rapid.api.redpill.ai".into(),
     };
     let verification = manager.begin_verification(candidate.clone(), true).unwrap();
     assert_eq!(verification.session_id, resumed.session_id);
@@ -938,6 +1259,7 @@ async fn stale_verifier_generation_cannot_record_activity() {
         receipt_id: Some("stale-receipt".to_string()),
         receipt: None,
         verified: Some(false),
+        response_interruption: None,
         detail: "late verdict".to_string(),
         at: 1,
         local_policy_applied: Some(true),
@@ -948,6 +1270,9 @@ async fn stale_verifier_generation_cannot_record_activity() {
         cache_read_tokens: None,
         cache_write_tokens: None,
         cost_usd: None,
+        image_count: None,
+        audio_seconds: None,
+        speech_characters: None,
     });
 
     assert!(manager.snapshot().activity.is_empty());
@@ -986,6 +1311,7 @@ async fn a_verdict_saves_the_checked_receipt_with_its_record() {
         receipt_id: Some("rcpt-1".to_string()),
         receipt: Some(receipt.to_string()),
         verified: Some(true),
+        response_interruption: None,
         detail: "receipt verified".to_string(),
         at: 1,
         local_policy_applied: Some(true),
@@ -996,12 +1322,74 @@ async fn a_verdict_saves_the_checked_receipt_with_its_record() {
         cache_read_tokens: None,
         cache_write_tokens: None,
         cost_usd: None,
+        image_count: None,
+        audio_seconds: None,
+        speech_characters: None,
     });
 
     assert_eq!(
         manager.usage.receipt("request-1").unwrap(),
         Some(Some(receipt.to_string()))
     );
+}
+
+#[tokio::test]
+async fn response_interruption_survives_usage_updates_and_revocation_takes_precedence() {
+    let (events, _) = tokio::sync::mpsc::channel(8);
+    let manager = SessionManager::new(
+        ProxyState::new(events, std::time::Duration::ZERO).unwrap(),
+        Arc::new(UsageStore::memory().unwrap()),
+        Arc::new(WaitingSidecar),
+        Handle::current(),
+        AppState::default(),
+    );
+    let generation = manager.lock().unwrap().generation;
+    let event = |status, response_interruption| ProxyEvent {
+        generation,
+        request_id: "request-1".into(),
+        session_id: "session-1".into(),
+        agent: Some("codex".into()),
+        method: "POST".into(),
+        path: "/v1/responses".into(),
+        model: None,
+        status,
+        streamed: true,
+        receipt_id: Some("rcpt-1".into()),
+        receipt: None,
+        verified: None,
+        response_interruption,
+        detail: String::new(),
+        at: 1,
+        local_policy_applied: None,
+        rewritten: None,
+        left_device: true,
+        input_tokens: None,
+        output_tokens: None,
+        cache_read_tokens: None,
+        cache_write_tokens: None,
+        cost_usd: None,
+        image_count: None,
+        audio_seconds: None,
+        speech_characters: None,
+    };
+    let check = |expected| {
+        let stored = manager.usage.get("request-1").unwrap().unwrap();
+        let current = &manager.snapshot().activity[0];
+        assert_eq!(stored.response_interruption, Some(expected));
+        assert_eq!(current.response_interruption, Some(expected));
+        assert_eq!(stored.status, current.status);
+        assert_eq!(stored.verified, None);
+        assert_eq!(current.verified, None);
+    };
+
+    manager.record_proxy_event(event(200, Some(ResponseInterruption::ClientCancelled)));
+    manager.record_proxy_event(event(200, None));
+    check(ResponseInterruption::ClientCancelled);
+
+    manager.record_proxy_event(event(502, Some(ResponseInterruption::ProtectionRevoked)));
+    manager.record_proxy_event(event(200, Some(ResponseInterruption::ClientCancelled)));
+    check(ResponseInterruption::ProtectionRevoked);
+    assert_eq!(manager.usage.get("request-1").unwrap().unwrap().status, 502);
 }
 
 use serde_json::json;
@@ -1021,6 +1409,7 @@ fn receipt_activity(id: &str, session_id: &str, status: u16, detail: &str) -> Re
         streamed: true,
         receipt_id: Some("rcpt-merge".to_string()),
         verified: Some(status < 400),
+        response_interruption: None,
         detail: detail.to_string(),
         at: 101,
         agent: Some("claude-code".to_string()),
@@ -1032,6 +1421,9 @@ fn receipt_activity(id: &str, session_id: &str, status: u16, detail: &str) -> Re
         cache_read_tokens: None,
         cache_write_tokens: None,
         cost_usd: None,
+        image_count: None,
+        audio_seconds: None,
+        speech_characters: None,
     }
 }
 
@@ -1050,6 +1442,7 @@ fn proxy_receipt_and_usage_events_merge_into_one_complete_activity() {
             streamed: true,
             receipt_id: Some("rcpt-merge".to_string()),
             verified: None,
+            response_interruption: None,
             detail: "Awaiting receipt verification".to_string(),
             at: 100,
             agent: Some("claude-code".to_string()),
@@ -1061,6 +1454,9 @@ fn proxy_receipt_and_usage_events_merge_into_one_complete_activity() {
             cache_read_tokens: None,
             cache_write_tokens: None,
             cost_usd: None,
+            image_count: None,
+            audio_seconds: None,
+            speech_characters: None,
         },
     );
 
@@ -1079,6 +1475,7 @@ fn proxy_receipt_and_usage_events_merge_into_one_complete_activity() {
             streamed: true,
             receipt_id: None,
             verified: None,
+            response_interruption: None,
             detail: String::new(),
             at: 102,
             agent: Some("claude-code".to_string()),
@@ -1090,6 +1487,9 @@ fn proxy_receipt_and_usage_events_merge_into_one_complete_activity() {
             cache_read_tokens: Some(512),
             cache_write_tokens: Some(64),
             cost_usd: Some(0.0042),
+            image_count: None,
+            audio_seconds: None,
+            speech_characters: None,
         },
     );
 
@@ -1162,7 +1562,7 @@ fn published_and_returned_states_carry_this_backend_and_an_increasing_sequence()
     let initial = manager.snapshot();
     let started = manager
         .start(StartConfig {
-            remote_url: "https://inference.phala.com".into(),
+            remote_url: "https://rapid.inference.phala.com".into(),
         })
         .unwrap();
     let stopped = manager.stop().unwrap();
@@ -1200,7 +1600,7 @@ fn termination_and_failure_revoke_the_session_under_a_new_epoch() {
         AppState::default(),
     ));
     let config = StartConfig {
-        remote_url: "https://inference.phala.com".into(),
+        remote_url: "https://rapid.inference.phala.com".into(),
     };
     let revoked = |epoch| {
         let session = proxy.session();
@@ -1258,6 +1658,7 @@ fn a_stop_keeps_the_session_and_settings_but_not_the_verification() {
         client_key_revision: 2,
         client_key_available: Some(false),
         backend_connected: Some(true),
+        app_outdated: None,
         wake_monitor_available: Some(true),
         status: VerificationStatus::Verified,
         configuration_verification: true,
@@ -1281,6 +1682,7 @@ fn a_stop_keeps_the_session_and_settings_but_not_the_verification() {
             title: "Hardware quote".into(),
             status: "pass".into(),
             detail: "TDX quote verified".into(),
+            warning: None,
         }],
         activity: vec![receipt_activity("request", "session", 200, "verified")],
         session_id: Some("session".into()),
@@ -1363,28 +1765,75 @@ fn a_stop_keeps_the_session_and_settings_but_not_the_verification() {
 }
 
 #[test]
-fn catalog_summary_gates_chat_endpoints_by_output_modality() {
+fn catalog_summary_lists_the_paths_each_model_serves() {
     let catalog = Catalog::from_remote(
         &json!({ "data": [
             { "id": "kev-4b", "output_modalities": ["decisions"] },
-            { "id": "chat", "output_modalities": ["text"] },
-            { "id": "legacy" }
+            { "id": "chat", "output_modalities": ["text"], "uncensored": true },
+            { "id": "legacy" },
+            // A listed `supported_endpoints` decides over the modalities.
+            { "id": "flux", "output_modalities": ["image"],
+              "supported_endpoints": ["/v1/images/edits"] },
+            { "id": "listed-chat", "supported_endpoints": ["/v1/chat/completions"],
+              "uncensored": false }
         ]}),
         1,
     )
     .unwrap();
     let summary = catalog_summary(&catalog, None);
+    let model = |id| summary.models.iter().find(|model| model.id == id).unwrap();
+    let endpoints = |id| model(id).supported_endpoints.clone().unwrap();
+    let text = ["/v1/chat/completions", "/v1/messages", "/v1/responses"];
 
-    let endpoints = |id| {
+    assert_eq!(endpoints("kev-4b"), ["/v1/systemone"]);
+    assert_eq!(endpoints("chat"), text);
+    // The Local API routes a model without modality metadata as text and
+    // decisions.
+    assert_eq!(
+        endpoints("legacy"),
+        [&text[..], &["/v1/systemone"]].concat()
+    );
+    assert_eq!(endpoints("flux"), ["/v1/images/edits"]);
+    assert_eq!(endpoints("listed-chat"), text);
+    assert_eq!(model("chat").uncensored, Some(true));
+    assert_eq!(model("listed-chat").uncensored, Some(false));
+    assert_eq!(model("legacy").uncensored, None);
+}
+
+#[test]
+fn catalog_summary_carries_the_deprecation_date_in_unix_seconds() {
+    let catalog = Catalog::from_remote(
+        &json!({ "data": [
+            { "id": "retiring", "deprecation_date": "2026-11-20T00:00:00Z" },
+            { "id": "current" }
+        ]}),
+        1,
+    )
+    .unwrap();
+    let summary = catalog_summary(&catalog, None);
+    let date = |id| {
         summary
             .models
             .iter()
             .find(|model| model.id == id)
             .unwrap()
-            .supported_endpoints
-            .clone()
+            .deprecation_date
     };
-    assert_eq!(endpoints("kev-4b"), Some(Vec::new()));
-    assert_eq!(endpoints("chat"), None);
-    assert_eq!(endpoints("legacy"), None);
+    assert_eq!(date("retiring"), Some(1_795_132_800));
+    assert_eq!(date("current"), None);
+}
+
+#[test]
+fn parsed_checks_keep_a_passed_check_warning() {
+    let checks = events::parse_checks(Some(&serde_json::json!({"checks": [
+        {"id": "id-1", "section": "9.1(1)", "title": "Quote", "status": "pass",
+         "detail": "WARNING: TCB status OutOfDate requires attention",
+         "warning": "TCB status OutOfDate requires attention"},
+        {"id": "id-2", "section": "9.1(2)", "title": "Nonce", "status": "pass", "detail": "ok"},
+    ]})));
+    assert_eq!(
+        checks[0].warning.as_deref(),
+        Some("TCB status OutOfDate requires attention")
+    );
+    assert_eq!(checks[1].warning, None);
 }

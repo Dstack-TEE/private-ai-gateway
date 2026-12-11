@@ -71,6 +71,10 @@ pub struct AciServiceConfig {
     /// Hostnames whose requests may reach non-TEE upstreams. Every other
     /// hostname, and a request without one, is TEE-only.
     pub allow_non_tee_domains: Vec<String>,
+    /// The signed list of accepted `phala-direct` releases, when the static
+    /// config names one. See [`crate::aggregator::accepted_releases`].
+    pub accepted_releases:
+        Option<std::sync::Arc<crate::aggregator::accepted_releases::AcceptedReleases>>,
 }
 
 impl AciServiceConfig {
@@ -93,6 +97,7 @@ impl AciServiceConfig {
             allow_test_keys: true,
             tls_public_keys: None,
             allow_non_tee_domains: vec![TEST_NON_TEE_HOST.to_string()],
+            accepted_releases: None,
         }
     }
 }

@@ -252,7 +252,13 @@ The session asserts `tee_attested` as `VerifierDerived`: the measured proxy must
 establish a Contrast-attested E2EE secret before it starts serving. These claims
 remain `Unknown` until the proxy exposes a request-bound active manifest:
 
-- `gpu_attested`
+- `no_unattested_accelerators`: GPU workers gate on in-VM GPU attestation,
+  but not every workload that can decrypt a request does. The
+  `unstructured-api` workload holds the same inference secret, decrypts a
+  request on any path, and runs the GPU guest image with no GPU attestation
+  and no attested device count. The proxy also runs in dynamic manifest mode,
+  so the manifest in effect is not bound to the session, and no GPU evidence
+  reaches the gateway.
 - `tcb_up_to_date`
 - `os_known_good`
 - `serving_software_known_good`

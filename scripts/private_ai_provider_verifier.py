@@ -53,6 +53,13 @@ async def main() -> None:
     private_ai_dir = os.environ.get("PRIVATE_AI_VERIFIER_DIR")
     if private_ai_dir:
         sys.path.insert(0, private_ai_dir)
+    if "accepted_releases" in request:
+        # Not an upstream verification: fetch and verify the signed list of
+        # accepted releases named by the gateway's static config.
+        from provider_verifier.accepted_releases import run as load_accepted_releases
+
+        sys.stdout.write(json.dumps(load_accepted_releases(request["accepted_releases"]), separators=(",", ":")))
+        return
     provider = request.get("provider")
     try:
         if provider == "tinfoil":

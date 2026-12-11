@@ -241,16 +241,6 @@ struct NearAiMaterial {
     gateway_verified: bool,
     #[serde(rename = "tcb_status")]
     _tcb_status: Nullable<String>,
-    #[serde(rename = "gateway_gpu_check", deserialize_with = "object")]
-    _gateway_gpu_check: GatewayGpuCheck,
-}
-
-#[derive(Deserialize)]
-struct GatewayGpuCheck {
-    #[serde(rename = "present")]
-    _present: bool,
-    #[serde(rename = "accepted")]
-    _accepted: bool,
 }
 
 /// dstack OS's boot-time GPU attestation (RTMR3 `gpu-attestation`).
@@ -286,6 +276,10 @@ struct PhalaDirectMaterial {
     #[serde(flatten)]
     tdx: TdxMaterial,
     num_gpus: u64,
+    #[serde(rename = "num_nvswitches")]
+    _num_nvswitches: u64,
+    #[serde(rename = "hotplug_off")]
+    _hotplug_off: bool,
     gpu_boot_attestation: Option<GpuBootAttestation>,
     trust_boundary: String,
     evidence_scope: String,
@@ -302,8 +296,6 @@ struct PhalaDirectMaterial {
     _os_image_hash: Nullable<String>,
     #[serde(rename = "os_image_version")]
     _os_image_version: Nullable<String>,
-    #[serde(rename = "gpu_arch")]
-    _gpu_arch: Nullable<String>,
     #[serde(rename = "tcb_status")]
     _tcb_status: Nullable<String>,
     #[serde(rename = "os_image_is_dev")]
@@ -314,12 +306,6 @@ struct PhalaDirectMaterial {
     _kms_root_ca_public_key: String,
     #[serde(rename = "app_id")]
     _app_id: String,
-    #[serde(rename = "gpu_evidence_nonce_matched")]
-    _gpu_evidence_nonce_matched: Nullable<bool>,
-    #[serde(rename = "gpu_verified")]
-    _gpu_verified: bool,
-    #[serde(rename = "gpu_evidence_present")]
-    _gpu_evidence_present: bool,
 }
 
 #[derive(Deserialize)]
@@ -337,12 +323,18 @@ struct ChutesMaterial {
     advisory_ids: Vec<String>,
     #[serde(rename = "gpu_verified")]
     _gpu_verified: bool,
+    #[serde(rename = "gpu_evidence_machine_bound")]
+    _gpu_evidence_machine_bound: bool,
     #[serde(rename = "gpu_evidence_present")]
     _gpu_evidence_present: bool,
     #[serde(rename = "gpu_arch")]
     _gpu_arch: Nullable<String>,
     #[serde(rename = "gpu_evidence_nonce_matched")]
     _gpu_evidence_nonce_matched: Nullable<bool>,
+    #[serde(rename = "gpu_evidence_signed")]
+    _gpu_evidence_signed: bool,
+    #[serde(rename = "gpu_multi_gpu_mode")]
+    _gpu_multi_gpu_mode: Nullable<String>,
 }
 
 #[derive(Deserialize)]

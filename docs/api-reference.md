@@ -527,6 +527,14 @@ of any client-supplied `tee` parameter. In middleware mode, a request with a
 bearer key also relays the key's SHA-256 as `x-api-key-hash`; see the
 [control-plane contract](control-plane-contract.md#catalog-endpoints).
 
+## Key usage
+
+In middleware mode, `GET /v1/usage` relays `/usage` to the control plane with
+the caller's key hash and query string. The gateway returns the control plane's
+status, body, and `Cache-Control` header. If the control plane is unreachable,
+the gateway returns `502` with `Cache-Control: no-store`. Direct mode returns
+`404`.
+
 ## Canonical ACI endpoints
 
 | Method and path | Authentication | Response |
@@ -534,7 +542,8 @@ bearer key also relays the key's SHA-256 as `x-api-key-hash`; see the
 | `GET /v1/aci/attestation?nonce=<value>` | Public | Bare ACI attestation report. `nonce` must be exactly 64 lowercase hex characters; any other value returns `400`. The nonce is bound into `report_data`; omitting it binds JSON `null`. `service_capabilities.tee_only` is `true` when the request's hostname is [TEE-only](configuration-reference.md#tee-only-hostnames) and `false` when it allows non-TEE. |
 | `GET /v1/aci/receipts/{id}` | Original bearer token for owned receipts | Bare signed receipt. `{id}` accepts `receipt_id` or an upstream chat ID. |
 | `GET /v1/aci/sessions/{session_id}` | Public | Full immutable attested-session record, including evidence data when recorded. |
-| `GET /v1/aci/sessions?upstream_name=<name>&model=<id>` | Public | Newest-first list of sessions accepted by the pin gate right now. The broad list omits evidence data and keeps its digest. |
+| `GET /v1/aci/sessions?upstream_name=<name>&model=<id>` | Public | Newest-first list of sessions accepted by the upstream verifier right now (before `accepted_releases` enforcement; match a `phala-direct` session's `compose_hash` against `GET /v1/accepted-releases`). The broad list omits evidence data and keeps its digest. |
+| `GET /v1/accepted-releases` | Public | The [signed list of accepted releases](configuration-reference.md#accepted-releases) in force: `sha256` of its bytes, `sequence`, `verified_at` (Unix seconds of the last refresh that confirmed it; `null` until one has), and the document as `list`. `404` when the gateway is not configured with one. |
 
 Use a fresh, unpredictable attestation nonce for each trust decision. When
 [downstream TLS bindings](configuration-reference.md#downstream-tls-binding)

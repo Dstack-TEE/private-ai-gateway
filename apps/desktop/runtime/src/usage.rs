@@ -11,7 +11,7 @@ use rusqlite::{
 use rusqlite_migration::{Migrations, M};
 
 use desktop_core::{
-    contracts::{RequestActivity, UsageSummary},
+    contracts::{RequestActivity, ResponseInterruption, UsageSummary},
     private_fs::{self, Publish},
     usage::{UsageModelPoint, UsagePage, UsagePoint, UsageQuery},
 };
@@ -108,10 +108,11 @@ impl UsageStore {
                    id, session_id, at, agent, model, method, path, status, streamed,
                    receipt_id, verified, detail, locally_constrained, rewritten,
                    left_device, input_tokens, output_tokens, cache_read_tokens,
-                   cache_write_tokens, cost_usd, updated_at
+                   cache_write_tokens, cost_usd, response_interruption, image_count,
+                   audio_seconds, speech_characters, updated_at
                  ) VALUES (
                    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
-                   ?14, ?15, ?16, ?17, ?18, ?19, ?20, unixepoch()
+                   ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, unixepoch()
                  )
                  ON CONFLICT(id) DO UPDATE SET
                    session_id = excluded.session_id,
@@ -133,6 +134,10 @@ impl UsageStore {
                    cache_read_tokens = coalesce(excluded.cache_read_tokens, usage_records.cache_read_tokens),
                    cache_write_tokens = coalesce(excluded.cache_write_tokens, usage_records.cache_write_tokens),
                    cost_usd = coalesce(excluded.cost_usd, usage_records.cost_usd),
+                   response_interruption = nullif(max(coalesce(usage_records.response_interruption, 0), coalesce(excluded.response_interruption, 0)), 0),
+                   image_count = coalesce(excluded.image_count, usage_records.image_count),
+                   audio_seconds = coalesce(excluded.audio_seconds, usage_records.audio_seconds),
+                   speech_characters = coalesce(excluded.speech_characters, usage_records.speech_characters),
                    updated_at = unixepoch()",
                 params![
                     item.id,
@@ -155,6 +160,10 @@ impl UsageStore {
                     item.cache_read_tokens,
                     item.cache_write_tokens,
                     item.cost_usd,
+                    item.response_interruption.map(|cause| cause as u8),
+                    item.image_count,
+                    item.audio_seconds,
+                    item.speech_characters,
                 ],
             )
             .map_err(|error| format!("Cannot save usage: {error}"))?;
@@ -281,6 +290,9 @@ impl UsageStore {
             "cache_write_tokens",
             "cost_usd",
             "detail",
+            "image_count",
+            "audio_seconds",
+            "speech_characters",
         ])
         .map_err(csv_error)?;
         let mut count = 0;
@@ -328,7 +340,7 @@ impl UsageStore {
     }
 }
 
-fn csv_record(item: &RequestActivity) -> [String; 18] {
+fn csv_record(item: &RequestActivity) -> [String; 21] {
     [
         item.at.to_string(),
         item.id.clone(),
@@ -352,6 +364,9 @@ fn csv_record(item: &RequestActivity) -> [String; 18] {
             .map(|value| value.to_string())
             .unwrap_or_default(),
         item.detail.clone(),
+        optional_number(item.image_count),
+        optional_number(item.audio_seconds),
+        optional_number(item.speech_characters),
     ]
     .map(neutralize_formula)
 }
@@ -396,6 +411,13 @@ const MIGRATIONS_SLICE: &[M<'_>] = &[
     M::up(SCHEMA_V1),
     // The receipt document as the service returned it (spec §7.2).
     M::up("ALTER TABLE usage_records ADD COLUMN receipt TEXT;"),
+    M::up("ALTER TABLE usage_records ADD COLUMN response_interruption INTEGER CHECK (response_interruption IN (1, 2));"),
+    // Billed media a response reported; rows from earlier releases stay NULL.
+    M::up(
+        "ALTER TABLE usage_records ADD COLUMN image_count INTEGER;
+         ALTER TABLE usage_records ADD COLUMN audio_seconds INTEGER;",
+    ),
+    M::up("ALTER TABLE usage_records ADD COLUMN speech_characters INTEGER;"),
 ];
 const MIGRATIONS: Migrations<'_> = Migrations::from_slice(MIGRATIONS_SLICE);
 
@@ -468,6 +490,8 @@ fn summary(
                 "SELECT count(*), coalesce(sum(input_tokens), 0), coalesce(sum(output_tokens), 0),
                         coalesce(sum(cache_read_tokens), 0), coalesce(sum(cache_write_tokens), 0),
                         coalesce(sum(cost_usd), 0),
+                        coalesce(sum(image_count), 0), coalesce(sum(audio_seconds), 0),
+                        coalesce(sum(speech_characters), 0),
                         coalesce(sum(CASE WHEN verified = 1 AND status BETWEEN 200 AND 299 THEN 1 ELSE 0 END), 0),
                         coalesce(sum(CASE WHEN left_device = 0 THEN 1 ELSE 0 END), 0),
                         coalesce(sum(CASE WHEN verified = 0 THEN 1 ELSE 0 END), 0)
@@ -482,9 +506,12 @@ fn summary(
                     cache_read_tokens: row.get(3)?,
                     cache_write_tokens: row.get(4)?,
                     cost_usd: row.get(5)?,
-                    protected: row.get(6)?,
-                    blocked_locally: row.get(7)?,
-                    failed_proof: row.get(8)?,
+                    image_count: row.get(6)?,
+                    audio_seconds: row.get(7)?,
+                    speech_characters: row.get(8)?,
+                    protected: row.get(9)?,
+                    blocked_locally: row.get(10)?,
+                    failed_proof: row.get(11)?,
                 })
             },
         )
@@ -578,9 +605,16 @@ fn query_all<T>(
 
 const COLUMNS: &str = "id, session_id, method, path, model, status, streamed, receipt_id, verified,
      detail, at, agent, locally_constrained, rewritten, left_device, input_tokens,
-     output_tokens, cache_read_tokens, cache_write_tokens, cost_usd";
+     output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, response_interruption,
+     image_count, audio_seconds, speech_characters";
 
 fn row_to_activity(row: &Row<'_>) -> rusqlite::Result<RequestActivity> {
+    let response_interruption = match row.get::<_, Option<i64>>(20)? {
+        None => None,
+        Some(1) => Some(ResponseInterruption::ClientCancelled),
+        Some(2) => Some(ResponseInterruption::ProtectionRevoked),
+        Some(value) => return Err(rusqlite::Error::IntegralValueOutOfRange(20, value)),
+    };
     Ok(RequestActivity {
         id: row.get(0)?,
         session_id: row.get(1)?,
@@ -591,6 +625,7 @@ fn row_to_activity(row: &Row<'_>) -> rusqlite::Result<RequestActivity> {
         streamed: row.get(6)?,
         receipt_id: row.get(7)?,
         verified: row.get(8)?,
+        response_interruption,
         detail: row.get(9)?,
         at: row.get(10)?,
         agent: row.get(11)?,
@@ -602,6 +637,9 @@ fn row_to_activity(row: &Row<'_>) -> rusqlite::Result<RequestActivity> {
         cache_read_tokens: row.get(17)?,
         cache_write_tokens: row.get(18)?,
         cost_usd: row.get(19)?,
+        image_count: row.get(21)?,
+        audio_seconds: row.get(22)?,
+        speech_characters: row.get(23)?,
     })
 }
 
@@ -658,6 +696,7 @@ mod tests {
             streamed: true,
             receipt_id: Some(format!("receipt-{id}")),
             verified: Some(true),
+            response_interruption: None,
             detail: "receipt verified".to_string(),
             at,
             agent: Some(agent.to_string()),
@@ -669,6 +708,9 @@ mod tests {
             cache_read_tokens: Some(10),
             cache_write_tokens: None,
             cost_usd: Some(0.0125),
+            image_count: None,
+            audio_seconds: None,
+            speech_characters: None,
         }
     }
 
@@ -854,8 +896,8 @@ mod tests {
         assert!(store.export_csv(&UsageQuery::default(), &output).is_err());
         assert_eq!(fs::read_to_string(&output).unwrap(), csv);
         let mut lines = csv.lines();
-        assert_eq!(lines.next().unwrap().split(',').count(), 18);
-        assert_eq!(lines.next().unwrap().split(',').count(), 18);
+        assert_eq!(lines.next().unwrap().split(',').count(), 21);
+        assert_eq!(lines.next().unwrap().split(',').count(), 21);
         assert!(store
             .page(&UsageQuery {
                 cursor: Some("not-a-cursor".to_string()),
@@ -943,8 +985,57 @@ mod tests {
             store.active_session().unwrap(),
             Some(("session-2".into(), 5))
         );
-        assert_eq!(store.get("kept").unwrap().unwrap().session_id, "session-2");
+        let kept = store.get("kept").unwrap().unwrap();
+        assert_eq!(kept.session_id, "session-2");
+        assert_eq!(kept.response_interruption, None);
         assert_eq!(store.receipt("kept").unwrap(), Some(Some(receipt.into())));
+    }
+
+    #[test]
+    fn a_version_3_database_gains_media_usage_with_old_rows_unknown() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("usage.sqlite3");
+        {
+            let old = Connection::open(&path).unwrap();
+            old.execute_batch(SCHEMA_V1).unwrap();
+            old.execute_batch(
+                "ALTER TABLE usage_records ADD COLUMN receipt TEXT;
+                 ALTER TABLE usage_records ADD COLUMN response_interruption INTEGER CHECK (response_interruption IN (1, 2));
+                 PRAGMA user_version = 3;
+                 INSERT INTO usage_records (id, session_id, at, method, path, status, streamed, detail, left_device, input_tokens, updated_at)
+                 VALUES ('old', 'session-3', 5, 'POST', '/v1/responses', 200, 0, '', 1, 40, 5);",
+            )
+            .unwrap();
+        }
+        let store = UsageStore::open(path).unwrap();
+        let old = store.get("old").unwrap().unwrap();
+        assert_eq!(
+            (old.input_tokens, old.image_count, old.audio_seconds),
+            (Some(40), None, None)
+        );
+        let mut image = item("image", 6, "local-tools", "image-model");
+        image.path = "/v1/images/generations".into();
+        (image.input_tokens, image.output_tokens, image.image_count) = (Some(0), Some(0), Some(2));
+        store.upsert(&image).unwrap();
+        // A later event without usage keeps the count.
+        image.image_count = None;
+        store.upsert(&image).unwrap();
+        let mut audio = item("audio", 7, "local-tools", "audio-model");
+        (audio.input_tokens, audio.output_tokens, audio.audio_seconds) = (None, None, Some(65));
+        store.upsert(&audio).unwrap();
+        let mut speech = item("speech", 8, "local-tools", "speech-model");
+        speech.speech_characters = Some(42);
+        store.upsert(&speech).unwrap();
+        assert_eq!(store.get("image").unwrap().unwrap().image_count, Some(2));
+        let page = store.page(&UsageQuery::default()).unwrap();
+        assert_eq!(
+            (
+                page.summary.image_count,
+                page.summary.audio_seconds,
+                page.summary.speech_characters
+            ),
+            (2, 65, 42)
+        );
     }
 
     #[test]

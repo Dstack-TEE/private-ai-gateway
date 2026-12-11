@@ -26,6 +26,7 @@ fn output_modalities_gate_surfaces_and_agent_projections() {
         &json!({ "data": [
             { "id": "decisions", "output_modalities": ["decisions"] },
             { "id": "text", "output_modalities": ["text"] },
+            { "id": "embed", "output_modalities": ["embeddings"] },
             { "id": "legacy" }
         ]}),
         1,
@@ -42,6 +43,11 @@ fn output_modalities_gate_surfaces_and_agent_projections() {
     let legacy = catalog.get("legacy").unwrap();
     assert!(legacy.supports(Surface::SystemOne));
     assert!(legacy.supports(Surface::Responses));
+    assert!(!legacy.supports(Surface::Embeddings));
+
+    let embedding = catalog.get("embed").unwrap();
+    assert!(embedding.supports(Surface::Embeddings));
+    assert!(!embedding.supports(Surface::Responses));
 }
 
 #[test]
@@ -107,6 +113,32 @@ fn transcriptions_require_only_transcription_output() {
     let audio = original.for_surface(Surface::AudioTranscriptions);
     let ids: Vec<_> = audio.models.iter().map(CatalogModel::id).collect();
     assert_eq!(ids, ["audio", "mixed-output"]);
+}
+
+#[test]
+fn speech_rerank_and_image_edits_require_their_advertised_endpoints() {
+    let catalog = Catalog::from_remote(
+        &json!({ "data": [
+            { "id": "speech", "output_modalities": ["speech"], "supported_endpoints": ["/v1/audio/speech"], "pricing": { "speech": "0.000001" } },
+            { "id": "speech-no-endpoint", "output_modalities": ["speech"] },
+            { "id": "rerank", "output_modalities": ["rerank"], "supported_endpoints": ["/v1/rerank"] },
+            { "id": "edit", "output_modalities": ["image"], "supported_endpoints": ["/v1/images/edits"] },
+            { "id": "image", "output_modalities": ["image"] }
+        ]}),
+        1,
+    )
+    .unwrap();
+    assert!(catalog.get("speech").unwrap().supports(Surface::Speech));
+    assert!(!catalog
+        .get("speech-no-endpoint")
+        .unwrap()
+        .supports(Surface::Speech));
+    assert!(catalog.get("rerank").unwrap().supports(Surface::Rerank));
+    assert!(catalog.get("edit").unwrap().supports(Surface::ImageEdits));
+    assert!(!catalog.get("image").unwrap().supports(Surface::ImageEdits));
+    assert_eq!(catalog.get("speech").unwrap().kind(), ModelKind::Speech);
+    assert_eq!(catalog.get("rerank").unwrap().kind(), ModelKind::Rerank);
+    assert_eq!(catalog.get("speech").unwrap().price("speech", 6), Some(1.0));
 }
 
 /// Newest first, then by id; entries without a listing time come last. The
@@ -202,12 +234,49 @@ fn malformed_optional_metadata_is_omitted() {
 }
 
 #[test]
+fn kind_follows_the_web_catalog_order_and_media_prices_keep_their_units() {
+    let catalog = Catalog::from_remote(
+        &json!({ "data": [
+            { "id": "legacy" },
+            { "id": "chat", "output_modalities": ["text"] },
+            { "id": "text-and-image", "output_modalities": ["text", "image"] },
+            { "id": "image", "output_modalities": ["image"], "pricing": { "image_generation": "0.04" } },
+            { "id": "audio", "output_modalities": ["transcription"], "pricing": { "audio_transcription": "0.0001" } },
+            { "id": "embed", "output_modalities": ["embeddings", "text"] },
+            { "id": "decisions", "output_modalities": ["decisions", "embeddings"] }
+        ]}),
+        1,
+    )
+    .unwrap();
+    let kind = |id| catalog.get(id).unwrap().kind();
+    assert_eq!(kind("legacy"), ModelKind::Chat);
+    assert_eq!(kind("chat"), ModelKind::Chat);
+    assert_eq!(kind("text-and-image"), ModelKind::Chat);
+    assert_eq!(kind("image"), ModelKind::Image);
+    assert_eq!(kind("audio"), ModelKind::Transcription);
+    assert_eq!(kind("embed"), ModelKind::Embeddings);
+    assert_eq!(kind("decisions"), ModelKind::Decisions);
+    assert_eq!(
+        catalog.get("image").unwrap().price("image_generation", 0),
+        Some(0.04)
+    );
+    assert_eq!(
+        catalog
+            .get("audio")
+            .unwrap()
+            .price("audio_transcription", 0),
+        Some(0.0001)
+    );
+}
+
+#[test]
 fn a_model_is_retired_from_its_deprecation_date() {
     let catalog = Catalog::from_remote(
         &json!({"data": [
             {"id": "retiring", "deprecation_date": "2026-11-20T00:00:00Z"},
             {"id": "undated"},
-            {"id": "malformed", "deprecation_date": "soon"}
+            {"id": "malformed", "deprecation_date": "soon"},
+            {"id": "ancient", "deprecation_date": "1969-12-31T23:59:59Z"}
         ]}),
         1,
     )
@@ -219,4 +288,7 @@ fn a_model_is_retired_from_its_deprecation_date() {
     assert!(model("retiring").deprecated_at(day));
     assert!(!model("undated").deprecated_at(u64::MAX));
     assert!(!model("malformed").deprecated_at(u64::MAX));
+    assert_eq!(model("retiring").deprecation_date(), Some(1_795_132_800));
+    assert_eq!(model("malformed").deprecation_date(), None);
+    assert_eq!(model("ancient").deprecation_date(), None);
 }

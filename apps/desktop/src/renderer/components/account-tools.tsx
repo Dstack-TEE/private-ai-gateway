@@ -1,8 +1,8 @@
 import { useId } from "react";
 import { ArrowLeftRight, Ellipsis, ExternalLink } from "lucide-react";
-import type { AccountBalance, AccountBalanceTarget, AccountFunding, AccountImages, AccountScope, ServiceProvider } from "../../shared/contracts";
-import { queryOptions, useMutation, useQuery } from "@tanstack/react-query";
-import { currency } from "../lib/usage-presentation";
+import type { AccountBalance, AccountFunding, AccountImages, AccountScope, ServiceProvider } from "../../shared/contracts";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { currency } from "../lib/format";
 import { Avatar, AvatarFallback, AvatarImage } from "./ui/avatar";
 import { Button } from "./ui/button";
 import { Hint } from "./hint";
@@ -11,13 +11,8 @@ import { Item, ItemActions, ItemContent, ItemTitle } from "./ui/item";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./ui/dropdown-menu";
 
 import { desktopApi, distributionCapabilities } from "../lib/environment";
-
-/** Whose balance: the account behind a profile's credential, or behind a sign-in. */
-type BalanceIdentity = {
-  provider: ServiceProvider;
-  target: AccountBalanceTarget;
-  credentialRef?: string;
-};
+import { accountBalanceQuery, type BalanceIdentity } from "../lib/account-balance";
+import { cn } from "../lib/utils";
 
 type Props = {
   provider: ServiceProvider;
@@ -32,24 +27,9 @@ type Props = {
   disabled?: boolean;
 };
 
-export function balanceCacheKey({ provider, target, credentialRef }: BalanceIdentity) {
-  const id = target.kind === "login" ? target.id : target.profileId;
-  return `${provider}:${target.kind}:${id}:${credentialRef ?? ""}`;
-}
-
-export function accountBalanceQuery(identity: BalanceIdentity) {
-  return queryOptions({
-    queryKey: ["account-balance", balanceCacheKey(identity)],
-    queryFn: () => desktopApi.getAccountBalance(identity.target),
-    staleTime: 30_000,
-    retry: false,
-    meta: { errorTitle: "Could not read the account balance" },
-  });
-}
-
 export function useAccountBalance({ enabled, ...identity }: BalanceIdentity & { enabled: boolean }) {
   return useQuery({
-    ...accountBalanceQuery(identity),
+    ...accountBalanceQuery(identity, desktopApi.getAccountBalance),
     enabled,
     refetchInterval: enabled ? 60_000 : false,
     // Returning from the billing page shows the balance it changed.
@@ -63,8 +43,10 @@ export function AccountBalanceValue(props: BalanceIdentity & { enabled: boolean;
   const reportFailure = useReportFailure();
   const { opening, openPage } = useAccountPage((error) => reportFailure("Could not open billing", error));
   if (!balance) return null;
-  if (props.funding === "subscription") {
-    return balance.usedPercent != null ? <WeeklyUsage balance={balance} /> : null;
+  // Beside the profile button, it takes the rest of the row and wraps there.
+  if (balance.subscriptionInactive) return <WeeklyUsage balance={balance} className="min-w-0 flex-1" />;
+  if (props.funding === "subscription" || balance.balanceUsd == null) {
+    return balance.usedPercent != null ? <WeeklyUsage balance={balance} className="min-w-0 flex-1" /> : null;
   }
   return <BillingBalanceButton balance={balance} provider={props.provider} busy={isFetching || opening} disabled={opening}
     onOpen={(scopeSlug) => openPage(() => desktopApi.openTopUp(props.provider, scopeSlug))} />;
@@ -97,10 +79,11 @@ const resetDate = new Intl.DateTimeFormat(undefined, {
   month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
 });
 
-function WeeklyUsage({ balance }: { balance: AccountBalance }) {
+function WeeklyUsage({ balance, className }: { balance: AccountBalance; className?: string }) {
   const reset = balance.resetsAt ? new Date(balance.resetsAt) : undefined;
-  return <div className="text-xs">
-    <p className="font-medium">Weekly subscription usage · {balance.usedPercent}% used</p>
+  const plan = balance.planName ? `${balance.planName} · ` : "";
+  return <div className={cn("text-xs", className)}>
+    <p className="font-medium">{balance.subscriptionInactive ? "Subscription inactive" : <>{plan}Weekly subscription usage · <span className="whitespace-nowrap">{balance.usedPercent}% used</span></>}</p>
     {reset && Number.isFinite(reset.getTime()) && <p className="text-muted-foreground">Resets <time dateTime={balance.resetsAt ?? undefined}>{resetDate.format(reset)}</time></p>}
   </div>;
 }
@@ -112,10 +95,11 @@ function BillingBalanceButton({ balance, provider, busy, disabled = false, onOpe
   disabled?: boolean;
   onOpen(scopeSlug: string): void;
 }) {
+  const promoId = useId();
+  if (balance.balanceUsd == null) return null;
   const scopeSlug = provider === "phala" ? balance.scope.workspaceSlug : balance.scope.organizationSlug;
   const amount = currency(Number(balance.balanceUsd));
   const canOpen = balance.canTopUp && Boolean(scopeSlug);
-  const promoId = useId();
   const promo = balance.grantedUsd != null && Number(balance.grantedUsd) > 0 ? `${currency(Number(balance.grantedUsd))} promo credits` : undefined;
   const button = <Button type="button" variant="outline" size="sm" className="tabular-nums"
     aria-label={canOpen ? `Current balance: ${amount}. Open billing` : `Current balance: ${amount}`}

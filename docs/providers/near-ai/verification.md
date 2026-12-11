@@ -42,7 +42,7 @@ sampled public reports was 833,375 bytes.
    report_data[32:64] = request nonce
    ```
 
-5. When an NVIDIA payload is present, require its nonce to match and require the NVIDIA verifier to succeed.
+5. Reject an NVIDIA payload when the attested VM configuration has no GPUs (`num_gpus` 0 or absent). The gateway is a CPU-only TD, so GPU evidence in its report could only come from another machine. The gateway runs no NVIDIA check.
 
 The bridge then requires a `gateway_attestation`, a `tls_cert_fingerprint`, and a valid component result, and emits one router-scoped TLS SPKI binding. A missing report-data value, nonce, signing address, or TLS fingerprint fails verification.
 
@@ -128,7 +128,7 @@ The round-1 live checks against `cloud-api.near.ai` rejected these tampered inpu
 | --- | --- |
 | `tee_attested` | Asserted as hardware-proven from the verified TDX quote and bound TLS channel. |
 | `tcb_up_to_date` | Hardware-proven from the dstack verifier's TCB status: asserted for `UpToDate`, refuted for any other reported status, unknown when absent. |
-| `gpu_attested` | Unknown. Supplemental GPU-check presence and acceptance are preserved in `claims.extra.gateway_gpu_check`, without an authenticated device-identity or CPU-binding claim. |
+| `no_unattested_accelerators` | Unknown. Model CVMs run 8×H200 in Protected PCIe mode with 4 NVSwitches that nothing attests, there is no boot-time GPU gate, and the router does not require GPU evidence. |
 | `os_known_good` | Unknown. |
 | `serving_software_known_good` | Unknown. |
 | `model_weights_provenance` | Unknown. |
@@ -157,7 +157,7 @@ session or session-store record.
 - Gateway verification accepts missing compose material. Model key verification
   requires the measured compose and its hash. Workload and model
   weights allowlisting remain outside this verification.
-- Supplemental GPU verification can run when the gateway report includes a payload. The bridge preserves its presence and acceptance in `gateway_gpu_check`, and reviewed material includes those outcomes. The NVIDIA path decodes JWTs without signature verification and does not bind device identity to the serving CPU, so it cannot establish authenticated GPU identity or continuity.
+- The NVIDIA check on model candidates decodes NRAS JWTs without signature verification and does not bind device identity to the serving CPU. It only decides which candidates a signature can reference.
 
 ## Tests and reproduction
 

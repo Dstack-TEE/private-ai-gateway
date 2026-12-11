@@ -17,13 +17,16 @@ use serde_json::Value;
 
 use crate::aci::tls::{error_chain_message, webpki_client};
 
+// Fetch collateral only from the configured PCCS, per #437.
 pub const DEFAULT_PCCS_URL: &str = PHALA_PCCS_URL;
 const COLLATERAL_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const COLLATERAL_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const TCB_STATUSES_WITHOUT_WARNING: &[&str] = &["UpToDate", "SWHardeningNeeded"];
 
 pub(super) struct VerifiedQuote {
-    /// The collateral's TCB status, for the caller to appraise (§8.3).
-    pub status: String,
+    pub tcb_detail: String,
+    /// Set when the TCB status needs attention even though the quote verified.
+    pub tcb_warning: Option<String>,
     pub tee_type: &'static str,
 }
 
@@ -69,9 +72,36 @@ pub(super) async fn verify_quote_to_root(
         });
     }
     Ok(VerifiedQuote {
-        status: verified.status,
+        tcb_detail: tcb_detail(&verified.status, &verified.advisory_ids),
+        tcb_warning: tcb_warning(&verified.status, &verified.advisory_ids),
         tee_type,
     })
+}
+
+fn tcb_detail(status: &str, advisory_ids: &[String]) -> String {
+    match tcb_warning(status, advisory_ids) {
+        Some(warning) => format!("WARNING: {warning}"),
+        None => with_advisories(format!("TCB status {status}"), advisory_ids),
+    }
+}
+
+/// The structured form of the detail's warning, for callers that show it
+/// apart from the detail text.
+fn tcb_warning(status: &str, advisory_ids: &[String]) -> Option<String> {
+    (!TCB_STATUSES_WITHOUT_WARNING.contains(&status)).then(|| {
+        with_advisories(
+            format!("TCB status {status} requires attention"),
+            advisory_ids,
+        )
+    })
+}
+
+fn with_advisories(mut text: String, advisory_ids: &[String]) -> String {
+    if !advisory_ids.is_empty() {
+        text.push_str(", advisories ");
+        text.push_str(&advisory_ids.join(", "));
+    }
+    text
 }
 
 /// The collateral services' transport: [`webpki_client`] rather than
@@ -110,6 +140,48 @@ impl HttpClient for CollateralHttp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Raw quote extracted from tests/fixtures/dstack/tdx-lite-v1-attest.json.
+    const QUOTE: &[u8] = include_bytes!("fixtures/tdx-lite-v1.quote");
+
+    #[test]
+    fn up_to_date_and_software_hardening_needed_show_status_without_warning() {
+        let collateral = serde_json::from_str(include_str!(
+            "../../../../../tests/fixtures/dstack/tdx-lite-v1-attest-collateral.json"
+        ))
+        .unwrap();
+        let report =
+            dcap_qvl::verify::rustcrypto::verify(QUOTE, &collateral, 1_796_156_056).unwrap();
+        assert_eq!(
+            tcb_detail(&report.status, &report.advisory_ids),
+            "TCB status UpToDate"
+        );
+        assert_eq!(
+            tcb_detail("SWHardeningNeeded", &["INTEL-SA-00289".into()]),
+            "TCB status SWHardeningNeeded, advisories INTEL-SA-00289"
+        );
+        assert_eq!(tcb_warning(&report.status, &report.advisory_ids), None);
+        assert_eq!(
+            tcb_warning("SWHardeningNeeded", &["INTEL-SA-00289".into()]),
+            None
+        );
+    }
+
+    #[test]
+    fn out_of_date_quote_verifies_and_warns_with_advisory_ids() {
+        // Intel PCS early evaluation collateral captured on December 6, 2026
+        // at 7:49:46 a.m. PST, used here as a signed verification fixture.
+        let collateral =
+            serde_json::from_str(include_str!("fixtures/tdx-outdated-collateral.json")).unwrap();
+        let report =
+            dcap_qvl::verify::rustcrypto::verify(QUOTE, &collateral, 1_796_572_186).unwrap();
+        let detail = tcb_detail(&report.status, &report.advisory_ids);
+        assert!(detail.starts_with("WARNING: TCB status OutOfDate requires attention"));
+        assert!(detail.contains("INTEL-SA-01439"), "{detail}");
+        let warning = tcb_warning(&report.status, &report.advisory_ids).unwrap();
+        assert!(warning.starts_with("TCB status OutOfDate requires attention"));
+        assert_eq!(detail, format!("WARNING: {warning}"));
+    }
 
     #[tokio::test]
     async fn transport_failures_and_server_errors_surface_their_cause() {

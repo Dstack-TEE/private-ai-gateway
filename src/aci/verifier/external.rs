@@ -93,6 +93,24 @@ impl Drop for VerifierProcess {
     }
 }
 
+/// Run the verifier bridge once on a request that is not an upstream
+/// verification, and return what it wrote.
+pub(crate) async fn run_verifier_bridge(
+    request: &Value,
+    timeout_seconds: u64,
+) -> Result<Vec<u8>, String> {
+    let input = serde_json::to_vec(request)
+        .map_err(|e| format!("failed to encode verifier bridge request: {e}"))?;
+    ExternalProviderVerifier::private_inference(
+        "bridge",
+        AttestationScope::PerModel,
+        timeout_seconds,
+        0,
+    )
+    .run(input)
+    .await
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct ExternalProviderVerifier {
     provider: &'static str,

@@ -8,6 +8,15 @@ on:
       - '.github/workflows/desktop-e2e*.yml'
       - '.github/workflows/desktop-package.yml'
       - 'apps/desktop/e2e/**'
+      - 'apps/desktop/packaging/linux-*.txt'
+      - 'apps/desktop/packaging/linux-signing-key.asc'
+      - 'apps/desktop/scripts/check-installed-linux.sh'
+      - 'apps/desktop/scripts/check-installed-windows.ps1'
+      - 'apps/desktop/scripts/package-linux.mjs'
+      - 'apps/desktop/scripts/stage-and-inspect-macos.sh'
+      - 'apps/desktop/src-tauri/installer/*.hook'
+      - 'apps/desktop/src-tauri/installer/linux-*.sh'
+      - 'apps/desktop/src-tauri/installer/linux-deb-templates'
   schedule:
     - cron: "17 11 * * *" # nightly, 4:17 AM PDT
   workflow_dispatch:
@@ -41,12 +50,12 @@ jobs:
   package:
     name: Build current Linux packages
     if: >-
-      github.event_name != 'pull_request' && inputs.matrix != 'native' && !startsWith(inputs.matrix, 'macos-') && !startsWith(inputs.matrix, 'windows-')
+      inputs.matrix != 'native' && !startsWith(inputs.matrix, 'macos-') && !startsWith(inputs.matrix, 'windows-')
       && inputs.matrix != 'ubuntu-npm-nvm' && inputs.tag == ''
     uses: ./.github/workflows/desktop-package.yml
     with:
       package_only: true
-      platforms: ${{ inputs.matrix == '' && '["linux-x64","linux-arm64"]' || '["linux-x64"]' }}
+      platforms: ${{ github.event_name != 'pull_request' && inputs.matrix == '' && '["linux-x64","linux-arm64"]' || '["linux-x64"]' }}
 
   published-tag:
     name: Verify the requested desktop release
@@ -98,6 +107,25 @@ jobs:
           else
             echo "No published stable desktop release exists"
           fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name != 'pull_request'
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/desktop-node
+        if: github.event_name != 'pull_request'
+        with:
+          ignore-scripts: true
+      - name: Check published desktop feed versions
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          STABLE_TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          beta_tag="$(gh release list --exclude-drafts --limit 100 \
+            --json tagName,publishedAt,isPrerelease \
+            --jq 'map(select(.isPrerelease and (.tagName | startswith("desktop-v")))) | max_by(.publishedAt).tagName // empty')"
+          node apps/desktop/scripts/release-check-feeds.mjs "$STABLE_TAG" "$beta_tag"
 
   agents:
     name: ${{ matrix.name }}
@@ -122,16 +150,16 @@ jobs:
           - name: Live OpenCode 2
             args: --agents opencode --opencode-v2
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Check version overrides
         run: |
-          docker run --rm --volume "$GITHUB_WORKSPACE:/repo:ro" --workdir /repo node:24 \
+          docker run --rm --volume "$GITHUB_WORKSPACE:/repo:ro" --workdir /repo node:26@sha256:7cac8c49096be811e6fd4b965ace0998580f863837b09ad882cc236c461ac48a \
             node --test apps/desktop/e2e/resolve-versions.test.mjs apps/desktop/e2e/reply.test.mjs
       - name: Download current Linux package artifact
         if: needs.package.result == 'success'
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: desktop-package-linux-x64
           path: ${{ runner.temp }}/pap-packages
@@ -173,20 +201,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        row: ${{ fromJSON(inputs.matrix == '' && (inputs.tag == '' && '["ubuntu-deb-opencode","ubuntu-script-npm","fedora-rpm-bun","fedora43-rpm-bun","arch-pacman-opencode"]' || '["ubuntu-deb-opencode","fedora-rpm-bun","fedora43-rpm-bun","arch-pacman-opencode"]') || format('[{0}]', toJSON(inputs.matrix))) }}
+        row: ${{ fromJSON(inputs.matrix == '' && format('["ubuntu-deb-opencode","ubuntu22-deb-opencode","debian12-deb-opencode","debian13-deb-opencode","el9-rpm-bun","fedora-rpm-bun","fedora43-rpm-bun","arch-pacman-opencode"{0}]', inputs.tag == '' && ',"ubuntu-script-npm"' || '') || format('[{0}]', toJSON(inputs.matrix))) }}
     steps:
       - &checkout-systemd
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - &check-systemd-versions
         name: Check version overrides
         run: |
-          docker run --rm --volume "$GITHUB_WORKSPACE:/repo:ro" --workdir /repo node:24 \
+          docker run --rm --volume "$GITHUB_WORKSPACE:/repo:ro" --workdir /repo node:26@sha256:7cac8c49096be811e6fd4b965ace0998580f863837b09ad882cc236c461ac48a \
             node --test apps/desktop/e2e/resolve-versions.test.mjs apps/desktop/e2e/reply.test.mjs
       - name: Download current Linux package artifact
         if: inputs.tag == ''
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: desktop-package-linux-x64
           path: ${{ runner.temp }}/pap-packages
@@ -213,7 +241,7 @@ jobs:
       - &upload-systemd-evidence
         name: Upload systemd failure evidence
         if: failure() && steps.systemd.outcome == 'failure'
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: systemd-failure-${{ github.job }}-${{ matrix.row }}
           path: ${{ runner.temp }}/pap-e2e-systemd.*.failure/
@@ -254,7 +282,7 @@ jobs:
       platforms: ${{ steps.rows.outputs.platforms }}
     steps:
       - &checkout-native
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - &setup-native-node

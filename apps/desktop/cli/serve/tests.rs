@@ -26,12 +26,22 @@ fn audio_body(part: &str) -> Bytes {
     body.into()
 }
 
-fn audio_receipt(body: &[u8]) -> Value {
+fn receipt_for_bodies(path: &str, request: &[u8], response: &[u8]) -> Value {
     use ed25519_dalek::Signer;
     let mut receipt = vector_receipt_envelope();
+    receipt["endpoint"] = json!(path);
+    if path != "/v1/chat/completions" {
+        receipt["chat_id"] = Value::Null;
+    }
     for event in receipt["event_log"].as_array_mut().unwrap() {
-        if event["type"] == "request.received" || event["type"] == "request.forwarded" {
-            event["body_hash"] = json!(BodyDigest::of(body).sha256);
+        match event["type"].as_str() {
+            Some("request.received" | "request.forwarded") => {
+                event["body_hash"] = json!(BodyDigest::of(request).sha256);
+            }
+            Some("response.returned") => {
+                event["body_hash"] = json!(BodyDigest::of(response).sha256);
+            }
+            _ => {}
         }
     }
     let signing_input = crate::aci::receipt::receipt_signing_input(&receipt).unwrap();
@@ -67,6 +77,41 @@ fn enable_multipart(state: &ProxyState) {
     Arc::make_mut(&mut state.trusted.lock().unwrap().current.report)
         .service_capabilities
         .supported_multipart_constraint_endpoints = vec![AUDIO_PATH.into()];
+}
+
+#[test]
+fn recorded_ring_recovers_after_a_panic_in_a_request_handler() {
+    let (tx, _outcomes) = mpsc::unbounded_channel();
+    let state = state_over("http://127.0.0.1:9".to_string(), tx);
+    let poisoned = state.clone();
+    let _ = std::thread::spawn(move || {
+        let _guard = poisoned.recorded.lock().unwrap();
+        panic!("test panic while recording");
+    })
+    .join();
+    state.record(RecordedExchange {
+        receipt_id: "after-poison".into(),
+        path: "/v1/responses".into(),
+        status: 200,
+        streamed: false,
+        request: BodyDigest::of(REQUEST_BODY),
+        response: BodyDigest::of(RESPONSE_BODY),
+        delivery: ResponseDelivery::Complete,
+        pinned_sessions: Vec::new(),
+        requires_verified: false,
+        at: 1,
+        verified: None,
+        context: None,
+        local_policy_applied: false,
+    });
+    assert_eq!(
+        state
+            .recorded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len(),
+        1
+    );
 }
 
 /// The one-line summary over the self-consistent fixtures, without any
@@ -281,6 +326,7 @@ fn request_outcome_event_is_stable_json() {
         receipt_id: Some("rcpt-1".to_string()),
         receipt: None,
         verified: Some(true),
+        response_interruption: None,
         detail: "receipt verified".to_string(),
         context: None,
         rewritten: Some(false),
@@ -486,7 +532,10 @@ async fn client_cancelled_stream_is_not_a_failed_proof() {
 
     let outcome = outcomes.recv().await.expect("cancellation outcome");
     assert_eq!(outcome.verified, None);
-    assert!(outcome.detail.contains("canceled or protection stopped"));
+    assert_eq!(
+        outcome.response_interruption,
+        Some(ResponseInterruption::ClientCancelled)
+    );
 }
 
 #[tokio::test]
@@ -1272,38 +1321,33 @@ async fn proxy_forwards_and_verifies_receipt() {
 }
 
 #[tokio::test]
-async fn client_drop_does_not_cancel_background_receipt_audit() {
-    let split = RESPONSE_BODY.len() / 2;
-    let finish_stream = Arc::new(tokio::sync::Notify::new());
-    let upstream = Router::new()
-        .route("/v1/chat/completions", post({
-            let finish = finish_stream.clone();
-            move || {
-                let finish = finish.clone();
-                async move {
-                    let body = Body::from_stream(async_stream::stream! {
-                        yield Ok::<_, std::io::Error>(Bytes::from_static(&RESPONSE_BODY[..split]));
-                        finish.notified().await;
-                        yield Ok::<_, std::io::Error>(Bytes::from_static(&RESPONSE_BODY[split..]));
-                    });
-                    Response::builder()
-                        .header("content-type", "text/event-stream")
-                        .header("x-receipt-id", "rcpt-0001")
-                        .body(body)
-                        .unwrap()
-                }
+async fn client_drop_mid_stream_closes_upstream_and_records_cancellation() {
+    const FIRST: &[u8] = b"data: first\n\n";
+    let upstream_closed = CancellationToken::new();
+    let upstream = Router::new().route(
+        "/v1/chat/completions",
+        post({
+            let upstream_closed = upstream_closed.clone();
+            move || async move {
+                let closed = upstream_closed.drop_guard();
+                let body = Body::from_stream(async_stream::stream! {
+                    let _closed = closed;
+                    yield Ok::<_, std::io::Error>(Bytes::from_static(FIRST));
+                    std::future::pending::<()>().await;
+                });
+                (
+                    [
+                        ("content-type", "text/event-stream"),
+                        ("x-receipt-id", "rcpt-0001"),
+                    ],
+                    body,
+                )
             }
-        }))
-        .route(
-            "/v1/aci/receipts/{id}",
-            get(|| async { json_response(StatusCode::OK, vector_receipt_envelope()) }),
-        )
-        .route("/v1/aci/sessions/{id}", get(|| async {
-            ([(("content-type"), "application/json")], vector_session_bytes())
-        }));
+        }),
+    );
     let (tx, mut outcomes) = mpsc::unbounded_channel();
     let state = state_over(spawn_server(upstream).await, tx);
-    let proxy = spawn_server(build_proxy_router(state)).await;
+    let proxy = spawn_server(build_proxy_router(state.clone())).await;
     let response = reqwest::Client::new()
         .post(format!("{proxy}/v1/chat/completions"))
         .body(REQUEST_BODY.to_vec())
@@ -1311,25 +1355,97 @@ async fn client_drop_does_not_cancel_background_receipt_audit() {
         .await
         .unwrap();
     let mut body = response.bytes_stream();
-    let first = tokio::time::timeout(std::time::Duration::from_secs(2), body.next())
+    let first = tokio::time::timeout(Duration::from_secs(2), body.next())
         .await
         .unwrap()
         .unwrap()
         .unwrap();
-    assert_eq!(first.as_ref(), &RESPONSE_BODY[..split]);
+    assert_eq!(first.as_ref(), FIRST);
     drop(body);
 
+    let outcome = tokio::time::timeout(DISCONNECT_DRAIN_GRACE + Duration::from_secs(2), async {
+        upstream_closed.cancelled().await;
+        outcomes.recv().await.unwrap()
+    })
+    .await
+    .expect("upstream body should close and report cancellation within the grace period");
+    assert_eq!(outcome.verified, None);
+    assert_eq!(
+        outcome.response_interruption,
+        Some(ResponseInterruption::ClientCancelled)
+    );
+    let recorded = state.recorded.lock().unwrap();
+    assert_eq!(recorded.len(), 1);
+    assert!(matches!(recorded[0].delivery, ResponseDelivery::Cancelled));
+    assert_eq!(recorded[0].response, BodyDigest::of(FIRST));
+}
+
+#[tokio::test]
+async fn client_drop_after_terminal_event_preserves_full_receipt_audit() {
+    const TERMINAL: &[u8] = b"data: {\"choices\":[],\"id\":\"chatcmpl-123\"}\n\ndata: [DONE]\n\n";
+    const TAIL: &[u8] = b": trailing comment\n\n";
+    let finish_stream = Arc::new(tokio::sync::Notify::new());
+    let upstream = Router::new().route(
+        "/v1/chat/completions",
+        post({
+            let finish = finish_stream.clone();
+            move || async move {
+                let body = Body::from_stream(async_stream::stream! {
+                    yield Ok::<_, std::io::Error>(Bytes::from_static(TERMINAL));
+                    finish.notified().await;
+                    yield Ok::<_, std::io::Error>(Bytes::from_static(TAIL));
+                });
+                (
+                    [
+                        ("content-type", "text/event-stream"),
+                        ("x-receipt-id", "rcpt-0001"),
+                    ],
+                    body,
+                )
+            }
+        }),
+    );
+    let receipt = receipt_for_bodies(
+        "/v1/chat/completions",
+        REQUEST_BODY,
+        &[TERMINAL, TAIL].concat(),
+    );
+    let (tx, mut outcomes) = mpsc::unbounded_channel();
+    let state = state_over(
+        spawn_server(with_receipt_routes(upstream, receipt)).await,
+        tx,
+    );
+    let response = proxy_request(
+        state.clone(),
+        Method::POST,
+        "/v1/chat/completions".parse().unwrap(),
+        HeaderMap::new(),
+        Bytes::from_static(REQUEST_BODY),
+        None,
+    )
+    .await;
+    let mut body = response.into_body().into_data_stream();
+    let terminal = tokio::time::timeout(Duration::from_secs(2), body.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(terminal.as_ref(), TERMINAL);
+    // Drop the downstream receiver before making the trailing bytes available.
+    drop(body);
     finish_stream.notify_one();
-    let pending = tokio::time::timeout(std::time::Duration::from_secs(2), outcomes.recv())
+    let pending = tokio::time::timeout(Duration::from_secs(2), outcomes.recv())
         .await
         .unwrap()
         .unwrap();
     assert_eq!(pending.verified, None);
-    let audited = tokio::time::timeout(std::time::Duration::from_secs(5), outcomes.recv())
+    let audited = tokio::time::timeout(Duration::from_secs(5), outcomes.recv())
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(audited.verified, Some(true));
+    assert_eq!(audited.verified, Some(true), "{}", audited.detail);
+    let recorded = state.recorded.lock().unwrap();
+    assert!(matches!(recorded[0].delivery, ResponseDelivery::Complete));
 }
 
 #[tokio::test]
@@ -1505,6 +1621,7 @@ fn proxy_event(generation: u64, request_id: &str) -> ProxyEvent {
         receipt_id: None,
         receipt: None,
         verified: None,
+        response_interruption: None,
         detail: String::new(),
         at: 1,
         local_policy_applied: None,
@@ -1515,6 +1632,9 @@ fn proxy_event(generation: u64, request_id: &str) -> ProxyEvent {
         cache_read_tokens: None,
         cache_write_tokens: None,
         cost_usd: None,
+        image_count: None,
+        audio_seconds: None,
+        speech_characters: None,
     }
 }
 
@@ -1531,6 +1651,7 @@ async fn managed_verdict_waits_for_a_full_queue_and_keeps_attribution() {
         receipt_id: Some("rcpt-1".to_string()),
         receipt: None,
         verified: Some(false),
+        response_interruption: None,
         detail: "receipt failed".to_string(),
         context: Some(ForwardContext {
             generation: 9,
@@ -1599,6 +1720,10 @@ async fn stopping_during_post_stream_does_not_report_a_failed_verdict() {
         .unwrap();
     assert_eq!(outcome.receipt_id.as_deref(), Some("rcpt-stopped"));
     assert_eq!(outcome.verified, None);
+    assert_eq!(
+        outcome.response_interruption,
+        Some(ResponseInterruption::ProtectionRevoked)
+    );
     assert!(outcome.detail.contains("protection stopped"));
     assert!(outcomes.try_recv().is_err());
 }
@@ -2313,7 +2438,7 @@ async fn a_managed_rotation_is_not_reported_as_a_failed_verification() {
 #[tokio::test]
 #[ignore]
 async fn stale_pin_heals_against_live_service() {
-    let base = "https://inference.phala.com";
+    let base = "https://rapid.inference.phala.com";
     let (tx, _rx) = mpsc::unbounded_channel();
     let state = state_over(base.to_string(), tx);
     let stale = "00".repeat(32);
@@ -3025,7 +3150,7 @@ async fn invalid_bodies_and_multipart_carriers_never_send_inference() {
 async fn multipart_preserves_bytes_and_audits_effective_header_pins_with_local_policy_on_or_off() {
     let session_id = crate::aci::digest::sha256_bare_hex(&vector_session_bytes());
     let body = audio_body("file");
-    let receipt = audio_receipt(&body);
+    let receipt = receipt_for_bodies(AUDIO_PATH, &body, RESPONSE_BODY);
     for local_policy in [true, false] {
         for accepted in [session_id.clone(), "b".repeat(64)] {
             let upstream = with_receipt_routes(Router::new()
@@ -3135,7 +3260,7 @@ async fn bridge_multipart_uses_managed_constraints() {
                 }
             }),
         ),
-        audio_receipt(&body),
+        receipt_for_bodies(AUDIO_PATH, &body, RESPONSE_BODY),
     );
     let (tx, mut outcomes) = mpsc::unbounded_channel();
     let mut verifier = state_over(spawn_server(upstream).await, tx);
@@ -3194,5 +3319,151 @@ async fn bridge_multipart_uses_managed_constraints() {
     assert_eq!(exchange.request.sha256, BodyDigest::of(&body).sha256);
     assert!(exchange.requires_verified);
     assert!(exchange.local_policy_applied);
+    verifier.shutdown.cancel();
+}
+
+#[tokio::test]
+async fn bridge_embeddings_are_scoped_audited_and_counted_with_a_gzip_capable_gateway() {
+    use agent_bridge::{
+        proxy::{self as bridge, Session},
+        tokens::{TokenSet, LOCAL_TOOLS_AGENT},
+    };
+
+    const PATH: &str = "/v1/embeddings";
+    const REQUEST: &[u8] = br#"{"model":"embed","input":"hello"}"#;
+    const RESPONSE: &[u8] = br#"{"object":"list","data":[{"embedding":[0.5]}],"model":"embed","usage":{"prompt_tokens":3,"total_tokens":3,"cost":0.002}}"#;
+    // RESPONSE encoded by gzip with mtime=0.
+    const GZIP_RESPONSE: &[u8] = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\xff\x4d\x8c\x31\x0a\x80\x30\x10\x04\xff\xb2\x75\x90\xa0\xd8\xdc\x57\x44\x24\x9a\x43\xd4\xc4\x13\x73\x56\x21\x7f\x37\x58\x59\
+        \xee\xcc\xb0\x19\x32\xef\xbc\x28\x08\x61\x4b\x0a\x03\xef\xd4\x81\x86\x0c\x8e\x33\x7b\xbf\x9d\x6b\x5d\xb6\xe9\xc7\x32\x1a\x44\xf1\x1c\x6a\xfb\xb9\x1a\x3f\xc9\xad\
+        \x0c\xca\xb8\x6e\x89\x97\x4e\x2a\x07\x9f\x09\xd4\x19\xa8\xa8\x0b\x7f\xb0\x48\xfd\x27\xdb\x58\xdb\x96\xf2\x02\xb3\xe3\xcc\xba\x78\x00\x00\x00";
+    let session_id = crate::aci::digest::sha256_bare_hex(&vector_session_bytes());
+    let sent = serde_json::to_vec(&json!({
+        "model": "embed", "input": "hello",
+        "provider": {"aci_verified": true, "aci_session_ids": [session_id]},
+    }))
+    .unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let upstream = Router::new()
+        .route(
+            "/v1/models",
+            get(|| async { Json(json!({"data": [{"id": "chat"}]})) }),
+        )
+        .route(
+            "/v1/embeddings/models",
+            get(|headers: HeaderMap| async move {
+                assert_eq!(headers["authorization"], "Bearer test-key");
+                Json(json!({"data": [{"id": "embed", "output_modalities": ["embeddings"]}]}))
+            }),
+        )
+        .route(
+            PATH,
+            post({
+                let (calls, sent) = (calls.clone(), sent.clone());
+                move |headers: HeaderMap, body: Bytes| {
+                    let (calls, sent) = (calls.clone(), sent.clone());
+                    async move {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        assert_eq!(headers["authorization"], "Bearer test-key");
+                        assert_eq!(body.as_ref(), sent);
+                        let response = Response::builder()
+                            .header("content-type", "application/json")
+                            .header("x-receipt-id", "rcpt-0001");
+                        if header_str(&headers, "accept-encoding") == Some("gzip") {
+                            response
+                                .header("content-encoding", "gzip")
+                                .body(Body::from(GZIP_RESPONSE))
+                        } else {
+                            assert_eq!(headers["accept-encoding"], "identity");
+                            response.body(Body::from(RESPONSE))
+                        }
+                        .unwrap()
+                    }
+                }
+            }),
+        );
+    let upstream = with_receipt_routes(upstream, receipt_for_bodies(PATH, &sent, RESPONSE));
+    let (events, mut received) = mpsc::channel(16);
+    let (tx, _) = mpsc::unbounded_channel();
+    let mut verifier = state_over(spawn_server(upstream).await, tx);
+    let inner = Arc::get_mut(&mut verifier).unwrap();
+    inner.enforce_verified = true;
+    inner.fixed_pins = vec![session_id];
+    inner.reporter = managed_reporter(events.clone());
+    let local = bridge::ProxyState::new(events, Duration::ZERO).unwrap();
+    let mut tokens = TokenSet::default();
+    tokens.insert("local-token".into(), LOCAL_TOOLS_AGENT.into());
+    tokens.insert("opencode-token".into(), "opencode".into());
+    local.set_tokens(tokens);
+    local.set_api_key(Some("test-key".into()));
+    let base = spawn_server(bridge::router(local.clone())).await;
+    let client = reqwest::Client::new();
+    let send = |token: &str, body: &'static [u8]| {
+        client
+            .post(format!("{base}{PATH}"))
+            .bearer_auth(token)
+            .header("accept-encoding", "gzip")
+            .header("content-type", "application/json")
+            .body(body)
+            .send()
+    };
+    assert_eq!(
+        send("local-token", REQUEST).await.unwrap().status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let session = Session {
+        generation: 1,
+        epoch: 1,
+        session_id: Some("bridge-session".into()),
+        service: Some(verifier.clone()),
+        ..Session::default()
+    };
+    local.publish(session.clone());
+    let catalog = local.fetch_catalog(1, 1).await.unwrap();
+    local.publish(Session {
+        verified: true,
+        catalog: Some(catalog),
+        ..session
+    });
+    assert_eq!(
+        send("opencode-token", REQUEST).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        send("local-token", br#"{"model":"chat","input":"hello"}"#)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    let response = send("local-token", REQUEST).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-receipt-id"], "rcpt-0001");
+    assert_eq!(response.bytes().await.unwrap().as_ref(), RESPONSE);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let (usage, audited) = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut usage = None;
+        let mut audited = None;
+        while usage.is_none() || audited.is_none() {
+            let event = received.recv().await.unwrap();
+            if event.verified.is_some() {
+                audited = Some(event);
+            } else if event.input_tokens.is_some() {
+                usage = Some(event);
+            }
+        }
+        (usage.unwrap(), audited.unwrap())
+    })
+    .await
+    .unwrap();
+    assert_eq!(audited.verified, Some(true), "{}", audited.detail);
+    assert_eq!(usage.request_id, audited.request_id);
+    assert_eq!(usage.receipt_id.as_deref(), Some("rcpt-0001"));
+    assert_eq!(usage.agent.as_deref(), Some(LOCAL_TOOLS_AGENT));
+    assert_eq!(usage.model.as_deref(), Some("embed"));
+    assert_eq!(usage.path, PATH);
+    assert_eq!(usage.input_tokens, Some(3));
+    assert_eq!(usage.cost_usd, Some(0.002));
     verifier.shutdown.cancel();
 }

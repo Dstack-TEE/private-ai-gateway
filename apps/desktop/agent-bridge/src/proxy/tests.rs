@@ -78,6 +78,7 @@ async fn mock_upstream() -> String {
                 "anthropic-beta": header("anthropic-beta"),
                 "x-aci-tag": header("x-aci-tag"),
                 "proxy-connection": header("proxy-connection"),
+                "accept-encoding": header("accept-encoding"),
                 "content-type": header("content-type"),
                 "x-aci-provider": header("x-aci-provider"),
                 "path": uri.to_string(),
@@ -93,6 +94,9 @@ async fn mock_upstream() -> String {
         .route("/v1/systemone", post(echo))
         .route("/v1/images/generations", post(echo))
         .route("/v1/audio/transcriptions", post(echo))
+        .route("/v1/audio/speech", post(echo))
+        .route("/v1/rerank", post(echo))
+        .route("/v1/images/edits", post(echo))
         .route(
             "/v1/models",
             get(|| async {
@@ -253,6 +257,156 @@ async fn verified(state: &ProxyState, upstream: &str, generation: u64, epoch: u6
     });
 }
 
+#[tokio::test]
+async fn usage_requires_an_active_local_token_and_a_verified_session() {
+    let (state, mut events) = state();
+    state.set_tokens(tokens());
+    let proxy = spawn(router(state)).await;
+    let client = reqwest::Client::new();
+    let url = format!("{proxy}/v1/usage");
+
+    let response = client.get(&url).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let response = client
+        .get(&url)
+        .bearer_auth("inactive-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    let response = client
+        .get(&url)
+        .bearer_auth("opencode-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "gateway_not_verified");
+    assert!(matches!(
+        events.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+}
+
+#[tokio::test]
+async fn usage_relays_the_profile_key_query_and_upstream_response() {
+    use std::sync::atomic::AtomicUsize;
+
+    let cases = [
+        (
+            StatusCode::OK,
+            "no-store",
+            r#"{"mode":"quota_limited","isValid":true}"#,
+        ),
+        (
+            StatusCode::UNAUTHORIZED,
+            "private, no-store",
+            r#"{"error":"key rejected"}"#,
+        ),
+    ];
+    let query = "start_date=2026-01-01&timezone=US%2FPacific&limit=1&limit=2";
+    let calls = Arc::new(AtomicUsize::new(0));
+    let upstream = spawn(
+        Router::new()
+            .route(
+                "/v1/models",
+                get(|| async { Json(json!({"data": [{"id": "text"}]})) }),
+            )
+            .route(
+                "/v1/usage",
+                get({
+                    let calls = calls.clone();
+                    move |uri: Uri, headers: HeaderMap| {
+                        let index = calls.fetch_add(1, Ordering::SeqCst);
+                        async move {
+                            assert_eq!(uri.query(), Some(query));
+                            assert_eq!(headers[header::AUTHORIZATION], "Bearer profile-test-key");
+                            assert!(!headers.contains_key("x-api-key"));
+                            let (status, cache_control, body) = cases[index];
+                            (status, [(header::CACHE_CONTROL, cache_control)], body)
+                        }
+                    }
+                }),
+            ),
+    )
+    .await;
+    let (state, mut events) = state();
+    state.set_tokens(tokens());
+    state.set_api_key(Some("profile-test-key".to_string()));
+    verified(&state, &upstream, 1, 1).await;
+    let proxy = spawn(router(state)).await;
+    let client = reqwest::Client::new();
+    let url = format!("{proxy}/v1/usage?{query}");
+
+    for ((status, cache_control, body), token) in cases
+        .into_iter()
+        .zip(["opencode-token", "local-tools-token"])
+    {
+        let response = client
+            .get(&url)
+            .header("x-api-key", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], cache_control);
+        assert_eq!(response.bytes().await.unwrap().as_ref(), body.as_bytes());
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), cases.len());
+    assert!(matches!(
+        events.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+}
+
+#[tokio::test]
+async fn usage_stops_delivering_body_when_the_local_token_is_revoked() {
+    let resume = Arc::new(tokio::sync::Notify::new());
+    let upstream = spawn(
+        Router::new()
+            .route(
+                "/v1/models",
+                get(|| async { Json(json!({"data": [{"id": "text"}]})) }),
+            )
+            .route(
+                "/v1/usage",
+                get({
+                    let resume = resume.clone();
+                    move || async move {
+                        Body::from_stream(async_stream::stream! {
+                            yield Ok::<_, std::io::Error>(Bytes::from_static(b"{"));
+                            resume.notified().await;
+                            yield Ok(Bytes::from_static(br#""isValid":true}"#));
+                        })
+                    }
+                }),
+            ),
+    )
+    .await;
+    let (state, _events) = state();
+    state.set_tokens(tokens());
+    state.set_api_key(Some("profile-test-key".to_string()));
+    verified(&state, &upstream, 1, 1).await;
+    let proxy = spawn(router(state.clone())).await;
+    let mut response = reqwest::Client::new()
+        .get(format!("{proxy}/v1/usage"))
+        .bearer_auth("opencode-token")
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.chunk().await.unwrap().unwrap(), "{");
+
+    state.set_tokens(state.tokens().without("opencode"));
+    resume.notify_one();
+
+    let error = response.chunk().await.unwrap_err();
+    assert!(error.is_decode() && !error.is_timeout(), "{error}");
+}
+
 /// A model the service added since the last read works on its first
 /// request; a misspelled one costs a single read.
 #[tokio::test]
@@ -294,6 +448,240 @@ async fn an_unknown_model_reads_the_catalog_again_once() {
     assert_eq!(status("new-model").await, 200);
     assert_eq!(status("misspelled").await, 404);
     assert_eq!(reads.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn embedding_catalog_is_loaded_once_and_refreshes_on_a_throttled_miss() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let (state, _events) = state();
+    state.set_tokens(tokens());
+    state.set_api_key(Some("sk-real".into()));
+    let reads = Arc::new(AtomicUsize::new(0));
+    let upstream = spawn(
+        Router::new()
+            .route(
+                "/v1/models",
+                get(|| async { Json(json!({"data": [{"id": "chat"}]})) }),
+            )
+            .route(
+                EMBEDDING_MODELS_PATH,
+                get({
+                    let reads = reads.clone();
+                    let state = Arc::downgrade(&state);
+                    move || {
+                        let read = reads.fetch_add(1, Ordering::SeqCst);
+                        let state = state.upgrade().unwrap();
+                        async move {
+                            // A catalog read does not take an inference slot.
+                            drop(
+                                state
+                                    .in_flight
+                                    .clone()
+                                    .try_acquire_many_owned(MAX_IN_FLIGHT as u32)
+                                    .unwrap(),
+                            );
+                            if read == 0 {
+                                Json(json!({"data": [{"id": "embed"}, {"id": "chat"}]}))
+                            } else {
+                                Json(json!({"data": [{"id": "embed"}, {"id": "new"}]}))
+                            }
+                        }
+                    }
+                }),
+            )
+            .route(
+                Surface::Embeddings.path(),
+                post(|| async { Json(json!({"data": []})) }),
+            ),
+    )
+    .await;
+    verified(&state, &upstream, 1, 1).await;
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+    let proxy = spawn(router(state.clone())).await;
+    let client = reqwest::Client::new();
+    let send = |model: &str| {
+        client
+            .post(format!("{proxy}/v1/embeddings"))
+            .bearer_auth("local-tools-token")
+            .json(&json!({"model": model, "input": "text"}))
+            .send()
+    };
+    for (model, expected) in [
+        ("embed", StatusCode::OK),
+        ("embed", StatusCode::OK),
+        // An existing model that doesn't support embeddings never falls back.
+        ("chat", StatusCode::BAD_REQUEST),
+    ] {
+        assert_eq!(send(model).await.unwrap().status(), expected);
+    }
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    let unknown = send("unknown").await.unwrap();
+    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        unknown.json::<Value>().await.unwrap()["error"]["code"],
+        MODEL_NOT_FOUND
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    tokio::time::pause();
+    tokio::time::advance(CATALOG_MISS_REFRESH).await;
+    tokio::time::resume();
+    assert_eq!(send("new").await.unwrap().status(), StatusCode::OK);
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+
+    // A new verification epoch starts with a lazy, empty cache.
+    verified(&state, &upstream, 1, 2).await;
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    assert_eq!(send("new").await.unwrap().status(), StatusCode::OK);
+    assert_eq!(reads.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn embedding_catalog_refetches_after_api_key_changes() {
+    let (state, _events) = state();
+    state.set_tokens(tokens());
+    state.set_api_key(Some("first-key".into()));
+    let catalog_auth = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let upstream = spawn(
+        Router::new()
+            .route(
+                "/v1/models",
+                get(|| async { Json(json!({"data": [{"id": "chat"}]})) }),
+            )
+            .route(
+                EMBEDDING_MODELS_PATH,
+                get({
+                    let catalog_auth = catalog_auth.clone();
+                    move |headers: HeaderMap| {
+                        let catalog_auth = catalog_auth.clone();
+                        async move {
+                            let auth = headers[header::AUTHORIZATION].to_str().unwrap();
+                            catalog_auth.lock().unwrap().push(auth.to_string());
+                            match auth {
+                                "Bearer first-key" | "Bearer replacement-key" => {
+                                    Json(json!({"data": [{"id": "embed"}]})).into_response()
+                                }
+                                _ => StatusCode::UNAUTHORIZED.into_response(),
+                            }
+                        }
+                    }
+                }),
+            )
+            .route(
+                Surface::Embeddings.path(),
+                post(|| async { Json(json!({"data": []})) }),
+            ),
+    )
+    .await;
+    verified(&state, &upstream, 1, 1).await;
+    let proxy = spawn(router(state.clone())).await;
+    let client = reqwest::Client::new();
+    let status = || async {
+        client
+            .post(format!("{proxy}/v1/embeddings"))
+            .bearer_auth("local-tools-token")
+            .json(&json!({"model": "embed", "input": "text"}))
+            .send()
+            .await
+            .unwrap()
+            .status()
+    };
+
+    assert_eq!(status().await, StatusCode::OK);
+
+    // Keep the verified session while changing the key. The cached model
+    // would admit this same request if the catalog were not refetched.
+    state.set_api_key(Some("rejected-key".into()));
+    assert_eq!(status().await, StatusCode::UNAUTHORIZED);
+    assert_eq!(status().await, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        *catalog_auth.lock().unwrap(),
+        ["Bearer first-key", "Bearer rejected-key"]
+    );
+
+    // A valid replacement key bypasses the cached error's retry throttle.
+    state.set_api_key(Some("replacement-key".into()));
+    assert_eq!(status().await, StatusCode::OK);
+    assert_eq!(
+        *catalog_auth.lock().unwrap(),
+        [
+            "Bearer first-key",
+            "Bearer rejected-key",
+            "Bearer replacement-key"
+        ]
+    );
+}
+
+struct CatalogFailure(StatusCode, Option<VerifierRefusal>);
+
+impl VerifiedService for CatalogFailure {
+    fn call(
+        self: Arc<Self>,
+        request: Request<Body>,
+        _: Option<ForwardContext>,
+    ) -> VerifiedResponse {
+        Box::pin(async move {
+            assert_eq!(request.method(), "GET");
+            if request.uri().path() == "/v1/models" {
+                return Json(json!({"data": [{"id": "chat"}]})).into_response();
+            }
+            assert_eq!(request.uri().path(), EMBEDDING_MODELS_PATH);
+            let mut response = self.0.into_response();
+            if let Some(refusal) = self.1 {
+                response.extensions_mut().insert(refusal);
+            }
+            response
+        })
+    }
+}
+
+#[tokio::test]
+async fn embedding_catalog_failures_keep_auth_and_verification_status() {
+    for (status, refusal, code, retry) in [
+        (StatusCode::NOT_FOUND, None, MODEL_NOT_FOUND, None),
+        (StatusCode::UNAUTHORIZED, None, "service_key_rejected", None),
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Some(VerifierRefusal::NotSent),
+            "gateway_not_verified",
+            Some(VERIFICATION_RETRY_SECS),
+        ),
+    ] {
+        let (state, _events) = state();
+        state.set_tokens(tokens());
+        state.set_api_key(Some("sk-real".into()));
+        state.publish(Session {
+            generation: 1,
+            epoch: 1,
+            service: Some(Arc::new(CatalogFailure(status, refusal))),
+            ..Session::default()
+        });
+        let catalog = state.fetch_catalog(1, 1).await.unwrap();
+        state.publish(Session {
+            verified: true,
+            catalog: Some(catalog),
+            ..state.session()
+        });
+        let proxy = spawn(router(state.clone())).await;
+        let client = reqwest::Client::new();
+        let send = || {
+            client
+                .post(format!("{proxy}/v1/embeddings"))
+                .bearer_auth("local-tools-token")
+                .json(&json!({"model": "embed", "input": "text"}))
+                .send()
+        };
+        let response = send().await.unwrap();
+        assert_eq!(response.status(), status);
+        assert_eq!(
+            response.headers().get(header::RETRY_AFTER),
+            retry.map(HeaderValue::from).as_ref()
+        );
+        assert_eq!(
+            response.json::<Value>().await.unwrap()["error"]["code"],
+            code
+        );
+    }
 }
 
 /// The service's 401 is about the key this proxy sent, not the agent's token.
@@ -641,6 +1029,7 @@ async fn verified_catalog_models_are_forwarded_with_the_real_key() {
         .header("anthropic-beta", "keep-me")
         .header("x-aci-tag", "client-controlled")
         .header("proxy-connection", "keep-alive")
+        .header("accept-encoding", "gzip")
         .json(&json!({ "model": "openai/gpt-oss-20b", "messages": [] }))
         .send()
         .await
@@ -653,6 +1042,7 @@ async fn verified_catalog_models_are_forwarded_with_the_real_key() {
     assert_eq!(echo["anthropic-beta"], json!("keep-me"));
     assert_eq!(echo["x-aci-tag"], json!(""));
     assert_eq!(echo["proxy-connection"], json!(""));
+    assert_eq!(echo["accept-encoding"], json!("identity"));
 
     let counted = client
         .post(format!("{proxy}/v1/messages/count_tokens"))
@@ -823,6 +1213,76 @@ async fn images_are_local_tools_only_and_require_advertised_image_output() {
 }
 
 #[tokio::test]
+async fn speech_rerank_and_image_edit_routes_are_local_tools_only() {
+    let (state, mut events) = state();
+    state.set_tokens(tokens());
+    let upstream = mock_upstream().await;
+    verified(&state, &upstream, 1, 1).await;
+    state.set_api_key(Some("sk-real".to_string()));
+    let proxy = spawn(router(state.clone())).await;
+    let client = reqwest::Client::new();
+    let cases = [
+        (
+            "/v1/audio/speech",
+            "speech",
+            r#"{"model":"openai/gpt-oss-20b","input":"Hello","voice":"alloy"}"#,
+            "application/json",
+        ),
+        (
+            "/v1/rerank",
+            "rerank",
+            r#"{"model":"openai/gpt-oss-20b","query":"hello","documents":["hello"]}"#,
+            "application/json",
+        ),
+        (
+            "/v1/images/edits",
+            "image",
+            "--edit-boundary\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nopenai/gpt-oss-20b\r\n--edit-boundary--\r\n",
+            "multipart/form-data; boundary=edit-boundary",
+        ),
+    ];
+    for (path, modality, body, content_type) in cases {
+        let mut session = state.session();
+        let model = &mut session.catalog.as_mut().unwrap().models[0];
+        model
+            .remote
+            .extra
+            .insert("output_modalities".into(), json!([modality]));
+        model
+            .remote
+            .extra
+            .insert("supported_endpoints".into(), json!([path]));
+        state.publish(session);
+        for token in ["codex-token", "claude-token", "opencode-token"] {
+            let response = client
+                .post(format!("{proxy}{path}"))
+                .bearer_auth(token)
+                .header("content-type", content_type)
+                .body(body)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path} / {token}");
+        }
+        let response = client
+            .post(format!("{proxy}{path}"))
+            .bearer_auth("local-tools-token")
+            .header("content-type", content_type)
+            .body(body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert_eq!(response.headers()["x-receipt-id"], "rcpt-1");
+        let forwarded: Value = response.json().await.unwrap();
+        assert_eq!(forwarded["path"], path);
+        assert_eq!(forwarded["authorization"], "Bearer sk-real");
+        let _ = events.recv().await;
+        let _ = events.recv().await;
+    }
+}
+
+#[tokio::test]
 async fn transcriptions_gate_tokens_and_models_and_preserve_multipart_bytes_and_carrier() {
     let (state, mut events) = state();
     state.set_tokens(tokens());
@@ -969,6 +1429,7 @@ async fn large_image_responses_pass_through_and_record_usage() {
     assert_eq!(usage.input_tokens, Some(12));
     assert_eq!(usage.output_tokens, Some(34));
     assert_eq!(usage.cost_usd, Some(0.02));
+    assert_eq!(usage.image_count, Some(1));
 }
 
 #[tokio::test]
@@ -1178,6 +1639,42 @@ fn usage_capture_parses_streamed_and_json_usage_without_inventing_values() {
 }
 
 #[test]
+fn usage_capture_records_billed_images_and_audio_seconds() {
+    let mut images = UsageCapture::new(false, Surface::Images);
+    images.push(br#"{"data":[{"b64_json":"QQ=="},{"b64_json":"Qg=="}],"usage":{"input_tokens":0,"output_tokens":0,"cost":"0.08"}}"#);
+    let usage = images.finish();
+    assert_eq!(usage.image_count, Some(2));
+    assert_eq!(usage.input_tokens, Some(0));
+    assert_eq!(usage.cost_usd, Some(0.08));
+
+    // Embeddings also answer with `data`; those are vectors, not images.
+    let mut embeddings = UsageCapture::new(false, Surface::Embeddings);
+    embeddings.push(br#"{"data":[{"embedding":[0.1]}],"usage":{"prompt_tokens":3}}"#);
+    assert_eq!(embeddings.finish().image_count, None);
+
+    let mut audio = UsageCapture::new(false, Surface::AudioTranscriptions);
+    audio.push(br#"{"text":"hi","usage":{"type":"duration","seconds":65,"cost":0.0065}}"#);
+    let usage = audio.finish();
+    assert_eq!(usage.audio_seconds, Some(65));
+    assert_eq!(usage.input_tokens, None);
+    assert_eq!(usage.cost_usd, Some(0.0065));
+
+    // A non-array `data` is not an item list and leaves the usage readable.
+    let mut odd = UsageCapture::new(false, Surface::Images);
+    odd.push(br#"{"data":{"url":"x"},"usage":{"input_tokens":4,"cost":"0.01"}}"#);
+    let usage = odd.finish();
+    assert_eq!(usage.image_count, None);
+    assert_eq!(usage.input_tokens, Some(4));
+    assert_eq!(usage.cost_usd, Some(0.01));
+
+    let mut tokens = UsageCapture::new(false, Surface::AudioTranscriptions);
+    tokens.push(br#"{"text":"hi","usage":{"type":"tokens","seconds":65,"input_tokens":9}}"#);
+    let usage = tokens.finish();
+    assert_eq!(usage.audio_seconds, None);
+    assert_eq!(usage.input_tokens, Some(9));
+}
+
+#[test]
 fn oversized_usage_body_stays_unknown() {
     let mut capture = UsageCapture::new(false, Surface::Responses);
     capture.push(&vec![b'x'; MAX_USAGE_CAPTURE_BYTES + 1]);
@@ -1188,28 +1685,32 @@ fn oversized_usage_body_stays_unknown() {
 }
 
 #[test]
-fn image_usage_capture_accepts_the_response_limit_and_discards_overflow() {
-    let prefix = br#"{"data":[{"b64_json":""#;
-    let suffix = br#""}],"usage":{"cost":"0.03"}}"#;
+fn image_and_embedding_usage_capture_accepts_the_response_limit_and_discards_overflow() {
+    let suffix = br#""}],"usage":{"prompt_tokens":3,"cost":"0.03"}}"#;
     let chunk = [b'A'; 64 * 1024];
-    for overflow in [false, true] {
-        let mut capture = UsageCapture::new(false, Surface::Images);
-        capture.push(prefix);
-        let mut remaining = MAX_IMAGE_USAGE_CAPTURE_BYTES - prefix.len() - suffix.len();
-        while remaining > 0 {
-            let len = remaining.min(chunk.len());
-            capture.push(&chunk[..len]);
-            remaining -= len;
+    for (surface, prefix) in [
+        (Surface::Images, &br#"{"data":[{"b64_json":""#[..]),
+        (Surface::Embeddings, &br#"{"data":[{"embedding":""#[..]),
+    ] {
+        for overflow in [false, true] {
+            let mut capture = UsageCapture::new(false, surface);
+            capture.push(prefix);
+            let mut remaining = MAX_BUFFERED_USAGE_CAPTURE_BYTES - prefix.len() - suffix.len();
+            while remaining > 0 {
+                let len = remaining.min(chunk.len());
+                capture.push(&chunk[..len]);
+                remaining -= len;
+            }
+            capture.push(suffix);
+            if overflow {
+                capture.push(b" ");
+                assert_eq!(capture.body.capacity(), 0);
+            }
+            let usage = capture.finish();
+            assert_eq!(usage.cost_usd, if overflow { None } else { Some(0.03) });
+            assert_eq!(usage.input_tokens, if overflow { None } else { Some(3) });
+            assert_eq!(usage.output_tokens, None);
         }
-        capture.push(suffix);
-        if overflow {
-            capture.push(b" ");
-            assert_eq!(capture.body.capacity(), 0);
-        }
-        let usage = capture.finish();
-        assert_eq!(usage.cost_usd, if overflow { None } else { Some(0.03) });
-        assert_eq!(usage.input_tokens, None);
-        assert_eq!(usage.output_tokens, None);
     }
 }
 
@@ -1459,6 +1960,10 @@ async fn token_revocation_interrupts_a_stream_after_its_first_chunk() {
     .unwrap();
     assert!(failure.left_device);
     assert!(failure.detail.contains("revoked"));
+    assert_eq!(
+        failure.response_interruption,
+        Some(ResponseInterruption::ProtectionRevoked)
+    );
 }
 
 #[tokio::test]

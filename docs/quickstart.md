@@ -18,8 +18,8 @@ If `pap` is not found, add `$HOME/.local/bin` to `PATH`. `pap curl` and the
 custody flags need 0.2.0 or later.
 `private-ai-proxy` is the full name of the same command. The
 [install guide](private-ai-proxy-install.md) covers the Windows installer,
-Homebrew, npm, GitHub Releases, signed APT and RPM repositories, and the Mac
-App Store.
+Homebrew, npm, GitHub Releases, signed APT, RPM, and pacman repositories, and
+the Mac App Store.
 From a source checkout, replace each `pap` command below with
 `cargo run --manifest-path apps/desktop/Cargo.toml --bin private-ai-proxy --`.
 
@@ -283,7 +283,7 @@ PASS  receipt-2    document workload_keyset_digest matches established digest [9
 PASS  receipt-3    request.received body_hash matches sent bytes [9.3(3)]
 PASS  receipt-4    response.returned body_hash matches received wire bytes [9.3(4)]
 PASS  upstream-1   upstream.verified result is verified and cites a session [9.3(5)]
-PASS  upstream-2   cited session: document hashes to the id, served_at in window, evidence digest [9.2(1-2), 9.3(6)] — session 95ad1cb4dd25445808c2e9d116caf420b05703730b506395e8fc1ca6faeae28f: document hashes to the cited id; receipt served_at inside the validity window; evidence data hashes to its digest; claims: gpu_attested=unknown, model_weights_provenance=unknown, os_known_good=unknown, serving_software_known_good=unknown, tcb_up_to_date=unknown, tee_attested=asserted(hardware_proven)
+PASS  upstream-2   cited session: document hashes to the id, served_at in window, evidence digest [9.2(1-2), 9.3(6)] — session edb59d422de0973fff92ef0367fe5b2f3d4cd3a257fe709fd00c8996f1610fdf: document hashes to the cited id; receipt served_at inside the validity window; evidence data hashes to its digest; claims: model_weights_provenance=unknown, no_unattested_accelerators=unknown, os_known_good=unknown, serving_software_known_good=unknown, tcb_up_to_date=unknown, tee_attested=asserted(hardware_proven)
 ```
 
 `upstream-2` checks session integrity and applies any `--require-claim` policy.

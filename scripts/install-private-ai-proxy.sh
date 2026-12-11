@@ -88,20 +88,14 @@ curl_get() {
 }
 
 if [ -z "$VERSION" ]; then
-  if [ "$CHANNEL" = stable ]; then
-    latest=$(curl_get --head --output /dev/null --write-out '%{url_effective}' "https://github.com/$REPOSITORY/releases/latest") || fail "cannot resolve the latest stable release"
-    VERSION=${latest#"https://github.com/$REPOSITORY/releases/tag/desktop-v"}
-  else
-    VERSION=$(curl_get "https://github.com/$REPOSITORY/releases/download/desktop-updates-beta/latest-version") || fail "cannot read the beta release feed; use --version to select a published release"
-  fi
+  VERSION=$(curl_get "https://pkg.redpill.ai/desktop/$CHANNEL/latest-version") ||
+    fail "cannot read the $CHANNEL release feed; use --version to select a published release"
 fi
 
-case "$VERSION" in *[!0-9.beta-]*) fail "invalid version $VERSION" ;; esac
-if [ "$CHANNEL" = stable ]; then
-  printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || fail "version $VERSION does not match the stable channel"
-else
-  printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]*)?$' || fail "version $VERSION does not match the beta channel"
-fi
+case "$VERSION" in *[!0-9.beta-]*) fail "invalid version for the $CHANNEL channel" ;; esac
+version_pattern='(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
+if [ "$CHANNEL" = beta ]; then version_pattern="$version_pattern(-beta\.[1-9][0-9]*)?"; fi
+printf '%s' "$VERSION" | LC_ALL=C grep -Eq "^$version_pattern\$" || fail "invalid version for the $CHANNEL channel"
 
 case "$(uname -s)" in
   Darwin) PLATFORM=macos ;;

@@ -94,23 +94,36 @@ pub fn run(global: &Global, action: &Action) -> Result<(), CallError> {
         } => restore_agents_offline(&client, *for_uninstall)?,
         Action::Profiles { command } => profiles(&client, global, command)?,
         Action::Agents { command } => agents(&client, global, command)?,
-        Action::Models {
-            command: Models::List { refresh },
-        } => {
+        Action::Models { command } => {
             if !client.is_running()? {
                 return Err(
                     "Background service is not running. Run pap start to verify the service and enable protection."
                         .into(),
                 );
             }
-            let state = if *refresh {
+            let state = if matches!(command, Models::List { refresh: true, .. }) {
                 client.call(rpc::RefreshCatalog)?.state
             } else {
                 client.state()?
             };
-            value(state.catalog.ok_or(
+            let mut catalog = state.catalog.ok_or(
                 "No verified model catalog. Run pap start to start and verify protection.",
-            )?)?
+            )?;
+            match command {
+                Models::List { kind, search, .. } => {
+                    catalog
+                        .models
+                        .retain(|model| model_matches(model, *kind, search.as_deref()));
+                    value(catalog)?
+                }
+                Models::Show { id } => value(
+                    catalog
+                        .models
+                        .into_iter()
+                        .find(|model| model.id == *id)
+                        .ok_or("Model not found")?,
+                )?,
+            }
         }
         Action::Usage {
             command: Usage::Show { id, receipt: true },
@@ -332,9 +345,16 @@ fn service(client: &Client, global: &Global, command: &Service) -> Result<Value,
             client.restart_service()?;
             value(client.version()?)
         }
-        Service::InstallerRestart { install_dir } => Ok(json!({
-            "wasRunning": client.restart_for_installer(install_dir.as_deref())?
-        })),
+        Service::InstallerRestart {
+            install_dir,
+            resume_marker,
+        } => {
+            let was_running = match resume_marker {
+                Some(marker) => client.stop_for_installer(marker)?,
+                None => client.restart_for_installer(install_dir.as_deref())?,
+            };
+            Ok(json!({ "wasRunning": was_running }))
+        }
         Service::Enable => {
             // The backend that runs now moves under the service manager, and
             // one that is not running starts there, like `systemctl enable --now`.
@@ -568,7 +588,22 @@ fn profiles(client: &Client, global: &Global, command: &Profiles) -> Result<Valu
     };
     match command {
         Profiles::List => value(client.state()?.profiles),
-        Profiles::Show { id } => value(find(client.state()?.profiles, id)?),
+        Profiles::Show { id } => {
+            let profile = find(client.state()?.profiles, id)?;
+            let balance = (profile.provider == ServiceProvider::Redpill)
+                .then(|| {
+                    client
+                        .call(rpc::GetAccountBalance {
+                            target: AccountBalanceTarget::Profile {
+                                profile_id: profile.id.clone(),
+                            },
+                        })
+                        .ok()
+                        .flatten()
+                })
+                .flatten();
+            profile_value(&profile, balance)
+        }
         Profiles::Import { file } => {
             let backup = desktop_core::maintenance::ProfileBackup::read(file)?;
             confirm(
@@ -721,6 +756,29 @@ fn profiles(client: &Client, global: &Global, command: &Profiles) -> Result<Valu
             })?)
         }
     }
+}
+
+fn profile_value(
+    profile: &ConfidentialProfile,
+    balance: Option<AccountBalance>,
+) -> Result<Value, CallError> {
+    let mut result = value(profile)?;
+    if let Some(balance) = balance {
+        result["subscriptionInactive"] = json!(balance.subscription_inactive);
+        // Fields the account does not report stay absent, as before.
+        for (key, field) in [
+            ("balanceUsd", balance.balance_usd.map(Value::from)),
+            ("grantedUsd", balance.granted_usd.map(Value::from)),
+            ("planName", balance.plan_name.map(Value::from)),
+            ("usedPercent", balance.used_percent.map(Value::from)),
+            ("resetsAt", balance.resets_at.map(Value::from)),
+        ] {
+            if let Some(field) = field {
+                result[key] = field;
+            }
+        }
+    }
+    Ok(result)
 }
 
 /// The endpoint for a profile: Phala and RedPill always use their service URL,
@@ -937,6 +995,20 @@ fn usage(client: &Client, global: &Global, command: &Usage) -> Result<Value, Cal
             Ok(json!({"deleted": client.call(rpc::ClearUsage)?}))
         }
     }
+}
+
+/// The app's Models filters: the kind tab, and the search's case-insensitive
+/// match of the name or id (the renderer's `modelMatches`).
+fn model_matches(
+    model: &ModelSummary,
+    kind: Option<ModelKindFilter>,
+    search: Option<&str>,
+) -> bool {
+    let search = search.unwrap_or_default().trim().to_lowercase();
+    kind.is_none_or(|kind| model.kind == kind.into())
+        && (search.is_empty()
+            || model.name.to_lowercase().contains(&search)
+            || model.id.to_lowercase().contains(&search))
 }
 
 fn settings(client: &Client, global: &Global, command: &Settings) -> Result<Value, CallError> {
@@ -1550,6 +1622,74 @@ mod tests {
         assert_eq!(url(Custom, None, Some(&custom)), Some(custom.clone()));
         assert_eq!(url(Custom, Some(&custom), None), Some(custom.clone()));
         assert_eq!(url(Custom, None, None), None);
+    }
+
+    #[test]
+    fn profile_json_includes_the_account_balance_only_when_available() {
+        let profile: ConfidentialProfile = serde_json::from_value(serde_json::json!({
+            "id": "work",
+            "name": "Work",
+            "provider": "redpill",
+            "remoteUrl": "https://rapid.api.redpill.ai",
+            "auth": {"kind": "apiKey"},
+            "credentialSaved": true
+        }))
+        .unwrap();
+        let balance = AccountBalance {
+            balance_usd: Some("12.5".into()),
+            can_top_up: false,
+            organization_id: None,
+            granted_usd: Some("5".into()),
+            scope: AccountScope::default(),
+            used_percent: Some(20),
+            resets_at: Some("2026-12-07T08:00:00.000Z".into()),
+            plan_name: Some("Pro".into()),
+            subscription_inactive: false,
+        };
+        let output = profile_value(&profile, Some(balance.clone())).unwrap();
+        assert_eq!(output["planName"], "Pro");
+        assert_eq!(output["usedPercent"], 20);
+        assert_eq!(output["resetsAt"], "2026-12-07T08:00:00.000Z");
+        assert_eq!(output["balanceUsd"], "12.5");
+        assert_eq!(output["grantedUsd"], "5");
+        assert_eq!(output["subscriptionInactive"], false);
+        let balance_only = AccountBalance {
+            granted_usd: None,
+            used_percent: None,
+            resets_at: None,
+            plan_name: None,
+            ..balance
+        };
+        let output = profile_value(&profile, Some(balance_only)).unwrap();
+        assert_eq!(output["balanceUsd"], "12.5");
+        for absent in ["grantedUsd", "planName", "usedPercent", "resetsAt"] {
+            assert!(output.get(absent).is_none(), "{absent}");
+        }
+        let unavailable = profile_value(&profile, None).unwrap();
+        assert!(unavailable.get("balanceUsd").is_none());
+        assert!(unavailable.get("planName").is_none());
+        assert!(unavailable.get("usedPercent").is_none());
+        assert!(unavailable.get("resetsAt").is_none());
+    }
+
+    #[test]
+    fn model_filters_match_the_kind_and_the_name_or_id_ignoring_case() {
+        let model: ModelSummary = serde_json::from_value(serde_json::json!({
+            "id": "openai/whisper-large-v3",
+            "name": "Whisper Large",
+            "kind": "transcription",
+            "inputModalities": ["audio"],
+            "outputModalities": ["text"],
+            "capabilities": []
+        }))
+        .unwrap();
+        let kind = Some(ModelKindFilter::Transcription);
+        assert!(model_matches(&model, None, None));
+        assert!(model_matches(&model, kind, Some("  WHISPER ")));
+        assert!(model_matches(&model, None, Some("openai/")));
+        assert!(model_matches(&model, kind, Some(" ")));
+        assert!(!model_matches(&model, Some(ModelKindFilter::Chat), None));
+        assert!(!model_matches(&model, kind, Some("gpt")));
     }
 
     #[test]

@@ -113,8 +113,23 @@ target. Use `--from-tag` locally or `from_tag` in a dispatch to select a
 different older stable release. A run with no eligible release logs the
 reason and exercises clean install and uninstall.
 
-The DEB and Arch rows install verified package files with APT and pacman.
-There is currently no APT repository row. The Fedora 41 row covers the
+The DEB rows cover Debian 12 and 13 and Ubuntu 22.04 and 24.04. They install
+verified local packages with APT and cover resuming an unpacked upgrade with
+`dpkg --configure -a`. The Ubuntu 24.04 candidate row also uses `dpkg`
+to replace the CLI DEB with the desktop DEB and back while the user service
+is running, and checks which executable systemd starts. The Arch row signs
+both packages and a local repository with a throwaway key, requires package
+and database signatures, and upgrades with `pacman -Syu`. For candidate
+packages, it also checks that `pap update` shows that command while offline.
+The native package rows check that the package manager replaces active
+backends before any `pap` command and leaves stopped and disabled user units
+inactive. They compare the persisted session and OpenCode configuration
+across the restart and exercise the helper without a user manager. The Arch
+row checks two active users, that the hook skips a chroot, and that candidate
+CLI and desktop upgrades print zero and one reopen reminders, respectively.
+The AlmaLinux 9 row exercises DNF on
+Enterprise Linux 9.
+The Fedora 41 row covers the
 local-file DNF upgrade. Fedora 43 also uses DNF for the unsigned same-run
 packages in the pre-tag gate. On a signed tag run, Fedora 43 runs
 `rpm -U <file>` with stock RPM 6 settings and no pre-imported key, as the
@@ -130,10 +145,14 @@ restart support, checks that the installer replaces the running backend before
 reboot. It checks that a live session resumes without `pap start`. For older
 published targets it checks the documented stopped state and runs `pap start`
 before the relogin check. The npm row installs the exact target version into
-the same nvm prefix. All rows check the CLI version, that the enabled login
-service starts the upgraded backend, and that a saved Private AI Proxy
-preference survives. Live runs connect OpenCode and make a request before
-the upgrade, then check the connection and make a request after relogin.
+the same nvm prefix. The default `NODE_VERSION=latest` for this installation
+resolves to the latest Node 24 release. All rows check the CLI version, that
+the enabled login service starts the upgraded backend, and that a saved
+Private AI Proxy preference survives. Live runs connect OpenCode and make a
+request before the upgrade, then check the connection and make a request after
+relogin.
+The installed CLI supplies the RedPill preset during profile setup, so the
+upgrade exercises the previous release's saved profile.
 Keyless runs compare the user's OpenCode configuration. Afterward the
 package removal hook or the documented script/npm uninstall sequence must
 remove the service and command links and strictly restore the user's
@@ -199,7 +218,11 @@ in `/UPDATE /R` mode after that shutdown, relaunch the installed app so it
 restarts the backend. The tests check the updated CLI
 and backend versions, Windows Open at Login, the user preference and the
 OpenCode configuration. Live NSIS runs also check that the OpenCode connection
-and verified protection resume. The DMG rows cover installation only. The
+and verified protection resume. The same-run NSIS rows reinstall the candidate
+silently and use `/P` to upgrade with a newer setup bundle containing the same
+candidate binaries. Both paths must replace a running backend and preserve its
+session on live runs. A reinstall
+over a stopped backend must leave it idle. The DMG rows cover installation only. The
 macOS in-app upgrade uses a separate app bundle archive, and the product
 exposes Tauri's updater check, download and signature verification through
 the desktop UI.

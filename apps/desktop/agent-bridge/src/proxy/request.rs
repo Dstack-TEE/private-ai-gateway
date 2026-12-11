@@ -1,6 +1,6 @@
 //! Validate buffered request carriers and inspect models without rewriting bytes.
 
-use super::{Rejection, StatusCode, Surface, Value, MAX_BODY_BYTES};
+use super::{Rejection, StatusCode, Surface, Value, IMAGE_EDITS_MAX_BODY_BYTES, MAX_BODY_BYTES};
 use axum::{body::Bytes, http::HeaderMap};
 use multer::{Constraints, SizeLimit};
 
@@ -44,6 +44,9 @@ pub fn multipart(
 
 const MAX_PARTS: usize = 16;
 const MAX_TEXT_BYTES: usize = 64 * 1024;
+const IMAGE_EDITS_MAX_TEXT_BYTES: usize = 1024 * 1024;
+const IMAGE_EDITS_MAX_FILE_BYTES: usize = 50 * 1024 * 1024;
+const IMAGE_EDITS_MAX_MASK_BYTES: usize = 4 * 1024 * 1024;
 
 fn invalid(message: &'static str) -> Rejection {
     Rejection::new(StatusCode::BAD_REQUEST, "invalid_request_error", message)
@@ -61,15 +64,21 @@ pub(super) async fn model_of(
         .unwrap_or("")
         .trim()
         .eq_ignore_ascii_case("multipart/form-data");
-    if surface == Surface::AudioTranscriptions {
+    if matches!(surface, Surface::AudioTranscriptions | Surface::ImageEdits) {
         if !multipart {
-            return Err(invalid("Audio transcription requires multipart/form-data"));
+            return Err(invalid(if surface == Surface::AudioTranscriptions {
+                "Audio transcription requires multipart/form-data"
+            } else {
+                "Image edits require multipart/form-data"
+            }));
         }
-        return multipart_model(bytes, content_type).await.map(Some);
+        return multipart_model(bytes, content_type, surface)
+            .await
+            .map(Some);
     }
     if multipart {
         return Err(invalid(
-            "Multipart is only supported on /v1/audio/transcriptions",
+            "Multipart is only supported on /v1/audio/transcriptions and /v1/images/edits",
         ));
     }
     Ok(serde_json::from_slice::<Value>(bytes)
@@ -82,28 +91,53 @@ pub(super) async fn model_of(
         }))
 }
 
-async fn multipart_model(bytes: &Bytes, content_type: &str) -> Result<String, Rejection> {
-    let limits = Constraints::new().size_limit(
-        SizeLimit::new()
-            .whole_stream(MAX_BODY_BYTES as u64)
-            .per_field(MAX_TEXT_BYTES as u64)
-            .for_field("file", MAX_BODY_BYTES as u64),
-    );
+async fn multipart_model(
+    bytes: &Bytes,
+    content_type: &str,
+    surface: Surface,
+) -> Result<String, Rejection> {
+    let (body_limit, text_limit) = if surface == Surface::ImageEdits {
+        (IMAGE_EDITS_MAX_BODY_BYTES, IMAGE_EDITS_MAX_TEXT_BYTES)
+    } else {
+        (MAX_BODY_BYTES, MAX_TEXT_BYTES)
+    };
+    let mut size_limit = SizeLimit::new()
+        .whole_stream(body_limit as u64)
+        .per_field(text_limit as u64)
+        .for_field("file", body_limit as u64);
+    if surface == Surface::ImageEdits {
+        size_limit = size_limit
+            .for_field("image", IMAGE_EDITS_MAX_FILE_BYTES as u64)
+            .for_field("image[]", IMAGE_EDITS_MAX_FILE_BYTES as u64)
+            .for_field("mask", IMAGE_EDITS_MAX_MASK_BYTES as u64)
+            .for_field("markup", body_limit as u64);
+    }
+    let limits = Constraints::new().size_limit(size_limit);
     let mut multipart = multipart(bytes.clone(), content_type, limits).map_err(invalid)?;
     let mut model = None;
     let mut count = 0;
     let mut text_bytes = 0;
+    let max_parts = if surface == Surface::ImageEdits {
+        32
+    } else {
+        MAX_PARTS
+    };
     while let Some(mut field) = multipart
         .next_field()
         .await
         .map_err(|_| invalid("Malformed or oversized multipart body"))?
     {
         count += 1;
-        if count > MAX_PARTS {
-            return Err(invalid("Multipart body exceeds 16 parts"));
+        if count > max_parts {
+            return Err(invalid(if surface == Surface::ImageEdits {
+                "Multipart image edits body exceeds 32 parts"
+            } else {
+                "Multipart body exceeds 16 parts"
+            }));
         }
         let is_model = field.name() == Some("model");
         let is_file = field.name() == Some("file");
+        let is_image = matches!(field.name(), Some("image" | "image[]" | "mask" | "markup"));
         if is_model && (model.is_some() || field.file_name().is_some()) {
             return Err(invalid("Multipart model must be a unique text field"));
         }
@@ -115,10 +149,14 @@ async fn multipart_model(bytes: &Bytes, content_type: &str) -> Result<String, Re
             .await
             .map_err(|_| invalid("Malformed or oversized multipart field"))?
         {
-            if !is_file {
+            if !is_file && !is_image {
                 text_bytes += chunk.len();
-                if text_bytes > MAX_TEXT_BYTES {
-                    return Err(invalid("Multipart text exceeds 64 KiB"));
+                if text_bytes > text_limit {
+                    return Err(invalid(if surface == Surface::ImageEdits {
+                        "Multipart text exceeds 1 MiB"
+                    } else {
+                        "Multipart text exceeds 64 KiB"
+                    }));
                 }
             }
             if is_model {
@@ -176,7 +214,11 @@ mod tests {
             ],
         ];
         for parts in cases {
-            assert!(multipart_model(&body(&parts), CONTENT_TYPE).await.is_err());
+            assert!(
+                multipart_model(&body(&parts), CONTENT_TYPE, Surface::AudioTranscriptions)
+                    .await
+                    .is_err()
+            );
         }
     }
 
@@ -187,20 +229,31 @@ mod tests {
             ("unused", None, b"".as_slice()),
             MAX_PARTS - 1,
         ));
-        assert!(multipart_model(&body(&parts), CONTENT_TYPE).await.is_ok());
-        parts.push(("unused", None, b""));
-        assert!(multipart_model(&body(&parts), CONTENT_TYPE).await.is_err());
-
-        let text = vec![b'a'; MAX_TEXT_BYTES];
         assert!(
-            multipart_model(&body(&[("model", None, &text)]), CONTENT_TYPE)
+            multipart_model(&body(&parts), CONTENT_TYPE, Surface::AudioTranscriptions)
                 .await
                 .is_ok()
         );
+        parts.push(("unused", None, b""));
+        assert!(
+            multipart_model(&body(&parts), CONTENT_TYPE, Surface::AudioTranscriptions)
+                .await
+                .is_err()
+        );
+
+        let text = vec![b'a'; MAX_TEXT_BYTES];
+        assert!(multipart_model(
+            &body(&[("model", None, &text)]),
+            CONTENT_TYPE,
+            Surface::AudioTranscriptions
+        )
+        .await
+        .is_ok());
         let too_large = vec![b'a'; MAX_TEXT_BYTES + 1];
         assert!(multipart_model(
             &body(&[("model", None, b"whisper"), ("prompt", None, &text)]),
             CONTENT_TYPE,
+            Surface::AudioTranscriptions,
         )
         .await
         .is_err());
@@ -211,6 +264,7 @@ mod tests {
                 ("file", Some("clip.wav"), &too_large)
             ]),
             CONTENT_TYPE,
+            Surface::AudioTranscriptions,
         )
         .await
         .is_ok());
@@ -262,5 +316,27 @@ mod tests {
         assert!(model_of(&headers, &bytes, Surface::AudioTranscriptions)
             .await
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn image_edit_model_extraction_stays_within_bounded_limits() {
+        let mut parts = vec![("model", None, b"image-edit".as_slice())];
+        parts.extend(std::iter::repeat_n(
+            ("image[]", Some("image.png"), b"png".as_slice()),
+            31,
+        ));
+        assert_eq!(
+            multipart_model(&body(&parts), CONTENT_TYPE, Surface::ImageEdits)
+                .await
+                .unwrap(),
+            "image-edit"
+        );
+        parts.push(("image[]", Some("image.png"), b"png".as_slice()));
+        parts.push(("image[]", Some("image.png"), b"png".as_slice()));
+        assert!(
+            multipart_model(&body(&parts), CONTENT_TYPE, Surface::ImageEdits)
+                .await
+                .is_err()
+        );
     }
 }

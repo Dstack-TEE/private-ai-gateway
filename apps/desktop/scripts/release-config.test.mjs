@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { releaseConfig } from "./release-config.mjs";
 
-const beta = "https://github.com/o/r/releases/download/desktop-updates-beta/latest.json";
+const beta = "https://pkg.redpill.ai/desktop/beta/latest.json";
 const updater = { TAURI_UPDATER_PUBLIC_KEY: "key", TAURI_UPDATER_ENDPOINT: beta };
 
 test("test builds carry no release settings", () => {
@@ -17,6 +17,12 @@ test("updater builds point at their own channel's feed over HTTPS", () => {
   assert.throws(() => releaseConfig("direct", updater, "0.2.0"), /does not match the release channel/);
   assert.throws(() => releaseConfig("direct", updater, "0.2.0-beta.0"), /beta\.n/);
   assert.throws(() => releaseConfig("direct", { TAURI_UPDATER_PUBLIC_KEY: "key" }, "0.2.0-beta.1"), /or neither/);
+  assert.throws(() => releaseConfig("direct", {
+    ...updater, TAURI_UPDATER_ENDPOINT: "https://github.com/o/r/releases/download/desktop-updates-beta/latest.json",
+  }, "0.2.0-beta.1"), /does not match the release channel/);
+  for (const endpoint of [`${beta}?`, `${beta}#`]) {
+    assert.throws(() => releaseConfig("direct", { ...updater, TAURI_UPDATER_ENDPOINT: endpoint }, "0.2.0-beta.1"), /does not match the release channel/);
+  }
   for (const endpoint of [beta.replace("https:", "http:"), beta.replace("https://", "https://user:secret@")]) {
     assert.throws(() => releaseConfig("direct", { ...updater, TAURI_UPDATER_ENDPOINT: endpoint }, "0.2.0-beta.1"), /HTTPS/);
   }

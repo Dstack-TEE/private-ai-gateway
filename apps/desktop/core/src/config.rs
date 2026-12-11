@@ -401,8 +401,23 @@ pub struct Parsed<T> {
 /// column: `config.toml:3:8: invalid type: string "x", expected u16`.
 pub fn parse(text: &str) -> Result<Parsed<Config>, String> {
     let mut parsed: Parsed<Config> = parse_toml(CONFIG_FILE, text, true)?;
+    for profile in parsed.value.profiles.values_mut() {
+        if let Some(url) = migrated_preset_url(profile.provider, &profile.remote_url) {
+            profile.remote_url = url.to_owned();
+        }
+    }
     validate(&mut parsed.value).map_err(|invalid| invalid.located(CONFIG_FILE, text))?;
     Ok(parsed)
+}
+
+/// The replacement for a legacy preset URL that matches after normalization.
+pub fn migrated_preset_url(provider: ServiceProvider, url: &str) -> Option<&'static str> {
+    let url = normalize_url(url).ok()?;
+    match (provider, url.as_str()) {
+        (ServiceProvider::Phala, "https://inference.phala.com")
+        | (ServiceProvider::Redpill, "https://tee.redpill.ai") => provider.preset_url(),
+        _ => None,
+    }
 }
 
 /// Deserializes a settings file, reporting syntax and type errors with their
@@ -768,7 +783,7 @@ mod tests {
 
     #[test]
     fn validates_profiles_and_provider_endpoints() {
-        let mut phala = input("https://tee.redpill.ai");
+        let mut phala = input("https://rapid.api.redpill.ai");
         phala.provider = ServiceProvider::Phala;
         assert!(resolve_profile(phala, None).is_err());
         let mut invalid_id = input("https://private.example.com");
@@ -777,11 +792,38 @@ mod tests {
     }
 
     #[test]
+    fn legacy_preset_migration_requires_both_the_provider_and_the_normalized_url() {
+        let parse_profile = |remote_url| {
+            parse(&format!(
+                "[profiles.work]\nname = \"Work\"\nprovider = \"redpill\"\nremote-url = {remote_url:?}\n"
+            ))
+        };
+        for remote_url in ["https://tee.redpill.ai/", "https://TEE.redpill.ai"] {
+            let parsed = parse_profile(remote_url).unwrap();
+            assert_eq!(
+                parsed.value.profiles["work"].remote_url,
+                "https://rapid.api.redpill.ai"
+            );
+        }
+        for remote_url in [
+            "https://inference.phala.com",
+            "https://tee.redpill.ai/proxy",
+        ] {
+            assert!(parse_profile(remote_url)
+                .unwrap_err()
+                .contains("The RedPill preset must use https://rapid.api.redpill.ai"));
+        }
+    }
+
+    #[test]
     fn an_empty_file_is_the_default_settings() {
         let config = parse("").unwrap().value;
         assert_eq!(config, Config::default());
         assert!(config.profiles.is_empty());
-        assert_eq!(config.runtime_config().remote_url, "https://tee.redpill.ai");
+        assert_eq!(
+            config.runtime_config().remote_url,
+            "https://rapid.api.redpill.ai"
+        );
         assert_eq!(config.local_api.port, 4180);
         assert_eq!(config.web_ui.port, WEB_UI_DEFAULT_PORT);
         assert!(config.notifications.enabled);
@@ -809,7 +851,7 @@ remote-url = "https://private.example.com/"
 [profiles.home]
 name = "Home"
 provider = "redpill"
-remote-url = "https://tee.redpill.ai"
+remote-url = "https://rapid.api.redpill.ai"
 auth = { kind = "oauth", account-id = "user_1", scope = { organization-id = "org_1", workspace-id = 7 } }
 "#,
         )
@@ -918,7 +960,7 @@ auth = { kind = "oauth", account-id = "user_1", scope = { organization-id = "org
             Profile {
                 name: "Work".into(),
                 provider: ServiceProvider::Redpill,
-                remote_url: "https://tee.redpill.ai".into(),
+                remote_url: "https://rapid.api.redpill.ai".into(),
                 auth: ProfileAuth::OAuth {
                     account_id: "user_1".into(),
                     account_name: Some("Me".into()),

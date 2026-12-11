@@ -34,7 +34,8 @@ use desktop_core::{
     paths::{app_data_dir, config_dir},
     usage::{UsagePage, UsageQuery},
 };
-use tokio::{runtime::Handle, sync::watch, task::JoinHandle};
+use tokio::{runtime::Handle, sync::watch, task::JoinHandle, time::Instant};
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     local_state::{LocalState, RetiredCredential},
@@ -164,8 +165,15 @@ impl ClientCredentials {
 
 struct EndpointRuntime {
     task_runtime: Handle,
-    task: Mutex<Option<JoinHandle<()>>>,
+    task: Mutex<Option<EndpointTask>>,
 }
+
+type EndpointTask = (
+    Arc<ProxyState>,
+    CancellationToken,
+    CancellationToken,
+    JoinHandle<()>,
+);
 
 impl EndpointRuntime {
     fn new(task_runtime: Handle) -> Self {
@@ -186,26 +194,55 @@ impl EndpointRuntime {
             .task
             .lock()
             .map_err(|_| "The Local API runtime is unavailable".to_string())?;
-        if runtime.as_ref().is_some_and(|task| !task.is_finished()) {
+        if runtime
+            .as_ref()
+            .is_some_and(|(_, _, _, task)| !task.is_finished())
+        {
             return Err("The Local API runtime is already active".into());
         }
-        *runtime = Some(self.task_runtime.spawn(async move {
-            if let Err(error) = proxy::serve(proxy, listener).await {
+        let drain = CancellationToken::new();
+        let close = CancellationToken::new();
+        let drain_signal = drain.clone();
+        let close_signal = close.clone();
+        let task_proxy = proxy.clone();
+        let task = self.task_runtime.spawn(async move {
+            if let Err(error) = proxy::serve(task_proxy, listener, drain_signal, close_signal).await
+            {
                 manager.set_endpoint(config, Err(error));
             }
-        }));
+        });
+        *runtime = Some((proxy, drain, close, task));
         Ok(())
     }
 
-    async fn stop(&self) -> Result<(), Error> {
-        let previous = self
+    fn take_task(&self) -> Result<Option<EndpointTask>, Error> {
+        Ok(self
             .task
             .lock()
             .map_err(|_| "The Local API runtime is unavailable".to_string())?
-            .take();
-        if let Some(previous) = previous {
-            previous.abort();
+            .take())
+    }
+
+    async fn stop(&self) -> Result<(), Error> {
+        if let Some((_, _, close, previous)) = self.take_task()? {
+            close.cancel();
             let _ = previous.await;
+        }
+        Ok(())
+    }
+
+    async fn drain(&self, deadline: Instant) -> Result<(), Error> {
+        if let Some((proxy, drain, close, mut task)) = self.take_task()? {
+            drain.cancel();
+            if tokio::time::timeout_at(deadline, &mut task).await.is_err() {
+                tracing::warn!(
+                    "Shutdown: Local API drain deadline reached; closing remaining connections"
+                );
+                proxy.stop_for_shutdown();
+                close.cancel();
+                task.abort();
+                let _ = task.await;
+            }
         }
         Ok(())
     }

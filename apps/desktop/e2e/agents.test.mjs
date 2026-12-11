@@ -15,14 +15,15 @@ import { promisify } from "node:util";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { parse as parseYaml, parseDocument } from "yaml";
 
-import { classifyReplyFailure, latestReplyUsage, repeatedOutput } from "./reply-failure.mjs";
+import {
+  assertVerifiedUsage, classifyReplyFailure, latestReplyUsage, newUsageForVerification, repeatedOutput,
+} from "./reply-failure.mjs";
 import { restartInstalledBackend, serviceStdio, waitFor } from "./install-lifecycle.mjs";
 
 const MODEL = "z-ai/glm-5.3-flash";
 const PROMPT = "Reply with exactly: PAP-OK";
 const REPLY = "PAP-OK";
 const REPLY_TIMEOUT = 240_000;
-const SERVICE_URL = "https://tee.redpill.ai";
 // Phases of a protection session that lost its verified service.
 const OUTAGE_PHASES = ["reconnecting", "interrupted"];
 const HOME = os.homedir();
@@ -130,6 +131,7 @@ const STEPS = ["detected", "reply", "usage", "restored", "revoked"];
 const results = new Map(AGENTS.map((agent) => [agent.id, {}]));
 const session = {};
 let localApiUrl;
+let serviceHost;
 
 function spawn(command, args, { input, env, stdio, timeout = 120_000 } = {}) {
   return spawnSync(command, args, {
@@ -198,8 +200,7 @@ function reachable(host) {
 // this line; the test then waits until the service is unreachable or back.
 async function setNetwork(state) {
   console.log(`::pap-e2e network ${state}`);
-  const host = new URL(SERVICE_URL).hostname;
-  await waitFor(`the network to go ${state}`, async () => (await reachable(host)) === (state === "up"));
+  await waitFor(`the network to go ${state}`, async () => (await reachable(serviceHost)) === (state === "up"));
 }
 
 async function step(row, name, check) {
@@ -361,12 +362,12 @@ function assertReply(agent) {
   throw Object.assign(new assert.AssertionError({ message: redact(report.join("\n")) }), { upstream });
 }
 
-// Receipt audits finish after delivery, so wait for every record to settle.
+// Receipt audits finish after delivery, so wait for every uncancelled record to settle.
 async function settledUsage(agent, since, previousIds = new Set()) {
   const deadline = Date.now() + 120_000;
   for (;;) {
     const { items: page } = papJson("usage", "list", "--agent", agent.id, "--since", String(since), "--limit", "100");
-    const items = page.filter(({ id }) => !previousIds.has(id));
+    const items = newUsageForVerification(page, previousIds);
     if ((items.length > 0 && items.every(({ verified }) => verified != null)) || Date.now() > deadline) {
       return items;
     }
@@ -436,10 +437,9 @@ async function verifyDsh() {
   }
 }
 
+// Let the installed version supply its RedPill preset, including before upgrades.
 const addProfile = (id, name) =>
-  pap(["profiles", "add", "--id", id, "--name", name, "--provider", "redpill", "--url", SERVICE_URL, "--key-stdin", "--yes"], {
-    input: apiKey,
-  });
+  pap(["profiles", "add", "--id", id, "--name", name, "--provider", "redpill", "--key-stdin", "--yes"], { input: apiKey });
 
 before(async () => {
   assert.ok(apiKey, "Pass the RedPill API key on stdin");
@@ -452,6 +452,7 @@ before(async () => {
     localApiUrl = status.gateway.proxyUrl;
     return;
   }
+  serviceHost = new URL(papJson("profiles", "show", "redpill").remoteUrl).hostname;
   // A second verified profile for the same service: switching to it during
   // the outage restarts protection, which then cannot verify. Adding it may
   // restart protection on it, and a switch is refused until that settles.
@@ -482,11 +483,7 @@ for (const agent of AGENTS) {
       await agent.verify?.();
     });
     await step(row, "usage", async () => {
-      const records = await settledUsage(agent, since);
-      assert.ok(records.length > 0, `no usage record for ${agent.id}`);
-      for (const { path: requestPath, status, verified, detail } of records) {
-        assert.ok(status === 200 && verified === true, `${requestPath}: HTTP ${status}, verified ${verified}: ${detail}`);
-      }
+      assertVerifiedUsage(await settledUsage(agent, since), `${agent.id} request`);
     });
 
     pap(["agents", "disconnect", agent.id, "--yes"]);
@@ -605,9 +602,7 @@ if (NATIVE_INSTALL) {
     const since = nowSeconds();
     const previousIds = new Set(agentUsage(agent).map(({ id }) => id));
     assertReply(agent);
-    const records = await settledUsage(agent, since, previousIds);
-    assert.ok(records.length > 0, "The resumed request has no usage record");
-    assert.ok(records.every(({ status, verified }) => status === 200 && verified), "The resumed request did not verify");
+    assertVerifiedUsage(await settledUsage(agent, since, previousIds), "The resumed request");
     // The outer install test leaves OpenCode connected for the documented uninstaller.
   });
 }

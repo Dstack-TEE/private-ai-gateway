@@ -124,12 +124,17 @@ succeeded, the Direct release proceeds:
    tooling. The verify job generates the SBOMs on every run; they are not
    release assets;
 2. publishes it (stable releases become Latest);
-3. advances the updater feeds. The publish is idempotent, so after a transient
-   GitHub failure use **Re-run failed jobs**, which also runs the npm publish
-   that the failure skipped. Dispatching `desktop-update-feed.yml` on the tag
-   instead leaves `publish-npm` skipped in the release run; then also dispatch
-   `private-ai-proxy-npm.yml` on the tag with `release_tag` set to the tag and
-   `publish` enabled;
+3. advances the authoritative updater feeds on the package host and verifies
+   each uploaded version through the public endpoint. Stable releases then run
+   the upload-only bridge for the legacy GitHub stable feed as a separate
+   `legacy-feed-bridge` job. A bridge failure leaves the R2 feeds published and
+   does not block `publish-npm`. After a transient R2 failure, use **Re-run
+   failed jobs**. For manual recovery, dispatch `desktop-update-feed.yml` with
+   `mode=r2` first, wait for it to succeed, then dispatch it again with
+   `mode=bridge`. A bridge-only failure can be rerun from that job. Dispatching
+   `desktop-update-feed.yml` separately leaves `publish-npm` skipped in the
+   release run. In that case also dispatch `private-ai-proxy-npm.yml` on the
+   tag with `release_tag` set to the tag and `publish` enabled;
 4. dispatches the dedicated npm publisher at the release tag and waits for it.
    npm checks the top-level workflow identity for OIDC trusted publishing.
 
@@ -206,6 +211,22 @@ In these steps, `<version>` is the stable version being released,
 `<previous>` the stable version before it, `<latest-beta>` the newest beta
 version, and `<next-patch>` the patch version after `<version>`.
 
+#### Checking and restoring the package-host feeds
+
+The **Resolve the published stable desktop release** job in the nightly
+**Desktop live E2E** workflow checks both `latest.json` and `latest-version`
+on each channel. The stable files must match the latest published stable
+desktop release. The beta files must be at least as new as the greater of the
+latest stable and beta releases, by version. A missing, malformed, or stale
+file fails the job. Restoring older feed files during a rollback also triggers
+the check while the newer release remains published.
+
+To restore a missing `latest-version` file, dispatch **Publish desktop update
+feed** (`desktop-update-feed.yml`) from `main` in `r2` mode with the published
+tag currently promoted on that channel. After it succeeds, verify that
+`desktop/<channel>/latest-version` matches the channel's `latest.json` version
+and carries `Cache-Control: no-cache`.
+
 #### Pre-tag live E2E gate
 
 Run the full [live E2E candidate gate](#live-end-to-end-test) on the current
@@ -242,8 +263,15 @@ queued run to start before dispatching another.
 
 #### Confirming published artifacts
 
-Wait for `Desktop release` to succeed and for the exact npm version to be
-published. Compare the tag commit with the pre-tag run's head SHA. The release
+Wait for `Desktop release` to succeed and for the exact npm tarball URLs to
+return HTTP 200. Registry metadata from `npm view` can appear before the
+tarballs are fetchable. For the Linux x64 npm row, check both the wrapper
+(`https://registry.npmjs.org/private-ai-proxy/-/private-ai-proxy-<version>.tgz`)
+and the payload (`https://registry.npmjs.org/private-ai-proxy/-/private-ai-proxy-<version>-linux-x64.tgz`).
+The row waits up to ten minutes per version for these URLs, including when
+installing the previous stable version before an upgrade.
+
+Compare the tag commit with the pre-tag run's head SHA. The release
 PR should add only the expected version and changelog changes. The release
 workflow builds and signs packages from the tagged source. Verify the
 published files against the signed checksum manifest and check the provenance
@@ -292,17 +320,27 @@ lists only the commits since the last beta, so curate the notes before merging.
    gh workflow run desktop-release-please.yml --ref main
    ```
 
-4. Curate the release PR (`gh pr list --label "autorelease: pending"`) so that
-   it covers every change since the previous stable release, using the beta sections of
-   `CHANGELOG.md`:
-   - its body becomes the release notes, which the release job places
-     between the download links and the integrity details. Keep the header, the `## [<version>]`
-     heading and the footer, and replace the sections below the heading:
+   For a PR-based promotion, squash-merge a PR that touches `apps/desktop` with `gh pr merge <number> --squash --body 'Release-As: <version>'`, then dispatch `Desktop release PR` if needed.
+
+4. Curate the release PR (`gh pr list --label "autorelease: pending"`) using the
+   previous stable release (`gh release view desktop-v<previous>`) or its
+   `CHANGELOG.md` entry as the template. Use the beta entries to cover the
+   changes since that stable release.
+   - Keep the PR header and footer. Make the `## [<version>]` heading link compare
+     from the previous stable tag, then write
+     `This release covers every change since <previous>, including <betas>.`
+     Follow with `⚠ BREAKING CHANGES` (if any), `Upgrade notes`, `Features`, and
+     `Bug Fixes` as level-three headings. Use `* **scope:** text ([sha](url))`
+     for each entry, combine commit links for the same change, and omit
+     test-only and docs-only commits.
+     The release job adds download links and integrity details. Update the body with
      `gh pr edit <number> --body-file notes.md`;
-   - commit the same sections to the top of `apps/desktop/CHANGELOG.md` on
+   - commit the same heading and sections to the top of `apps/desktop/CHANGELOG.md` on
      its branch, `release-please--branches--main--components--desktop`;
-   - commit the [Mac App Store What's New](mac-app-store.md#submit-and-rollback)
-     for the stable version on that branch.
+   - on that branch, write the [Mac App Store What's New](mac-app-store.md#submit-and-rollback)
+     in `apps/desktop/packaging/app-store/release_notes.txt`. Put the version on
+     the first line, then one plain, user-facing sentence per line for changes
+     relevant to Mac App Store users.
 
    When `Desktop release PR` refreshes the PR, release-please rewrites the body
    and force-updates the release branch from `main`, dropping manual commits.
@@ -312,8 +350,14 @@ lists only the commits since the last beta, so curate the notes before merging.
    release](#stopping-a-bad-stable-release) restores, then merge the PR:
 
    ```sh
-   gh release download desktop-updates-stable --pattern latest.json --dir feeds/stable
-   gh release download desktop-updates-beta --pattern latest.json --dir feeds/beta
+   pkg=$(cat apps/desktop/packaging/linux-repository-url.txt)
+   mkdir -p feeds/stable feeds/beta
+   curl -fsSL "$pkg/desktop/stable/latest.json" -o feeds/stable/latest.json
+   curl -fsSL "$pkg/desktop/stable/latest-version" -o feeds/stable/latest-version
+   curl -fsSL "$pkg/desktop/beta/latest.json" -o feeds/beta/latest.json
+   curl -fsSL "$pkg/desktop/beta/latest-version" -o feeds/beta/latest-version
+   curl -fsSL https://github.com/Dstack-TEE/private-ai-gateway/releases/download/desktop-updates-stable/latest.json \
+     -o feeds/legacy-stable.json
    ```
 
 6. If the tag's `Desktop release` run fails, use only **Re-run failed jobs**,
@@ -331,7 +375,14 @@ lists only the commits since the last beta, so curate the notes before merging.
    - run the tap's `update.yml`
      (`gh workflow run update.yml --repo Dstack-TEE/homebrew-private-ai`) or
      wait for its daily schedule, then merge its `private-ai-proxy <version>` pull
-     request.
+     request;
+   - if the release workflow lacks `WINGET_TOKEN`, submit WinGet manually with
+     [`apps/desktop/scripts/submit-release.sh winget desktop-v<version> --submit`](#run-winget-or-aur-submission-manually).
+     For each WinGet package with an open PR for any version, wait for it to
+     merge before submitting the newer version;
+   - add the release to the [docs.redpill.ai changelog](https://docs.redpill.ai/changelog)
+     in `redpill-ai/redpill-docs` (`changelog.mdx`), using the previous Private AI
+     Proxy release entry as the template.
 
    The npm workflow advances `beta` to the stable wrapper when it is newer
    ([Dist-tags](../npm/README.md#dist-tags-and-version-ranges)).
@@ -361,15 +412,39 @@ release, the feeds and npm are unchanged.
 
 #### Stopping a bad stable release
 
-A stable release advances `latest.json` in both update feeds and
-`latest-version` in the beta feed when it advances.
+A stable release can advance both `latest.json` and `latest-version` in each
+update feed.
 
-1. Restore the saved feeds. Installed updates are not rolled back; clients
-   never downgrade.
+1. Stop any in-flight promotion of the bad release before restoring the saved
+   feeds. Clients that already installed the release will keep it until a
+   newer version is available. With the package bucket endpoint, bucket name
+   and write credentials used by the `desktop-release` environment, restore
+   the package-host objects with revalidation enabled:
 
    ```sh
-   gh release upload desktop-updates-stable feeds/stable/latest.json --clobber
-   gh release upload desktop-updates-beta feeds/beta/latest.json feeds/beta/latest-version --clobber
+   export AWS_DEFAULT_REGION=auto
+   export AWS_REQUEST_CHECKSUM_CALCULATION=when_required AWS_RESPONSE_CHECKSUM_VALIDATION=when_required
+   for channel in stable beta; do
+     aws --endpoint-url "$PKG_REPO_R2_ENDPOINT" s3 cp "feeds/$channel/latest.json" \
+       "s3://$PKG_REPO_R2_BUCKET/desktop/$channel/latest.json" --cache-control no-cache --content-type application/json
+     aws --endpoint-url "$PKG_REPO_R2_ENDPOINT" s3 cp "feeds/$channel/latest-version" \
+       "s3://$PKG_REPO_R2_BUCKET/desktop/$channel/latest-version" --cache-control no-cache --content-type text/plain
+   done
+   ```
+
+   Restore the legacy stable feed with an asset upload only after confirming
+   it is still a published, mutable release. Stage the backup under the
+   original filename:
+
+   ```sh
+   if [ "$(gh api repos/Dstack-TEE/private-ai-gateway/releases/tags/desktop-updates-stable \
+       --jq '.draft == false and .immutable == false')" = true ]; then
+     mkdir -p feeds/legacy-stable
+     cp feeds/legacy-stable.json feeds/legacy-stable/latest.json
+     gh release upload desktop-updates-stable feeds/legacy-stable/latest.json --clobber
+   else
+     echo "Legacy stable feed is unavailable for rollback" >&2
+   fi
    ```
 
    If the saved copies are unavailable, download `latest.json` from the release
@@ -382,9 +457,9 @@ A stable release advances `latest.json` in both update feeds and
      --jq '[.[] | select(.isPrerelease and (.tagName | startswith("desktop-v")))][0].tagName'
    ```
 
-   If the beta `latest-version` asset is missing from the saved copy, create
-   it from the restored beta manifest's version with
-   `jq -r .version feeds/beta/latest.json > feeds/beta/latest-version`.
+   If a `latest-version` file is missing from the saved copy, create it from
+   the same channel's restored manifest with
+   `jq -r .version "feeds/$channel/latest.json" > "feeds/$channel/latest-version"`.
 
 2. Make the previous stable release Latest again:
    `gh release edit desktop-v<previous> --latest`.
@@ -427,8 +502,15 @@ The maintainer creates an organization-owned fork of
 `WINGET_FORK_OWNER` to that organization and `WINGET_TOKEN` to a classic PAT
 with `public_repo` and write access to the fork. Set both in the
 `desktop-release` environment. The workflow logs a skip when either is absent.
-It uses Komac for a dry run and opens one pull request per package using
-GitHub’s [documented `head` and `head_repo` fields](https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request).
+Before Komac validation, the workflow and manual command check for open PRs
+in `microsoft/winget-pkgs` for each package identifier. An open PR for any
+version skips that package and logs the PR URL. The other package can still
+proceed. Dry runs report the same skips. If the lookup fails, the command
+fails before submitting either package.
+
+The workflow uses Komac to validate eligible manifests and opens one pull
+request per package using GitHub’s
+[documented `head` and `head_repo` fields](https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request).
 GitHub syncs the fork when needed, then creates the submission branch on the
 server at the upstream commit before the workflow pushes the new manifest.
 Commits use the authenticated maintainer's GitHub identity. Microsoft
@@ -456,6 +538,13 @@ token with `public_repo` and write access to the organization fork.
 To read the release with a separate token, set `GH_TOKEN` for read access and
 `WINGET_TOKEN` for submission, as CI does.
 
+Keep an open first (`New-Package`) submission in the moderator queue. Once it
+merges, submit later versions as update PRs. Replace a first submission only
+if it failed validation or moderators ask. Keep each PR to one package version.
+The CLA bot may prompt again on each new PR. The submitting maintainer should
+follow the bot's instructions from their own account, including posting the
+requested `agree` comment. [WinGet first-time contributor checklist](https://github.com/microsoft/winget-pkgs/blob/master/doc/FirstContribution.md)
+
 For AUR, set `AUR_SSH_KEY_FILE` to a readable, unencrypted SSH private key
 authorized to publish both packages. Docker receives the key on standard
 input and stores it on an in-memory filesystem. Set `tag` to a published
@@ -472,21 +561,12 @@ AUR starts at package release `1`. For a packaging revision of the same
 desktop version, pass `--pkgrel N` with the next release number. In CI,
 the `desktop-release` environment supplies the key via `AUR_SSH_PRIVATE_KEY`.
 
-If the original WinGet submissions [desktop #491757](https://github.com/microsoft/winget-pkgs/pull/491757)
-and [CLI #491758](https://github.com/microsoft/winget-pkgs/pull/491758) are
-still awaiting their first merge when `desktop-v0.12.0` ships, use the same
-command to open each replacement as a new-package PR. Once each replacement
-PR is open, close its superseded, unmerged PR with a comment linking to it.
-If the earlier PR merged, the command will title the newer PR as an update.
-Keep each PR to one package version and check for any open submission of that
-version. [WinGet first-time contributor checklist](https://github.com/microsoft/winget-pkgs/blob/master/doc/FirstContribution.md)
-
 ## Updates by installation
 
 Direct installations with an in-app updater follow the saved update channel (the desktop app's
 **Update channel** toggle, or `pap settings set update-channel beta|stable`); without a saved
 choice it follows the channel of the running build. Each client reads one
-static Tauri manifest, `desktop-updates-<channel>/latest.json`. Stable releases
+static Tauri manifest at `https://pkg.redpill.ai/desktop/<channel>/latest.json`. Stable releases
 are published to both feeds (as electron-builder's
 `generateUpdatesFilesForAllChannels` does), so beta users also receive a stable
 release that is newer than the latest beta. The stable feed never carries a
@@ -494,10 +574,24 @@ beta. A feed only advances to a newer SemVer version, and switching channels
 never downgrades: a beta build stays installed until the new channel has a newer
 release.
 
-Feeds are the GitHub releases `desktop-updates-beta` and `desktop-updates-stable`.
-`latest.json` lists every platform under Tauri's `<os>-<arch>` and
-`<os>-<arch>-<installer>` keys; its `version` must belong to the feed. Every
-artifact is signed with the updater key and verified before installation.
+The feed files are stored in R2 with `Cache-Control: no-cache` so readers
+revalidate them. `latest.json` lists every platform under Tauri's `<os>-<arch>`
+and `<os>-<arch>-<installer>` keys. Its `version` must belong to the feed.
+Versioned GitHub releases still host the packages, signed with the updater
+key and verified before installation.
+
+The legacy GitHub `desktop-updates-stable` release is an upload-only bridge
+for older stable-channel clients. The release workflow runs the authoritative
+R2 `update-feed` job first, then runs the separate `legacy-feed-bridge` job for
+stable releases. That job checks that the bridge release is published and
+mutable, uploads the manifest and polls the public download URL every five
+seconds for up to 150 seconds to verify its served version. It retries stale
+or missing responses, HTTP 5xx, and network failures. A locked bridge
+therefore cannot block an R2 release or npm publishing. Editing that release
+can make it immutable. The legacy `desktop-updates-beta` release is immutable
+and frozen. Beta-channel builds up through 0.13.0-beta.1 must update manually
+or switch to the stable channel and wait for a stable version newer than their
+installed build.
 
 The desktop app checks every six hours, after a failed check with backoff from
 one minute, and when **Check for Updates** in Settings > About (or the macOS
@@ -540,25 +634,34 @@ authorization, the app also skips it when installing would ask for a
 password: DEB and RPM packages, whose installer uses pkexec, and a macOS app
 in a folder the user cannot write to.
 
-The CLI install scripts resolve stable through GitHub's latest release
-redirect and read the beta feed's plain-text `latest-version` asset.
+The CLI install scripts discover versions from
+`https://pkg.redpill.ai/desktop/<channel>/latest-version` and download from
+the selected version's `desktop-v` release on GitHub.
 
 Only a manifest with every desktop target advances a feed.
+
+On Windows, silent setup (`/S`), a passive upgrade to a newer version (`/P`),
+and the interactive **Do not uninstall** option update in place. If the installed
+release supports upgrade resume, setup restarts a running backend with its
+saved session. **Uninstall before installing** and a same-version passive
+reinstall run the old uninstaller first, which stops the service and restores
+agent settings.
 
 | Installation | Update key or source | How it updates | Backend and restart |
 | --- | --- | --- | --- |
 | macOS DMG app | `darwin-<arch>` (`.app.tar.gz`) | In-app: the Tauri updater replaces the app bundle | The owned backend is stopped first. The relaunched app starts the new backend using the same LaunchAgent when enabled |
-| Windows desktop via WinGet | WinGet or the signed NSIS updater | Upgrade with WinGet or in the desktop app | Close the app for package manager upgrades |
+| Windows desktop via WinGet | WinGet or the signed NSIS updater | Upgrade with WinGet or in the desktop app | Close the desktop window for package manager upgrades. On supported installs, the setup restarts a running backend and resumes protection. A stopped backend stays stopped |
 | Windows CLI via WinGet | WinGet stable package | `pap update` prints the WinGet upgrade command | Existing processes must close before upgrading |
-| Windows NSIS (current user) | `windows-<arch>` (the updater falls back from `windows-<arch>-nsis`) | In-app: the signed setup runs with `/P /UPDATE /R` | The app stops the owned backend for an update. The installer checks that the backend has exited, preserves connected agents and the user `PATH` entry, and relaunches the app to resume protection. If a check fails before any file is replaced, it relaunches the installed app instead |
-| Linux packages with an APT, DNF, or Zypper repository | Enabled stable and beta repositories | `pap update` and Settings > About show the package manager’s upgrade command | The next launch starts the new backend |
+| Windows NSIS (current user) | `windows-<arch>` (the updater falls back from `windows-<arch>-nsis`) | Run the signed setup manually, or update in-app with `/P /UPDATE /R` | In-place manual setup restarts a running backend on supported installs. In-app updates stop the owned backend first and relaunch the app to resume protection. If an in-app installer check fails before file replacement, it relaunches the installed app |
+| Linux DEB or RPM with a repository | Stable and beta repositories. Automatic setup for APT and DNF unless opted out. Manual setup for Zypper. | `pap update` and Settings > About show the APT, DNF, or Zypper upgrade command | The upgrade queues a graceful restart for a running systemd user service |
 | Linux desktop DEB without its repository | `linux-<arch>-deb` | In-app: `pkexec dpkg -i` (then zenity/kdialog with `sudo -S`, then `sudo`) | The owned backend is stopped first. The relaunched app starts the new backend using the packaged systemd user service when enabled |
 | Linux desktop RPM without its repository | `linux-<arch>-rpm` | In-app: [reuse the registered key or import the embedded release certificate](#linux-release-signing), then run `rpm -U`. Privileged operations use `pkexec` with the same fallbacks as DEB | As DEB |
-| Arch User Repository desktop and CLI packages | Stable releases | Update with an AUR helper or rebuild with `makepkg`. The app shows the AUR package details | The next launch starts the new backend |
-| Arch desktop package | Version from `latest.json` | Settings > About directs users to `pap update`, which verifies the package against the signed `SHA256SUMS` before `sudo pacman -U ./<file>` | `pap update` restarts the backend after installation |
+| Arch User Repository desktop and CLI packages | Stable releases | Update with an AUR helper or rebuild with `makepkg`. The app shows the AUR package details | Pacman queues a restart of the running systemd user service and prints a reopen reminder for the desktop package |
+| Arch desktop or CLI package with the pacman repository | Configured repository | Run `sudo pacman -Syu`. Settings > About and `pap update` show this command | Same as the AUR packages |
+| Arch desktop package without its repository | Version from `latest.json` | Settings > About directs users to `pap update`, which verifies the package against the signed `SHA256SUMS` before `sudo pacman -U ./<file>` | `pap update` restarts the backend after installation |
 | CLI-only DEB without its repository | Same | `pap update` verifies the DEB against the release's signed `SHA256SUMS`, then runs `sudo apt install ./<file>` | `pap update` restarts the backend after installation |
 | CLI-only RPM without its repository | Same | `pap update` verifies the RPM against the signed `SHA256SUMS`, then runs `sudo rpm -U ./<file>` with the release key | As above |
-| CLI-only Arch | Same | `pap update` verifies the package against the signed `SHA256SUMS`, then runs `sudo pacman -U ./<file>` | As above |
+| CLI-only Arch without its repository | Same | `pap update` verifies the package against the signed `SHA256SUMS`, then runs `sudo pacman -U ./<file>` | As above |
 | Homebrew formula | Homebrew tap | `pap update` prints `brew upgrade private-ai-proxy` | Close any running processes before upgrading |
 | npm, pnpm, Bun, Yarn Classic | Version from `latest.json` | `pap update` prints the manager’s global command. npm targets the prefix of the installed wrapper | As above |
 | Official Windows install script | Same | `pap update` verifies the tagged installer and schedules it to run in the recorded install directory once the CLI exits | The installer stops the running backend in update mode, replaces the directory, and restarts protection with the saved session |
@@ -567,6 +670,30 @@ Only a manifest with every desktop target advances a feed.
 | Mac App Store | App Store | App Store | MAS has no feed checks |
 | AppImage (legacy) | None | Unsupported; migrate to a native package manually | — |
 
+DEB, RPM and Arch packages use the same helper to queue
+`systemctl --user --no-block try-restart` in each running user manager.
+The DEB runs it on each `configure`, including a first install, a `dpkg`
+replacement between the desktop and CLI packages, and an interrupted upgrade
+resumed with `dpkg --configure -a`. A first DEB install can therefore restart
+an active user service from the install script. The RPM runs it from
+the incoming package's `%posttrans`, using a flag from `%post` to identify
+upgrades on older RPM versions. Both reload user managers first. The
+Arch and AUR packages use a pacman post-transaction hook after Arch's
+user-manager reload hook. The hook prints the reopen reminder only when
+`/usr/bin/private-ai-proxy-desktop` is present.
+
+A stopped unit stays stopped, and the upgrade leaves enablement alone.
+Systemd sends SIGTERM to the supervised backend, which lets in-flight Local
+API replies finish for up to 18 seconds, exits within 30 seconds, and keeps
+the protection session and connected-agent configuration for the new
+backend. The package transaction can finish while the backends
+drain. Reopen any open desktop app to load the new GUI.
+
+The helper skips chroots, systems without a running systemd manager and
+versions of systemd that cannot reach another user's manager. DEB packages
+also honor `policy-rc.d`. A detached backend keeps running until it is
+restarted by the user or a client.
+
 The install scripts check whether the target CLI supports installer restarts.
 Earlier target releases, including 0.12.0, retain the original script behavior.
 The installer ends protection with `pap service stop`, and `pap start`
@@ -574,7 +701,7 @@ turns protection back on. Installing without a running backend does not start on
 
 The CLI reads the installer receipt before querying Linux package ownership
 through dpkg, RPM, or pacman. If the package manager reports an enabled APT,
-DNF, or Zypper repository for Private AI Proxy, the repository sets the update
+DNF, Zypper, or pacman repository for Private AI Proxy, the repository sets the update
 channel and the CLI and desktop app show its upgrade command. Direct Arch
 installs still use the selected feed and verified release package.
 
@@ -594,22 +721,25 @@ sorts a trailing letter segment before the release (`vercmp`). Every earlier pac
 `0.2.0~beta.1`, including the RPMs published as `0.1.7-0.beta.n.1` and the
 0.1.7-beta.1 desktop RPM published as `0.1.7-beta.1-1`, so they update in place.
 
-The packages do not check for running processes, like the Chrome, VS Code and
-Firefox packages: dpkg, rpm and pacman already refuse files that another
-package owns, and replacing the executables of a running program is safe on
-Linux. A backend keeps running its old build until it stops; the next client
-command restarts a backend from another build. Run `pap --yes service stop` as
-the owning user to switch at once. Package metadata (name,
+Package managers can replace running executables on Linux and refuse files
+owned by another package. On supported distributions, the upgrade then
+restarts the active systemd user service. A backend outside that service
+keeps running its old build until it stops. Run `pap service restart` as
+the owning user to switch it to the new build. Package metadata (name,
 maintainer, homepage and the desktop description) comes from the brand
 configuration, as Tauri's does, and every entry carries the commit time (or
 `SOURCE_DATE_EPOCH`), so pacman's file checks match.
 
-Package pre-removal hooks run only for an actual removal. They disable the
-per-user login service, stop the backend, and restore managed agent settings for
-users reachable from the package script. Upgrade hooks remain no-ops, so an
-upgrade can replace files while a backend is running. Cleanup failures are
-reported and do not block removal. See [Uninstall](../../../docs/private-ai-proxy-install.md#uninstall)
-for recovery steps when a user service is unavailable.
+Removing a package runs its uninstall cleanup, including when APT or DNF
+switches between the desktop and CLI packages. For each user the removal hook
+can reach, it unregisters the login service, stops protection, restores
+managed agent settings, and removes provider entries created by Private AI
+Proxy. After switching, run `pap start` as the affected user, or open the
+desktop app and choose **Start Protection** if protection is off. Reconnect
+any agents that should use protection. Cleanup failures are reported and do
+not block removal.
+See [Uninstall](../../../docs/private-ai-proxy-install.md#uninstall) for
+recovery steps when a user service is unavailable.
 
 ### Linux release signing
 
@@ -660,7 +790,7 @@ not bit-reproducible even when package entry times are fixed.
 The [install guide](../../../docs/private-ai-proxy-install.md#verify-linux-packages)
 shows how to verify release assets.
 
-### APT and RPM repositories
+### APT, RPM, and pacman repositories
 
 [Publish Linux package repositories](../../../.github/workflows/linux-repos.yml)
 runs after the desktop release publishes its assets. It can also be dispatched
@@ -668,29 +798,44 @@ from the default branch to rebuild the repositories. It uses the
 `desktop-release` environment's existing OpenPGP signing key,
 `PKG_REPO_R2_ACCESS_KEY_ID`, and `PKG_REPO_R2_SECRET_ACCESS_KEY` along with the
 `PKG_REPO_R2_ENDPOINT` and `PKG_REPO_R2_BUCKET` variables. The repository URL in
-`packaging/linux-repository-url.txt` is shared with the CLI's APT detection.
+`packaging/linux-repository-url.txt` is shared by the DEB and RPM installers
+and by APT and pacman detection.
 
-The build reconstructs the latest five signed stable and ten signed beta
-versions from public GitHub release assets. It verifies `SHA256SUMS.asc`
+The APT and RPM build reconstructs the latest five signed stable and ten
+signed beta versions from public GitHub release assets. It verifies `SHA256SUMS.asc`
 against the release certificate and checks every package against that list.
 Keep published assets immutable. APT uses `apt-ftparchive` and publishes
 `InRelease`, `Release.gpg` and by-hash package indexes. The RPM trees use
 `createrepo_c`, signed `repomd.xml`, and package and metadata signature
 checks. The beta source adds prereleases alongside the stable source.
 
+For pacman, the same signed checksum list covers each package and its detached
+signature. A pinned Arch Linux container runs `repo-add --include-sigs`.
+The publisher signs and serves the `.db` and `.files` archives as regular
+files. Stable carries the newest stable release and beta carries the newest
+release across both channels. Installers configure just one pacman repository
+because pacman chooses the first repository that lists a package. See the
+[Arch install guide](../../../docs/private-ai-proxy-install.md#pacman-on-arch-linux)
+for setting up pacman's keyring and repository.
+
 The publisher uploads packages and content-addressed indexes before updating
-signed metadata. Immutable files use a one-year cache lifetime. Mutable
+signed metadata. The Linux repository job uses single uploads below 100 MiB
+and retries an immutable sync up to twice if multipart completion reports
+missing parts. Immutable files use a one-year cache lifetime. Mutable
 metadata, keyrings and source files use `no-cache`. Keep these cache directives
 on the custom domain. The publisher keeps immutable files from the preceding
 generation so clients already reading its metadata can finish their update.
-A fresh request during the RPM metadata and detached-signature update can be
+A fresh request during an RPM or pacman metadata and detached-signature update can be
 rejected and succeed on retry.
 
-The APT source uses a keyring installed by the administrator under
-`/etc/apt/keyrings` so the repository stays valid after removing either
-package. During a planned rotation, publish the certificate with both signing
-subkeys and ask APT users to refresh their repository keyring before the
-signer changes.
+The published APT source for manual setup uses the administrator's keyring
+under `/etc/apt/keyrings`. The DEB and RPM installers use their packaged
+keyrings under `/usr/share/keyrings` for APT and DNF, and remove the repository
+files they created when the package is removed. DNF verifies RPM signatures in
+the automatic configuration and uses HTTPS for metadata. The published manual
+repository configuration also verifies metadata signatures and supports
+Zypper. During a planned rotation, publish the certificate with both signing
+subkeys and ensure users have the updated keyring before the signer changes.
 
 ### Arch User Repository
 

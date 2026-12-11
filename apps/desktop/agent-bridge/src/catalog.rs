@@ -5,12 +5,17 @@
 //! catalog revision, so connected agents pick up a new name like any other
 //! catalog update.
 
+use desktop_core::contracts::ModelKind;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
 pub(crate) const IMAGES_GENERATIONS_PATH: &str = "/v1/images/generations";
 pub(crate) const AUDIO_TRANSCRIPTIONS_PATH: &str = "/v1/audio/transcriptions";
+pub(crate) const EMBEDDINGS_PATH: &str = "/v1/embeddings";
+pub(crate) const AUDIO_SPEECH_PATH: &str = "/v1/audio/speech";
+pub(crate) const RERANK_PATH: &str = "/v1/rerank";
+pub(crate) const IMAGE_EDITS_PATH: &str = "/v1/images/edits";
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct RemoteModel {
@@ -35,9 +40,26 @@ pub enum Surface {
     SystemOne,
     Images,
     AudioTranscriptions,
+    Embeddings,
+    Speech,
+    Rerank,
+    ImageEdits,
 }
 
 impl Surface {
+    pub const ALL: [Self; 10] = [
+        Self::ChatCompletions,
+        Self::Messages,
+        Self::Responses,
+        Self::SystemOne,
+        Self::Images,
+        Self::AudioTranscriptions,
+        Self::Embeddings,
+        Self::Speech,
+        Self::Rerank,
+        Self::ImageEdits,
+    ];
+
     pub fn path(self) -> &'static str {
         match self {
             Surface::ChatCompletions => "/v1/chat/completions",
@@ -46,6 +68,10 @@ impl Surface {
             Surface::SystemOne => "/v1/systemone",
             Surface::Images => IMAGES_GENERATIONS_PATH,
             Surface::AudioTranscriptions => AUDIO_TRANSCRIPTIONS_PATH,
+            Surface::Embeddings => EMBEDDINGS_PATH,
+            Surface::Speech => AUDIO_SPEECH_PATH,
+            Surface::Rerank => RERANK_PATH,
+            Surface::ImageEdits => IMAGE_EDITS_PATH,
         }
     }
 
@@ -54,6 +80,10 @@ impl Surface {
             Surface::SystemOne => "decisions",
             Surface::Images => "image",
             Surface::AudioTranscriptions => "transcription",
+            Surface::Embeddings => "embeddings",
+            Surface::Speech => "speech",
+            Surface::Rerank => "rerank",
+            Surface::ImageEdits => "image",
             Surface::ChatCompletions | Surface::Messages | Surface::Responses => "text",
         }
     }
@@ -66,8 +96,24 @@ pub struct CatalogModel {
 }
 
 impl CatalogModel {
+    /// Whether the model serves the surface. A listed `supported_endpoints`
+    /// decides alone; without it, the output modalities do, and speech,
+    /// rerank and image edits are never assumed.
     pub fn supports(&self, surface: Surface) -> bool {
+        let endpoints = self.string_array("supported_endpoints");
+        if !endpoints.is_empty() {
+            // The Local API serves Messages and Responses for every chat
+            // completions model, as it does without a list.
+            let text = matches!(surface, Surface::Messages | Surface::Responses);
+            return endpoints.iter().any(|endpoint| {
+                endpoint == surface.path() || (text && endpoint == Surface::ChatCompletions.path())
+            });
+        }
         self.outputs(surface.output_modality())
+            && !matches!(
+                surface,
+                Surface::Speech | Surface::Rerank | Surface::ImageEdits
+            )
             && !(matches!(
                 surface,
                 Surface::ChatCompletions | Surface::Messages | Surface::Responses
@@ -79,7 +125,7 @@ impl CatalogModel {
             .extra
             .get("output_modalities")
             // Text and decisions accept legacy catalogs without modality metadata;
-            // images and transcription require an explicit advertisement.
+            // other outputs require an explicit advertisement.
             .map_or(matches!(modality, "text" | "decisions"), |modalities| {
                 modalities
                     .as_array()
@@ -153,25 +199,61 @@ impl CatalogModel {
             || self.lists("reasoning")
     }
 
-    /// Whether the service retires the model by the given Unix time: from
-    /// its `deprecation_date`, an RFC 3339 timestamp.
-    pub fn deprecated_at(&self, at: u64) -> bool {
+    /// When the service retires the model, in Unix seconds: its
+    /// `deprecation_date`, an RFC 3339 timestamp. A date before 1970 is
+    /// no date.
+    pub fn deprecation_date(&self) -> Option<u64> {
         use time::{format_description::well_known::Rfc3339, OffsetDateTime};
         self.string_field("deprecation_date")
             .and_then(|date| OffsetDateTime::parse(&date, &Rfc3339).ok())
-            .is_some_and(|date| date.unix_timestamp() <= i64::try_from(at).unwrap_or(i64::MAX))
+            .and_then(|date| u64::try_from(date.unix_timestamp()).ok())
     }
 
-    /// Remote pricing is per token. The UI presents the same validated value
-    /// per one million tokens and omits malformed or negative fields. The
-    /// decimal point is shifted in the price text instead of multiplying
-    /// floats, so `0.00000005` becomes exactly the f64 nearest `0.05`. The
-    /// result keeps `f64::DIGITS` significant digits, which serde_json's
-    /// default parser reads back exactly for per-million prices from 1e-8 up
-    /// to 1e15 (a significand below 2^53 and a decimal exponent within ±22).
-    /// A longer form can read back as a neighbouring f64, and a fresh
-    /// connection would then differ from its own record.
+    /// Whether the service retires the model by the given Unix time.
+    pub fn deprecated_at(&self, at: u64) -> bool {
+        self.deprecation_date().is_some_and(|date| date <= at)
+    }
+
+    /// What the model returns, from its output modalities in the RedPill
+    /// web catalog's order (`getModelKind`): a model that outputs images
+    /// and text is a chat model.
+    pub fn kind(&self) -> ModelKind {
+        // A catalog without modality metadata lists text models only.
+        let outputs = self.string_array("output_modalities");
+        let lists = |modality: &str| outputs.iter().any(|listed| listed == modality);
+        if lists("speech") {
+            ModelKind::Speech
+        } else if lists("rerank") {
+            ModelKind::Rerank
+        } else if lists("decisions") {
+            ModelKind::Decisions
+        } else if lists("embeddings") {
+            ModelKind::Embeddings
+        } else if lists("transcription") {
+            ModelKind::Transcription
+        } else if lists("image") && !lists("text") {
+            ModelKind::Image
+        } else {
+            ModelKind::Chat
+        }
+    }
+
+    /// Remote token pricing is per token. The UI presents the same validated
+    /// value per one million tokens; see [`Self::price`].
     pub fn price_per_million(&self, name: &str) -> Option<f64> {
+        self.price(name, 6)
+    }
+
+    /// A remote price in USD, per `10^-shift` of its unit, omitting malformed
+    /// or negative fields. The decimal point is shifted in the price text
+    /// instead of multiplying floats, so `0.00000005` per token becomes
+    /// exactly the f64 nearest `0.05` per million. The result keeps
+    /// `f64::DIGITS` significant digits, which serde_json's default parser
+    /// reads back exactly for prices from 1e-8 up to 1e15 (a significand
+    /// below 2^53 and a decimal exponent within ±22). A longer form can read
+    /// back as a neighbouring f64, and a fresh connection would then differ
+    /// from its own record.
+    pub fn price(&self, name: &str, shift: i32) -> Option<f64> {
         let text = match self.remote.extra.get("pricing")?.get(name)? {
             Value::Number(value) => value.to_string(),
             Value::String(value) => value.trim().to_string(),
@@ -181,7 +263,7 @@ impl CatalogModel {
             Some((mantissa, exponent)) => (mantissa, exponent.parse::<i32>().ok()?),
             None => (text.as_str(), 0),
         };
-        let price: f64 = format!("{mantissa}e{}", exponent.checked_add(6)?)
+        let price: f64 = format!("{mantissa}e{}", exponent.checked_add(shift)?)
             .parse()
             .ok()?;
         let price: f64 = format!("{price:.*e}", f64::DIGITS as usize - 1)
@@ -189,6 +271,16 @@ impl CatalogModel {
             .ok()?;
         (price.is_finite() && price >= 0.0).then_some(price)
     }
+}
+
+/// The service lists models in no particular order. Newest first, then by
+/// id, pickers lead with what was just added and a reordered list is the same
+/// catalog.
+fn sort_newest_first(models: &mut [CatalogModel]) {
+    models.sort_by(|a, b| {
+        let created = |model: &CatalogModel| model.remote.extra.get("created")?.as_u64();
+        created(b).cmp(&created(a)).then_with(|| a.id().cmp(b.id()))
+    });
 }
 
 /// The name people see; requests always use the unchanged `id`. `[TEE]` marks
@@ -272,15 +364,48 @@ pub struct Catalog {
 
 impl Catalog {
     pub fn from_remote(body: &Value, fetched_at: u64) -> Result<Self, String> {
+        let models = Self::models_from_remote(body)?;
+        if models.is_empty() {
+            return Err("the service returned no models".to_string());
+        }
+        Self::from_models(models, fetched_at)
+    }
+
+    /// This catalog with `extra` models it does not already list, under a
+    /// revision that covers them.
+    pub fn with_models(&self, extra: &[CatalogModel]) -> Result<Self, String> {
+        let mut models = self.models.clone();
+        for model in extra {
+            if self.get(model.id()).is_none() {
+                models.push(model.clone());
+            }
+        }
+        sort_newest_first(&mut models);
+        Self::from_models(models, self.fetched_at)
+    }
+
+    fn from_models(models: Vec<CatalogModel>, fetched_at: u64) -> Result<Self, String> {
+        let mut hasher = Sha256::new();
+        for model in &models {
+            let canonical = serde_json::to_vec(model).map_err(|error| error.to_string())?;
+            hasher.update((canonical.len() as u64).to_be_bytes());
+            hasher.update(&canonical);
+        }
+        let revision = hex::encode(hasher.finalize());
+        Ok(Self {
+            revision,
+            fetched_at,
+            models,
+        })
+    }
+
+    pub(crate) fn models_from_remote(body: &Value) -> Result<Vec<CatalogModel>, String> {
         let data = body
             .get("data")
             .and_then(Value::as_array)
             .ok_or_else(|| "the model list has no `data` array".to_string())?;
         let entries: Vec<RemoteModel> = serde_json::from_value(Value::Array(data.clone()))
             .map_err(|error| format!("the model list is malformed: {error}"))?;
-        if entries.is_empty() {
-            return Err("the service returned no models".to_string());
-        }
         let mut models = Vec::with_capacity(entries.len());
         for entry in entries {
             if entry.id.trim().is_empty() {
@@ -297,25 +422,8 @@ impl Catalog {
                 remote: entry,
             });
         }
-        // The service lists models in no particular order. Newest first,
-        // then by id, pickers lead with what was just added and a reordered
-        // list is the same catalog.
-        models.sort_by(|a, b| {
-            let created = |model: &CatalogModel| model.remote.extra.get("created")?.as_u64();
-            created(b).cmp(&created(a)).then_with(|| a.id().cmp(b.id()))
-        });
-        let mut hasher = Sha256::new();
-        for model in &models {
-            let canonical = serde_json::to_vec(model).map_err(|error| error.to_string())?;
-            hasher.update((canonical.len() as u64).to_be_bytes());
-            hasher.update(&canonical);
-        }
-        let revision = hex::encode(hasher.finalize());
-        Ok(Self {
-            revision,
-            fetched_at,
-            models,
-        })
+        sort_newest_first(&mut models);
+        Ok(models)
     }
 
     pub fn get(&self, id: &str) -> Option<&CatalogModel> {

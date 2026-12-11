@@ -15,28 +15,36 @@ use agent_bridge::secrets::SecretStore;
 use desktop_core::{contracts::ServiceProvider, private_fs};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 pub const LOCAL_STATE_FILE: &str = "local-state.json";
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+#[serde(default, rename_all = "camelCase")]
 pub struct LocalSecrets {
     /// Previous values of agent credential fields, by restore entry.
     pub agent_restore: BTreeMap<String, String>,
     /// Replaced account keys still to revoke or activate, by record ID.
     pub account_cleanup: IndexMap<String, RetiredCredential>,
+    /// Fields introduced by a newer build. Keep them when this build rewrites
+    /// the file so a downgrade does not discard newer local state.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
 }
 
 /// An account key replaced or removed locally that the provider still has to
 /// revoke (or, for a new key, activate) once reachable.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct RetiredCredential {
     pub profile_id: String,
     pub action: String,
     pub provider: ServiceProvider,
     pub key: String,
     pub revoke: bool,
+    /// Fields from newer versions, retained when this credential is rewritten.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
 }
 
 /// Reads the file; a missing file is empty state.
@@ -155,5 +163,74 @@ mod tests {
         assert!(damaged.get("restore:codex:1").is_err());
         assert!(damaged.set("restore:codex:1", "value").is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ damaged");
+    }
+
+    #[test]
+    fn old_files_load_and_unknown_fields_survive_a_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(LOCAL_STATE_FILE);
+        std::fs::write(
+            &path,
+            r#"{
+              "agentRestore": {"restore:codex:1": "sk-previous"},
+              "accountCleanup": {"retired": {
+                "profileId": "work", "action": "revoke", "provider": "redpill",
+                "key": "sk-old", "revoke": true, "futureCredentialField": "kept"
+              }},
+              "futureField": {"enabled": true}
+            }"#,
+        )
+        .unwrap();
+        let state = LocalState::open(dir.path());
+        state.set("restore:codex:2", "sk-next").unwrap();
+        let rewritten = std::fs::read_to_string(path).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&rewritten).unwrap();
+        assert_eq!(json["futureField"]["enabled"], true);
+        assert_eq!(json["agentRestore"]["restore:codex:1"], "sk-previous");
+        assert_eq!(
+            json["accountCleanup"]["retired"]["futureCredentialField"],
+            "kept"
+        );
+    }
+
+    #[test]
+    fn files_without_unknown_fields_match_the_legacy_schema() {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct LegacyLocalSecrets {
+            #[allow(dead_code)]
+            agent_restore: BTreeMap<String, String>,
+            #[allow(dead_code)]
+            account_cleanup: IndexMap<String, LegacyRetiredCredential>,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct LegacyRetiredCredential {
+            #[allow(dead_code)]
+            profile_id: String,
+            #[allow(dead_code)]
+            action: String,
+            #[allow(dead_code)]
+            provider: ServiceProvider,
+            #[allow(dead_code)]
+            key: String,
+            #[allow(dead_code)]
+            revoke: bool,
+        }
+
+        let mut state = LocalSecrets::default();
+        state.account_cleanup.insert(
+            "retired".into(),
+            RetiredCredential {
+                profile_id: "work".into(),
+                action: "revoke".into(),
+                provider: ServiceProvider::Redpill,
+                key: "sk-old".into(),
+                revoke: true,
+                extra: BTreeMap::new(),
+            },
+        );
+        let text = serde_json::to_string(&state).unwrap();
+        serde_json::from_str::<LegacyLocalSecrets>(&text).unwrap();
     }
 }

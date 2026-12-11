@@ -1,0 +1,5 @@
+Template: shared/private-ai-proxy/add-repository
+Type: boolean
+Default: true
+Description: Add the Private AI Proxy APT repository?
+ Add the signed Private AI Proxy repository so APT can update the package.

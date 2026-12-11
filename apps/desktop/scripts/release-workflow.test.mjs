@@ -50,9 +50,10 @@ async function readWhatsNew(version, { override = "", notes } = {}) {
 }
 
 test("only release tags publish, after every package, in order", async () => {
-  const [release, direct, npm] = await Promise.all([
+  const [release, direct, feed, npm] = await Promise.all([
     readWorkflow("desktop-release.yml"),
     readWorkflow("desktop-native.yml"),
+    readWorkflow("desktop-update-feed.yml"),
     readWorkflow("private-ai-proxy-npm.yml"),
   ]);
   // Only release tags start Desktop release, so its run number counts releases.
@@ -71,7 +72,13 @@ test("only release tags publish, after every package, in order", async () => {
   // verification job that the packages wait for.
   for (const job of needs("package").filter((need) => need.startsWith("verify"))) assert.ok(after("mac-app-store", job), job);
   assert.ok(after("update-feed", "release"));
+  assert.equal(direct.jobs["update-feed"].with.mode, "r2");
+  assert.ok(after("legacy-feed-bridge", "update-feed"));
+  assert.equal(direct.jobs["legacy-feed-bridge"].with.mode, "bridge");
   assert.ok(after("publish-npm", "update-feed"));
+  assert.equal(direct.jobs["publish-npm"].needs, "update-feed");
+  // Stable and beta both write the beta feed, so they need one shared queue.
+  assert.deepEqual(feed.concurrency, { group: "desktop-update-feed", queue: "max" });
   // Beta releases skip the App Store job; a later job without a status check
   // function would be skipped with it.
   for (const [name, job] of Object.entries(direct.jobs)) {

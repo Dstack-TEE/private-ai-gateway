@@ -348,6 +348,73 @@ printf '%s\n' '{"data":"on-failure"}' '{"data":[[75],[]]}' '{"data":[[],[]]}' '{
 }
 
 #[cfg(target_os = "linux")]
+#[test]
+fn models_show_prints_one_catalog_model_or_fails_for_an_unknown_id() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let sandbox = support::Sandbox::new();
+    let root = sandbox.path();
+    let home = root.join("home");
+    let data = home
+        .join(".local/share")
+        .join(desktop_core::brand::APP_IDENTIFIER);
+    let runtime = root.join("runtime");
+    fs::create_dir_all(&data).unwrap();
+    fs::create_dir_all(&runtime).unwrap();
+    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    let socket_path = desktop_core::transport::endpoint_path_for(&data, &runtime).unwrap();
+    let socket_dir = socket_path.parent().unwrap();
+    fs::create_dir_all(socket_dir).unwrap();
+    fs::set_permissions(socket_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let cli = root.join("private-ai-proxy");
+    support::install(env!("CARGO_BIN_EXE_private-ai-proxy"), &cli);
+
+    let model = json!({
+        "id": "test/model", "name": "Test Model", "kind": "chat",
+        "inputModalities": ["text"], "outputModalities": ["text"], "capabilities": []
+    });
+    let state = desktop_core::contracts::AppState {
+        backend_connected: Some(true),
+        status: desktop_core::contracts::VerificationStatus::Verified,
+        catalog: Some(desktop_core::contracts::CatalogSummary {
+            revision: "1".into(),
+            fetched_at: 1,
+            models: vec![serde_json::from_value(model.clone()).unwrap()],
+            removed: Vec::new(),
+        }),
+        ..Default::default()
+    };
+    let state = json!({"result": desktop_core::contracts::AppStateWire::from(state)}).to_string();
+    let server = verified_backend_fixture(
+        socket_path,
+        &cli,
+        6,
+        json!({}),
+        &[("/api/rpc/get_state", state)],
+    );
+    let run = |args: &[&str]| {
+        std::process::Command::new(&cli)
+            .args(args)
+            .env_clear()
+            .env("HOME", &home)
+            .env("XDG_RUNTIME_DIR", &runtime)
+            .output()
+            .unwrap()
+    };
+
+    let missing = run(&["models", "show", "missing/model"]);
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("Model not found"));
+    let shown = run(&["models", "show", "test/model", "--json"]);
+    assert_success(&shown);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&shown.stdout).unwrap(),
+        model
+    );
+    server.join().unwrap();
+}
+
+#[cfg(target_os = "linux")]
 fn verified_backend_fixture(
     socket_path: std::path::PathBuf,
     cli: &std::path::Path,
@@ -477,7 +544,7 @@ fn service_disable_succeeds_without_a_windows_backend_login_service() {
 fn agents_connect_starts_protection_only_with_consent_and_outside_dry_run() {
     let backend = Backend::start();
     let backup = backend.directory.path().join("profiles-connect.json");
-    fs::write(&backup, r#"{"version":1,"profiles":[{"name":"Work","provider":"phala","remoteUrl":"https://inference.phala.com"}]}"#).unwrap();
+    fs::write(&backup, r#"{"version":1,"profiles":[{"name":"Work","provider":"phala","remoteUrl":"https://rapid.inference.phala.com"}]}"#).unwrap();
     backend.run(&["profiles", "import", backup.to_str().unwrap(), "--yes"]);
     backend.run(&["agents", "connect", "codex", "--dry-run"]);
     assert_eq!(backend.run(&["status"])["gateway"]["sessionActive"], false);
@@ -585,6 +652,32 @@ fn service_stop_after_supervised_sigterm_restores_agents_offline() {
 #[test]
 fn detached_sigterm_ends_the_session_and_restores_agents() {
     assert_signal_shutdown(false, false);
+}
+
+#[cfg(unix)]
+#[test]
+fn installer_restart_marks_only_a_running_backend_and_preserves_the_session() {
+    for gate_held in [false, true] {
+        assert_session_shutdown(true, false, |backend, child| {
+            let root = backend.directory.path();
+            let marker = root.join("installer-resume");
+            let data = root.join("home/.private-ai-proxy");
+            let _gate = gate_held.then(|| desktop_core::lock::startup(&data).unwrap().unwrap());
+            let args = [
+                "service",
+                "installer-restart",
+                "--resume-marker",
+                marker.to_str().unwrap(),
+            ];
+            assert_eq!(backend.run(&args), json!({"wasRunning": true}));
+            assert!(child.try_wait().unwrap().unwrap().success());
+            assert!(marker.is_file());
+            fs::remove_file(&marker).unwrap();
+            assert_eq!(backend.run(&args), json!({"wasRunning": false}));
+            assert_eq!(backend.run(&["status"])["status"], "not_running");
+            assert!(!marker.exists());
+        });
+    }
 }
 
 #[cfg(unix)]
@@ -841,16 +934,237 @@ fn assert_desktop_follower(scenario: FollowerScenario) {
 }
 
 #[cfg(unix)]
+#[test]
+#[ignore = "subprocess fixture running a desktop client across an update"]
+fn outdated_app_fixture() {
+    let ready = std::env::var_os("PAP_TEST_FOLLOW_READY").unwrap();
+    let report = |text: &str| {
+        desktop_core::private_fs::write_private_atomic(std::path::Path::new(&ready), text, None)
+            .unwrap();
+    };
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let client = desktop_core::client::Client::attach(runtime.handle().clone());
+    let mut states = client.subscribe();
+    runtime
+        .block_on(states.wait_for(|state| {
+            state.backend_instance.is_some() && state.backend_connected != Some(false)
+        }))
+        .unwrap();
+    report("connected");
+    runtime
+        .block_on(states.wait_for(|state| state.app_outdated == Some(true)))
+        .unwrap();
+    let install = || client.install_update(|| panic!("An outdated app installed an update"));
+    let refused = [
+        desktop_core::client::Client::ensure_service(),
+        client.restart_service(),
+        client.disable_login_service(),
+        install(),
+    ];
+    report(&json!({ "refused": refused.map(Result::unwrap_err) }).to_string());
+    // Stopping stays allowed; quitting after it must not install either.
+    std::io::stdin().read_exact(&mut [0]).unwrap();
+    client.shutdown().unwrap();
+    report(&json!({ "refusedAfterStop": install().unwrap_err() }).to_string());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_app_left_open_across_an_update_keeps_the_newer_backend() {
+    let backend = Backend::start();
+    let endpoint = management_endpoint(&backend);
+    let ready = backend.directory.path().join("app.ready");
+    let mut app = spawn_desktop(&backend, "outdated_app_fixture", &ready);
+    let wait = |found: &str| {
+        wait_until(found, || {
+            fs::read_to_string(&ready)
+                .ok()
+                .filter(|text| text.contains(found))
+        })
+    };
+    wait("connected");
+    backend.run(&["service", "stop", "--yes"]);
+    let newer = NewerBackend::start(&backend, &endpoint);
+    let updated = "Private AI Proxy was updated. Restart it to use the new version.";
+    let refused: Value = serde_json::from_str(&wait("\"refused\"")).unwrap();
+    assert_eq!(
+        refused,
+        json!({ "refused": [updated, updated, updated, updated] })
+    );
+    assert!(!newer.stopped());
+    app.0.stdin.take().unwrap().write_all(b"\n").unwrap();
+    let refused: Value = serde_json::from_str(&wait("refusedAfterStop")).unwrap();
+    assert_eq!(refused, json!({ "refusedAfterStop": updated }));
+    assert!(newer.stopped());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_launched_app_or_command_replaces_the_newer_backend_a_downgrade_left() {
+    let backend = Backend::start();
+    let endpoint = management_endpoint(&backend);
+    let current = desktop_core::protocol::BUILD_VERSION;
+
+    for command in ["start", "restart"] {
+        backend.run(&["service", "stop", "--yes"]);
+        let newer = NewerBackend::start(&backend, &endpoint);
+        assert_eq!(backend.run(&["service", command])["version"], current);
+        assert!(newer.stopped());
+    }
+
+    backend.run(&["service", "stop", "--yes"]);
+    let newer = NewerBackend::start(&backend, &endpoint);
+    let ready = backend.directory.path().join("app.ready");
+    let _app = spawn_desktop(&backend, "desktop_follow_fixture", &ready);
+    wait_until("the app's backend", || fs::read_to_string(&ready).ok());
+    assert!(newer.stopped());
+    assert_eq!(
+        backend.run(&["service", "status"])["backend"]["version"],
+        current
+    );
+}
+
+#[cfg(unix)]
+fn wait_until<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if let Some(value) = check() {
+            return value;
+        }
+        assert!(Instant::now() < deadline, "Timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[cfg(unix)]
+struct KillOnDrop(std::process::Child);
+
+#[cfg(unix)]
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Runs a desktop client fixture from the sandbox's installation.
+#[cfg(unix)]
+fn spawn_desktop(backend: &Backend, fixture: &str, ready: &std::path::Path) -> KillOnDrop {
+    let sandbox = backend.directory.path();
+    let executable = sandbox.join("desktop-app");
+    support::install(
+        std::env::current_exe().unwrap().to_str().unwrap(),
+        &executable,
+    );
+    KillOnDrop(
+        std::process::Command::new(executable)
+            .args(["--exact", fixture, "--ignored", "--nocapture"])
+            .env("PAP_TEST_FOLLOW_READY", ready)
+            .env(desktop_core::paths::HOME_OVERRIDE_ENV, sandbox.join("home"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    )
+}
+
+/// The management endpoint of a newer build of the sandbox's installation,
+/// which only answers its version and a shutdown. A `sleep` is its process.
+#[cfg(unix)]
+struct NewerBackend(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+#[cfg(unix)]
+impl NewerBackend {
+    fn start(backend: &Backend, endpoint: &std::path::Path) -> Self {
+        use std::{
+            os::unix::{fs::PermissionsExt, net::UnixListener},
+            sync::atomic::{AtomicBool, Ordering},
+        };
+
+        let directory = endpoint.parent().unwrap();
+        fs::create_dir_all(directory).unwrap();
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
+        let listener = UnixListener::bind(endpoint).unwrap();
+        fs::set_permissions(endpoint, fs::Permissions::from_mode(0o600)).unwrap();
+        let mut process = KillOnDrop(
+            std::process::Command::new("sleep")
+                .arg("60")
+                .spawn()
+                .unwrap(),
+        );
+        let version = json!({
+            "apiVersion": desktop_core::protocol::API_VERSION,
+            "product": desktop_core::brand::APP_IDENTIFIER,
+            "version": "999.0.0",
+            "instanceId": "newer-instance",
+            "processId": process.0.id(),
+            "executable": backend.cli().with_file_name("private-ai-proxy-service"),
+        })
+        .to_string();
+        let stopped = std::sync::Arc::new(AtomicBool::new(false));
+        let shutdown = stopped.clone();
+        let endpoint = endpoint.to_path_buf();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(1)))
+                    .unwrap();
+                let mut request = Vec::new();
+                let mut byte = [0];
+                while stream.read_exact(&mut byte).is_ok() {
+                    request.push(byte[0]);
+                    if !request.ends_with(b"\r\n\r\n") {
+                        continue;
+                    }
+                    let head = String::from_utf8_lossy(&request).into_owned();
+                    request.clear();
+                    let stop = head.starts_with("POST /api/rpc/shutdown ");
+                    let body = if stop {
+                        fs::remove_file(&endpoint).unwrap();
+                        shutdown.store(true, Ordering::Release);
+                        "{\"result\":null}"
+                    } else {
+                        assert!(head.starts_with("GET /api/version "), "{head}");
+                        version.as_str()
+                    };
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    );
+                    if stop {
+                        let _ = process.0.kill();
+                        let _ = process.0.wait();
+                        return;
+                    }
+                }
+            }
+        });
+        Self(stopped)
+    }
+
+    fn stopped(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+#[cfg(unix)]
+fn management_endpoint(backend: &Backend) -> std::path::PathBuf {
+    let doctor = backend.command(&["doctor", "--json"]).output().unwrap();
+    let diagnostic: Value = serde_json::from_slice(&doctor.stdout).unwrap();
+    diagnostic["endpoint"].as_str().unwrap().into()
+}
+
+#[cfg(unix)]
 fn saturate_backend_events(
     backend: &Backend,
 ) -> Vec<std::io::BufReader<std::os::unix::net::UnixStream>> {
     use std::{io::BufRead, os::unix::net::UnixStream};
 
-    let doctor = backend.command(&["doctor", "--json"]).output().unwrap();
-    let diagnostic: Value = serde_json::from_slice(&doctor.stdout).unwrap();
-    let endpoint = diagnostic["endpoint"].as_str().unwrap();
+    let endpoint = management_endpoint(backend);
     let open = |status: &str| {
-        let mut stream = UnixStream::connect(endpoint).unwrap();
+        let mut stream = UnixStream::connect(&endpoint).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
@@ -875,6 +1189,24 @@ fn assert_supervised_stop(offline_stop: bool) {
 
 #[cfg(unix)]
 fn assert_signal_shutdown(supervised: bool, offline_stop: bool) {
+    assert_session_shutdown(supervised, offline_stop, |_, child| {
+        let pid = rustix::process::Pid::from_child(child);
+        rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
+        desktop_core::launch::wait_for_exit(
+            child.id(),
+            desktop_core::launch::BACKEND_SHUTDOWN_TIMEOUT,
+        )
+        .unwrap();
+        assert!(child.wait().unwrap().success());
+    });
+}
+
+#[cfg(unix)]
+fn assert_session_shutdown(
+    supervised: bool,
+    offline_stop: bool,
+    shutdown: impl Fn(&Backend, &mut std::process::Child),
+) {
     use agent_bridge::{agents::Projector, catalog::Catalog};
     use desktop_core::agents::{Agent, ConnectOptions};
     use desktop_runtime::{local_state::LocalState, usage::UsageStore};
@@ -957,13 +1289,7 @@ fn assert_signal_shutdown(supervised: bool, offline_stop: bool) {
             std::thread::sleep(Duration::from_millis(50));
         }
     };
-    let terminate = |child: &mut std::process::Child| {
-        let pid = rustix::process::Pid::from_child(child);
-        rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
-        desktop_core::launch::wait_for_exit(child.id(), Duration::from_secs(35)).unwrap();
-        assert!(child.wait().unwrap().success());
-    };
-    terminate(&mut start());
+    shutdown(&backend, &mut start());
     if !supervised {
         assert_eq!(usage.active_session().unwrap(), None);
         assert_eq!(
@@ -980,7 +1306,7 @@ fn assert_signal_shutdown(supervised: bool, offline_stop: bool) {
 
     let mut child = start();
     if offline_stop {
-        terminate(&mut child);
+        shutdown(&backend, &mut child);
         assert_eq!(backend.run(&["status"])["status"], "not_running");
         assert!(usage.active_session().unwrap().is_some());
         assert_eq!(fs::read(&agent).unwrap(), projected);
@@ -1810,7 +2136,7 @@ fn reset_settings_preserves_user_data_and_requires_explicit_consent() {
     let _default_port = port_lock(4180);
     let backend = Backend::start();
     let backup = backend.directory.path().join("profiles-reset.json");
-    fs::write(&backup, r#"{"version":1,"profiles":[{"name":"Work","provider":"phala","remoteUrl":"https://inference.phala.com"}]}"#).unwrap();
+    fs::write(&backup, r#"{"version":1,"profiles":[{"name":"Work","provider":"phala","remoteUrl":"https://rapid.inference.phala.com"}]}"#).unwrap();
     backend.run(&["profiles", "import", backup.to_str().unwrap(), "--yes"]);
     backend.run(&["settings", "set", "appearance", "dark", "--yes"]);
     backend.run(&["settings", "set", "connect-on-launch", "true", "--yes"]);
@@ -1888,7 +2214,7 @@ fn two_cli_clients_share_state_and_disconnect_does_not_stop_service() {
     assert_eq!(state["gateway"]["clientKeyRevision"], 1);
     assert_eq!(state["gateway"]["clientKeyAvailable"], true);
     let backup = backend.directory.path().join("profiles.json");
-    fs::write(&backup, r#"{"version":1,"profiles":[{"name":"Work","provider":"phala","remoteUrl":"https://inference.phala.com"}]}"#).unwrap();
+    fs::write(&backup, r#"{"version":1,"profiles":[{"name":"Work","provider":"phala","remoteUrl":"https://rapid.inference.phala.com"}]}"#).unwrap();
     backend.run(&["profiles", "import", backup.to_str().unwrap(), "--yes"]);
     let exported = backend.directory.path().join("exported.json");
     backend.run(&["profiles", "export", "--output", exported.to_str().unwrap()]);

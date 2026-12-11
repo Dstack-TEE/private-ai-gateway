@@ -2,7 +2,7 @@
 //! from the standalone control endpoint.
 
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use axum::http::Method;
@@ -31,7 +31,7 @@ pub(super) fn audit_exchange(
         if let Some(entry) = state
             .recorded
             .lock()
-            .expect("recorded ring poisoned")
+            .unwrap_or_else(PoisonError::into_inner)
             .iter_mut()
             .rev()
             .find(|entry| entry.receipt_id == exchange.receipt_id && entry.at == exchange.at)
@@ -46,34 +46,31 @@ pub(super) fn audit_exchange(
             receipt_id: Some(exchange.receipt_id.clone()),
             receipt,
             verified,
+            response_interruption: exchange.delivery.interruption(),
             detail,
             context: exchange.context.clone(),
             rewritten,
             local_policy_applied: exchange.local_policy_applied,
         });
     };
-    match &exchange.delivery {
-        ResponseDelivery::Complete => {}
-        ResponseDelivery::Failed(_) => {
-            report(
-                Some(false),
-                "Response delivery failed before the complete response was received; the receipt does not match the partial response."
-                    .into(),
-                None,
-                None,
-            );
-            return;
-        }
-        ResponseDelivery::Cancelled => {
-            report(
-                None,
-                "Response stream was canceled or protection stopped; no complete response receipt was recorded."
-                    .into(),
-                None,
-                None,
-            );
-            return;
-        }
+    let incomplete = match &exchange.delivery {
+        ResponseDelivery::Complete => None,
+        ResponseDelivery::Failed(_) => Some((
+            Some(false),
+            "Response delivery failed before the complete response was received; the receipt does not match the partial response.",
+        )),
+        ResponseDelivery::Cancelled => Some((
+            None,
+            "The client canceled the response stream before it finished. No complete response receipt was recorded.",
+        )),
+        ResponseDelivery::ProtectionRevoked => Some((
+            None,
+            "Response stream ended because protection stopped. No complete response receipt was recorded.",
+        )),
+    };
+    if let Some((verified, detail)) = incomplete {
+        report(verified, detail.into(), None, None);
+        return;
     }
     tokio::spawn(async move {
         // Every delivered response is audited: past the concurrency limit an
@@ -133,11 +130,19 @@ pub(super) async fn verify_exchange(
     exchange: &RecordedExchange,
     bearer: Option<&str>,
 ) -> Result<(Transcript, String, Option<String>), String> {
-    if matches!(&exchange.delivery, ResponseDelivery::Cancelled) {
-        return Err(
-            "the client canceled the response stream before its complete bytes were observed"
-                .to_string(),
-        );
+    match &exchange.delivery {
+        ResponseDelivery::Cancelled => {
+            return Err(
+                "the client canceled the response stream before its complete bytes were observed"
+                    .to_string(),
+            );
+        }
+        ResponseDelivery::ProtectionRevoked => {
+            return Err(
+                "protection stopped before the complete response bytes were observed".to_string(),
+            );
+        }
+        ResponseDelivery::Complete | ResponseDelivery::Failed(_) => {}
     }
     let receipt_resp = fetch_receipt_for_audit(state, &exchange.receipt_id, bearer).await?;
     let receipt = receipt_resp.json().and_then(parse_receipt_document)?;

@@ -51,6 +51,11 @@ The service generates the web UI password when none is set; see
 [Web UI](cli.md#web-ui). A `password-hash` in its place comes from an earlier
 version and keeps signing in until a new password replaces it.
 
+Existing RedPill and Phala profiles with their previous preset URLs use the
+Rapid endpoints when loaded. The next settings write saves the new URLs.
+Version 1 profile backups with the previous preset URLs can still be imported.
+Saved API keys and account sign-ins carry over.
+
 Usage history, agent connection records, agent tokens, caches, locks and logs
 are state, not settings; they stay in the app data directory. So does
 `local-state.json` (owner-only), which holds secrets that describe this device
@@ -87,6 +92,10 @@ Home lookup prefers `USERPROFILE` on Windows and `HOME` elsewhere, then the
 other variable. When neither is set, it uses the operating system's user
 profile or account database. Service logs stay in the app data directory's
 `logs` subdirectory.
+
+Set `PRIVATE_AI_PROXY_DEBUG=1` for application debug events in the CLI, desktop
+shell and service log. Debug events contain diagnostics only and never request
+bodies, prompts, responses, keys or tokens.
 
 On Windows the settings directory is in the user profile, not in the roaming
 `%APPDATA%`: roaming profiles and folder redirection of AppData no longer carry
@@ -172,8 +181,9 @@ GNOME's Style setting). Choose `light` or `dark` for a fixed appearance.
 
 Set `update-channel` to `stable` or `beta` with `pap settings set`, or choose the
 channel in desktop settings. Direct installations default to the channel of
-the installed build. APT, DNF, and Zypper installations follow the repositories
-enabled in the package manager. See [Updates by installation](distribution.md#updates-by-installation).
+the installed build. Installations with an APT, DNF, Zypper, or pacman
+repository follow the channel configured in the package manager. See
+[Updates by installation](distribution.md#updates-by-installation).
 
 ## Syncing between devices
 
@@ -316,8 +326,10 @@ helper's DACL may grant modification rights only to those principals.
   are refused at once with `503` and a `Retry-After` header. A request that was
   already being sent when verification was lost is ended: it may have reached
   the service, so its error says that delivery is unknown and carries no
-  `Retry-After`. While the background service itself restarts, nothing listens, and a
-  client's own connection retry applies. A Local API address change rewrites
+  `Retry-After`. While the background service itself restarts, the Local API
+  listener stays open during its drain and answers new authenticated requests
+  with `503` and `Retry-After`; after the old process exits, a client's own
+  connection retry applies. A Local API address change rewrites
   them to the new address, unless the background service has not verified a catalog since
   it started; then they keep the previous address, where the Local API no
   longer listens, until verification projects them again.

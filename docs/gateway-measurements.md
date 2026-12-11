@@ -20,6 +20,87 @@ this asset (the "kms.k256_public_key" row of the release notes) to
 P-256 key, and `pap` rejects it as an invalid secp256k1 key. See
 [Verify the receipt-key custody](#verify-the-receipt-key-custody).
 
+## Verify a release
+
+These checks tie a live deployment to a published release and its files. They
+need `gh` with the `release verify` commands, `jq`, and `pap`
+([ACI quickstart](quickstart.md)).
+
+Find the release whose measured compose a deployment runs. `pap verify` prints
+the compose hash it found in the event log (check `id-4`). The release with that
+value in `app.compose_hash` is the one deployed:
+
+```sh
+HASH=<compose hash from pap verify>
+for tag in $(gh release list --repo Dstack-TEE/private-ai-gateway --limit 100 \
+    --json tagName --jq '.[].tagName | select(startswith("gateway-"))'); do
+  gh release download "$tag" --repo Dstack-TEE/private-ai-gateway \
+    --pattern measurements.json --output - 2>/dev/null \
+    | jq -e --arg hash "$HASH" '.app.compose_hash == $hash' >/dev/null && echo "$tag"
+done
+```
+
+Check that the files are the ones the release published:
+
+```sh
+TAG=gateway-stable-YYYY-MM-DD
+gh release download "$TAG" --repo Dstack-TEE/private-ai-gateway --dir "$TAG"
+gh release verify "$TAG" --repo Dstack-TEE/private-ai-gateway
+for asset in measurements.json app_compose.json docker-compose.yml; do
+  gh release verify-asset "$TAG" "$TAG/$asset" --repo Dstack-TEE/private-ai-gateway
+done
+sha256sum "$TAG/app_compose.json"   # equals app.compose_hash; shasum -a 256 on macOS
+```
+
+GitHub signs a release attestation for every immutable release. It names the
+tag, the tag's commit, and the SHA-256 of each asset, and its signer is
+`https://dotcom.releases.github.com`. The tag and assets of an immutable
+release cannot change after publication, and a file that differs from the
+published one fails `verify-asset`. `gh attestation verify` reports no
+attestation for the same files. It looks for build provenance, and the assets
+are extracted values, not build outputs.
+
+The release attestation does not show how the values were produced. A maintainer
+extracts them from an attestation report and attaches them. Check a deployment
+against them yourself, with the pins from `measurements.json`:
+
+```sh
+pap verify https://tee.redpill.ai \
+  --accept-compose <app.compose_hash> \
+  --accept-subject app-id:0x<app.app_id> \
+  --accept-dstack-kms-root-public-key <kms.k256_public_key>
+```
+
+`pap verify` checks the quote, its collateral, the nonce binding, and the TLS key
+of the connection; [ACI quickstart](quickstart.md#choose-what-you-accept)
+describes each flag. The release notes give a `curl` command that reads the
+compose hash from the app contract's on-chain allowlist.
+
+Check the build provenance of the launcher image in `app.launcher_image`:
+
+```sh
+gh attestation verify oci://<app.launcher_image> \
+  --repo redpill-ai/private-ai-launcher \
+  --signer-workflow redpill-ai/private-ai-launcher/.github/workflows/build-image.yml \
+  --deny-self-hosted-runners
+```
+
+Add `--format json` to read the launcher tag and commit the image was built
+from. The [launcher repository](https://github.com/redpill-ai/private-ai-launcher)
+describes how to rebuild the image to the same digest. This shows which source
+built the launcher. The gateway source the launcher checks out is the commit in
+the measured compose, as [Verify the deployment](../deploy/README.md#verify-the-deployment)
+explains.
+
+Observed on 2026-12-10:
+
+- Releases published before immutable releases were enabled carry no release
+  attestation, and `gh release verify` reports none for them. These are
+  `gateway-prod-2026-11-21` and earlier, and `gateway-rapid-2026-12-01`.
+- The launcher image pinned by `gateway-stable-2026-12-07`
+  (`sha256:f1036f40…`, launcher tag `0.3.0`) carries build provenance. The digest
+  that `gateway-stable-2026-12-01` pins (`sha256:c083ff9e…`) carries none.
+
 ## Extract and render
 
 Use the repository's locked Python environment. For a Stable release, run the

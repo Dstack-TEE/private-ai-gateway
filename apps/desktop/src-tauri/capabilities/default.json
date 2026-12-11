@@ -72,6 +72,7 @@
     "allow-get-cli-registration",
     "allow-set-cli-registration",
     "allow-quit-app",
+    "allow-relaunch-app",
     "allow-stop-all-and-quit",
     "allow-take-supervision-notice",
     "allow-take-navigation",

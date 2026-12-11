@@ -71,6 +71,18 @@ pub(super) async fn health() -> Json<Value> {
     Json(json!({ "status": "ok" }))
 }
 
+/// The signed list of accepted releases this gateway holds upstreams to.
+pub(super) async fn accepted_releases(State(state): State<AppState>) -> Response {
+    match state.service.accepted_releases() {
+        Some(published) => Json(published).into_response(),
+        None => error_response(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "this gateway is not configured with a list of accepted releases",
+        ),
+    }
+}
+
 pub(super) async fn root(State(state): State<AppState>) -> Json<Value> {
     Json(json!({
         "api_version": "aci/1",
@@ -202,6 +214,28 @@ pub(super) async fn embeddings_models(
     middleware
         .handle_catalog(
             &catalog_path("/v1/embeddings/models", query),
+            caller_key_hash(&headers).as_deref(),
+        )
+        .await
+}
+
+// Usage is owned by the control plane and is relayed for the caller's key.
+// Only meaningful in the control-plane middleware topology.
+pub(super) async fn usage(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response {
+    let Some(middleware) = state.middleware.clone() else {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "usage is not available in direct-upstream mode",
+        );
+    };
+    middleware
+        .handle_catalog(
+            &catalog_path("/v1/usage", query),
             caller_key_hash(&headers).as_deref(),
         )
         .await

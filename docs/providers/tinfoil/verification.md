@@ -8,7 +8,7 @@ The Tinfoil adapter uses Tinfoil's official Python SDK to verify its confidentia
 | Verifier | `scripts/provider_verifier/tinfoil.py` using `tinfoil.SecureClient` |
 | Verifier ID | `private-ai-verifier/tinfoil/v1` |
 | Enforced binding | `tls_spki_sha256` |
-| Source repository | `tinfoilsh/confidential-model-router`, overridable with `provider_options.tinfoil_repo` |
+| Source repository | `tinfoilsh/confidential-model-router`, overridable with `provider_options.tinfoil_repo` (another repository leaves `no_unattested_accelerators` unknown) |
 
 ## Verification algorithm
 
@@ -33,6 +33,24 @@ The bridge then requires:
 The emitted evidence preserves the repository, release tag and digest, code and
 enclave fingerprints, TLS fingerprint, HPKE key, overall verdict, and per-step
 statuses. The session exposes the verified release tag and digest in `claims.extra`.
+
+## Router configuration facts
+
+The release's signed Sigstore predicate carries the router's
+`tinfoil-config.yml`, and the measured kernel command line carries its
+`tinfoil-config-hash`. The SDK returns only the measurement, so the bridge
+reads the same statement again by release digest, verifies it under the SDK's
+policy, and uses the config only when the predicate holds the verified
+measurement and the config hashes to `tinfoil-config-hash`. It emits two facts:
+
+| Fact | Meaning |
+| --- | --- |
+| `router_gpus` | The config's `gpus` count, 0 when absent. |
+| `router_debug` | `true` when the router's debug mode may be on: a `DEBUG` env value other than `false` or `0`, a `DEBUG` filled from host input (named without a value, or as a secret), or a `-debug` / `--debug` flag in `command` or `entrypoint`. |
+
+If the statement cannot be read or checked, both facts are absent and the
+session leaves `no_unattested_accelerators` unknown. Verification itself still
+succeeds.
 
 ## Release pins
 
@@ -76,9 +94,33 @@ for existing pins and rollback.
 | `tee_attested` | Asserted as hardware-proven from the official hardware verifier and bound TLS channel. |
 | `tcb_up_to_date` | Asserted as verifier-derived. The TCB gate is the SDK's static minimum. The SDK exposes no separate vendor TCB status. |
 | `serving_software_known_good` | Asserted as verifier-derived from the Sigstore-proven release measurement. |
-| `gpu_attested` | Unknown. |
+| `no_unattested_accelerators` | Asserted as verifier-derived when the release is signed by `tinfoilsh/confidential-model-router`, `router_gpus` is 0, and `router_debug` is `false`. Otherwise unknown. See [Accelerators](#accelerators). |
 | `os_known_good` | Unknown. The verifier does not classify the OS image. |
 | `model_weights_provenance` | Unknown. |
+
+### Accelerators
+
+The session reaches Tinfoil's router, which forwards plaintext to model
+enclaves, so the claim has to cover both.
+
+The gateway checks the router itself from attested data. The release is signed
+by the router repository's workflow, its measured config attaches no GPU, and
+the router's debug mode is off. In debug mode the router honors
+`LOCAL_MCP_ENDPOINT_*` overrides that reach unattested endpoints. The measured
+CVM image enforces the GPU count: it refuses to boot when it finds an NVIDIA
+GPU that the config does not declare.
+
+The model enclaves rest on the signed router code. The router forwards only to
+model enclaves it verifies against repository pins embedded in its image, and
+runtime config updates cannot change those pins. Those pins are not in data
+the adapter receives, so the gateway relies on the router release being signed
+by Tinfoil's router workflow. Tinfoil's model enclave image attests every GPU at
+boot, NVSwitches and topology included on 8-GPU Hopper hosts, and refuses to
+boot on a count mismatch. PCI hotplug is off.
+
+The gateway does not pin router releases. It checks these rules on every
+verification, so a new Tinfoil router release is covered as soon as it ships.
+Operators can still pin reviewed releases with `accepted_subjects`.
 
 ## Tamper results
 
@@ -99,9 +141,9 @@ AMD signature covers the whole report:
   changes the verifier trust root and requires review. The SDK verifies the
   v2 attestation document, which carries no nonce. In this SDK the TDX
   `MR_SEAM` allowlist includes modules 1.5.16, 1.5.25, 2.0.08, and 2.0.14.
-- The default path proves the confidential router channel. Per-model TEE coverage depends on the verified router's own model-enclave policy and is not independently recorded by this gateway.
+- The default path proves the confidential router channel. Per-model TEE coverage, including the model enclaves' GPU attestation, depends on the verified router's own model-enclave policy and is not independently recorded by this gateway.
 - Verification needs egress to the router's `/.well-known/tinfoil-attestation` endpoint, `kds-proxy.tinfoil.sh` for AMD VCEK certificates, Tinfoil's GitHub attestation proxy, and Sigstore trust material.
-- The adapter does not establish GPU-to-router binding or model-weight provenance in the ACI session claims.
+- The adapter does not establish model-weight provenance in the ACI session claims.
 
 ## Reproduce
 

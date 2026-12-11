@@ -32,7 +32,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 24
+          node-version: 26
           package-manager-cache: false
       - run: node --test apps/desktop/scripts/package-distribution.test.mjs
 
@@ -49,15 +49,16 @@ jobs:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          latest="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)"
-          [[ "$latest" =~ ^desktop-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          version_pattern='(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
+          latest="$(curl -fsSL https://pkg.redpill.ai/desktop/stable/latest-version)"
+          [[ "$latest" =~ ^$version_pattern$ ]]
           previous="$(gh release list --exclude-drafts --exclude-pre-releases --limit 100 \
             --json tagName --jq '.[].tagName | select(test("^desktop-v[0-9]+\\.[0-9]+\\.[0-9]+$"))' \
-            | sort -V | awk -v latest="$latest" '{ if ($0 == latest) { print previous; exit } previous = $0 }')"
+            | sort -V | awk -v latest="desktop-v$latest" '{ if ($0 == latest) { print previous; exit } previous = $0 }')"
           test -n "$previous"
-          beta="$(gh release download desktop-updates-beta --pattern latest.json --output - | jq -er '.version')"
-          [[ "$beta" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]*)?$ ]]
-          printf 'latest=%s\nprevious=%s\nbeta=%s\n' "${latest#desktop-v}" "${previous#desktop-v}" "$beta" >> "$GITHUB_OUTPUT"
+          beta="$(curl -fsSL https://pkg.redpill.ai/desktop/beta/latest-version)"
+          [[ "$beta" =~ ^$version_pattern(-beta\.[1-9][0-9]*)?$ ]]
+          printf 'latest=%s\nprevious=%s\nbeta=%s\n' "$latest" "${previous#desktop-v}" "$beta" >> "$GITHUB_OUTPUT"
 
   unix:
     needs: releases

@@ -1,7 +1,10 @@
-0.12.2
-A first-run guide on Overview walks you through adding a profile, turning on protection and connecting your coding agent.
-Switch between Overview, Agents, Usage and Settings from the new View menu or with Command-1 to Command-4.
-Settings now explain each launch option.
-Notifications say what happened, and Private AI Proxy asks for permission the first time protection runs.
-Usage and verification show clearer progress and empty states.
-Improved contrast, keyboard focus and VoiceOver labels, and consistent wording throughout the app.
+0.14.0
+The Local API now relays embeddings requests (POST /v1/embeddings) over the verified connection, with receipt checks and usage recorded as for other requests.
+Verification shows the attestation quote's TCB status and advisory IDs. A status that needs attention appears in amber as "Pass with warning" in the Privacy dialog and under the protected status in Overview, and protection stays available.
+The Privacy dialog now describes the source commit, repository and image digest as reported by the service.
+A request your agent cancels is closed upstream and appears as "Cancelled" in Usage.
+The menu bar icon is back to its earlier size.
+The TLS record stream behind the protected status moves again, and stays still when Reduce Motion is on.
+Usage history keeps Cost and Result in view in a narrow window, and the session timer shows days from 24 hours on.
+Agents shows "Detecting agents…" until the first scan finishes, and a check that did not pass shows its full reason.
+Keyboard focus, tab order and screen reader labels are improved.

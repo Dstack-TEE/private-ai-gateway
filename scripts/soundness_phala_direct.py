@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Hermetic soundness checks for the PhalaDirect provider verifier bridge.
 
-Exercises verify_phala_direct end-to-end with the HTTP fetch, the dstack
-verifier, and the NVIDIA GPU verifier stubbed, but with the REAL report_data
-binding logic (verify_report_data + _tdx_report_data_hex). The stub HTTP server
+Exercises verify_phala_direct end-to-end with the HTTP fetch and the dstack
+verifier stubbed, but with the REAL report_data binding logic
+(verify_report_data + _tdx_report_data_hex). The stub HTTP server
 reads the fresh nonce the bridge generates from the request URL and binds it into
 a synthetic version-2 report, so the genuine path actually round-trips the
 nonce + signing-address + TLS-SPKI binding.
@@ -30,8 +30,9 @@ Pins:
     boot-time GPU attestation in CC or Protected PCIe mode (a missing event,
     a bad outcome, a device count other than num_gpus, or an event emitted
     after system-ready is rejected); a CPU-only CVM is verified without it but
-    rejected if it carries an nvidia_payload; runtime GPU failures are
-    recorded, not rejected.
+    rejected if it carries an nvidia_payload;
+  - the attested num_nvswitches and hotplug_off are emitted with dstack's
+    defaults (0 and false) when absent; a malformed value is rejected.
 
 No network, no localhost:8080, no NRAS. Run: uv run python scripts/soundness_phala_direct.py
 """
@@ -46,7 +47,6 @@ import os
 import sys
 import tarfile
 import tempfile
-import types
 from contextlib import redirect_stdout
 from unittest.mock import patch
 
@@ -56,7 +56,6 @@ import requests as requests_mod  # noqa: E402
 import dstack_os_image as osimg_mod  # noqa: E402
 import private_ai_provider_verifier as bridge  # noqa: E402
 from confidential_verifier.verifiers import dstack as dstack_mod  # noqa: E402
-from confidential_verifier.verifiers import nvidia as nvidia_mod  # noqa: E402
 
 ADDR = "11" * 20  # 20-byte ECDSA signing address (no 0x)
 FP = "ab" * 32  # genuine custom-domain SPKI fingerprint
@@ -72,7 +71,8 @@ MEASURED_COMPOSE_HASH = hashlib.sha256(APP_COMPOSE.encode()).hexdigest()
 PHALA_KMS_CA = "3059301306072a8648ce3d020106082a8648ce3d03010703420004e8e325a477b0bf22800dc927a46c68638938d283fe73d1f9028eeac7028193f3470122193875f598b7addc503e534712ab437b4120776bbac32ddf8897f844ee"
 BASE_KMS_CA = "3059301306072a8648ce3d020106082a8648ce3d030107034200048bf84f52911056474c207cb50b4e8010d984f8975ea57b8f0c8b17502181c283e93a68a9864ad19f629508cc699f125be3871ec2e26ab0597e5bca4e29b7425f"
 ETHEREUM_KMS_CA = "3059301306072a8648ce3d020106082a8648ce3d03010703420004daad2c8833eae6d5912fdc9b1d088caa771120fab387a019acced35f40951561a97621078a66008aaa15c51420086960be14b24dc326b5c012038fdd68812710"
-PUBLISHED_KMS_CAS = (PHALA_KMS_CA, BASE_KMS_CA, ETHEREUM_KMS_CA)
+FAST_ETHEREUM_KMS_CA = "3059301306072a8648ce3d020106082a8648ce3d03010703420004ea1c6e8bc884ba04d64ca8ffe6ceb7d9e23d8e85fb261f31e31dd60bde7a28181ce327c6989d3263a2ca9abbe81dfa218dd7027df22eab479176396b0f4c637e"
+PUBLISHED_KMS_CAS = (PHALA_KMS_CA, BASE_KMS_CA, ETHEREUM_KMS_CA, FAST_ETHEREUM_KMS_CA)
 # app_info.key_provider_info as dstack-verifier 0.6.3 returned it for a live
 # Phala model CVM: hex of the measured key-provider event payload.
 PHALA_KEY_PROVIDER_INFO = "7b226e616d65223a226b6d73222c226964223a223330353933303133303630373261383634386365336430323031303630383261383634386365336430333031303730333432303030346538653332356134373762306266323238303064633932376134366336383633383933386432383366653733643166393032386565616337303238313933663334373031323231393338373566353938623761646463353033653533343731326162343337623431323037373662626163333264646638383937663834346565227d"
@@ -113,13 +113,14 @@ def _synthetic_quote(report_data_hex: str, debug: bool = False) -> str:
     return (b"\x00" * 48 + bytes(body) + rd + b"\x99" * 16).hex()
 
 
-def _report(nonce_hex: str, *, bind_fp: str = FP, report_fp: str | None = FP, gpu_nonce: str | None = None, debug: bool = False, app_compose: str = APP_COMPOSE, event_log: str | None = None, num_gpus: int = 2) -> dict:
+def _report(nonce_hex: str, *, bind_fp: str = FP, report_fp: str | None = FP, debug: bool = False, app_compose: str = APP_COMPOSE, event_log: str | None = None, num_gpus: int = 2, vm_config: dict | None = None) -> dict:
     """Build a version-2 report for a given nonce.
 
     bind_fp    : fingerprint mixed into report_data[0:32] (genuine = FP).
     report_fp  : fingerprint advertised in the report body (None ⇒ omit the field).
     debug      : set the TD_ATTRIBUTES TUD byte so the quote reads as debug mode.
     app_compose: compose served in tcb_info; info.compose_hash always matches it.
+    vm_config  : extra attested vm_config fields beside num_gpus.
     """
     first = hashlib.sha256(bytes.fromhex(ADDR) + bytes.fromhex(bind_fp)).digest()
     report_data_hex = (first + bytes.fromhex(nonce_hex)).hex()
@@ -129,14 +130,14 @@ def _report(nonce_hex: str, *, bind_fp: str = FP, report_fp: str | None = FP, gp
         "request_nonce": nonce_hex,
         "intel_quote": _synthetic_quote(report_data_hex, debug=debug),
         "nvidia_payload": json.dumps(
-            {"nonce": gpu_nonce or nonce_hex, "evidence_list": [{"arch": "HOPPER"}], "arch": "HOPPER"}
+            {"nonce": nonce_hex, "evidence_list": [{"arch": "HOPPER"}], "arch": "HOPPER"}
         ),
         "info": {
             "compose_hash": hashlib.sha256(app_compose.encode()).hexdigest(),
             "tcb_info": {"app_compose": app_compose},
         },
         "event_log": _event_log() if event_log is None else event_log,
-        "vm_config": json.dumps({"num_gpus": num_gpus}),
+        "vm_config": json.dumps({"num_gpus": num_gpus, **(vm_config or {})}),
         "version": 2,
     }
     if report_fp is not None:
@@ -207,21 +208,10 @@ class _StubDstack:
         return {"is_valid": True, "details": details}
 
 
-def _stub_gpu(ok=True):
-    class _G:
-        async def verify(self, payload):
-            return types.SimpleNamespace(
-                model_verified=ok, error=None if ok else "stub gpu failure"
-            )
-
-    return lambda: _G()
-
-
 def _run(
     *,
     report_builder,
     dstack_valid=True,
-    gpu_ok=True,
     os_image_hash=SEED_PROD_HASH,
     compose_hash=MEASURED_COMPOSE_HASH,
     accepted_subjects=(),
@@ -240,7 +230,6 @@ def _run(
     """
     orig_get = requests_mod.get
     orig_dstack = dstack_mod.DstackVerifier
-    orig_gpu = nvidia_mod.NvidiaGpuVerifier
     orig_offline = os.environ.get("DSTACK_OS_IMAGE_OFFLINE")
     requests_mod.get = _make_requests_get(report_builder)
     dstack_mod.DstackVerifier = lambda url=None: _StubDstack(
@@ -252,7 +241,6 @@ def _run(
         key_provider_info=key_provider_info,
         app_id=app_id,
     )
-    nvidia_mod.NvidiaGpuVerifier = _stub_gpu(gpu_ok)
     os.environ["DSTACK_OS_IMAGE_OFFLINE"] = "1"
     request = {
         "provider": "phala-direct",
@@ -279,7 +267,6 @@ def _run(
     finally:
         requests_mod.get = orig_get
         dstack_mod.DstackVerifier = orig_dstack
-        nvidia_mod.NvidiaGpuVerifier = orig_gpu
         if orig_offline is None:
             os.environ.pop("DSTACK_OS_IMAGE_OFFLINE", None)
         else:
@@ -305,8 +292,6 @@ def check() -> list[str]:
             f.append("genuine: tcb_status claim not surfaced from dstack details")
         if claims.get("signing_address") != "0x" + ADDR:
             f.append("genuine: signing_address claim missing")
-        if claims.get("gpu_verified") is not True:
-            f.append("genuine: expected gpu_verified true for a fresh GPU pass")
         # OS-image provenance: the attested os_image_hash resolves (offline, from the
         # seed map) to a production image.
         if claims.get("os_image_hash") != SEED_PROD_HASH:
@@ -366,6 +351,19 @@ def check() -> list[str]:
     if out.get("result") != "failed" or "presented GPU evidence" not in (out.get("reason") or ""):
         f.append(f"cpu-only-with-gpu-evidence: expected failure, got {out!r}")
 
+    # --- the attested device set: NVSwitch count and hotplug, with dstack's defaults ---
+    if (claims.get("num_nvswitches"), claims.get("hotplug_off")) != (0, False):
+        f.append(f"vm-config-defaults: expected num_nvswitches 0 and hotplug_off false, got {claims!r}")
+    fixed = {"num_nvswitches": 4, "hotplug_off": True}
+    out = _run(report_builder=lambda n: _report(n, vm_config=fixed))
+    claims = out.get("provider_claims") or {}
+    if out.get("result") != "verified" or (claims.get("num_nvswitches"), claims.get("hotplug_off")) != (4, True):
+        f.append(f"vm-config-device-set: expected num_nvswitches 4 and hotplug_off true, got {out!r}")
+    for bad in ({"num_nvswitches": -1}, {"num_nvswitches": True}, {"hotplug_off": "yes"}):
+        out = _run(report_builder=lambda n, bad=bad: _report(n, vm_config=bad))
+        if out.get("result") != "failed" or "vm_config has no valid" not in (out.get("reason") or ""):
+            f.append(f"vm-config-malformed {bad!r}: expected failure, got {out!r}")
+
     # --- swapped compose: info.compose_hash matches app_compose, but not the RTMR3 event ---
     out = _run(report_builder=lambda n: _report(n, app_compose="services: [evil]"))
     if out.get("result") != "failed" or "RTMR3 compose hash" not in (out.get("reason") or ""):
@@ -399,6 +397,7 @@ def check() -> list[str]:
 
     # --- the added production releases resolve from their measured hashes offline ---
     production_images = {
+        "0.6.7": "e6cd2f2dad00b90830f6e4b647d98056e580590adbf70b3449830c6e69de7ca5",
         "0.6.6": "5aa762ee7cddc62174c13e1081d56f7ab2a9aebc513973a1d63b3775fda250ec",
         "0.6.5": "4771a29e03e93f0e2d5e37174cd8bb1112942c9689deb36b16c5df9e183d8623",
         "0.6.3": "38a6f97b60e47eb9d68c13246bbd872e83fb9b39d178b4e0d3091285cd07b572",
@@ -450,7 +449,8 @@ def check() -> list[str]:
             f.append(f"{label}: expected verified with tcb_status {recorded!r}, got {out!r}")
 
     # --- each published KMS passes when listed; anything else is rejected ---
-    for label, root_ca in [("kms-phala", PHALA_KMS_CA), ("kms-base", BASE_KMS_CA), ("kms-ethereum", ETHEREUM_KMS_CA)]:
+    for label, root_ca in [("kms-phala", PHALA_KMS_CA), ("kms-base", BASE_KMS_CA), ("kms-ethereum", ETHEREUM_KMS_CA),
+                           ("kms-fast-ethereum", FAST_ETHEREUM_KMS_CA)]:
         out = _run(report_builder=lambda n: _report(n), key_provider_info=_key_provider_info("kms", root_ca))
         if out.get("result") != "verified" or (out.get("provider_claims") or {}).get("kms_root_ca_public_key") != root_ca:
             f.append(f"{label}: expected verified with kms_root_ca_public_key {root_ca!r}, got {out!r}")
@@ -516,29 +516,6 @@ def check() -> list[str]:
     out = _run(report_builder=lambda n: _report(n), dstack_valid=False)
     if out.get("result") != "failed" or "dstack" not in (out.get("reason") or ""):
         f.append(f"dstack-fail: expected dstack failure, got {out!r}")
-
-    # --- GPU is supplemental, never a gate ---
-    # A GPU evidence nonce mismatch still VERIFIES; the outcome is recorded.
-    out = _run(report_builder=lambda n: _report(n, gpu_nonce="99" * 32))
-    if out.get("result") != "verified":
-        f.append(f"gpu-nonce: GPU is supplemental, expected verified, got {out!r}")
-    else:
-        claims = out.get("provider_claims") or {}
-        if claims.get("gpu_evidence_nonce_matched") is not False:
-            f.append("gpu-nonce: expected gpu_evidence_nonce_matched=false")
-        if claims.get("gpu_verified") is not False:
-            f.append("gpu-nonce: stale GPU nonce must not count as gpu_verified")
-
-    # A failed NRAS result still VERIFIES; gpu_verified is recorded false.
-    out = _run(report_builder=lambda n: _report(n), gpu_ok=False)
-    if out.get("result") != "verified":
-        f.append(f"gpu-fail: GPU is supplemental, expected verified, got {out!r}")
-    else:
-        claims = out.get("provider_claims") or {}
-        if claims.get("gpu_verified") is not False:
-            f.append("gpu-fail: expected gpu_verified=false")
-        if claims.get("gpu_evidence_present") is not True:
-            f.append("gpu-fail: expected gpu_evidence_present=true")
 
     return f
 

@@ -5,8 +5,9 @@ usage() {
   cat <<'EOF'
 Usage: apps/desktop/e2e/run.sh --systemd [--matrix ROW] [--tag TAG | --run RUN_ID | --packages DIR] [--from-tag TAG] [--skip-request]
 
-Rows: ubuntu-deb-opencode, ubuntu-script-npm, fedora-rpm-bun, fedora43-rpm-bun,
-      arch-pacman-opencode, ubuntu-npm-nvm
+Rows: ubuntu-deb-opencode, ubuntu22-deb-opencode, debian12-deb-opencode,
+      debian13-deb-opencode, el9-rpm-bun, fedora-rpm-bun, fedora43-rpm-bun,
+      arch-pacman-opencode, ubuntu-script-npm, ubuntu-npm-nvm
 EOF
 }
 
@@ -29,7 +30,7 @@ while (($#)); do
   esac
 done
 case "$row" in
-  ""|ubuntu-deb-opencode|ubuntu-script-npm|fedora-rpm-bun|fedora43-rpm-bun|arch-pacman-opencode|ubuntu-npm-nvm) ;;
+  ""|ubuntu-deb-opencode|ubuntu22-deb-opencode|debian12-deb-opencode|debian13-deb-opencode|el9-rpm-bun|ubuntu-script-npm|fedora-rpm-bun|fedora43-rpm-bun|arch-pacman-opencode|ubuntu-npm-nvm) ;;
   *) echo "Unknown matrix row: $row" >&2; exit 2 ;;
 esac
 if [[ -n "$run_id" || -n "$packages_dir" ]] && [[ "$row" == ubuntu-npm-nvm ]]; then
@@ -219,14 +220,15 @@ else
   [[ -n "$tag" ]] || { echo "No published desktop-v* release; pass --tag" >&2; exit 1; }
 fi
 
-rows=(ubuntu-deb-opencode ubuntu-script-npm fedora-rpm-bun fedora43-rpm-bun arch-pacman-opencode ubuntu-npm-nvm)
+rows=(ubuntu-deb-opencode ubuntu22-deb-opencode debian12-deb-opencode debian13-deb-opencode
+  el9-rpm-bun fedora-rpm-bun fedora43-rpm-bun arch-pacman-opencode ubuntu-script-npm ubuntu-npm-nvm)
 for selected in "${rows[@]}"; do
   [[ -z "$row" || "$row" == "$selected" ]] || continue
   build_args=()
   suffix=""
   case "$selected" in
-    ubuntu-deb-opencode) distro=ubuntu; suffix=deb ;;
-    fedora-rpm-bun|fedora43-rpm-bun) distro=fedora; suffix=rpm ;;
+    *-deb-opencode) distro=ubuntu; suffix=deb ;;
+    *-rpm-bun) distro=fedora; suffix=rpm ;;
     arch-pacman-opencode) distro=arch; suffix=pkg.tar.zst ;;
     ubuntu-script-npm) distro=ubuntu; if [[ -z "$tag" ]]; then suffix=tar.gz; fi ;;
     ubuntu-npm-nvm) distro=ubuntu ;;
@@ -235,9 +237,13 @@ for selected in "${rows[@]}"; do
     echo "::notice::[$selected] Skipping published-only row for a local package artifact"
     continue
   fi
-  if [[ "$selected" == fedora43-rpm-bun ]]; then
-    build_args+=(--build-arg FEDORA_IMAGE=fedora:43@sha256:f01112b9a1f1d0504ad962d9adfa401425033f8ab067e0a821904ebdde5b8ca5)
-  fi
+  case "$selected" in
+    ubuntu22-deb-opencode) build_args+=(--build-arg DEB_IMAGE=ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb) ;;
+    debian12-deb-opencode) build_args+=(--build-arg DEB_IMAGE=debian:12@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75) ;;
+    debian13-deb-opencode) build_args+=(--build-arg DEB_IMAGE=debian:13@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2) ;;
+    el9-rpm-bun) build_args+=(--build-arg RPM_IMAGE=almalinux:9@sha256:02df05719ef287ebd0df0a1eedb9172a00bd70703aed7b25660e426b8e0d6047) ;;
+    fedora43-rpm-bun) build_args+=(--build-arg RPM_IMAGE=fedora:43@sha256:f01112b9a1f1d0504ad962d9adfa401425033f8ab067e0a821904ebdde5b8ca5) ;;
+  esac
   target_tag="$tag"
   if [[ -n "$suffix" && -z "$target_tag" ]]; then
     packages=("$work/pkg"/private-ai-proxy-cli-*-linux-x64."$suffix")
@@ -260,6 +266,11 @@ for selected in "${rows[@]}"; do
     if [[ -n "$from_tag" ]]; then
       download_release_package "$repo" "$from_tag" \
         "private-ai-proxy-cli-${from_tag#desktop-v}-linux-x64.$suffix" "$work/from" sha256sum --strict --check
+      if [[ "$selected" == arch-pacman-opencode && -z "$tag" ]]; then
+        mkdir "$work/from/desktop"
+        download_release_package "$repo" "$from_tag" \
+          "private-ai-proxy-${from_tag#desktop-v}-linux-x64.$suffix" "$work/from/desktop" sha256sum --strict --check
+      fi
     fi
   fi
   image="pap-e2e-systemd-$selected:$container"

@@ -54,8 +54,10 @@ export function AppDialog({ open, title, description, className, dismissible = t
 
 /**
  * The part of an `AppDialog` that scrolls, out to the dialog's edges so its
- * scrollbar sits there. A body with no controls to focus has a `label`: it is
- * then a focusable region, so the keyboard can scroll it (WCAG 2.1.1).
+ * scrollbar sits there. A body that only presents information has a `label`:
+ * it is then a focusable region, so the keyboard can scroll it (WCAG 2.1.1),
+ * and opening the dialog focuses it rather than a control inside it, such as
+ * a copy button whose tooltip would take the first Escape.
  */
 export function AppDialogBody({ className, label, children }: PropsWithChildren<{ className?: string; label?: string }>): React.JSX.Element {
   return <div className={cn("-mx-6 min-h-0 overflow-y-auto px-6", className)} {...label && { role: "region", tabIndex: 0, "aria-label": label }}>{children}</div>;

@@ -7,14 +7,19 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
-        node-version: 24
+        node-version: 26
         cache: npm
         cache-dependency-path: apps/desktop/package-lock.json
-    - name: Enable the pinned npm version
+    - name: Install the pinned npm version
       shell: bash
-      run: corepack enable npm
+      working-directory: apps/desktop
+      run: |
+        npm_package="$(node -p 'require("./package.json").packageManager')"
+        npm_prefix="$RUNNER_TEMP/desktop-npm"
+        npm install --prefix "$npm_prefix" --ignore-scripts --no-audit --no-fund "$npm_package"
+        printf '%s\n' "$npm_prefix/node_modules/.bin" >> "$GITHUB_PATH"
     - name: Install desktop dependencies
       shell: bash
       working-directory: apps/desktop

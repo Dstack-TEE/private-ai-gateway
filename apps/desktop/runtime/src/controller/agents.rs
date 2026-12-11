@@ -284,14 +284,16 @@ impl DesktopRuntime {
     }
 
     pub(super) fn reconcile_agents(&self) -> Result<(), Error> {
+        let _guard = self.lock_agents()?;
+        if self.closing() {
+            return Ok(());
+        }
         if !self.agent_configuration {
-            let _guard = self.lock_agents()?;
             return self.withdraw_agent_tokens();
         }
         if self.instance.is_none() {
             return Ok(());
         }
-        let _guard = self.lock_agents()?;
         let state = self.state();
         let session = self.proxy.session();
         let protected = state.is_protected() && session.verified;

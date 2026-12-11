@@ -8,6 +8,39 @@ from .base import Verifier
 logger = logging.getLogger(__name__)
 
 
+def _vm_config_field(vm_config: Any, key: str, default: Any, valid) -> Any:
+    """One vm_config field, read the way dstack reads it (a missing field takes
+    dstack's default). The dstack verifier rebuilt the boot measurements from
+    this vm_config, so the quote binds it. None when the field is malformed."""
+    try:
+        config = json.loads(vm_config or "{}")
+    except (TypeError, json.JSONDecodeError):
+        return None
+    if not isinstance(config, dict):
+        return None
+    value = config.get(key, default)
+    return value if valid(value) else None
+
+
+def _is_count(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def attested_gpu_count(vm_config: Any) -> Optional[int]:
+    """The CVM's attested GPU count."""
+    return _vm_config_field(vm_config, "num_gpus", 0, _is_count)
+
+
+def attested_nvswitch_count(vm_config: Any) -> Optional[int]:
+    """The CVM's attested count of NVSwitches passed into the VM."""
+    return _vm_config_field(vm_config, "num_nvswitches", 0, _is_count)
+
+
+def attested_hotplug_off(vm_config: Any) -> Optional[bool]:
+    """Whether the attested configuration disables PCI hotplug."""
+    return _vm_config_field(vm_config, "hotplug_off", False, lambda value: isinstance(value, bool))
+
+
 def verify_report_data(
     tdx_report_data_hex: str,
     signing_address: str,

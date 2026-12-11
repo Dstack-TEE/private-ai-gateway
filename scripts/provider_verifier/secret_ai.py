@@ -428,6 +428,9 @@ async def verify_secret_ai(request: dict[str, Any]) -> None:
             "cpu_attestation_type": cpu_type,
             "tls_spki_sha256": tls_spki,
             "gpu_verified": True,
+            # The workload serves /gpu with a nonce fixed per cycle, so the
+            # evidence could come from another machine's GPU.
+            "gpu_evidence_machine_bound": False,
             "gpu_models": gpu_models,
             "gpu_count": gpu_count,
             "production_os_image": True,

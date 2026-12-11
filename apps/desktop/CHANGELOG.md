@@ -1,5 +1,146 @@
 # Changelog
 
+## [0.14.0](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.13.0...desktop-v0.14.0) (2026-12-07)
+
+This release covers every change since 0.13.0, including 0.14.0-beta.1 and 0.14.0-beta.2.
+
+### Upgrade notes
+
+* **desktop:** installs on 0.12.x update straight to 0.14.0, so the [0.13.0 upgrade notes](https://github.com/Dstack-TEE/private-ai-gateway/releases/tag/desktop-v0.13.0) apply as well.
+* **desktop:** restarting, updating or quitting now lets Local API replies in flight finish for up to 18 seconds before the background service stops. New requests get `503` during that time. ([#783](https://github.com/Dstack-TEE/private-ai-gateway/issues/783), [#791](https://github.com/Dstack-TEE/private-ai-gateway/issues/791)) ([89467cc](https://github.com/Dstack-TEE/private-ai-gateway/commit/89467cc722e635b62d4ee7575561c5a7e2132627), [24e18d0](https://github.com/Dstack-TEE/private-ai-gateway/commit/24e18d092c8728417c13e2b078aa36fec3eedeb7))
+* **desktop:** on Linux, an APT, DNF or pacman upgrade now restarts a running systemd user service. The protection session and connected agents are kept, and a stopped service stays stopped. Reopen an open desktop app to load the new version. A background service started outside systemd keeps its old build until you run `pap service restart`. ([#789](https://github.com/Dstack-TEE/private-ai-gateway/issues/789), [#802](https://github.com/Dstack-TEE/private-ai-gateway/issues/802)) ([21adafe](https://github.com/Dstack-TEE/private-ai-gateway/commit/21adafebd199b746051d3964681e0ece0e071e55), [aff3450](https://github.com/Dstack-TEE/private-ai-gateway/commit/aff3450a51db310187c379f5a472e69d7d5e49b1))
+* **desktop:** switching between the desktop and CLI packages with APT or DNF removes the old package, which stops protection and restores agent settings. Afterwards run `pap start` or choose **Start Protection**, then reconnect your agents. ([#802](https://github.com/Dstack-TEE/private-ai-gateway/issues/802)) ([aff3450](https://github.com/Dstack-TEE/private-ai-gateway/commit/aff3450a51db310187c379f5a472e69d7d5e49b1))
+* **desktop:** on Windows, running the setup or WinGet over 0.13.0 or 0.12.2 still stops protection and restores agent settings; open the app or run `pap start` afterwards. From 0.14 on, an in-place upgrade (silent, passive, or **Do not uninstall**) restarts a running background service with its saved session. In-app updates keep the session as before. ([#786](https://github.com/Dstack-TEE/private-ai-gateway/issues/786)) ([ce8f5fc](https://github.com/Dstack-TEE/private-ai-gateway/commit/ce8f5fc6bd6c15fa67449515f156ac5f26941656))
+* **desktop:** downgrading to 0.13.0 is limited, because this release upgrades the usage database and 0.13.0 cannot read it. 0.13.0 shows "Usage history is unavailable for this launch", keeps new usage only until the background service stops, and does not resume the protection session. `pap stop --offline` exits with an error, and on Windows an uninstall with **Delete the application data** selected is cancelled; uninstall without it. The database is left untouched, so history returns after upgrading again. ([#780](https://github.com/Dstack-TEE/private-ai-gateway/issues/780)) ([7ae45fa](https://github.com/Dstack-TEE/private-ai-gateway/commit/7ae45fa1a7ca095d8ac614d6a71318c59c37efb5))
+* **desktop:** a 0.13.0 desktop app left open while a package manager upgrades it shows "The bundled background service started with a different build. Reinstall the app and try again." Reopen the app; no reinstall is needed.
+* **desktop:** from 0.14 on, an app left open across an update shows **Restart required** with a **Restart App** button and leaves the newer background service running. Restart and update actions are disabled until the app is reopened. ([#782](https://github.com/Dstack-TEE/private-ai-gateway/issues/782), [#812](https://github.com/Dstack-TEE/private-ai-gateway/issues/812)) ([5016677](https://github.com/Dstack-TEE/private-ai-gateway/commit/5016677ddd27ecd1c423277a3b497f3a780c10d5), [828e185](https://github.com/Dstack-TEE/private-ai-gateway/commit/828e185f881837125328b2afcc6bf2aadafede8c))
+* **desktop:** verification now reports the quote's TCB status and advisory IDs in the first identity check (`id-1`). A status other than `UpToDate` or `SWHardeningNeeded` adds a warning; verification still passes and protection stays available. The transcript JSON gains an optional `warning` field next to `detail`. ([#785](https://github.com/Dstack-TEE/private-ai-gateway/issues/785), [#812](https://github.com/Dstack-TEE/private-ai-gateway/issues/812)) ([160ce90](https://github.com/Dstack-TEE/private-ai-gateway/commit/160ce90adabede734c226d6927686a82bd873bc9), [828e185](https://github.com/Dstack-TEE/private-ai-gateway/commit/828e185f881837125328b2afcc6bf2aadafede8c))
+
+### Features
+
+* **desktop:** relay `POST /v1/embeddings` through the Local API over the verified connection, with receipt checks and usage recorded as for other requests ([#787](https://github.com/Dstack-TEE/private-ai-gateway/issues/787)) ([0c3deb1](https://github.com/Dstack-TEE/private-ai-gateway/commit/0c3deb1458da048f6cd11046217af92985f5a8a8))
+* **desktop:** show the quote's TCB status and advisory IDs in the CLI and the Privacy dialog. A status that needs attention, such as `OutOfDate`, appears in amber as "Pass with warning" in the Privacy dialog and under the protected status in Overview ([#785](https://github.com/Dstack-TEE/private-ai-gateway/issues/785), [#812](https://github.com/Dstack-TEE/private-ai-gateway/issues/812)) ([160ce90](https://github.com/Dstack-TEE/private-ai-gateway/commit/160ce90adabede734c226d6927686a82bd873bc9), [828e185](https://github.com/Dstack-TEE/private-ai-gateway/commit/828e185f881837125328b2afcc6bf2aadafede8c))
+* **desktop:** set `PRIVATE_AI_PROXY_DEBUG=1` to add application debug events to the CLI, desktop and service logs. They never contain request bodies, prompts, responses, keys or tokens ([#788](https://github.com/Dstack-TEE/private-ai-gateway/issues/788)) ([faa845d](https://github.com/Dstack-TEE/private-ai-gateway/commit/faa845da99d6c0b2d3709529562472f43150311c))
+
+### Bug Fixes
+
+* **desktop:** let Local API replies in flight finish for up to 18 seconds when the background service stops or restarts ([#783](https://github.com/Dstack-TEE/private-ai-gateway/issues/783), [#791](https://github.com/Dstack-TEE/private-ai-gateway/issues/791)) ([89467cc](https://github.com/Dstack-TEE/private-ai-gateway/commit/89467cc722e635b62d4ee7575561c5a7e2132627), [24e18d0](https://github.com/Dstack-TEE/private-ai-gateway/commit/24e18d092c8728417c13e2b078aa36fec3eedeb7))
+* **desktop:** close an unfinished upstream response up to three seconds after the client disconnects, and show the request as "Cancelled" in Usage ([#780](https://github.com/Dstack-TEE/private-ai-gateway/issues/780)) ([7ae45fa](https://github.com/Dstack-TEE/private-ai-gateway/commit/7ae45fa1a7ca095d8ac614d6a71318c59c37efb5))
+* **desktop:** keep a newer background service running when an app left open across an update reconnects, and show **Restart required** ([#782](https://github.com/Dstack-TEE/private-ai-gateway/issues/782)) ([5016677](https://github.com/Dstack-TEE/private-ai-gateway/commit/5016677ddd27ecd1c423277a3b497f3a780c10d5))
+* **desktop:** restart a running systemd user service after APT, DNF and pacman upgrades, keeping the protection session and connected agents ([#789](https://github.com/Dstack-TEE/private-ai-gateway/issues/789), [#802](https://github.com/Dstack-TEE/private-ai-gateway/issues/802)) ([21adafe](https://github.com/Dstack-TEE/private-ai-gateway/commit/21adafebd199b746051d3964681e0ece0e071e55), [aff3450](https://github.com/Dstack-TEE/private-ai-gateway/commit/aff3450a51db310187c379f5a472e69d7d5e49b1))
+* **desktop:** restart a running background service with its saved session after an in-place Windows installer upgrade ([#786](https://github.com/Dstack-TEE/private-ai-gateway/issues/786)) ([ce8f5fc](https://github.com/Dstack-TEE/private-ai-gateway/commit/ce8f5fc6bd6c15fa67449515f156ac5f26941656))
+* **desktop:** describe the source commit, repository and image digest as reported by the service, and name check `id-4` "Published service configuration matches the attestation" ([#792](https://github.com/Dstack-TEE/private-ai-gateway/issues/792)) ([1979327](https://github.com/Dstack-TEE/private-ai-gateway/commit/1979327501c4f2b20785d570d92d0cb1549c0d24))
+* **desktop:** keep fields that a newer version wrote to `local-state.json`, and keep the Local API control endpoint working after an internal lock failure ([#788](https://github.com/Dstack-TEE/private-ai-gateway/issues/788)) ([faa845d](https://github.com/Dstack-TEE/private-ai-gateway/commit/faa845da99d6c0b2d3709529562472f43150311c))
+* **desktop:** keep the macOS menu bar icon at its 0.12.2 size ([#774](https://github.com/Dstack-TEE/private-ai-gateway/issues/774)) ([7d29dca](https://github.com/Dstack-TEE/private-ai-gateway/commit/7d29dcae8a05596ed64fb62c95b91adb54868a30))
+* **desktop:** animate the TLS record stream behind the protected status again. It pauses while protection is off or the window is hidden, and stands still under reduced motion ([#810](https://github.com/Dstack-TEE/private-ai-gateway/issues/810)) ([2686ea7](https://github.com/Dstack-TEE/private-ai-gateway/commit/2686ea76639373ac55859da9c2f0f21abb6048de))
+* **desktop:** keep Cost and Result in view in a narrow Usage history table, and stop cutting off stat card details, long profile names and update-check errors ([#812](https://github.com/Dstack-TEE/private-ai-gateway/issues/812)) ([828e185](https://github.com/Dstack-TEE/private-ai-gateway/commit/828e185f881837125328b2afcc6bf2aadafede8c))
+* **desktop:** show manual update commands on a full-width row with a Copy button ([#812](https://github.com/Dstack-TEE/private-ai-gateway/issues/812)) ([828e185](https://github.com/Dstack-TEE/private-ai-gateway/commit/828e185f881837125328b2afcc6bf2aadafede8c))
+* **desktop:** show days in the session timer from 24 hours on, and format numbers with thousands separators ([#812](https://github.com/Dstack-TEE/private-ai-gateway/issues/812)) ([828e185](https://github.com/Dstack-TEE/private-ai-gateway/commit/828e185f881837125328b2afcc6bf2aadafede8c))
+* **desktop:** show "Detecting agents…" until the first agent scan finishes, a spinner while verifying or reconnecting, and a spinner with **Cancel Sign-In** while sign-in waits ([#812](https://github.com/Dstack-TEE/private-ai-gateway/issues/812)) ([828e185](https://github.com/Dstack-TEE/private-ai-gateway/commit/828e185f881837125328b2afcc6bf2aadafede8c))
+* **desktop:** name a failed check as "Check did not pass: …" with its full reason, and title the card and notification "Background service stopped" when the service stops ([#812](https://github.com/Dstack-TEE/private-ai-gateway/issues/812)) ([828e185](https://github.com/Dstack-TEE/private-ai-gateway/commit/828e185f881837125328b2afcc6bf2aadafede8c))
+* **desktop:** improve keyboard and screen reader access: tab order on the Protected card, focus rings on tab panels and Local API copy rows, accessible names that match visible text, and status colors kept in forced-colors mode ([#812](https://github.com/Dstack-TEE/private-ai-gateway/issues/812)) ([828e185](https://github.com/Dstack-TEE/private-ai-gateway/commit/828e185f881837125328b2afcc6bf2aadafede8c))
+* **scripts:** resolve install-script versions from the selected desktop channel instead of the repository's latest GitHub release ([#776](https://github.com/Dstack-TEE/private-ai-gateway/issues/776), [#777](https://github.com/Dstack-TEE/private-ai-gateway/issues/777)) ([4025de6](https://github.com/Dstack-TEE/private-ai-gateway/commit/4025de6ee97db30b271774372d7566c5d9b7bf79), [c34a120](https://github.com/Dstack-TEE/private-ai-gateway/commit/c34a1204b0e1014e0c3c2622d6f1e3ed00b79911))
+* **deps:** update serde_json to 1.0.157 for [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650.html), where parsing deeply nested JSON from the network could overflow the stack, and [RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649.html) ([#817](https://github.com/Dstack-TEE/private-ai-gateway/issues/817)) ([fab09d4](https://github.com/Dstack-TEE/private-ai-gateway/commit/fab09d4e074d54181c1af6e6403f7666665f31e6))
+* **deps:** use aws-lc-rs as the desktop app's rustls crypto provider, with rustls 0.23.48 ([#807](https://github.com/Dstack-TEE/private-ai-gateway/issues/807)) ([3d26e22](https://github.com/Dstack-TEE/private-ai-gateway/commit/3d26e228b1376ac04fb9a086dc38e5cf624150b5))
+
+## [0.14.0-beta.2](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.14.0-beta.1...desktop-v0.14.0-beta.2) (2026-12-07)
+
+
+### Bug Fixes
+
+* **desktop:** animate the TLS record stream behind the protected status again ([#810](https://github.com/Dstack-TEE/private-ai-gateway/issues/810)) ([2686ea7](https://github.com/Dstack-TEE/private-ai-gateway/commit/2686ea76639373ac55859da9c2f0f21abb6048de))
+* **desktop:** handle transient release artifact failures ([#809](https://github.com/Dstack-TEE/private-ai-gateway/issues/809)) ([4a4b340](https://github.com/Dstack-TEE/private-ai-gateway/commit/4a4b340e3e9746f32b37b1a854d12f3c7adb615c))
+* **desktop:** TCB warning, layout, copy and accessibility fixes from the UI audit ([#812](https://github.com/Dstack-TEE/private-ai-gateway/issues/812)) ([828e185](https://github.com/Dstack-TEE/private-ai-gateway/commit/828e185f881837125328b2afcc6bf2aadafede8c))
+
+## [0.14.0-beta.1](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.13.0...desktop-v0.14.0-beta.1) (2026-12-07)
+
+
+### Features
+
+* **desktop:** relay verified Local API embeddings ([#787](https://github.com/Dstack-TEE/private-ai-gateway/issues/787)) ([0c3deb1](https://github.com/Dstack-TEE/private-ai-gateway/commit/0c3deb1458da048f6cd11046217af92985f5a8a8))
+
+
+### Bug Fixes
+
+* **desktop:** cancel upstream after client disconnect ([#780](https://github.com/Dstack-TEE/private-ai-gateway/issues/780)) ([7ae45fa](https://github.com/Dstack-TEE/private-ai-gateway/commit/7ae45fa1a7ca095d8ac614d6a71318c59c37efb5))
+* **desktop:** decouple legacy feed bridge ([#781](https://github.com/Dstack-TEE/private-ai-gateway/issues/781)) ([2384609](https://github.com/Dstack-TEE/private-ai-gateway/commit/23846093eb6d390577117a8e8ad65ab259917908))
+* **desktop:** describe the source commit as reported, not verified ([#792](https://github.com/Dstack-TEE/private-ai-gateway/issues/792)) ([1979327](https://github.com/Dstack-TEE/private-ai-gateway/commit/1979327501c4f2b20785d570d92d0cb1549c0d24))
+* **desktop:** drain Local API streams during backend shutdown ([#783](https://github.com/Dstack-TEE/private-ai-gateway/issues/783)) ([89467cc](https://github.com/Dstack-TEE/private-ai-gateway/commit/89467cc722e635b62d4ee7575561c5a7e2132627))
+* **desktop:** follow up on drain review findings ([#791](https://github.com/Dstack-TEE/private-ai-gateway/issues/791)) ([24e18d0](https://github.com/Dstack-TEE/private-ai-gateway/commit/24e18d092c8728417c13e2b078aa36fec3eedeb7))
+* **desktop:** keep a newer backend when an app left open across an update reconnects ([#782](https://github.com/Dstack-TEE/private-ai-gateway/issues/782)) ([5016677](https://github.com/Dstack-TEE/private-ai-gateway/commit/5016677ddd27ecd1c423277a3b497f3a780c10d5))
+* **desktop:** keep the macOS tray icon at its previous size ([#774](https://github.com/Dstack-TEE/private-ai-gateway/issues/774)) ([7d29dca](https://github.com/Dstack-TEE/private-ai-gateway/commit/7d29dcae8a05596ed64fb62c95b91adb54868a30))
+* **desktop:** preserve local state and recover serve locks ([#788](https://github.com/Dstack-TEE/private-ai-gateway/issues/788)) ([faa845d](https://github.com/Dstack-TEE/private-ai-gateway/commit/faa845da99d6c0b2d3709529562472f43150311c))
+* **desktop:** publish the stable installer version ([#777](https://github.com/Dstack-TEE/private-ai-gateway/issues/777)) ([c34a120](https://github.com/Dstack-TEE/private-ai-gateway/commit/c34a1204b0e1014e0c3c2622d6f1e3ed00b79911))
+* **desktop:** resolve script installs from channel feeds ([#776](https://github.com/Dstack-TEE/private-ai-gateway/issues/776)) ([4025de6](https://github.com/Dstack-TEE/private-ai-gateway/commit/4025de6ee97db30b271774372d7566c5d9b7bf79))
+* **desktop:** restart active user services after Linux package upgrades ([#789](https://github.com/Dstack-TEE/private-ai-gateway/issues/789)) ([21adafe](https://github.com/Dstack-TEE/private-ai-gateway/commit/21adafebd199b746051d3964681e0ece0e071e55))
+* **desktop:** restart on DEB replacements and scope Arch reminders ([#802](https://github.com/Dstack-TEE/private-ai-gateway/issues/802)) ([aff3450](https://github.com/Dstack-TEE/private-ai-gateway/commit/aff3450a51db310187c379f5a472e69d7d5e49b1))
+* **desktop:** resume protection after Windows installer upgrades ([#786](https://github.com/Dstack-TEE/private-ai-gateway/issues/786)) ([ce8f5fc](https://github.com/Dstack-TEE/private-ai-gateway/commit/ce8f5fc6bd6c15fa67449515f156ac5f26941656))
+* **desktop:** show the quote's TCB status and advisory IDs, with a warning for accepted statuses other than UpToDate and SWHardeningNeeded ([160ce90](https://github.com/Dstack-TEE/private-ai-gateway/commit/160ce90adabede734c226d6927686a82bd873bc9))
+* **desktop:** use aws-lc-rs for rustls provider ([#807](https://github.com/Dstack-TEE/private-ai-gateway/issues/807)) ([3d26e22](https://github.com/Dstack-TEE/private-ai-gateway/commit/3d26e228b1376ac04fb9a086dc38e5cf624150b5))
+* **desktop:** wait for open WinGet submissions ([#793](https://github.com/Dstack-TEE/private-ai-gateway/issues/793)) ([06c66bf](https://github.com/Dstack-TEE/private-ai-gateway/commit/06c66bf5a03ff077d4a4eb2ee65f7396e40bdcd0))
+
+## [0.13.0](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.12.2...desktop-v0.13.0) (2026-12-06)
+
+This release covers every change since 0.12.2, including 0.13.0-beta.1 and 0.13.0-beta.2.
+
+### Upgrade notes
+
+* **desktop:** desktop update feeds now use `pkg.redpill.ai`. Beta-channel installs on 0.13.0-beta.1 or earlier need one manual update to 0.13.0 or newer to resume automatic updates. ([5dd743b](https://github.com/Dstack-TEE/private-ai-gateway/commit/5dd743b8bf1280acd76a1115db8a0cb5ab0d4924))
+* **desktop:** downloaded DEBs and DNF-based RPMs add the package repository for future updates. See the [APT](https://github.com/Dstack-TEE/private-ai-gateway/blob/main/docs/private-ai-proxy-install.md#apt-on-debian-and-ubuntu) and [DNF](https://github.com/Dstack-TEE/private-ai-gateway/blob/main/docs/private-ai-proxy-install.md#dnf-and-zypper) instructions to opt out. On openSUSE, add the Zypper repository manually. ([4f212ae](https://github.com/Dstack-TEE/private-ai-gateway/commit/4f212ae30cf74f39c0f6d7e985fcb9821300e628))
+* **desktop:** profiles using the old RedPill or Phala preset URLs migrate to Rapid and keep their saved credentials. Custom gateway URLs stay as configured. ([eebcf10](https://github.com/Dstack-TEE/private-ai-gateway/commit/eebcf10258afc98c5c9f644fc79e2779ff65b03f), [916387f](https://github.com/Dstack-TEE/private-ai-gateway/commit/916387fcd7d2ebe1f872760de6d2b5b372425ca3), [60e1e40](https://github.com/Dstack-TEE/private-ai-gateway/commit/60e1e4093613aa184ecc75888edbb971925ae8bf))
+
+### Features
+
+* **desktop:** use Rapid gateway presets for RedPill and Phala ([eebcf10](https://github.com/Dstack-TEE/private-ai-gateway/commit/eebcf10258afc98c5c9f644fc79e2779ff65b03f), [916387f](https://github.com/Dstack-TEE/private-ai-gateway/commit/916387fcd7d2ebe1f872760de6d2b5b372425ca3))
+* **desktop:** let RedPill subscribers opt in to using their account balance for models outside the plan or after reaching the weekly limit ([bfcd1a7](https://github.com/Dstack-TEE/private-ai-gateway/commit/bfcd1a706c1ec6d750217aa1b2ef4d37184c6410), [e3f8d55](https://github.com/Dstack-TEE/private-ai-gateway/commit/e3f8d55cf6dd18989791ee8c3b1102cbc3fea4db))
+* **desktop:** show saved API key usage and the available plan name in Overview while protection is active ([a09f664](https://github.com/Dstack-TEE/private-ai-gateway/commit/a09f6649fe8f567daa5bf8ae0875f03b42479853))
+* **desktop:** relay active profile key usage through the Local API at `GET /v1/usage` ([9de1107](https://github.com/Dstack-TEE/private-ai-gateway/commit/9de110790a9040b736d14427c51575bd6f284bc5), [6edd98a](https://github.com/Dstack-TEE/private-ai-gateway/commit/6edd98a1a3e7fb070faa3a88a951af3a1366c2a6))
+* **desktop:** publish a signed Arch repository for updates with `pacman -Syu` ([488c955](https://github.com/Dstack-TEE/private-ai-gateway/commit/488c955300f20ea00e00dcc46d8be057392fdee7))
+* **desktop:** configure the package repository when installing a downloaded DEB or DNF-based RPM ([4f212ae](https://github.com/Dstack-TEE/private-ai-gateway/commit/4f212ae30cf74f39c0f6d7e985fcb9821300e628))
+
+### Bug Fixes
+
+* **desktop:** serve desktop update feeds from `pkg.redpill.ai` ([5dd743b](https://github.com/Dstack-TEE/private-ai-gateway/commit/5dd743b8bf1280acd76a1115db8a0cb5ab0d4924))
+* **desktop:** keep the last reported key usage during temporary refresh failures and clear it when the gateway reports that usage is unavailable ([22fa75d](https://github.com/Dstack-TEE/private-ai-gateway/commit/22fa75d4e2258ba7dd120a94c243813e4f31aa99), [ebe1e61](https://github.com/Dstack-TEE/private-ai-gateway/commit/ebe1e6182ada9e0df6af2e881b6e2763937fb946), [9884bcd](https://github.com/Dstack-TEE/private-ai-gateway/commit/9884bcde19016443fdcdeb8869864a07a8db77f9))
+* **desktop:** save the balance-use choice after successful RedPill sign-in ([a2e2ba5](https://github.com/Dstack-TEE/private-ai-gateway/commit/a2e2ba57c6b53953a6d90a180f9de885cdcbd686))
+* **desktop:** stop Local API usage responses when credentials are revoked ([daca82d](https://github.com/Dstack-TEE/private-ai-gateway/commit/daca82dd845bf04bc78fea25334c44d5199b6716))
+* **scripts:** include the k256 root public key in gateway measurements for receipt-key custody verification with `pap verify` ([5ad6f2f](https://github.com/Dstack-TEE/private-ai-gateway/commit/5ad6f2f452465254330d6347ff7e3bc2492a4be6))
+* **deps:** check desktop dependencies for RustSec advisories and update the yanked `pin-project-lite` dependency ([30aee17](https://github.com/Dstack-TEE/private-ai-gateway/commit/30aee17c0b08112404026e794bb3de478cf64bea), [f032bac](https://github.com/Dstack-TEE/private-ai-gateway/commit/f032baca2c6a994fcc55566695c03c9b38388287))
+
+## [0.13.0-beta.2](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.13.0-beta.1...desktop-v0.13.0-beta.2) (2026-12-05)
+
+
+### Bug Fixes
+
+* **desktop:** serve update feeds from pkg.redpill.ai ([#762](https://github.com/Dstack-TEE/private-ai-gateway/issues/762)) ([5dd743b](https://github.com/Dstack-TEE/private-ai-gateway/commit/5dd743b8bf1280acd76a1115db8a0cb5ab0d4924))
+
+## [0.13.0-beta.1](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.12.2...desktop-v0.13.0-beta.1) (2026-12-05)
+
+
+### Features
+
+* **desktop:** add the package repository when installing a downloaded DEB or RPM ([#754](https://github.com/Dstack-TEE/private-ai-gateway/issues/754)) ([4f212ae](https://github.com/Dstack-TEE/private-ai-gateway/commit/4f212ae30cf74f39c0f6d7e985fcb9821300e628))
+* **desktop:** let RedPill subscription keys use balance beyond the plan ([bfcd1a7](https://github.com/Dstack-TEE/private-ai-gateway/commit/bfcd1a706c1ec6d750217aa1b2ef4d37184c6410))
+* **desktop:** let RedPill subscription keys use balance beyond the plan ([e3f8d55](https://github.com/Dstack-TEE/private-ai-gateway/commit/e3f8d55cf6dd18989791ee8c3b1102cbc3fea4db))
+* **desktop:** publish a signed pacman repository for pacman -Syu updates ([#752](https://github.com/Dstack-TEE/private-ai-gateway/issues/752)) ([488c955](https://github.com/Dstack-TEE/private-ai-gateway/commit/488c955300f20ea00e00dcc46d8be057392fdee7))
+* **desktop:** relay Local API key usage ([9de1107](https://github.com/Dstack-TEE/private-ai-gateway/commit/9de110790a9040b736d14427c51575bd6f284bc5))
+* **desktop:** relay Local API key usage ([6edd98a](https://github.com/Dstack-TEE/private-ai-gateway/commit/6edd98a1a3e7fb070faa3a88a951af3a1366c2a6))
+* **desktop:** use Rapid gateway presets ([eebcf10](https://github.com/Dstack-TEE/private-ai-gateway/commit/eebcf10258afc98c5c9f644fc79e2779ff65b03f))
+* **desktop:** use Rapid gateway presets ([916387f](https://github.com/Dstack-TEE/private-ai-gateway/commit/916387fcd7d2ebe1f872760de6d2b5b372425ca3))
+
+
+### Bug Fixes
+
+* **deps:** gate desktop dependencies on RustSec advisories ([#736](https://github.com/Dstack-TEE/private-ai-gateway/issues/736)) ([30aee17](https://github.com/Dstack-TEE/private-ai-gateway/commit/30aee17c0b08112404026e794bb3de478cf64bea))
+* **deps:** move off yanked pin-project-lite 0.2.18 ([#759](https://github.com/Dstack-TEE/private-ai-gateway/issues/759)) ([f032bac](https://github.com/Dstack-TEE/private-ai-gateway/commit/f032baca2c6a994fcc55566695c03c9b38388287))
+* **desktop:** hide unavailable key-profile usage ([22fa75d](https://github.com/Dstack-TEE/private-ai-gateway/commit/22fa75d4e2258ba7dd120a94c243813e4f31aa99))
+* **desktop:** normalize legacy preset URLs before migration ([60e1e40](https://github.com/Dstack-TEE/private-ai-gateway/commit/60e1e4093613aa184ecc75888edbb971925ae8bf))
+* **desktop:** preserve key usage when a refresh fails ([ebe1e61](https://github.com/Dstack-TEE/private-ai-gateway/commit/ebe1e6182ada9e0df6af2e881b6e2763937fb946))
+* **desktop:** preserve key-profile usage on transient failures ([9884bcd](https://github.com/Dstack-TEE/private-ai-gateway/commit/9884bcde19016443fdcdeb8869864a07a8db77f9))
+* **desktop:** save the accepted balance use after key issuance ([a2e2ba5](https://github.com/Dstack-TEE/private-ai-gateway/commit/a2e2ba57c6b53953a6d90a180f9de885cdcbd686))
+* **desktop:** stop usage responses after credential revocation ([daca82d](https://github.com/Dstack-TEE/private-ai-gateway/commit/daca82dd845bf04bc78fea25334c44d5199b6716))
+* **scripts:** publish the k256 KMS root in gateway measurements ([5ad6f2f](https://github.com/Dstack-TEE/private-ai-gateway/commit/5ad6f2f452465254330d6347ff7e3bc2492a4be6))
+
 ## [0.12.2](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.12.1...desktop-v0.12.2) (2026-12-01)
 
 

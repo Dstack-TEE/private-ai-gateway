@@ -26,6 +26,8 @@ use node::NodeInstallation;
 
 const LINUX_REPOSITORY_URL: &str =
     include_str!("../../packaging/linux-repository-url.txt").trim_ascii();
+const RELEASE_DOWNLOAD_ROOT: &str =
+    "https://github.com/Dstack-TEE/private-ai-gateway/releases/download/";
 const PACKAGE_NAME: &str = "private-ai-proxy";
 const HOMEBREW_FORMULA: &str = "dstack-tee/private-ai/private-ai-proxy";
 
@@ -98,37 +100,32 @@ pub fn selected_channel(current_version: &str) -> UpdateChannel {
     }
 }
 
-/// Splits `https://github.com/<repo>/releases/download/desktop-updates-<channel>/latest.json`
-/// into the release download root and validates the configured channel feed.
-fn release_root(configured: &str) -> Result<url::Url, String> {
-    let mut root = url::Url::parse(configured).map_err(|_| INVALID_FEED)?;
-    let path = root.path().to_owned();
-    let marker = path.rfind("/desktop-updates-").ok_or(INVALID_FEED)?;
-    let feed = &path[marker + 1..];
-    if feed != "desktop-updates-beta/latest.json" && feed != "desktop-updates-stable/latest.json" {
-        return Err(INVALID_FEED.into());
-    }
-    root.set_path(&path[..=marker]);
-    Ok(root)
-}
-
-/// The GitHub release page of desktop `version`, beside the configured feed:
-/// its notes for "What's new". The feed's own notes are not signed.
-pub fn release_page(configured: &str, version: &str) -> Result<url::Url, String> {
+/// The versioned GitHub release page for "What's new".
+pub fn release_page(version: &str) -> Result<url::Url, String> {
     let version = semver::Version::parse(version).map_err(|_| "The update version is invalid.")?;
-    release_root(configured)?
+    url::Url::parse(RELEASE_DOWNLOAD_ROOT)
+        .map_err(|_| INVALID_FEED)?
         .join(&format!("../tag/desktop-v{version}"))
         .map_err(|_| INVALID_FEED.into())
 }
 
 /// The static update manifest of `feed` derived from the configured feed.
 pub fn feed_url(configured: &str, feed: UpdateChannel) -> Result<url::Url, String> {
-    release_root(configured)?
-        .join(&format!(
-            "desktop-updates-{}/latest.json",
-            channel_name(feed)
-        ))
-        .map_err(|_| INVALID_FEED.into())
+    let mut url = url::Url::parse(configured).map_err(|_| INVALID_FEED)?;
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !matches!(
+            url.path(),
+            "/desktop/beta/latest.json" | "/desktop/stable/latest.json"
+        )
+    {
+        return Err(INVALID_FEED.into());
+    }
+    url.set_path(&format!("/desktop/{}/latest.json", channel_name(feed)));
+    Ok(url)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ts_rs::TS)]
@@ -457,6 +454,7 @@ impl NativeOwner {
 enum LinuxRepository {
     Apt,
     Dnf,
+    Pacman,
     Zypper,
 }
 
@@ -514,6 +512,24 @@ impl LinuxRepository {
         Some((Self::Zypper, Self::rpm_channel(aliases)?))
     }
 
+    fn pacman_channel(
+        repos: &str,
+        servers: impl Fn(&str) -> Option<String>,
+    ) -> Option<UpdateChannel> {
+        let prefix = format!("{LINUX_REPOSITORY_URL}/arch/");
+        [
+            ("private-ai-proxy-beta", UpdateChannel::Beta),
+            (PACKAGE_NAME, UpdateChannel::Stable),
+        ]
+        .into_iter()
+        .find_map(|(id, channel)| {
+            let configured = repos.lines().any(|line| line.trim() == id)
+                && servers(id)
+                    .is_some_and(|urls| urls.lines().any(|url| url.trim().starts_with(&prefix)));
+            configured.then_some(channel)
+        })
+    }
+
     fn upgrade(self, installation: Installation) -> String {
         let package = if installation == Installation::DesktopLinuxRepo {
             PACKAGE_NAME.to_owned()
@@ -523,6 +539,7 @@ impl LinuxRepository {
         match self {
             Self::Apt => format!("sudo apt update && sudo apt install --only-upgrade {package}"),
             Self::Dnf => format!("sudo dnf upgrade --refresh {package}"),
+            Self::Pacman => "sudo pacman -Syu".into(),
             Self::Zypper => format!("sudo zypper refresh && sudo zypper update {package}"),
         }
     }
@@ -548,6 +565,13 @@ fn linux_repository() -> Option<(LinuxRepository, UpdateChannel)> {
             ))
         }
         Installation::Rpm => LinuxRepository::rpm_repository(),
+        Installation::Pacman => {
+            let repos = ownership_query("pacman-conf", &["--repo-list"])?;
+            let channel = LinuxRepository::pacman_channel(&repos, |id| {
+                ownership_query("pacman-conf", &[&format!("--repo={id}"), "Server"])
+            })?;
+            Some((LinuxRepository::Pacman, channel))
+        }
         _ => None,
     }
 }
@@ -614,13 +638,11 @@ pub fn installation() -> Installation {
     }
     if let Some(owner) = NativeOwner::current() {
         return match (owner.manager, owner.desktop) {
-            (Installation::Pacman, true) => Installation::DesktopPacman,
             (Installation::Aur, true) => Installation::DesktopAur,
             (_, true) if linux_repository().is_some() => Installation::DesktopLinuxRepo,
+            (Installation::Pacman, true) => Installation::DesktopPacman,
             (_, true) => Installation::DesktopApp,
-            (Installation::Deb | Installation::Rpm, false) if linux_repository().is_some() => {
-                Installation::LinuxRepo
-            }
+            (_, false) if linux_repository().is_some() => Installation::LinuxRepo,
             (manager, false) => manager,
         };
     }
@@ -818,7 +840,7 @@ pub async fn check(
         (Some(_), Some((manager, _))) => (vec![manager.upgrade(installation)], None),
         (Some(version), None) => upgrade_steps(
             installation,
-            release_root(configured)?.as_str(),
+            RELEASE_DOWNLOAD_ROOT,
             &version.to_string(),
             std::env::consts::ARCH,
             node,
@@ -938,8 +960,8 @@ pub async fn prepare_release_update(
     installation: Installation,
     version: &str,
 ) -> Result<PreparedReleaseUpdate, String> {
-    let configured = RELEASE_FEED.ok_or("Update checks are unavailable in this build")?;
-    let release = ReleaseAssets::new(release_root(configured)?.as_str(), version)?;
+    RELEASE_FEED.ok_or("Update checks are unavailable in this build")?;
+    let release = ReleaseAssets::new(RELEASE_DOWNLOAD_ROOT, version)?;
     let platform = ReleasePlatform::current(std::env::consts::ARCH)
         .ok_or("This platform has no release downloads")?;
     let asset = match installation {
@@ -1251,8 +1273,7 @@ fn upgrade_steps(
 mod tests {
     use super::*;
 
-    const FEED: &str =
-        "https://example.test/o/r/releases/download/desktop-updates-beta/latest.json";
+    const FEED: &str = "https://pkg.example.test/desktop/beta/latest.json";
 
     #[cfg(unix)]
     #[test]
@@ -1357,6 +1378,51 @@ mod tests {
     }
 
     #[test]
+    fn pacman_repository_requires_a_matching_server_and_prefers_beta() {
+        let repos = "core\n private-ai-proxy\nextra\nprivate-ai-proxy-beta\n";
+        let server = |id: &str| match id {
+            PACKAGE_NAME => Some(format!("{LINUX_REPOSITORY_URL}/arch/stable/x86_64\n")),
+            "private-ai-proxy-beta" => Some(format!(
+                "https://mirror.example/repo\n{LINUX_REPOSITORY_URL}/arch/beta/x86_64\n"
+            )),
+            _ => panic!("unexpected repository query for {id}"),
+        };
+        assert_eq!(
+            LinuxRepository::pacman_channel(repos, server),
+            Some(UpdateChannel::Beta)
+        );
+        assert_eq!(
+            LinuxRepository::pacman_channel(repos, |id| {
+                if id == "private-ai-proxy-beta" {
+                    Some(format!("{LINUX_REPOSITORY_URL}/arch-other/"))
+                } else {
+                    server(id)
+                }
+            }),
+            Some(UpdateChannel::Stable)
+        );
+        assert_eq!(
+            LinuxRepository::pacman_channel(repos, |_| Some("file:///local/repo".into())),
+            None
+        );
+        assert_eq!(
+            LinuxRepository::pacman_channel("private-ai-proxy-other\n", server),
+            None
+        );
+        assert_eq!(LinuxRepository::pacman_channel(repos, |_| None), None);
+    }
+
+    #[test]
+    fn pacman_repository_uses_a_full_system_upgrade() {
+        for installation in [Installation::LinuxRepo, Installation::DesktopLinuxRepo] {
+            assert_eq!(
+                LinuxRepository::Pacman.upgrade(installation),
+                "sudo pacman -Syu"
+            );
+        }
+    }
+
+    #[test]
     fn detects_winget_cli_with_its_source_suffix() {
         let packages = Path::new("Microsoft/WinGet/Packages");
         let directory = packages
@@ -1392,45 +1458,54 @@ mod tests {
     }
 
     #[test]
-    fn beta_feed_carries_stable_releases_but_stable_never_carries_betas() {
-        let belongs =
-            |version: &str, feed| belongs_to_feed(&semver::Version::parse(version).unwrap(), feed);
-        assert!(belongs("0.2.0", UpdateChannel::Stable));
-        assert!(belongs("0.2.0", UpdateChannel::Beta));
-        assert!(belongs("0.2.0-beta.10", UpdateChannel::Beta));
-        assert!(!belongs("0.2.0-beta.1", UpdateChannel::Stable));
-        assert!(!belongs("0.2.0-rc.1", UpdateChannel::Beta));
+    fn shared_feed_rules() {
+        #[derive(Debug, Deserialize, PartialEq)]
+        #[serde(rename_all = "lowercase")]
+        enum Decision {
+            Advance,
+            Hold,
+            Reject,
+        }
+
+        #[derive(Debug, Deserialize)]
+        struct Case {
+            version: String,
+            channel: UpdateChannel,
+            current: String,
+            expected: Decision,
+        }
+
+        let cases: Vec<Case> =
+            serde_json::from_str(include_str!("../../tests/fixtures/release-feed-rules.json"))
+                .expect("shared feed rules fixture parses");
+        for case in cases {
+            let version = semver::Version::parse(&case.version).expect("valid candidate version");
+            let current = semver::Version::parse(&case.current).expect("valid current version");
+            assert_eq!(
+                belongs_to_feed(&version, case.channel),
+                case.expected != Decision::Reject,
+                "{case:?}"
+            );
+            assert_eq!(
+                offers_update(&current, &version, case.channel),
+                case.expected == Decision::Advance,
+                "{case:?}"
+            );
+        }
     }
 
     #[test]
-    fn only_newer_releases_of_the_feed_are_updates() {
-        let offers = |current: &str, release: &str, feed| {
+    fn switching_to_stable_waits_for_a_newer_stable_release() {
+        let current = semver::Version::parse("0.2.0-beta.8").unwrap();
+        let offers = |release: &str| {
             offers_update(
-                &semver::Version::parse(current).unwrap(),
+                &current,
                 &semver::Version::parse(release).unwrap(),
-                feed,
+                UpdateChannel::Stable,
             )
         };
-        use UpdateChannel::{Beta, Stable};
-        assert!(offers("0.2.0-beta.8", "0.2.0-beta.9", Beta));
-        assert!(
-            offers("0.2.0-beta.8", "0.2.0", Beta),
-            "beta follows a newer stable release"
-        );
-        assert!(offers("0.2.0-beta.8", "0.2.0", Stable));
-        assert!(
-            !offers("0.2.0-beta.8", "0.2.0-beta.8", Beta),
-            "no reinstall"
-        );
-        assert!(
-            !offers("0.2.0-beta.8", "0.2.0-beta.7", Beta),
-            "no downgrade"
-        );
-        assert!(
-            !offers("0.2.0-beta.8", "0.1.9", Stable),
-            "switching to stable waits for a newer stable release"
-        );
-        assert!(!offers("0.2.0", "0.2.1-beta.1", Stable));
+        assert!(offers("0.2.0"));
+        assert!(!offers("0.1.9"));
     }
 
     #[test]
@@ -1439,7 +1514,7 @@ mod tests {
             feed_url(FEED, UpdateChannel::Stable)
                 .expect("valid feed")
                 .as_str(),
-            "https://example.test/o/r/releases/download/desktop-updates-stable/latest.json"
+            "https://pkg.example.test/desktop/stable/latest.json"
         );
         assert!(feed_url(
             "https://example.test/releases/latest.json",
@@ -1449,12 +1524,12 @@ mod tests {
     }
 
     #[test]
-    fn release_pages_sit_beside_the_configured_feed() {
+    fn release_pages_use_the_versioned_github_release() {
         assert_eq!(
-            release_page(FEED, "1.2.0-beta.1").unwrap().as_str(),
-            "https://example.test/o/r/releases/tag/desktop-v1.2.0-beta.1"
+            release_page("1.2.0-beta.1").unwrap().as_str(),
+            "https://github.com/Dstack-TEE/private-ai-gateway/releases/tag/desktop-v1.2.0-beta.1"
         );
-        assert!(release_page(FEED, "../../evil").is_err());
+        assert!(release_page("../../evil").is_err());
     }
 
     #[cfg(unix)]
@@ -1478,9 +1553,7 @@ mod tests {
 
     #[test]
     fn upgrade_steps_name_exact_release_assets() {
-        let root = release_root(FEED).expect("valid feed");
-        let root = root.as_str();
-        assert_eq!(root, "https://example.test/o/r/releases/download/");
+        let root = RELEASE_DOWNLOAD_ROOT;
         let steps = |installation, version| {
             super::upgrade_steps(installation, root, version, "x86_64", None).unwrap()
         };
@@ -1506,12 +1579,12 @@ mod tests {
         let release = ReleaseAssets::new(root, "0.1.8").unwrap();
         assert_eq!(
             release.asset(POSIX_INSTALLER).unwrap(),
-            "https://example.test/o/r/releases/download/desktop-v0.1.8/install-private-ai-proxy.sh",
+            "https://github.com/Dstack-TEE/private-ai-gateway/releases/download/desktop-v0.1.8/install-private-ai-proxy.sh",
         );
         if cfg!(target_os = "linux") {
             assert_eq!(
                 steps(Installation::Portable, "0.1.8").1.as_deref(),
-                Some("https://example.test/o/r/releases/download/desktop-v0.1.8/private-ai-proxy-cli-0.1.8-linux-x64.tar.gz")
+                Some("https://github.com/Dstack-TEE/private-ai-gateway/releases/download/desktop-v0.1.8/private-ai-proxy-cli-0.1.8-linux-x64.tar.gz")
             );
         }
     }
@@ -1526,14 +1599,21 @@ mod tests {
                 Installation::DesktopPacman,
             ] {
                 assert_eq!(
-                    super::upgrade_steps(installation, FEED, "0.1.8", arch, None).unwrap(),
+                    super::upgrade_steps(installation, RELEASE_DOWNLOAD_ROOT, "0.1.8", arch, None)
+                        .unwrap(),
                     (Vec::new(), None)
                 );
             }
         }
         for (arch, asset_arch) in [("aarch64", "arm64"), ("x86_64", "x64")] {
-            let (_, url) =
-                super::upgrade_steps(Installation::Portable, FEED, "0.1.8", arch, None).unwrap();
+            let (_, url) = super::upgrade_steps(
+                Installation::Portable,
+                RELEASE_DOWNLOAD_ROOT,
+                "0.1.8",
+                arch,
+                None,
+            )
+            .unwrap();
             assert!(url.unwrap().contains(&format!("-{asset_arch}.")));
         }
     }

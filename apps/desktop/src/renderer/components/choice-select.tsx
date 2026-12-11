@@ -19,7 +19,8 @@ export function ChoiceSelect({ id, label, value, options, disabled, size, classN
       <SelectValue />
     </SelectTrigger>
     <SelectContent>
-      <SelectGroup>{options.map((option) => <SelectItem key={option.value} value={option.value} disabled={option.disabled}>{option.label}</SelectItem>)}</SelectGroup>
+      {/* The list is as wide as the field; a longer label ends in an ellipsis and keeps its full text as a tooltip. */}
+      <SelectGroup>{options.map((option) => <SelectItem key={option.value} value={option.value} disabled={option.disabled} title={option.label} className="*:first:min-w-0 *:first:shrink"><span className="min-w-0 truncate">{option.label}</span></SelectItem>)}</SelectGroup>
     </SelectContent>
   </Select>;
 }

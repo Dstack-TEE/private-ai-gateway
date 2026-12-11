@@ -31,7 +31,7 @@ background service without starting the background service or protection.
 With an API key instead of an account, replace the first step with
 `pap profiles add --id work --name Work`, which asks for
 the key at a hidden prompt. RedPill and Phala profiles always use their
-preset endpoint URLs (`https://tee.redpill.ai` and `https://inference.phala.com`).
+preset endpoint URLs (`https://rapid.api.redpill.ai` and `https://rapid.inference.phala.com`).
 Omitting `--provider` uses RedPill with no `--url` and a custom provider when
 `--url` is supplied. To explicitly select Phala, use `--provider phala`.
 `pap status` shows what protection is doing and why at any time.
@@ -54,7 +54,8 @@ started directly while the manager was unavailable, `pap start` or
 supervision. `pap service disable --for-uninstall` also removes provider
 entries PAP created while leaving pre-existing provider settings intact. The
 Linux and direct macOS app uses this same registration for
-**Start background service at login**. **Open at login** opens the app in the tray.
+**Start background service at login**. **Open at login** opens the app in the
+menu bar on macOS and in the tray elsewhere.
 On Windows it starts on by default once, and opening the tray starts the
 background service. You can also run `pap start` to turn on protection after restarting
 the machine.
@@ -130,6 +131,11 @@ PCCS (`https://pccs.phala.network`). The collateral is Intel-signed and checked
 to Intel's root; the id-1 detail names the PCCS, and a failure reports why the
 fetch failed, including the underlying transport or HTTP error.
 
+For both preset and custom endpoints, id-1 shows the TCB status and any
+advisory IDs in the CLI and the Privacy dialog. Accepted statuses other
+than `UpToDate` and `SWHardeningNeeded`, such as `OutOfDate`, show a
+warning while protection stays available.
+
 Online commands (`verify`, `send`, `serve`, `sessions`, and `curl`) reject URLs
 containing a username or password, and a service base URL with a query or
 fragment, so no secret in a URL reaches their output. Supply credentials
@@ -188,7 +194,7 @@ before JSON parsing.
 ### One pinned curl request
 
 ```sh
-pap curl https://tee.redpill.ai/v1/chat/completions -- \
+pap curl https://rapid.api.redpill.ai/v1/chat/completions -- \
   --fail-with-body --no-buffer \
   --header @auth-headers.txt \
   --header 'content-type: application/json' \
@@ -306,6 +312,11 @@ Responses:
 
 - Responses stream through byte-exact while the proxy digests the wire bytes.
   Receipt checks never delay delivery or retract delivered bytes.
+- After a client disconnects, the proxy gives the upstream response up to
+  three seconds to finish. It audits a complete response as usual, including
+  when the client closes after the stream's terminal event. At the deadline,
+  it closes any unfinished upstream response and records its receipt exchange
+  as cancelled.
 - For each POST response with an `X-Receipt-Id`, the proxy records the receipt
   id and body digests, keeping the last 256 exchanges. After delivery it
   fetches the receipt and the session it cites, using the request's bearer
@@ -391,9 +402,12 @@ for that request and handles shutdown itself only if the request was refused.
 On Windows, signing out or shutting down ends the
 windowless background service without this sequence; the next start resumes the
 protection session it left, and until then agents stay pointed at the Local API.
-Shutdown is bounded: running commands get 10 seconds, then open connections and
-leftover background tasks 5 seconds each, and the process exits at the latest 30
-seconds after the shutdown began.
+On an orderly service stop or restart, the Local API closes its listener and
+lets in-flight requests finish while the verifier is still running. Running
+management commands get up to 10 seconds. The Local API uses the time left in
+the first 18 seconds of shutdown, then closes any requests that are still open
+and stops the verifier. Open management connections and leftover background
+tasks get up to 5 seconds each. The process has a 30-second shutdown watchdog.
 
 Clients reach the background service through a socket in a per-user directory that does not
 depend on how the session was started: `XDG_RUNTIME_DIR`, else `/run/user/$UID`,
@@ -438,7 +452,7 @@ session stays on, so the background service keeps retrying with backoff until `s
 ```text
 Not protected (verification failed; retrying)
 …
-Checks: 5 passed, 1 failed, 0 skipped
+Checks: 5/7 passed, 1 failed, 0 skipped, 1 note
   Failed: id-6 the channel actually used is bound to the attested keyset (TLS SPKI or E2EE key) [9.1(6)]
 …
 Retry: verifying again (attempt in progress)
@@ -634,7 +648,7 @@ Security model:
   desktop app. Responses set a restrictive CSP, `nosniff`, `no-store` and
   `no-referrer`.
 - A session has the same authority as the desktop app, including reading the
-  Local API client key. Treat an open session like an unlocked desktop app.
+  Local API token. Treat an open session like an unlocked desktop app.
 
 The browser UI degrades desktop-only integration:
 
@@ -695,7 +709,7 @@ Prefer these options, in order. Sign in with the password from
 
    The connection is **unencrypted HTTP**. Anyone who can observe or
    intercept traffic on that network can read the password as it is sent, the
-   session cookie and every page, including the Local API client key, and can
+   session cookie and every page, including the Local API token, and can
    act as the signed-in user. Use this only on a trusted network with a
    password you use nowhere else, and never expose the port to the internet,
    through port forwarding or otherwise. The desktop app's Settings page shows the
@@ -742,6 +756,14 @@ resulting status. While protection is on, it restarts on the new profile, so
 that status may still be reconnecting or show why protection could not start
 or verify. A profile without a credential is refused while protection is on,
 and neither the active profile nor protection changes.
+
+`pap profiles show ID` writes `Verified at` as a local time and adds, for a
+RedPill account the service can read, what the app shows beside the profile:
+the account balance with any promo credits, and the weekly subscription usage
+or `Subscription inactive`. With `--json` they are `subscriptionInactive` and,
+when the account reports them, `balanceUsd`, `grantedUsd` (decimal strings as
+the service reports them), `planName`, `usedPercent` and `resetsAt`; a field
+the account does not report is left out.
 
 `--key-stdin` is for a pipe or redirected file, not a terminal.
 
@@ -822,6 +844,26 @@ unknown settings keys (`settingsFiles`). The `update` check is advisory: when
 the release feed is unreachable it reports an `error` inside `update` without
 failing `doctor`. `logs` is the directory of the service's log files.
 
+### Magpie
+
+Start protection with `pap start`, then add the Local API as a custom provider
+in [Magpie](https://github.com/yetone/magpie).
+
+```sh
+magpie provider add "Private AI Proxy" url=http://127.0.0.1:4180/v1 key="$(pap token show)"
+```
+
+Magpie [skips automatic balance probes on loopback hosts](https://github.com/yetone/magpie/blob/main/internal/provider/balance_probe.go).
+To show the balance in Magpie, replace `<id>` with the provider ID and set the
+usage URL and balance field.
+
+```sh
+magpie provider set <id> balance=http://127.0.0.1:4180/v1/usage balance.path='$balance'
+```
+
+After running `pap token rotate`, update the provider's key in Magpie with the
+new Local API token.
+
 ## Logs
 
 The background service writes its diagnostics to `service.<date>.log` in the
@@ -843,7 +885,7 @@ directory with the home directory shown as `~`.
 | Profile sign-in, inspection, verification and selection | `profiles login/list/show/add/edit/verify/use/remove` |
 | Credential replacement and removal | `profiles verify --key-stdin`, `token clear-credential` |
 | Agent configuration review and restoration | `agents list/connect/disconnect/disconnect-all` |
-| Verified model catalog | `models list --refresh` |
+| Verified model catalog | `models list [--refresh] [--kind] [--search]`, `models show` |
 | Usage, signed receipts, filtering, pagination, CSV and deletion | `usage list/show [--receipt]/export/clear` |
 | Settings (`config.toml`) and its schema | `settings show/set/schema` |
 | Local inference token | `token show/rotate` |
@@ -853,9 +895,45 @@ directory with the home directory shown as `~`.
 | Installation and connection diagnostics | `doctor` |
 | Package upgrades | `update` |
 
-Usage time filters are Unix seconds. List pagination uses `--cursor` and
+`models list` shows each model's id, name (with `[Uncensored]` when the
+service marks the model `uncensored`, and `(Deprecated)` or
+`(Deprecating <date>)` once the service sets a deprecation date, a calendar
+date written in UTC as in the app), kind as the
+app labels it (`Text`, `Embeddings`, `Decisions`, `Images`, `Transcription`,
+`Speech` or `Rerank`) and price in the kind's unit, with the rates the app's
+table for that kind shows: per million input and output tokens for text and
+decisions models (and non-zero cache read and write rates for text models), per
+million input tokens for embeddings and rerank models, per image, per minute of
+audio, or per million speech characters. `--kind` takes the catalog's kind id
+(`chat`, `embeddings`, `decisions`, `image`, `transcription`, `speech` or
+`rerank`) and `--search` matches the name or id without regard to case, as the
+Models page's tabs and search do; both filter the `--json` `models` too.
+`models show <id>` prints the details dialog: kind, TEE, Uncensored, description,
+deprecation, inputs and outputs, context and maximum output (not for image or
+transcription models), capabilities, and every price that applies.
+
+`usage list` starts with the Usage page's summary of the matching records
+(requests, failed or rejected, billed media, tokens, reported cost and the
+protected share of forwarded requests), then shows each record's id, local
+time, agent (`Local API` for the Local API's own key), model (or path), usage,
+reported cost and result (as the app shows it, such as `Protected`, `Cancelled`
+or `Upstream failed`). Usage is billed images, audio duration, or speech
+characters of a media request, then its token count. `usage show <id>` prints
+the receipt dialog: verdict, request, outcome, network, usage, cost, receipt
+ID, notes and verification details. `status` adds a `Media` line to the
+session usage once the session has billed images, audio, or speech, and prints
+`Warning:` with the check's id, title and spec section for each check that
+passed with a caveat. Costs, here and in the app, are exact to six decimals
+with at least two, such as `$0.40`, `$0.000035`, `$1,234.50` or `-$1.50`; the
+CLI always groups digits in English style, while the app follows the system
+locale.
+
+Usage time filters take Unix seconds or a duration before now, such as `30m`,
+`24h` or `7d`. Without `--since` the CLI covers all records; the app's Usage
+page starts at the last 7 days. List pagination uses `--cursor` and
 `--limit`; CSV export covers all records matching its filters, not just the
-currently displayed page. Exports refuse existing destination files.
+currently displayed page, and ends with the `image_count`, `audio_seconds`,
+and `speech_characters` columns. Exports refuse existing destination files.
 
 `usage show <id> --receipt` prints the signed receipt document (ACI spec §7.2)
 the record's audit checked, byte for byte as the service returned it, to archive

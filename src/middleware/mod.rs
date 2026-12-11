@@ -27,7 +27,10 @@ pub mod stream_transform;
 pub mod types;
 
 use axum::{
-    http::{header::CONTENT_TYPE, HeaderMap, HeaderValue, StatusCode},
+    http::{
+        header::{CACHE_CONTROL, CONTENT_TYPE},
+        HeaderMap, HeaderValue, StatusCode,
+    },
     response::{IntoResponse, Response},
 };
 
@@ -111,8 +114,8 @@ impl Middleware {
 
     /// Relay a `/v1/...` catalog request to the control plane, which serves
     /// catalogs without the `/v1` prefix. The control body is returned verbatim
-    /// with its status and a forced JSON content type. `api_key_hash` is the
-    /// hash of the caller's key, when the request carried one.
+    /// with its status, Cache-Control header, and a forced JSON content type.
+    /// `api_key_hash` is the hash of the caller's key, when the request carried one.
     pub async fn handle_catalog(&self, v1_path: &str, api_key_hash: Option<&str>) -> Response {
         let control_path = v1_path.strip_prefix("/v1").unwrap_or(v1_path);
         match self.control.catalog_get(control_path, api_key_hash).await {
@@ -121,11 +124,22 @@ impl Middleware {
                     StatusCode::from_u16(catalog.status).unwrap_or(StatusCode::BAD_GATEWAY);
                 let mut headers = HeaderMap::new();
                 headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+                if let Some(cache_control) = catalog.cache_control {
+                    if let Ok(value) = HeaderValue::from_bytes(&cache_control) {
+                        headers.insert(CACHE_CONTROL, value);
+                    }
+                }
                 (status, headers, catalog.body).into_response()
             }
             Err(err) => {
                 tracing::error!(error = %err, path = control_path, "control catalog request failed");
-                control_unavailable_response()
+                let mut response = control_unavailable_response();
+                if control_path.split('?').next() == Some("/usage") {
+                    response
+                        .headers_mut()
+                        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                }
+                response
             }
         }
     }
@@ -274,7 +288,19 @@ mod tests {
         })
         .unwrap();
 
-        let response = middleware.handle_catalog("/v1/models", None).await;
-        assert_eq!(response.status().as_u16(), 502);
+        for (path, cache_control) in [
+            ("/v1/models", None),
+            ("/v1/usage?days=30", Some("no-store")),
+        ] {
+            let response = middleware.handle_catalog(path, None).await;
+            assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+            assert_eq!(
+                response
+                    .headers()
+                    .get(CACHE_CONTROL)
+                    .and_then(|value| value.to_str().ok()),
+                cache_control
+            );
+        }
     }
 }

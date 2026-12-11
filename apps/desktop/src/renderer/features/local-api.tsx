@@ -66,18 +66,20 @@ function CopyRow({
 }>): React.JSX.Element {
   // The row is one button that wraps its value, so a long endpoint stays
   // readable at narrow widths (WCAG 1.4.10); a control sits over its end, as
-  // in the profile list.
+  // in the profile list. Its text is its name (WCAG 2.5.3 Label in Name); a
+  // masked value is read as `ariaValue` instead.
+  const masked = ariaValue !== displayValue;
   return (
     <Item variant="muted" size="xs" className="relative grid min-h-14 min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-0 overflow-hidden p-0">
       <Button
         variant="ghost"
-        className="col-span-full row-start-1 flex h-auto min-h-14 min-w-0 flex-col items-start justify-center gap-0.5 rounded-none border-0 bg-transparent py-2.25 pr-[min(100px,40%)] pl-3 text-left whitespace-normal hover:bg-muted"
+        className="col-span-full row-start-1 flex h-auto min-h-14 min-w-0 flex-col items-start justify-center gap-0.5 rounded-none border-0 bg-transparent focus-visible:ring-inset py-2.25 pr-[min(100px,40%)] pl-3 text-left whitespace-normal hover:bg-muted"
         disabled={!value}
-        aria-label={`${copyLabel}: ${ariaValue ?? "Unavailable"}. Copy`}
         onClick={() => { if (value) onCopy(copyLabel, value); }}
       >
         <span className="text-xs font-normal text-muted-foreground">{title}</span>
-        <code className="block w-full flex-none text-sm text-foreground wrap-anywhere">{displayValue ?? "Unavailable"}</code>
+        <code className="block w-full flex-none text-sm text-foreground wrap-anywhere" aria-hidden={masked || undefined}>{displayValue ?? "Unavailable"}</code>
+        {masked && <span className="sr-only">{ariaValue ?? "Unavailable"}</span>}
         <span className={cn("absolute top-1/2 right-13.5 -translate-y-1/2 text-xs font-semibold text-muted-foreground opacity-0 transition-opacity duration-150 group-[:hover]/button:opacity-100 group-focus-visible/button:opacity-100", copied && "text-success opacity-100")}>{copied ? "Copied" : "Copy"}</span>
       </Button>
       {children}

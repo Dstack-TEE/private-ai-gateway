@@ -344,6 +344,8 @@ def check() -> list[str]:
             failures.append("genuine: exact compose digest was not surfaced")
         if claims.get("gpu_verified") is not True:
             failures.append("genuine: mandatory NRAS result was not surfaced")
+        if claims.get("gpu_evidence_machine_bound") is not False:
+            failures.append("genuine: GPU evidence was not marked as not machine-bound")
         if claims.get("gpu_models") != ["GH100"] or claims.get("gpu_count") != 1:
             failures.append("genuine: signed NRAS GPU identity was not surfaced")
         if "gpu_arch" in claims:

@@ -22,7 +22,8 @@ const packagers = { deb: ".deb", rpm: ".rpm", archlinux: ".pkg.tar.zst" };
 // `pap` and the legacy `aci` are symlinks, so the executable sees the alias
 // in argv[0].
 export const aliasLinks = aliases.map((alias) => ({ src: "private-ai-proxy", dst: `/usr/bin/${alias}`, type: "symlink" }));
-const linuxPreremove = path.join(appRoot, "src-tauri/installer/linux-preremove.sh");
+const installer = path.join(appRoot, "src-tauri/installer");
+const linuxPreremove = path.join(installer, "linux-preremove.sh");
 const userUnit = "private-ai-proxy.service";
 const userUnitSource = path.join(appRoot, "src-tauri/installer", userUnit);
 const desktopBinary = "/usr/bin/private-ai-proxy-desktop";
@@ -38,6 +39,8 @@ const tauri = JSON.parse(await readFile(path.join(appRoot, "src-tauri/tauri.conf
 const desktopName = tauri.productName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 const cliName = `${desktopName}-cli`;
 export const archiveKeyring = `/usr/share/keyrings/${desktopName}-archive-keyring`;
+const repositoryUrl = (await readFile(path.join(appRoot, "packaging/linux-repository-url.txt"), "utf8")).trim();
+const publicKey = path.join(appRoot, "packaging/linux-signing-key.asc");
 // Debian Policy 5.6.2: the maintainer is a name and an email address. The
 // support contact is package.json's `bugs.email`.
 const { bugs } = JSON.parse(await readFile(path.join(appRoot, "package.json"), "utf8"));
@@ -95,7 +98,7 @@ function packageTime() {
   return new Date(seconds * 1000).toISOString();
 }
 
-function nfpmConfig(kind, packager, { version, arch, contents, mtime, signing, dependencies }) {
+function nfpmConfig(kind, packager, { version, arch, contents, mtime, signing, dependencies, scripts, repoKey }) {
   const definition = linuxPackages[kind];
   if (!definition) throw new Error(`Unsupported Linux package kind ${JSON.stringify(kind)}`);
   if (!packagers[packager]) throw new Error(`Unsupported Linux packager ${JSON.stringify(packager)}`);
@@ -125,27 +128,65 @@ function nfpmConfig(kind, packager, { version, arch, contents, mtime, signing, d
     homepage: tauri.bundle.homepage,
     license: "Apache-2.0",
     description: definition.description,
-    depends: dependencies?.[packager] ?? definition.depends[packager],
+    depends: [
+      ...(dependencies?.[packager] ?? definition.depends[packager]),
+      ...(packager === "deb" ? ["debconf (>= 0.5) | debconf-2.0"] : []),
+    ],
     provides: definition.provides ? [provides] : [],
     conflicts: [definition.other],
     replaces: packager === "deb" ? [definition.other] : [],
     contents: [
       ...contents,
-      ...(signing ? [{
-        src: packager === "rpm" ? signing.publicKey : signing.keyring,
+      {
+        src: path.join(installer, "linux-restart-user-service.sh"),
+        dst: "/usr/libexec/private-ai-proxy/restart-user-service",
+        file_info: { mode: 0o755 },
+      },
+      ...(pacman ? [{ src: path.join(installer, "40-private-ai-proxy-restart.hook"), dst: "/usr/share/libalpm/hooks/40-private-ai-proxy-restart.hook" }] : []),
+      ...(repoKey ? [{
+        src: repoKey,
         dst: `${archiveKeyring}.${packager === "rpm" ? "asc" : "gpg"}`,
         file_info: { mode: 0o644 },
       }] : []),
     ],
     overrides: {
-      deb: { scripts: { preremove: linuxPreremove } },
-      rpm: { scripts: { preremove: linuxPreremove } },
-      archlinux: { scripts: { preremove: linuxPreremove } },
+      [packager]: { scripts: { preremove: linuxPreremove, ...scripts } },
     },
-    deb: { compression: "xz" },
-    ...(packager === "rpm" && signing ? { rpm: { signature: { key_file: signing.keyFile, key_id: signing.keyId } } } : {}),
+    deb: {
+      compression: "xz",
+      scripts: {
+        config: path.join(installer, "linux-deb-config.sh"),
+        templates: path.join(installer, "linux-deb-templates"),
+      },
+    },
+    ...(packager === "rpm" ? {
+      rpm: {
+        scripts: { posttrans: path.join(installer, "linux-rpm-posttrans.sh") },
+        ...(signing ? { signature: { key_file: signing.keyFile, key_id: signing.keyId } } : {}),
+      },
+    } : {}),
     archlinux: { packager: maintainer },
   };
+}
+
+async function repositoryScripts(packager, version, scratch) {
+  if (packager === "archlinux") return {};
+  const scripts = {};
+  const channel = semver.prerelease(version) ? "beta" : "stable";
+  const substitutions = {
+    REPO_URL: repositoryUrl,
+    KEYRING: archiveKeyring,
+    APT_SUITES: channel === "beta" ? "stable beta" : "stable",
+    RPM_BETA_REPO: channel === "beta" ? "yes" : "no",
+  };
+  for (const script of ["postinstall", "postremove"]) {
+    const name = `linux-${packager}-${script}.sh`;
+    const template = await readFile(path.join(installer, name), "utf8");
+    const file = path.join(scratch, name);
+    await writeFile(file, template.replace(/@([A-Z_]+)@/g, (_, key) => substitutions[key]));
+    scripts[script] = file;
+  }
+  return scripts;
 }
 
 async function releaseSigning() {
@@ -175,9 +216,19 @@ export async function buildLinuxPackages({ kind, version, arch, contents, output
   const scratch = await mkdtemp(path.join(output, ".pap-nfpm-"));
   const packages = [];
   try {
+    // Keep local packages installable against the signed repository without access
+    // to the release signing secret. Arch keeps its existing keyring behavior.
+    const keyring = signing?.keyring ?? path.join(scratch, "archive-keyring.gpg");
+    if (!signing) {
+      execFileSync("gpg", ["--batch", "--no-options", "--homedir", scratch, "--output", keyring, "--dearmor", publicKey], { stdio: "inherit" });
+    }
     for (const [packager, suffix] of Object.entries(packagers)) {
       const config = path.join(scratch, `${packager}.json`);
-      await writeFile(config, JSON.stringify(nfpmConfig(kind, packager, { version, arch, contents, mtime, signing, dependencies })));
+      const scripts = await repositoryScripts(packager, version, scratch);
+      const repoKey = { deb: keyring, rpm: signing?.publicKey ?? publicKey, archlinux: signing?.keyring }[packager];
+      await writeFile(config, JSON.stringify(nfpmConfig(kind, packager, {
+        version, arch, contents, mtime, signing, dependencies, scripts, repoKey,
+      })));
       const target = path.join(output, artifactName({ version, platform: "linux", arch, suffix, cli: kind === "cli" }));
       execFileSync(process.env.NFPM ?? "nfpm", ["package", "--config", config, "--packager", packager, "--target", target], { stdio: "inherit" });
       packages.push(target);

@@ -22,9 +22,11 @@ lookup.
 | macOS | Separate arm64 and x64 DMG apps (only the Mac App Store build is Universal) | `Private AI Proxy.app/Contents/MacOS` | The app registers the bundled CLI automatically on startup without elevation. |
 | Linux | DEB, RPM, or Arch package | `/usr/bin` | The package manager owns all three paths; no registration command is required. |
 
-The Windows installer calls `private-ai-proxy --yes service stop` before
-replacing an existing installation in regular install mode. The uninstall hook calls
-`private-ai-proxy --yes service disable --for-uninstall`, then
+When updating a Windows desktop installation in place and the installed CLI supports upgrade resume,
+the installer stops the running background service in update mode and starts it
+from the upgraded installation. This preserves the protection session and agent
+settings. A stopped background service stays stopped. The standalone uninstall
+hook calls `private-ai-proxy --yes service disable --for-uninstall`, then
 `private-ai-proxy --yes service stop`, before removing files. It then calls
 `private-ai-proxy --yes stop --offline --for-uninstall`, which restores agents that a background service
 that was not running left pointed at the Local API and completes uninstall
@@ -32,9 +34,12 @@ provider cleanup. For an in-app update, the app stops the background service in 
 mode, keeping agents pointed at the Local API for the next background service. Tauri
 runs the installer in place with `/UPDATE`, which checks that the background service
 has exited and holds the instance lock through file replacement.
-Tauri's manual reinstall page defaults to "Uninstall before installing",
-so a manual upgrade restores the agents. They are connected again when
-protection next starts. The installer holds the
+Silent setup (`/S`), a passive upgrade to a newer version (`/P`), and
+choosing **Do not uninstall** on the interactive maintenance page can update
+in place. **Uninstall before installing** and a same-version passive reinstall
+run the old uninstaller first. The uninstaller stops the service and restores
+agent settings. In-place replacements of older releases without upgrade resume
+also stop the service and restore agent settings. The installer holds the
 [`startup.lock` installer gate](client-architecture.md#lifecycle) through
 file replacement, including after the updater UI exits. The hooks never use
 `setx`, rewrite an unrelated PATH entry, kill processes by image name, or elevate themselves. A conflicting
@@ -267,13 +272,25 @@ release order and key rotation procedure.
 [Updates by installation](distribution.md#updates-by-installation) describes
 how every installation updates.
 
+| Installation | Updates |
+| --- | --- |
+| DEB | Downloads configure the signed APT repository by default. Use `apt upgrade` after refreshing the package lists. |
+| RPM | Downloads configure the repository on DNF systems. Use `dnf upgrade`. On openSUSE, add the repository manually and use `zypper update`. |
+
+`pap update` shows the upgrade command for both automatic and manual
+repository setups. See the [APT](../../../docs/private-ai-proxy-install.md#apt-on-debian-and-ubuntu)
+and [DNF and Zypper](../../../docs/private-ai-proxy-install.md#dnf-and-zypper)
+instructions for opting out.
+
 AppImage is intentionally unsupported. Its temporary mount cannot provide a
 stable executable lifetime for a background service that survives the UI process. Existing
 AppImage installations cannot automatically change bundle type and require a
 manual migration to a native package.
 
 Arch packages use the standard `.pkg.tar.zst` format for x86_64 and aarch64.
-Download the package and its matching signature, verify with `gpgv` and the
+Install `private-ai-proxy-cli` from the [signed pacman repository](../../../docs/private-ai-proxy-install.md#pacman-on-arch-linux)
+to get updates with `sudo pacman -Syu`. For a GitHub Releases install,
+download the package and its matching signature, verify with `gpgv` and the
 release keyring, then install the local file with `sudo pacman -U`.
 The [install guide](../../../docs/private-ai-proxy-install.md#verify-linux-packages)
 has the commands for first installs and upgrades.

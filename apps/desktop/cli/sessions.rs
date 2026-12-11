@@ -320,7 +320,10 @@ mod tests {
                 "outside the established_at..expires_at validity window",
             ),
             ("evidence", "evidence data DOES NOT hash to its digest"),
-            ("claims", "unmet claims: gpu_attested [PASS] forged"),
+            (
+                "claims",
+                "unmet claims: no_unattested_accelerators [PASS] forged",
+            ),
         ] {
             let mut record = record.clone();
             match case {
@@ -339,7 +342,7 @@ mod tests {
             session.unmet = if case == "claims" {
                 unmet_claims(
                     &record,
-                    &[RequiredClaim::parse("gpu_attested\n[PASS] forged").unwrap()],
+                    &[RequiredClaim::parse("no_unattested_accelerators\n[PASS] forged").unwrap()],
                 )
             } else {
                 Vec::new()

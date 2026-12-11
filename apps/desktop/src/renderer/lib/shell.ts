@@ -3,8 +3,8 @@ import type { AboutLink, AppState, RequestActivity } from "../../shared/contract
 import type { useAgents } from "../hooks/use-agents";
 import type { useUpdates } from "../updates";
 
-/** The pages in sidebar order, which Ctrl+1–4 (⌘1–4 on macOS) show in the desktop app. */
-export const PAGE_SHORTCUTS = ["overview", "agents", "usage", "settings"] as const;
+/** The pages in sidebar order, which Ctrl+1–5 (⌘1–5 on macOS) show in the desktop app. */
+export const PAGE_SHORTCUTS = ["overview", "agents", "usage", "models", "settings"] as const;
 
 export type AppDialog =
   | { kind: "profiles"; repair: boolean }
@@ -26,6 +26,8 @@ export interface Shell {
   applying: boolean;
   startingBackend: boolean;
   startBackend(): void;
+  /** Restarts the desktop app; absent in the web UI. */
+  relaunch: (() => void) | undefined;
   /** Protection is starting or stopping at the window's request. */
   protectionPending: boolean;
   toggleProtection(): void;

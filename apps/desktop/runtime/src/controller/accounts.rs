@@ -173,19 +173,48 @@ impl DesktopRuntime {
                     .await
             }
             AccountBalanceTarget::Profile { profile_id } => {
-                let state = self.state();
-                let profile = find_profile(&state, &profile_id).ok_or("Profile not found")?;
-                if !matches!(profile.auth, ProfileAuth::OAuth { .. }) || !profile.credential_saved {
-                    return Err("Connect the account to view its balance".into());
+                let snapshot = self.settings.snapshot()?;
+                let profile = self
+                    .settings
+                    .profile_views(&snapshot)
+                    .into_iter()
+                    .find(|profile| profile.id == profile_id)
+                    .ok_or("Profile not found")?;
+                let key = snapshot
+                    .credentials
+                    .profiles
+                    .get(&profile_id)
+                    .map(|credential| credential.api_key.as_str());
+                let credential = profile.credential_ref.as_deref().unwrap_or_default();
+                if profile.auth.is_api_key() {
+                    let (Some(key), Some(service)) =
+                        (key, self.manager.protected_service(&profile))
+                    else {
+                        return Ok(None);
+                    };
+                    let url = &profile.remote_url;
+                    let result = self
+                        .balances
+                        .get(
+                            format!("profile:{profile_id}:{credential}:{url}"),
+                            crate::account_login::key_usage(service.clone(), key),
+                        )
+                        .await;
+                    if !self
+                        .manager
+                        .protected_service(&profile)
+                        .is_some_and(|current| Arc::ptr_eq(&current, &service))
+                    {
+                        return Ok(None);
+                    }
+                    return result;
                 }
-                let credential = profile.credential_ref.clone().unwrap_or_default();
+                let key = key.ok_or("Connect the account to view its balance")?;
                 self.balances
-                    .get(format!("profile:{profile_id}:{credential}"), async {
-                        let key = self
-                            .load_profile_key(&profile_id)?
-                            .ok_or("This profile has no saved credential")?;
-                        crate::account_login::account_balance(&profile.provider, &key).await
-                    })
+                    .get(
+                        format!("profile:{profile_id}:{credential}"),
+                        crate::account_login::account_balance(&profile.provider, key),
+                    )
                     .await
             }
         }

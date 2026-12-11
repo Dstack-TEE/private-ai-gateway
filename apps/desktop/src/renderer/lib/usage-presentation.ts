@@ -1,9 +1,15 @@
-import { Ban, Shield, ShieldCheck, ShieldX, TriangleAlert } from "lucide-react";
+import { Ban, CircleStop, Shield, ShieldCheck, ShieldX, TriangleAlert } from "lucide-react";
 import { AGENTS, type RequestActivity, type Tone } from "../../shared/contracts";
 import { formatCompact } from "./format";
 
+export function isStreamCancelled(activity: RequestActivity): boolean {
+  return activity.leftDevice && activity.verified === null && Boolean(activity.receiptId)
+    && activity.responseInterruption === "clientCancelled";
+}
+
 export function outcomeOf(activity: RequestActivity): { label: string; tone: Tone; icon: typeof ShieldCheck } {
   if (!activity.leftDevice) return { label: "Blocked locally", tone: "neutral", icon: Ban };
+  if (isStreamCancelled(activity)) return { label: "Cancelled", tone: "neutral", icon: CircleStop };
   if (activity.verified === false) return { label: "Verification failed", tone: "danger", icon: TriangleAlert };
   if (activity.status < 200 || activity.status >= 300) return { label: "Upstream failed", tone: "danger", icon: TriangleAlert };
   if (activity.verified === true) return { label: "Protected", tone: "success", icon: ShieldCheck };
@@ -17,7 +23,7 @@ export function agentName(id?: string): string {
   return AGENTS.find((agent) => agent.id === id)?.name ?? id ?? "Unknown client";
 }
 
-export function usageTokens(item: RequestActivity) {
+export function usageTokens(item: Pick<RequestActivity, "inputTokens" | "outputTokens">) {
   return item.inputTokens === undefined && item.outputTokens === undefined ? undefined : (item.inputTokens ?? 0) + (item.outputTokens ?? 0);
 }
 
@@ -25,7 +31,40 @@ export function formatTokens(tokens: number): string {
   return formatCompact(tokens);
 }
 
-export function currency(value: number): string {
-  const digits = value > 0 && value < 0.01 ? 4 : 2;
-  return new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", minimumFractionDigits: digits, maximumFractionDigits: digits }).format(value);
+/** A billed audio duration such as "45s", "2m 05s" or "1h 02m 05s", as the RedPill web usage table writes it. */
+export function formatAudioDuration(totalSeconds: number): string {
+  const seconds = Math.max(Math.round(totalSeconds), 0);
+  if (seconds < 60) return `${seconds}s`;
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  const remainder = String(seconds % 60).padStart(2, "0");
+  if (hours === 0) return `${minutes}m ${remainder}s`;
+  return `${hours.toLocaleString()}h ${String(minutes).padStart(2, "0")}m ${remainder}s`;
+}
+
+type UsageFigures = Pick<RequestActivity, "inputTokens" | "outputTokens" | "imageCount" | "audioSeconds" | "speechCharacters">;
+
+/** Whether a record or summary reports billed images or audio. */
+export function hasMediaUsage(item: UsageFigures): boolean {
+  return (item.imageCount ?? 0) > 0 || (item.audioSeconds ?? 0) > 0 || (item.speechCharacters ?? 0) > 0;
+}
+
+/**
+ * What a record or summary used, each as a figure and its unit: billed
+ * images and audio, then tokens. As on the RedPill web, a media request's
+ * zero token counts are left out; nothing missing is estimated.
+ */
+export function usageParts(item: UsageFigures): { value: string; unit: string }[] {
+  const parts: { value: string; unit: string }[] = [];
+  if (item.imageCount) parts.push({ value: item.imageCount.toLocaleString(), unit: item.imageCount === 1 ? "image" : "images" });
+  if (item.audioSeconds) parts.push({ value: formatAudioDuration(item.audioSeconds), unit: "audio" });
+  if (item.speechCharacters) parts.push({ value: item.speechCharacters.toLocaleString(), unit: "characters" });
+  const tokens = usageTokens(item);
+  if (tokens !== undefined && (tokens > 0 || parts.length === 0)) parts.push({ value: formatTokens(tokens), unit: "tokens" });
+  return parts;
+}
+
+/** The billed images and audio of a summary, such as "2 images · 1m 05s audio"; each figure stays on one line. */
+export function formatMediaUsage(summary: Pick<UsageFigures, "imageCount" | "audioSeconds" | "speechCharacters">): string {
+  return usageParts({ imageCount: summary.imageCount, audioSeconds: summary.audioSeconds, speechCharacters: summary.speechCharacters }).map((part) => `${part.value} ${part.unit}`.replaceAll(" ", "\u00a0")).join(" · ");
 }

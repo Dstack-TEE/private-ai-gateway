@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFile, link, mkdir, readFile, writeFile } from "node:fs/promises";
+import { copyFile, link, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
@@ -14,13 +14,16 @@ import { downloadSignedRelease } from "./release-download.mjs";
 
 const retention = { stable: 5, beta: 10 };
 const architectures = {
-  x64: { deb: "amd64", rpm: "x86_64" },
-  arm64: { deb: "arm64", rpm: "aarch64" },
+  x64: { deb: "amd64", machine: "x86_64" },
+  arm64: { deb: "arm64", machine: "aarch64" },
 };
 const name = linuxPackages.desktop.name;
 const aptKeyring = path.basename(`${archiveKeyring}.gpg`);
 const pool = `pool/main/${name[0]}/${name}`;
 const tauri = JSON.parse(await readFile(new URL("../src-tauri/tauri.conf.json", import.meta.url)));
+const archImage = /^FROM (archlinux:base@sha256:[a-f0-9]{64})$/m.exec(
+  await readFile(new URL("../e2e/container/arch-systemd.Dockerfile", import.meta.url), "utf8"),
+)?.[1];
 
 export function selectReleases(entries) {
   const releases = [];
@@ -43,6 +46,14 @@ function packagesFor(version, arch, format) {
   return Object.keys(linuxPackages).map((kind) => artifactName({
     version, platform: "linux", arch, suffix: `.${format}`, cli: kind === "cli",
   }));
+}
+
+function archReleases(releases) {
+  const [stable] = releases.stable;
+  const [beta] = releases.beta;
+  // pacman uses the first repository with a package, regardless of version.
+  // The beta repository must also carry a stable release when it is newer.
+  return { stable, beta: beta && (!stable || semver.gt(beta.version, stable.version)) ? beta : stable };
 }
 
 function command(program, args, cwd) {
@@ -102,7 +113,7 @@ async function writeApt(root, channel, releases, downloads, sign) {
 
 async function writeRpm(root, channel, releases, downloads, sign) {
   for (const [arch, native] of Object.entries(architectures)) {
-    const repo = path.join(root, "rpm", channel, native.rpm);
+    const repo = path.join(root, "rpm", channel, native.machine);
     await mkdir(repo, { recursive: true });
     for (const { version, tag } of releases) {
       for (const file of packagesFor(version, arch, "rpm")) {
@@ -113,6 +124,41 @@ async function writeRpm(root, channel, releases, downloads, sign) {
     const metadata = path.join(repo, "repodata", "repomd.xml");
     sign(["--armor", "--detach-sign", "--output", `${metadata}.asc`, metadata]);
     await copyFile(path.join(root, "key.asc"), `${metadata}.key`);
+  }
+}
+
+function addArchPackages(directory, archive, packages) {
+  if (!archImage) throw new Error("The Arch E2E Dockerfile must pin archlinux:base by digest");
+  command("docker", [
+    "run", "--rm", "--network", "none", "--user", `${process.getuid()}:${process.getgid()}`,
+    "--mount", `type=bind,source=${path.resolve(directory)},target=/repo`, "--workdir", "/repo",
+    archImage, "repo-add", "--include-sigs", archive, ...packages,
+  ]);
+}
+
+export async function writeArch({ root, base, releases, downloads, sign, repoAdd = addArchPackages }) {
+  for (const [channel, release] of Object.entries(archReleases(releases))) {
+    const id = channel === "stable" ? name : `${name}-${channel}`;
+    for (const [arch, { machine }] of Object.entries(architectures)) {
+      const directory = path.join(root, "arch", channel, machine);
+      await mkdir(directory, { recursive: true });
+      const packages = release ? packagesFor(release.version, arch, "pkg.tar.zst") : [];
+      for (const file of packages.flatMap((file) => [file, `${file}.sig`])) {
+        await link(path.join(downloads, release.tag, file), path.join(directory, file));
+      }
+      repoAdd(directory, `${id}.db.tar.gz`, packages);
+      for (const extension of ["db", "files"]) {
+        const alias = path.join(directory, `${id}.${extension}`);
+        const archive = `${alias}.tar.gz`;
+        // Replace repo-add's symlinks with the actual archives for object storage.
+        await unlink(alias);
+        sign(["--detach-sign", "--output", `${alias}.sig`, archive]);
+        await rename(archive, alias);
+      }
+    }
+    await writeFile(path.join(root, "arch", `${id}.conf`), [
+      `[${id}]`, "SigLevel = Required DatabaseRequired", `Server = ${base}/arch/${channel}/$arch`, "",
+    ].join("\n"));
   }
 }
 
@@ -137,6 +183,7 @@ export async function buildRepos({ root, baseUrl, downloads, releases, publicKey
       "enabled=1", "type=rpm-md", "gpgcheck=1", "repo_gpgcheck=1", "pkg_gpgcheck=1", `gpgkey=${base}/key.asc`, "",
     ].join("\n"));
   }
+  await writeArch({ root, base, releases, downloads, sign });
 }
 
 async function main() {
@@ -160,9 +207,13 @@ async function main() {
     throw new Error(`The published release ${tag} has no signed checksums`);
   }
   const downloads = path.resolve(workDir, "downloads");
+  const archTags = new Set(Object.values(archReleases(releases)).filter(Boolean).map(({ tag }) => tag));
   for (const release of Object.values(releases).flat()) {
-    const files = Object.keys(architectures).flatMap((arch) =>
-      ["deb", "rpm"].flatMap((format) => packagesFor(release.version, arch, format)));
+    const files = Object.keys(architectures).flatMap((arch) => {
+      const packages = ["deb", "rpm"].flatMap((format) => packagesFor(release.version, arch, format));
+      const pacman = archTags.has(release.tag) ? packagesFor(release.version, arch, "pkg.tar.zst") : [];
+      return [...packages, ...pacman.flatMap((file) => [file, `${file}.sig`])];
+    });
     await downloadSignedRelease(repository, release.tag, path.join(downloads, release.tag), files, keyring);
   }
   await buildRepos({

@@ -6,11 +6,16 @@ import asyncio
 import base64
 import contextlib
 import gzip
+import hashlib
+import re
 import sys
 from secrets import token_hex
 from typing import Any
 
 from .common import emit, failed, json_evidence_bundle, provider_options, verifier_id_for
+
+_DEBUG_FLAG = re.compile(r"--?debug(=.*)?")
+_CONFIG_HASH = re.compile(r"(?:^| )tinfoil-config-hash=([0-9a-f]{64})(?= |$)")
 
 
 def tinfoil_report_data(raw: dict[str, Any], intel_quote: str) -> bytes:
@@ -28,6 +33,65 @@ def tinfoil_report_data(raw: dict[str, Any], intel_quote: str) -> bytes:
     if len(report_data) != 64:
         raise ValueError(f"invalid Tinfoil report_data length: {len(report_data)}")
     return report_data
+
+
+def verified_release_predicate(doc: Any) -> dict[str, Any]:
+    """The Sigstore predicate of the release the SDK just verified.
+
+    The SDK checks this statement but returns only its measurement, so read it
+    again by digest (normally from the SDK's cache) under the same policy.
+    """
+    from tinfoil.github import fetch_attestation_bundle
+    from tinfoil.sigstore import _verify_dsse_bundle
+
+    bundle = fetch_attestation_bundle(doc.config_repo, doc.release_digest)
+    statement = _verify_dsse_bundle(
+        bundle, doc.release_digest, doc.config_repo, doc.release_tag
+    )
+    return statement["predicate"]
+
+
+def router_config_facts(predicate: dict[str, Any], registers: list[str]) -> dict[str, Any]:
+    """GPU count and debug state from the router's measured `tinfoil-config.yml`.
+
+    The config counts only when the predicate carries the verified measurement
+    and the config hashes to the `tinfoil-config-hash` in its measured cmdline.
+    """
+    import yaml
+
+    tdx = predicate.get("tdx_measurement") or {}
+    if [predicate.get("snp_measurement"), tdx.get("rtmr1"), tdx.get("rtmr2")] != list(
+        registers
+    ):
+        raise ValueError("release predicate does not carry the verified measurement")
+    config_bytes = base64.b64decode(predicate["config"], validate=True)
+    measured = _CONFIG_HASH.search(predicate["cmdline"])
+    if not measured or measured.group(1) != hashlib.sha256(config_bytes).hexdigest():
+        raise ValueError("release config does not match the measured tinfoil-config-hash")
+    config = yaml.safe_load(config_bytes)
+    gpus = config.get("gpus", 0)
+    if type(gpus) is not int:
+        raise ValueError(f"unexpected gpus value in router config: {gpus!r}")
+    return {
+        "router_gpus": gpus,
+        "router_debug": any(_debug_may_be_on(c) for c in config.get("containers") or []),
+    }
+
+
+def _debug_may_be_on(container: dict[str, Any]) -> bool:
+    # The router enables debug from a true DEBUG env value or a -debug flag. A
+    # DEBUG named without a value, or as a secret, is filled from unmeasured
+    # host input, so it counts as on.
+    if "DEBUG" in (container.get("secrets") or []):
+        return True
+    for item in container.get("env") or []:
+        if item == "DEBUG":
+            return True
+        if isinstance(item, dict) and "DEBUG" in item:
+            if str(item["DEBUG"]).lower() not in ("false", "0"):
+                return True
+    argv = (container.get("entrypoint") or []) + (container.get("command") or [])
+    return any(isinstance(arg, str) and _DEBUG_FLAG.fullmatch(arg) for arg in argv)
 
 
 async def verify_tinfoil(request: dict[str, Any]) -> None:
@@ -147,6 +211,19 @@ async def verify_tinfoil(request: dict[str, Any]) -> None:
             verifier_id=verifier_id,
         )
         return
+
+    def _router_facts() -> dict[str, Any]:
+        return router_config_facts(
+            verified_release_predicate(doc), doc.code_measurement.registers
+        )
+
+    # Without these facts the session leaves no_unattested_accelerators unknown.
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            router_facts = await asyncio.to_thread(_router_facts)
+    except Exception as exc:
+        print(f"Tinfoil router config facts unavailable: {exc}", file=sys.stderr)
+        router_facts = {}
     emit(
         {
             "result": "verified",
@@ -171,6 +248,8 @@ async def verify_tinfoil(request: dict[str, Any]) -> None:
                 "release_digest": doc.release_digest,
                 **({"release_tag": doc.release_tag} if doc.release_tag else {}),
                 "code_fingerprint": doc.code_fingerprint,
+                # From the release's measured tinfoil-config.yml.
+                **router_facts,
                 "tls_spki_from_report_data": True,
                 "verification_steps": {k: v["status"] for k, v in steps.items()},
                 # NOTE: we deliberately do NOT emit a `tcb_status` here. Tinfoil's

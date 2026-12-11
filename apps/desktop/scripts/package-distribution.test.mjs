@@ -32,6 +32,37 @@ test("standalone installers and the Tauri CLI bundle match the distribution mani
 const unixPlatform = { darwin: "macos", linux: "linux" }[process.platform];
 const supportedUnix = unixPlatform && ["arm64", "x64"].includes(process.arch);
 
+test("Unix installer resolves stable from the desktop channel when GitHub Latest is a gateway release", { skip: !supportedUnix }, async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "pap-installer-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(path.join(root, "curl"), `#!/bin/sh
+for url do :; done
+case "$url" in
+  https://github.com/Dstack-TEE/private-ai-gateway/releases/latest)
+    printf '%s' 'https://github.com/Dstack-TEE/private-ai-gateway/releases/tag/gateway-v9.0.0' ;;
+  https://pkg.redpill.ai/desktop/stable/latest-version)
+    printf '%s\\n' "$FEED_VERSION" ;;
+  *) printf '%s\\n' "$url" >&2; exit 1 ;;
+esac
+`, { mode: 0o755 });
+
+  const installer = fileURLToPath(new URL("../../../scripts/install-private-ai-proxy.sh", import.meta.url));
+  const env = { ...process.env, HOME: root, TMPDIR: root, PATH: `${root}${path.delimiter}${process.env.PATH}` };
+  const run = (version) => spawnSync("sh", [installer], {
+    encoding: "utf8", env: { ...env, FEED_VERSION: version }, timeout: 10_000,
+  });
+  const stable = run("0.13.0");
+  assert.ifError(stable.error);
+  assert.equal(stable.status, 1, stable.stderr);
+  const archive = `private-ai-proxy-cli-0.13.0-${unixPlatform}-${process.arch}.tar.gz`;
+  assert.equal(stable.stderr.split("\n")[0], `https://github.com/Dstack-TEE/private-ai-gateway/releases/download/desktop-v0.13.0/${archive}`);
+
+  const invalid = run("0.13.0\n0.13.1");
+  assert.ifError(invalid.error);
+  assert.equal(invalid.status, 1, invalid.stderr);
+  assert.equal(invalid.stderr.trimEnd(), "private-ai-proxy installer: invalid version for the stable channel");
+});
+
 test("Unix installer preserves the previous version and reports recovery after a restart failure", { skip: !supportedUnix }, async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "pap-installer-"));
   t.after(() => rm(root, { recursive: true, force: true }));

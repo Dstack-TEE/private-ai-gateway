@@ -116,7 +116,7 @@ release.
 | Platform TCB current | TDX must be `UpToDate`, so the claim is asserted as hardware-proven. SEV-SNP must meet the embedded minimum; its absolute freshness remains unknown. |
 | Serving software known good | Unknown by default; asserted as verifier-derived when the uniquely measured workload matches an optional operator pin. |
 | OS known good | Asserted as verifier-derived only for a matched `prod` or `gpu_prod` registry entry. |
-| GPU attested | Asserted as verifier-derived after NRAS verification and an exact GPU nonce match against CPU `report_data`. |
+| No unattested accelerators | Unknown. There is no attested device count, because the SEV-SNP launch measurement does not cover PCI devices, and no measured boot-time GPU gate. The NRAS result stays in `extra` as `gpu_verified`, `gpu_models`, and `gpu_count`, next to `gpu_evidence_machine_bound: false`. |
 | Model weights provenance | Unknown. The measured compose names the model and pins container images, but does not hash downloaded model weights into the launch measurement. |
 
 The session scope is `router`: one SecretVM TLS origin can route multiple models
@@ -132,6 +132,12 @@ behind the same attested workload and SPKI.
   key-custody model generates that private key inside the measured VM and stores
   it on the secure filesystem. If an operator can export or inject that key, old
   evidence becomes replayable and the provider no longer meets this trust model.
+- `gpu_verified` shows that NVIDIA accepted the evidence `/gpu` returned, not
+  that the GPU is attached to the serving VM. The workload serves `/gpu`
+  through its Caddy container, and the GPU nonce stays the same until the CPU
+  report changes, so the evidence could come from another machine's GPU.
+  `gpu_evidence_machine_bound: false` says so explicitly. To know that every
+  GPU seeing the plaintext is attested, rely on `no_unattested_accelerators`.
 - The SPKI binding proves that forwarding reaches the TLS key named by the CPU
   report. It does not prevent software inside the measured workload from logging
   prompts or responses.

@@ -6,44 +6,66 @@ on:
       tag:
         required: true
         type: string
+      mode:
+        description: Publish the authoritative R2 feed or the legacy bridge
+        required: false
+        default: r2
+        type: string
+    secrets:
+      PKG_REPO_R2_ACCESS_KEY_ID:
+        required: true
+      PKG_REPO_R2_SECRET_ACCESS_KEY:
+        required: true
   workflow_dispatch:
     inputs:
       tag:
         description: Published desktop release tag to promote
         required: true
         type: string
+      mode:
+        description: Publish the authoritative R2 feed or the legacy bridge
+        required: true
+        default: r2
+        type: choice
+        options:
+          - r2
+          - bridge
 
 permissions:
   contents: write
 
-# One group per channel: GitHub keeps only one pending run per group, so a
-# shared group could drop a queued publish. A stable publish also writes the
-# beta feed's latest.json; if it overlaps a beta publish, the later upload
-# stands until the next release advances the feed.
+# Stable and beta publishes share the beta feed. Serialize their reads and
+# writes, and queue pending releases so each gets a turn.
 concurrency:
-  group: desktop-update-feed-${{ contains(inputs.tag, '-beta.') && 'beta' || 'stable' }}
-  cancel-in-progress: false
+  group: desktop-update-feed
+  queue: max
 
 jobs:
   publish:
+    name: ${{ inputs.mode == 'bridge' && 'Legacy GitHub feed bridge' || 'Publish R2 update feed' }}
     environment: desktop-release
     runs-on: ubuntu-24.04
     env:
       GH_REPO: ${{ github.repository }}
       TAG: ${{ inputs.tag }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/desktop-node
         with:
           ignore-scripts: true
-      # The script is idempotent: it re-reads both feeds and uploads only what
-      # is still behind. After a transient GitHub API or asset upload failure,
-      # use "Re-run failed jobs" on the release run, which also runs the npm
-      # publish that was skipped (see distribution.md).
-      - name: Validate and advance the selected channel
+      # The R2 mode is authoritative. The bridge is invoked separately by the
+      # release workflow, after this job succeeds.
+      - name: Validate and publish the selected feed
         timeout-minutes: 10
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node apps/desktop/scripts/publish-update-feed.mjs
+          PKG_REPO_R2_ENDPOINT: ${{ vars.PKG_REPO_R2_ENDPOINT }}
+          PKG_REPO_R2_BUCKET: ${{ vars.PKG_REPO_R2_BUCKET }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.PKG_REPO_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.PKG_REPO_R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+        run: node apps/desktop/scripts/publish-update-feed.mjs ${{ inputs.mode == 'bridge' && '--bridge' || '' }}

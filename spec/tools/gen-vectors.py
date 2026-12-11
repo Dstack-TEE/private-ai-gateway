@@ -139,7 +139,7 @@ SESSION = {
             "source": "hardware_proven",
             "reason": "example quote verified",
         },
-        "gpu_attested": {"status": "unknown"},
+        "no_unattested_accelerators": {"status": "unknown"},
         "tcb_up_to_date": {"status": "unknown"},
         "os_known_good": {"status": "unknown"},
         "serving_software_known_good": {"status": "unknown"},
@@ -346,14 +346,14 @@ PINNED = {
     "§2 report_data (null)": (REPORT_DATA_NULL,
         "0633919ca3f00e97bafaa3304278eb22420cc3ff0d19f87dfca2d3f7508150bc"),
     "§3 session_id": (SESSION_ID,
-        "95ad1cb4dd25445808c2e9d116caf420b05703730b506395e8fc1ca6faeae28f"),
+        "edb59d422de0973fff92ef0367fe5b2f3d4cd3a257fe709fd00c8996f1610fdf"),
     "proxy-image binding session_id": (PROXY_SESSION_ID,
-        "c9e76e6247b2bf28ce034b7c3b4866b9fe9ce9177e9858ad999503e63ed4f0df"),
+        "39cf7ae2c80e750d8f6e1b4eb8798363bdf91b4c7befa16655aa22a188bd9eb5"),
     "§4 sha256(signing input)": (SIGNING_INPUT_SHA256,
-        "1bd328e6880a5a12b3915af95ea32111310e04ab9e21ac3d71ce268e33b965c9"),
+        "36aedee54c93158af8d7708cdbca47a1e7c0931a8cba531453b21b354a882c68"),
     "§4 signature": (RECEIPT_SIG,
-        "d5b005e093bde3b577faf270b7184b09e169cacb0ecb206b103bd2581f997db0"
-        "3da616175454b063323a23ac1dc68f1ce506c2a6eba8aa0561d5e724f0b80c03"),
+        "052e083e4ecd4ed0913db0367454ac1d6cf571bcbcd80f70fc8ef148bed2cd8f"
+        "268f5c2ba7d3ad3fd7197993079148551bdd40c074010b03b91b8a42c5614906"),
     "§5 request AAD": (REQUEST_AAD.decode(),
         '{"algo":"x25519-aes-256-gcm-hkdf-sha256","field":"messages.0.content",'
         '"model":"demo-model","nonce":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",'

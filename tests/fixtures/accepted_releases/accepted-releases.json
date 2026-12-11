@@ -1,0 +1,24 @@
+{
+  "schema": "accepted-releases/v1",
+  "sequence": 2,
+  "workloads": {
+    "all-minilm-l6-v2": {
+      "models": [
+        "sentence-transformers/all-minilm-l6-v2"
+      ],
+      "enforce": false,
+      "releases": [
+        {
+          "release": "all-minilm-l6-v2/2026-12-07",
+          "apps": [
+            {
+              "kms": "fast-eth",
+              "app_id": "e468155eff99d9ca8bb585b1a250d308fa7df230",
+              "compose_hash": "eca03e7986aa3b87c045937fea17a04a374fbfffecb83ac3fd16bc9b36ae170a"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

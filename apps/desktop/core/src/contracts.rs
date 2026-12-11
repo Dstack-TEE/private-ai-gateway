@@ -16,6 +16,10 @@ pub struct VerificationCheck {
     #[ts(type = r#""pass" | "fail" | "skip" | "info""#)]
     pub status: String,
     pub detail: String,
+    /// A passed check's caveat, such as a TCB status that needs attention.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub warning: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
@@ -45,6 +49,16 @@ pub struct ServiceIdentity {
     pub supported_e2ee_versions: Vec<String>,
 }
 
+/// Why response delivery ended early. The values are stored in the usage
+/// database, with revocation taking precedence when both causes are reported.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, TS, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "camelCase")]
+#[repr(u8)]
+pub enum ResponseInterruption {
+    ClientCancelled = 1,
+    ProtectionRevoked = 2,
+}
+
 /// One request seen by the local proxy: forwarded through the verifier (with
 /// its receipt verdict) or answered locally (rejected before any receipt).
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
@@ -63,6 +77,8 @@ pub struct RequestActivity {
     pub receipt_id: Option<String>,
     #[ts(optional = false)]
     pub verified: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub response_interruption: Option<ResponseInterruption>,
     pub detail: String,
     pub at: u64,
     /// The connected agent that sent it, when it presented a token.
@@ -88,6 +104,15 @@ pub struct RequestActivity {
     pub cache_write_tokens: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<f64>,
+    /// Images an image generation returned, as billed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_count: Option<u64>,
+    /// Billed seconds of audio a transcription reported.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio_seconds: Option<u64>,
+    /// Unicode scalar characters billed by speech synthesis, from the signed receipt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speech_characters: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, TS)]
@@ -98,6 +123,9 @@ pub struct UsageSummary {
     pub output_tokens: u64,
     pub cache_read_tokens: u64,
     pub cache_write_tokens: u64,
+    pub image_count: u64,
+    pub audio_seconds: u64,
+    pub speech_characters: u64,
     pub cost_usd: f64,
     pub protected: u64,
     pub blocked_locally: u64,
@@ -110,6 +138,7 @@ pub struct UsageSummary {
 pub struct ModelSummary {
     pub id: String,
     pub name: String,
+    /// The Local API paths that serve the model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supported_endpoints: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -118,6 +147,9 @@ pub struct ModelSummary {
     pub max_output_length: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_tee: Option<bool>,
+    /// The service marks the model uncensored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uncensored: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input_price_per_million: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -126,11 +158,38 @@ pub struct ModelSummary {
     pub cache_read_price_per_million: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_write_price_per_million: Option<f64>,
+    /// USD per generated image, for image models.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_price: Option<f64>,
+    /// USD per second of input audio, for transcription models.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio_price_per_second: Option<f64>,
+    /// USD per generated speech character.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speech_price_per_character: Option<f64>,
+    pub kind: ModelKind,
     pub input_modalities: Vec<String>,
     pub output_modalities: Vec<String>,
     pub capabilities: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// When the service retires the model, in Unix seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deprecation_date: Option<u64>,
+}
+
+/// What a model returns, and so the endpoint that calls it; derived from its
+/// output modalities in the order the RedPill web catalog uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ModelKind {
+    Chat,
+    Image,
+    Transcription,
+    Embeddings,
+    Decisions,
+    Speech,
+    Rerank,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
@@ -166,8 +225,8 @@ impl ServiceProvider {
 
     pub const fn preset_url(self) -> Option<&'static str> {
         match self {
-            Self::Phala => Some("https://inference.phala.com"),
-            Self::Redpill => Some("https://tee.redpill.ai"),
+            Self::Phala => Some("https://rapid.inference.phala.com"),
+            Self::Redpill => Some("https://rapid.api.redpill.ai"),
             Self::Custom => None,
         }
     }
@@ -263,13 +322,16 @@ pub enum AccountFunding {
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountBalance {
-    pub balance_usd: String,
+    pub balance_usd: Option<String>,
     pub can_top_up: bool,
     pub organization_id: Option<String>,
     pub granted_usd: Option<String>,
     pub scope: AccountScope,
     pub used_percent: Option<u8>,
     pub resets_at: Option<String>,
+    pub plan_name: Option<String>,
+    #[serde(default)]
+    pub subscription_inactive: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
@@ -379,6 +441,10 @@ pub struct AppState {
     /// without an `error` while the client is still starting the backend.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend_connected: Option<bool>,
+    /// Client state; the backend leaves this unset. `true` once a newer
+    /// backend of this installation answers: the client must restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_outdated: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wake_monitor_available: Option<bool>,
     pub status: VerificationStatus,
@@ -556,6 +622,7 @@ impl Default for AppState {
         Self {
             status: VerificationStatus::Stopped,
             backend_connected: None,
+            app_outdated: None,
             backend_instance: None,
             sequence: 0,
             client_key_revision: 0,
@@ -699,6 +766,7 @@ pub enum NavigationTarget {
     Overview,
     Agents,
     Usage,
+    Models,
     Settings,
     Profiles,
     ProfileSetup,
@@ -854,10 +922,12 @@ mod typescript {
             VerificationCheck,
             ServiceIdentity,
             SourceProvenance,
+            ResponseInterruption,
             RequestActivity,
             UsageSummary,
             CatalogSummary,
             ModelSummary,
+            ModelKind,
             ServiceProvider,
             ServiceProviderInfo,
             ProfileAuth,

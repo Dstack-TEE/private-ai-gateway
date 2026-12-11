@@ -17,50 +17,80 @@ if (( ${#installers[@]} == 0 )); then
   exit 1
 fi
 
-if [[ "$mode" == --submit ]]; then
-  expected=$'Organization\t'"$upstream"
-  if [[ "$(gh api "repos/$fork" --jq '[.owner.type, .parent.full_name] | @tsv')" != "$expected" ]]; then
-    echo "$fork must be an organization-owned fork of $upstream" >&2
-    exit 1
-  fi
-
-  scratch="$(mktemp -d)"
-  trap 'rm -rf -- "$scratch"' EXIT
-  base="$(gh api "repos/$upstream" --jq .default_branch)"
-  git clone --quiet --depth 1 --filter=blob:none --no-checkout --single-branch --branch "$base" \
-    "https://github.com/$upstream.git" "$scratch/checkout"
-  git_command=(git -C "$scratch/checkout" -c credential.helper= -c 'credential.helper=!gh auth git-credential')
-  "${git_command[@]}" remote add fork "https://github.com/$fork.git"
-  upstream_tip="$("${git_command[@]}" rev-parse "origin/$base")"
-  read -r author author_id < <(gh api user --jq '[.login, .id] | @tsv')
-  author_email="$author_id+$author@users.noreply.github.com"
-  fork_synced=false
-fi
-
+ready=()
 for installer in "${installers[@]}"; do
   directory="$(dirname -- "$installer")"
   relative="${directory#"$manifests"/}"
   id="$(basename -- "$installer" .installer.yaml)"
   version="$(basename -- "$directory")"
   [[ "$id" =~ ^[A-Za-z0-9.]+$ && "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-  branch="$id-$version"
-  ref="refs/heads/$branch"
-  if [[ "$mode" == --dry-run ]]; then
-    validation="$(komac submit --dry-run --yes "$directory")"
-    # Komac exits successfully even if it cannot read a complete manifest set.
-    if [[ "$validation" == *"No valid packages to submit were found"* ]]; then
-      printf '%s\n' "$validation" >&2
-      exit 1
-    fi
-    printf 'Validated %s in Komac. Would push %s:%s and open a PR against %s.\n' \
-      "$relative" "$fork" "$branch" "$upstream"
+
+  # Match the complete identifier, since the CLI identifier extends the desktop identifier.
+  if ! existing="$(gh api --method GET search/issues --paginate -F per_page=100 \
+    -f "q=repo:$upstream is:pr is:open in:title \"$id\"" |
+    jq -rs --arg id "$id" '
+      if any(.[]; .incomplete_results != false or .total_count > 1000) then
+        error("Incomplete GitHub search results")
+      else
+        first(.[].items[]
+          | select(any(.title | splits("\\s+"); ascii_downcase == ($id | ascii_downcase)))
+          | .html_url) // empty
+      end')"; then
+    echo "Could not check open WinGet pull requests for $id in $upstream" >&2
+    exit 1
+  fi
+  if [[ -n "$existing" ]]; then
+    echo "Skipping WinGet package $id $version because a pull request is already open ($existing)."
     continue
   fi
+
+  validation="$(GITHUB_TOKEN="${GITHUB_TOKEN:-${GH_TOKEN:-}}" komac submit --dry-run --yes "$directory")"
+  # Komac exits successfully even if it cannot read a complete manifest set.
+  if [[ "$validation" == *"No valid packages to submit were found"* ]]; then
+    printf '%s\n' "$validation" >&2
+    exit 1
+  fi
+  if [[ "$mode" == --dry-run ]]; then
+    printf 'Validated %s in Komac. Would push %s:%s-%s and open a PR against %s.\n' \
+      "$relative" "$fork" "$id" "$version" "$upstream"
+  else
+    ready+=("$installer")
+  fi
+done
+
+if (( ${#ready[@]} == 0 )); then
+  exit 0
+fi
+
+expected=$'Organization\t'"$upstream"
+if [[ "$(gh api "repos/$fork" --jq '[.owner.type, .parent.full_name] | @tsv')" != "$expected" ]]; then
+  echo "$fork must be an organization-owned fork of $upstream" >&2
+  exit 1
+fi
+
+scratch="$(mktemp -d)"
+trap 'rm -rf -- "$scratch"' EXIT
+base="$(gh api "repos/$upstream" --jq .default_branch)"
+git clone --quiet --depth 1 --filter=blob:none --no-checkout --single-branch --branch "$base" \
+  "https://github.com/$upstream.git" "$scratch/checkout"
+git_command=(git -C "$scratch/checkout" -c credential.helper= -c 'credential.helper=!gh auth git-credential')
+"${git_command[@]}" remote add fork "https://github.com/$fork.git"
+upstream_tip="$("${git_command[@]}" rev-parse "origin/$base")"
+read -r author author_id < <(gh api user --jq '[.login, .id] | @tsv')
+author_email="$author_id+$author@users.noreply.github.com"
+fork_synced=false
+
+for installer in "${ready[@]}"; do
+  directory="$(dirname -- "$installer")"
+  relative="${directory#"$manifests"/}"
+  id="$(basename -- "$installer" .installer.yaml)"
+  version="$(basename -- "$directory")"
+  branch="$id-$version"
+  ref="refs/heads/$branch"
   if "${git_command[@]}" cat-file -e "$upstream_tip:$relative" 2>/dev/null; then
     echo "$id $version is already in $upstream"
     continue
   fi
-  existing="$(gh api --method GET "repos/$upstream/pulls" -f "head=$owner:$branch" -f state=open --jq '.[0].html_url // empty')"
   branch_tip="$(gh api "repos/$fork/git/matching-refs/heads/$branch" \
     --jq ".[] | select(.ref == \"$ref\") | .object.sha")"
   if [[ -z "$branch_tip" ]]; then
@@ -133,10 +163,6 @@ for installer in "${installers[@]}"; do
     "${git_command[@]}" -c "user.name=$author" -c "user.email=$author_email" \
       commit --quiet -m "$message"
     "${git_command[@]}" push --quiet fork "HEAD:$ref"
-  fi
-  if [[ -n "$existing" ]]; then
-    echo "$id $version already has an open pull request: $existing"
-    continue
   fi
 
   prior_versions="$("${git_command[@]}" ls-tree --name-only "$upstream_tip:${relative%/*}" 2>/dev/null || true)"
