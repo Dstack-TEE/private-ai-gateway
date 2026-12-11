@@ -197,6 +197,11 @@ pub enum UpstreamProvider {
     /// per provider and reached only over 0G's E2EE protocol.
     #[serde(rename = "0g-private-computer")]
     ZeroGPrivateComputer,
+    /// TrustedRouter's Google Cloud Confidential Space gateway, pinned by its
+    /// measured container image digest (`accepted_subjects`) and bound to its
+    /// attested TLS leaf certificate SPKI.
+    #[serde(rename = "trustedrouter")]
+    TrustedRouter,
 }
 
 impl UpstreamProvider {
@@ -207,7 +212,8 @@ impl UpstreamProvider {
             UpstreamProvider::NearAi
             | UpstreamProvider::Tinfoil
             | UpstreamProvider::SecretAi
-            | UpstreamProvider::Privatemode => AttestationScope::PerRouter,
+            | UpstreamProvider::Privatemode
+            | UpstreamProvider::TrustedRouter => AttestationScope::PerRouter,
             UpstreamProvider::Chutes | UpstreamProvider::ZeroGPrivateComputer => {
                 AttestationScope::PerInstance
             }

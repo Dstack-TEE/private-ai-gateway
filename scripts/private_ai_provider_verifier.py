@@ -25,6 +25,7 @@ from provider_verifier import (
     verify_phala_direct,
     verify_secret_ai,
     verify_tinfoil,
+    verify_trustedrouter,
 )
 from provider_verifier.common import failed
 
@@ -35,6 +36,7 @@ __all__ = [
     "verify_phala_direct",
     "verify_secret_ai",
     "verify_tinfoil",
+    "verify_trustedrouter",
     "main",
 ]
 
@@ -72,6 +74,8 @@ async def main() -> None:
             await verify_chutes(request)
         elif provider == "armet-ai":
             await verify_armet_ai(request)
+        elif provider == "trustedrouter":
+            await verify_trustedrouter(request)
         else:
             failed(str(provider), f"unsupported provider: {provider!r}", failure="verifier_misconfigured")
     except Exception as exc:
