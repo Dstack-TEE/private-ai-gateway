@@ -1,6 +1,8 @@
 import base64
+import contextlib
 import datetime
 import hashlib
+import io
 import json
 import time
 import unittest
@@ -9,6 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import jwt
+import requests
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
@@ -50,6 +53,44 @@ def signed_instance(*, quote_key="quote", body_quote=None, nonce=NONCE):
         "attested_body": base64.b64encode(body).decode(),
     }
     return evidence, quote, gpus
+
+
+class FetchFailureTests(unittest.IsolatedAsyncioTestCase):
+    async def test_evidence_429_and_instances_404_report_evidence_unavailable(self):
+        chute_id = "00000000-0000-0000-0000-000000000000"
+        api_base = "https://chutes.example"
+        evidence_url = f"{api_base}/chutes/{chute_id}/evidence"
+        instances_url = f"{api_base}/e2e/instances/{chute_id}"
+        bodies = {
+            f"{api_base}/servers/tdx/measurements": b"[]",
+            evidence_url: b'{"evidence":[]}',
+            instances_url: b'{"instances":[]}',
+        }
+
+        for failed_url, status in ((evidence_url, 429), (instances_url, 404)):
+            with self.subTest(status=status):
+                def fetch(url, **_kwargs):
+                    response = requests.Response()
+                    response.url = url
+                    response.status_code = status if url == failed_url else 200
+                    response.raw = io.BytesIO(bodies[url])
+                    return response
+
+                with (
+                    patch("requests.get", side_effect=fetch) as get,
+                    contextlib.redirect_stdout(io.StringIO()) as out,
+                ):
+                    await chutes.verify_chutes({
+                        "model_id": chute_id,
+                        "provider_options": {
+                            "chutes_api_key": "fixture",
+                            "chutes_e2ee_api_base": api_base,
+                        },
+                    })
+                result = json.loads(out.getvalue())
+                self.assertEqual(result["result"], "failed")
+                self.assertEqual(result["failure"], "evidence_unavailable")
+                self.assertEqual(get.call_args.args, (failed_url,))
 
 
 class SignedBodyTests(unittest.TestCase):
