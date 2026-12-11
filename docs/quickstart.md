@@ -1,7 +1,7 @@
 # ACI quickstart
 
 Verify a live ACI deployment yourself. The commands below run against
-`https://tee.redpill.ai`, a live deployment of the reference implementation
+`https://api.redpill.ai`, a live deployment of the reference implementation
 that enforces TEE-only routing. Point `ACI_URL` at any ACI service to verify
 that instead.
 
@@ -11,7 +11,7 @@ native installer (macOS and Linux) and select the service:
 ```bash
 curl -fsSL https://redpill.ai/private-ai-proxy/install.sh | sh
 pap --help
-export ACI_URL=https://tee.redpill.ai
+export ACI_URL=https://api.redpill.ai
 ```
 
 If `pap` is not found, add `$HOME/.local/bin` to `PATH`. `pap curl` and the
@@ -40,7 +40,7 @@ PASS  id-2         binding chain: keyset JCS -> digest -> statement for our nonc
 PASS  id-3         keyset not expired (now < not_after) [9.1(3)] — now 1783899770 < not_after 1786491770
 PASS  id-4         source provenance connects workload to public code [9.1(4)] — compose-hash=7c1e…40db measured into RTMR3; repo=https://github.com/Dstack-TEE/private-ai-gateway.git commit=58b027d… (published, not rebuilt)
 SKIP  id-5         private-key custody and subject per policy [9.1(5)] — no custody policy configured (--accept-dstack-kms-root-public-key with --accept-subject); subject: null (no policy constraints applied)
-PASS  id-6         the channel actually used is bound to the attested keyset (TLS SPKI or E2EE key) [9.1(6)] — observed SPKI 6ff3…9d21 for https://tee.redpill.ai is an attested entry clients pin
+PASS  id-6         the channel actually used is bound to the attested keyset (TLS SPKI or E2EE key) [9.1(6)] — observed SPKI 6ff3…9d21 for https://api.redpill.ai is an attested entry clients pin
 
 VERIFIED (5 pass, 1 skipped: no custody policy configured)
 ```
