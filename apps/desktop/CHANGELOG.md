@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.15.0-beta.1](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.14.0...desktop-v0.15.0-beta.1) (2026-12-12)
+
+
+### Features
+
+* **cli:** show RedPill subscription usage in profiles ([e7b6927](https://github.com/Dstack-TEE/private-ai-gateway/commit/e7b6927acae99ead97cb0a584fe1c4fcf4f90ce4))
+* **cli:** show RedPill subscription usage in profiles ([5af2089](https://github.com/Dstack-TEE/private-ai-gateway/commit/5af2089036ac5bed3f26512dc3c9f574e5b60173))
+* **desktop:** bring the CLI in line with the app's model and usage views ([#826](https://github.com/Dstack-TEE/private-ai-gateway/issues/826)) ([fd11d2f](https://github.com/Dstack-TEE/private-ai-gateway/commit/fd11d2feeadc860773aae5cf56634fa1052dffcd))
+* **desktop:** read the embeddings catalog and the catalog's endpoint and uncensored flags ([#828](https://github.com/Dstack-TEE/private-ai-gateway/issues/828)) ([e0d1f5a](https://github.com/Dstack-TEE/private-ai-gateway/commit/e0d1f5a8ea0be391684af4db78e7dc6bbf370c56))
+* **desktop:** route speech, rerank and image edits through the Local API ([#824](https://github.com/Dstack-TEE/private-ai-gateway/issues/824)) ([59c57ea](https://github.com/Dstack-TEE/private-ai-gateway/commit/59c57eab1df07701ea8d92750650b5db3687004e))
+* **desktop:** show cache prices, deprecation and model details on the Models page ([#825](https://github.com/Dstack-TEE/private-ai-gateway/issues/825)) ([8096bcd](https://github.com/Dstack-TEE/private-ai-gateway/commit/8096bcd1ecbaec699870fbc3046eb48ebc34b3fd))
+* **desktop:** show image/audio usage and add Models page ([#823](https://github.com/Dstack-TEE/private-ai-gateway/issues/823)) ([7ca1ab0](https://github.com/Dstack-TEE/private-ai-gateway/commit/7ca1ab090698a1ae63305f625cf28f58f5c20c57))
+
+
+### Bug Fixes
+
+* **desktop:** retry legacy feed read-back during CDN propagation ([#820](https://github.com/Dstack-TEE/private-ai-gateway/issues/820)) ([67e9e72](https://github.com/Dstack-TEE/private-ai-gateway/commit/67e9e722293ffd4994aab3c9694199ede692c7a1))
+* **desktop:** show toggles in their saved state on first paint ([#840](https://github.com/Dstack-TEE/private-ai-gateway/issues/840)) ([30529aa](https://github.com/Dstack-TEE/private-ai-gateway/commit/30529aa649f9b85eb1602803294c5a174383f314))
+
 ## [0.14.0](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.13.0...desktop-v0.14.0) (2026-12-07)
 
 This release covers every change since 0.13.0, including 0.14.0-beta.1 and 0.14.0-beta.2.
