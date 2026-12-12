@@ -80,7 +80,9 @@ export function ProtectedControl({
   }
   return (
     <div className={cn("flex items-center gap-2.5 text-xs font-semibold", !card && "max-[440px]:gap-1.5 max-[440px]:pl-1.75", className)}>
+      {/* Until protection can be toggled, as while the first state loads, the switch is a locked placeholder; a new one replaces it, so protection already on shows on without sliding from off. */}
       <SwitchControl
+        key={action.operation === "setUpProfile" ? "placeholder" : "toggle"}
         size="default"
         className={card ? "transition-colors duration-200 ease-out" : undefined}
         checked={action.operation === "stop"}
