@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.15.0](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.15.0-beta.1...desktop-v0.15.0) (2026-12-12)
+
+
+### Miscellaneous Chores
+
+* **desktop:** Mac App Store notes for 0.15.0 ([#842](https://github.com/Dstack-TEE/private-ai-gateway/issues/842)) ([347ef73](https://github.com/Dstack-TEE/private-ai-gateway/commit/347ef73705e9a6ab4dbed29b739aeabb719dbe72))
+
 ## [0.15.0-beta.1](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.14.0...desktop-v0.15.0-beta.1) (2026-12-12)
 
 
