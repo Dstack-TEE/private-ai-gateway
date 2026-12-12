@@ -1,6 +1,6 @@
 import React, { useEffect } from "react";
-import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { cliRegistrationQuery } from "../lib/queries";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { cliRegistrationQuery, launchPreferencesQuery } from "../lib/queries";
 import { useConfirm, useReportFailure } from "../components/confirm";
 import { Check, ChevronRight, Copy, FolderOpen } from "lucide-react";
 import { brand } from "../brand/brand";
@@ -94,12 +94,6 @@ function SignOutControl({ onSignOut }: { onSignOut(): Promise<void> }): React.JS
     </ItemActions>
   </SettingsItem>;
 }
-
-const launchPreferencesQuery = queryOptions({
-  queryKey: ["launch-preferences"],
-  queryFn: () => desktopApi.getLaunchPreferences(),
-  meta: { errorTitle: "Could not read launch preferences" },
-});
 
 function useLaunchPreferences() {
   const client = useQueryClient();

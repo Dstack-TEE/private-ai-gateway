@@ -23,6 +23,12 @@ export const cliRegistrationQuery = queryOptions({
   meta: { errorTitle: "Could not read the pap command" },
 });
 
+export const launchPreferencesQuery = queryOptions({
+  queryKey: ["launch-preferences"],
+  queryFn: () => desktopApi.getLaunchPreferences(),
+  meta: { errorTitle: "Could not read launch preferences" },
+});
+
 export const clientKeyQuery = queryOptions({
   queryKey: ["client-key"],
   queryFn: () => desktopApi.getClientKey(),

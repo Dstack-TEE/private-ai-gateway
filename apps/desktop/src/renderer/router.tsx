@@ -1,4 +1,4 @@
-import type { QueryClient } from "@tanstack/react-query";
+import { noop, type QueryClient } from "@tanstack/react-query";
 import { createBrowserHistory, createMemoryHistory, createRootRouteWithContext, createRoute, createRouter, redirect, stripSearchParams } from "@tanstack/react-router";
 import { Bot, Boxes, ChartNoAxesColumn, LayoutGrid, Settings, type LucideIcon } from "lucide-react";
 import { AppLayout } from "./app";
@@ -10,14 +10,15 @@ import { OverviewPage } from "./features/overview";
 import { SettingsPage } from "./features/settings";
 import { UsagePage } from "./features/usage";
 import { distributionCapabilities, session, web } from "./lib/environment";
-import { cliRegistrationQuery, usageFilters, usagePageQuery } from "./lib/queries";
+import { cliRegistrationQuery, launchPreferencesQuery, usageFilters, usagePageQuery } from "./lib/queries";
 import { queryClient } from "./lib/query-client";
 import { returnPath } from "./lib/return-path";
 import { USAGE_SEARCH_DEFAULTS, validateUsageSearch } from "./lib/usage-dates";
 
 // Loaders start the queries their page reads without awaiting them (TanStack
 // Query's router integration), so navigation never waits; the page shows
-// loading and failures itself.
+// loading and failures itself. Settings waits for its launch preferences, so
+// its switches open in their saved state instead of turning on as they load.
 const rootRoute = createRootRouteWithContext<{ queryClient: QueryClient }>()({ notFoundComponent: PageNotFound });
 
 // The web UI signs in first; the desktop window has no session.
@@ -72,8 +73,10 @@ const modelsRoute = createRoute({ getParentRoute: () => appRoute, path: "/models
 const settingsRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "/settings",
-  loader: ({ context }) => {
+  loader: async ({ context }) => {
     if (distributionCapabilities.cliRegistration) void context.queryClient.prefetchQuery(cliRegistrationQuery);
+    // A failed read renders the page at once, switches disabled; its own query retries and reports it.
+    await context.queryClient.query({ ...launchPreferencesQuery, staleTime: "static", retry: false }).catch(noop);
   },
   component: SettingsPage,
   staticData: { title: "Settings", icon: Settings },

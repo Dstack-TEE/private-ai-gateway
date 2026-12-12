@@ -140,7 +140,9 @@ export function AgentRow({
         </ItemTitle>
       </ItemContent>
       <ItemActions>
+      {/* A new switch replaces the locked placeholder once agents are detected, so a connected agent shows on without sliding from off. */}
       {agent.installed || detectionLabel ? <SwitchControl
+        key={detectionLabel ? "placeholder" : "detected"}
         checked={disconnecting}
         aria-busy={pendingConnection !== undefined}
         disabled={disabled || Boolean(detectionLabel) || !actionable}
