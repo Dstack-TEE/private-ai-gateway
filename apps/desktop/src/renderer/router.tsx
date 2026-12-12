@@ -75,8 +75,8 @@ const settingsRoute = createRoute({
   path: "/settings",
   loader: async ({ context }) => {
     if (distributionCapabilities.cliRegistration) void context.queryClient.prefetchQuery(cliRegistrationQuery);
-    // A failed read leaves the switches disabled; the page reports it.
-    await context.queryClient.query({ ...launchPreferencesQuery, staleTime: "static" }).catch(noop);
+    // A failed read renders the page at once, switches disabled; its own query retries and reports it.
+    await context.queryClient.query({ ...launchPreferencesQuery, staleTime: "static", retry: false }).catch(noop);
   },
   component: SettingsPage,
   staticData: { title: "Settings", icon: Settings },
