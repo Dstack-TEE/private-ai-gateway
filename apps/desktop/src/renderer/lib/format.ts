@@ -56,6 +56,7 @@ const utcDateFormat = new Intl.DateTimeFormat(undefined, { year: "numeric", mont
 const timeFormat = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 const dateTimeFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 const compactFormat = new Intl.NumberFormat(undefined, { notation: "compact" });
+const countFormat = new Intl.NumberFormat();
 const currencyFormat = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 6 });
 const centsFormat = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" });
 const significantFormat = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", maximumSignificantDigits: 4 });
@@ -95,4 +96,12 @@ export function formatMoney(value: number): string {
   // Four significant digits only where cents would lose a sub-dollar amount.
   const fraction = significantFormat.formatToParts(value).find((part) => part.type === "fraction")?.value ?? "";
   return Math.abs(value) < 1 && fraction.length > 2 ? significantFormat.format(value) : centsFormat.format(value);
+}
+
+/** What the usage chart plots. */
+export type UsageMetric = "tokens" | "cost" | "requests";
+
+/** A value of the usage chart's metric, as its tooltip and table show it: a cost as the Cost card writes it, a count in full. */
+export function formatUsageValue(metric: UsageMetric, value: number): string {
+  return metric === "cost" ? formatMoney(value) : countFormat.format(value);
 }

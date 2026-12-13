@@ -474,7 +474,7 @@ fn usage_list(value: &Value) -> String {
         } else {
             &row["path"]
         };
-        let cost = row["costUsd"].as_f64().map_or_else(|| "-".into(), usd);
+        let cost = row["costUsd"].as_f64().map_or_else(|| "-".into(), usd_amount);
         format!(
             "{}  |  {}  |  {}  |  {}  |  {}  |  {cost}  |  {}",
             text(&row["id"]),
@@ -523,7 +523,7 @@ fn usage_summary(summary: &Value) -> Vec<String> {
         ),
         format!(
             "Cost: {} (as reported by the service)",
-            summary["costUsd"].as_f64().map_or_else(|| "-".into(), usd)
+            summary["costUsd"].as_f64().map_or_else(|| "-".into(), usd_amount)
         ),
         format!(
             "Protected: {protected} · {} of {forwarded} responses",
@@ -1398,11 +1398,11 @@ mod tests {
     fn usage_list_shows_the_summary_and_the_app_columns() {
         let page = serde_json::json!({
             "summary": {"requests": 5, "inputTokens": 1200, "outputTokens": 34, "imageCount": 2,
-                        "audioSeconds": 65, "speechCharacters": 0, "costUsd": 0.0925,
+                        "audioSeconds": 65, "speechCharacters": 0, "costUsd": 0.09251234,
                         "protected": 1, "blockedLocally": 1, "failedProof": 0},
             "items": [
                 {"id": "a", "agent": "codex", "model": "chat", "status": 200, "leftDevice": true,
-                 "verified": true, "receiptId": "r", "inputTokens": 1200, "outputTokens": 34, "costUsd": 0.0125},
+                 "verified": true, "receiptId": "r", "inputTokens": 1200, "outputTokens": 34, "costUsd": 1.2345678},
                 {"id": "b", "agent": "local-tools", "model": "image", "status": 200, "leftDevice": true,
                  "verified": null, "receiptId": "r", "inputTokens": 10, "outputTokens": 0, "imageCount": 2, "costUsd": 0.08},
                 {"id": "c", "agent": "future-agent", "path": "/v1/audio/transcriptions", "status": 200, "leftDevice": true,
@@ -1415,10 +1415,10 @@ mod tests {
             usage_list(&page),
             "Requests: 5 · 1 failed or rejected · 2 images · 1m 05s audio\n\
              Tokens: 1234 · 1200 in · 34 out\n\
-             Cost: $0.0925 (as reported by the service)\n\
+             Cost: $0.09251 (as reported by the service)\n\
              Protected: 25% · 1 of 4 responses\n\
              Id  |  Time  |  Agent  |  Model  |  Usage  |  Cost  |  Result\n\
-             a  |  -  |  Codex  |  chat  |  1234 tokens  |  $0.0125  |  Protected\n\
+             a  |  -  |  Codex  |  chat  |  1234 tokens  |  $1.23  |  Protected\n\
              b  |  -  |  Local API  |  image  |  2 images · 10 tokens  |  $0.08  |  Receipt not verified\n\
              c  |  -  |  future-agent  |  /v1/audio/transcriptions  |  1m 05s audio  |  -  |  Cancelled\n\
              d  |  -  |  Unknown client  |  chat  |  -  |  -  |  Upstream failed\n\

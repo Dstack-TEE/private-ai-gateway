@@ -925,9 +925,10 @@ session usage once the session has billed images, audio, or speech, and prints
 `Warning:` with the check's id, title and spec section for each check that
 passed with a caveat. A request's cost in `usage show`, like prices, is exact
 to six decimals with at least two, such as `$0.40`, `$0.000035` or `-$1.50`.
-Balances, promo credits and the session cost in `status` show cents from $1
-up, such as `$14,022.58`, and below $1 up to four significant digits with at
-least two decimals, such as `$0.2146`, `$0.000123` or `$0.50`. The app writes
+Balances, promo credits, the session cost in `status`, and the summary and
+per-request costs in `usage list` show cents from $1 up, such as `$14,022.58`,
+and below $1 up to four significant digits with at least two decimals, such as
+`$0.2146`, `$0.000123` or `$0.50`. The app writes
 the same figures; the CLI always groups digits in English style, while the app
 follows the system locale.
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { countOf, currency, formatCalendarDate, formatCompact, formatMoney } from "../src/renderer/lib/format.ts";
+import { countOf, currency, formatCalendarDate, formatCompact, formatMoney, formatUsageValue } from "../src/renderer/lib/format.ts";
 
 test("a count of one takes the singular, any other count the plural", () => {
   assert.equal(countOf(1, "record", "records"), "1 record");
@@ -39,6 +39,13 @@ test("a balance or total shows cents from $1, and four significant digits below 
   assert.equal(formatMoney(0), "$0.00");
   assert.equal(formatMoney(-0.2146123), "-$0.2146");
   assert.equal(formatMoney(-1234.5), "-$1,234.50");
+});
+
+test("the usage chart writes a cost as the Cost card does, and a count in full", () => {
+  assert.equal(formatUsageValue("cost", 0.2146123), "$0.2146");
+  assert.equal(formatUsageValue("cost", 14022.579542), "$14,022.58");
+  assert.equal(formatUsageValue("tokens", 1234567), "1,234,567");
+  assert.equal(formatUsageValue("requests", 12), "12");
 });
 
 test("a deprecation date is the UTC calendar date, whatever the local time zone", () => {
