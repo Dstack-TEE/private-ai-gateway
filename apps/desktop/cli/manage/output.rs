@@ -474,7 +474,9 @@ fn usage_list(value: &Value) -> String {
         } else {
             &row["path"]
         };
-        let cost = row["costUsd"].as_f64().map_or_else(|| "-".into(), usd_amount);
+        let cost = row["costUsd"]
+            .as_f64()
+            .map_or_else(|| "-".into(), usd_amount);
         format!(
             "{}  |  {}  |  {}  |  {}  |  {}  |  {cost}  |  {}",
             text(&row["id"]),
@@ -523,7 +525,9 @@ fn usage_summary(summary: &Value) -> Vec<String> {
         ),
         format!(
             "Cost: {} (as reported by the service)",
-            summary["costUsd"].as_f64().map_or_else(|| "-".into(), usd_amount)
+            summary["costUsd"]
+                .as_f64()
+                .map_or_else(|| "-".into(), usd_amount)
         ),
         format!(
             "Protected: {protected} · {} of {forwarded} responses",
