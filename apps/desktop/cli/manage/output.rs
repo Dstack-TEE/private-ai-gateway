@@ -438,7 +438,7 @@ fn status(value: &Value) -> String {
                 lines.push(format!("Media: {}", media.join(" | ")));
             }
             if let Some(cost) = usage["costUsd"].as_f64() {
-                lines.push(format!("Reported cost: {} USD", usd(cost)));
+                lines.push(format!("Reported cost: {} USD", usd_amount(cost)));
             }
         }
     }
@@ -474,7 +474,9 @@ fn usage_list(value: &Value) -> String {
         } else {
             &row["path"]
         };
-        let cost = row["costUsd"].as_f64().map_or_else(|| "-".into(), usd);
+        let cost = row["costUsd"]
+            .as_f64()
+            .map_or_else(|| "-".into(), usd_amount);
         format!(
             "{}  |  {}  |  {}  |  {}  |  {}  |  {cost}  |  {}",
             text(&row["id"]),
@@ -523,7 +525,9 @@ fn usage_summary(summary: &Value) -> Vec<String> {
         ),
         format!(
             "Cost: {} (as reported by the service)",
-            summary["costUsd"].as_f64().map_or_else(|| "-".into(), usd)
+            summary["costUsd"]
+                .as_f64()
+                .map_or_else(|| "-".into(), usd_amount)
         ),
         format!(
             "Protected: {protected} · {} of {forwarded} responses",
@@ -878,13 +882,31 @@ fn model_price(row: &Value) -> String {
 /// `Intl.NumberFormat`, it rounds the shortest decimal form of the value half
 /// away from zero, so `5e-7` is `$0.000001`.
 fn usd(value: f64) -> String {
+    usd_rounded(value, 6)
+}
+
+/// A balance or a total as the app's `formatMoney` writes it: cents from $1
+/// up, `$14,022.58`, and below $1 up to four significant digits but never
+/// fewer than two decimals, `$0.2146`, `$0.000123`, `$0.50`.
+fn usd_amount(value: f64) -> String {
+    let text = value.abs().to_string();
+    let places = match text.strip_prefix("0.") {
+        Some(fraction) => fraction.len() - fraction.trim_start_matches('0').len() + 4,
+        None => 2,
+    };
+    usd_rounded(value, places)
+}
+
+/// US dollars rounded to `places` decimals, grouped, with trailing zeros past
+/// the second decimal dropped.
+fn usd_rounded(value: f64, places: usize) -> String {
     let text = value.abs().to_string();
     let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
-    let kept = &fraction[..fraction.len().min(6)];
-    let mut digits = format!("{whole}{kept:0<6}").into_bytes();
+    let kept = &fraction[..fraction.len().min(places)];
+    let mut digits = format!("{whole}{kept:0<places$}").into_bytes();
     if fraction
         .as_bytes()
-        .get(6)
+        .get(places)
         .is_some_and(|digit| *digit >= b'5')
     {
         let carry = digits.iter_mut().rev().all(|digit| {
@@ -896,7 +918,7 @@ fn usd(value: f64) -> String {
             digits.insert(0, b'1');
         }
     }
-    let (whole, fraction) = digits.split_at(digits.len() - 6);
+    let (whole, fraction) = digits.split_at(digits.len() - places);
     let mut grouped = String::new();
     for (index, digit) in whole.iter().enumerate() {
         if index > 0 && (whole.len() - index) % 3 == 0 {
@@ -972,9 +994,9 @@ fn account_lines(account: &Value) -> Vec<String> {
     if let Some(balance) = amount("balanceUsd") {
         let promo = amount("grantedUsd")
             .filter(|granted| *granted > 0.0)
-            .map(|granted| format!(" ({} promo credits)", usd(granted)))
+            .map(|granted| format!(" ({} promo credits)", usd_amount(granted)))
             .unwrap_or_default();
-        lines.push(format!("Balance: {}{promo}", usd(balance)));
+        lines.push(format!("Balance: {}{promo}", usd_amount(balance)));
     }
     let used = account["usedPercent"]
         .as_u64()
@@ -1380,11 +1402,11 @@ mod tests {
     fn usage_list_shows_the_summary_and_the_app_columns() {
         let page = serde_json::json!({
             "summary": {"requests": 5, "inputTokens": 1200, "outputTokens": 34, "imageCount": 2,
-                        "audioSeconds": 65, "speechCharacters": 0, "costUsd": 0.0925,
+                        "audioSeconds": 65, "speechCharacters": 0, "costUsd": 0.09251234,
                         "protected": 1, "blockedLocally": 1, "failedProof": 0},
             "items": [
                 {"id": "a", "agent": "codex", "model": "chat", "status": 200, "leftDevice": true,
-                 "verified": true, "receiptId": "r", "inputTokens": 1200, "outputTokens": 34, "costUsd": 0.0125},
+                 "verified": true, "receiptId": "r", "inputTokens": 1200, "outputTokens": 34, "costUsd": 1.2345678},
                 {"id": "b", "agent": "local-tools", "model": "image", "status": 200, "leftDevice": true,
                  "verified": null, "receiptId": "r", "inputTokens": 10, "outputTokens": 0, "imageCount": 2, "costUsd": 0.08},
                 {"id": "c", "agent": "future-agent", "path": "/v1/audio/transcriptions", "status": 200, "leftDevice": true,
@@ -1397,10 +1419,10 @@ mod tests {
             usage_list(&page),
             "Requests: 5 · 1 failed or rejected · 2 images · 1m 05s audio\n\
              Tokens: 1234 · 1200 in · 34 out\n\
-             Cost: $0.0925 (as reported by the service)\n\
+             Cost: $0.09251 (as reported by the service)\n\
              Protected: 25% · 1 of 4 responses\n\
              Id  |  Time  |  Agent  |  Model  |  Usage  |  Cost  |  Result\n\
-             a  |  -  |  Codex  |  chat  |  1234 tokens  |  $0.0125  |  Protected\n\
+             a  |  -  |  Codex  |  chat  |  1234 tokens  |  $1.23  |  Protected\n\
              b  |  -  |  Local API  |  image  |  2 images · 10 tokens  |  $0.08  |  Receipt not verified\n\
              c  |  -  |  future-agent  |  /v1/audio/transcriptions  |  1m 05s audio  |  -  |  Cancelled\n\
              d  |  -  |  Unknown client  |  chat  |  -  |  -  |  Upstream failed\n\
@@ -1503,6 +1525,26 @@ mod tests {
             (-1.5, "-$1.50"),
         ] {
             assert_eq!(usd(value), expected, "{value}");
+        }
+    }
+
+    #[test]
+    fn usd_amount_matches_the_app_money_format() {
+        for (value, expected) in [
+            (14022.579542, "$14,022.58"),
+            (1.23456, "$1.23"),
+            (0.2146123, "$0.2146"),
+            (0.000123, "$0.000123"),
+            (0.0125, "$0.0125"),
+            (0.999, "$0.999"),
+            (0.99996, "$1.00"),
+            (0.5, "$0.50"),
+            (0.05, "$0.05"),
+            (0.0, "$0.00"),
+            (-0.2146123, "-$0.2146"),
+            (-1234.5, "-$1,234.50"),
+        ] {
+            assert_eq!(usd_amount(value), expected, "{value}");
         }
     }
 

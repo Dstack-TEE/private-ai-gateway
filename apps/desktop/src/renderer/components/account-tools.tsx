@@ -2,7 +2,7 @@ import { useId } from "react";
 import { ArrowLeftRight, Ellipsis, ExternalLink } from "lucide-react";
 import type { AccountBalance, AccountFunding, AccountImages, AccountScope, ServiceProvider } from "../../shared/contracts";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { currency } from "../lib/format";
+import { formatMoney } from "../lib/format";
 import { Avatar, AvatarFallback, AvatarImage } from "./ui/avatar";
 import { Button } from "./ui/button";
 import { Hint } from "./hint";
@@ -98,9 +98,9 @@ function BillingBalanceButton({ balance, provider, busy, disabled = false, onOpe
   const promoId = useId();
   if (balance.balanceUsd == null) return null;
   const scopeSlug = provider === "phala" ? balance.scope.workspaceSlug : balance.scope.organizationSlug;
-  const amount = currency(Number(balance.balanceUsd));
+  const amount = formatMoney(Number(balance.balanceUsd));
   const canOpen = balance.canTopUp && Boolean(scopeSlug);
-  const promo = balance.grantedUsd != null && Number(balance.grantedUsd) > 0 ? `${currency(Number(balance.grantedUsd))} promo credits` : undefined;
+  const promo = balance.grantedUsd != null && Number(balance.grantedUsd) > 0 ? `${formatMoney(Number(balance.grantedUsd))} promo credits` : undefined;
   const button = <Button type="button" variant="outline" size="sm" className="tabular-nums"
     aria-label={canOpen ? `Current balance: ${amount}. Open billing` : `Current balance: ${amount}`}
     aria-describedby={promo ? promoId : undefined} aria-busy={busy} disabled={disabled || !canOpen}

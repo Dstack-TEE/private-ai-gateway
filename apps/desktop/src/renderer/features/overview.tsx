@@ -4,7 +4,7 @@ import { Link } from "@tanstack/react-router";
 import { Button, buttonVariants } from "../components/ui/button";
 import { StateLabel } from "../components/state-label";
 import { formatMediaUsage, formatTokens } from "../lib/usage-presentation";
-import { currency } from "../lib/format";
+import { formatMoney } from "../lib/format";
 import { Card, CardHeader, CardTitle, CardDescription, CardAction, CardContent } from "../components/ui/card";
 import { Separator } from "../components/ui/separator";
 import { IconButton } from "../components/controls";
@@ -256,7 +256,7 @@ function SessionSummary({ summary, active }: { summary: UsageSummary; active: bo
         // Billed media, once the session has some, goes under the requests, as on the RedPill web.
         ["Requests", active ? summary.requests.toLocaleString() : "—", active ? formatMediaUsage(summary) : ""],
         ["Tokens", active ? formatTokens(totalTokens) : "—"],
-        ["Cost", active ? currency(summary.costUsd) : "—"],
+        ["Cost", active ? formatMoney(summary.costUsd) : "—"],
       ].map(([label, value, detail], index) => <React.Fragment key={label}>
         {index > 0 && <Separator orientation="vertical" className="h-auto self-stretch" />}
         <div className="flex min-w-0 flex-1 flex-col gap-2">

@@ -22,7 +22,7 @@ import { desktopApi } from "../lib/environment";
 import { ChoiceSelect } from "../components/choice-select";
 import type { RequestActivity, UsagePage } from "../../shared/contracts";
 import { useShell } from "../lib/shell";
-import { countOf, currency, formatDay, formatTimestamp } from "../lib/format";
+import { countOf, currency, formatDay, formatMoney, formatTimestamp } from "../lib/format";
 import { VerificationVerdict } from "../components/verification-verdict";
 import { cn } from "../lib/utils";
 import { EmptyState, EvidenceCode, EvidenceTerm, EvidenceValue } from "../components/detail";
@@ -49,7 +49,7 @@ export function UsageRow({ activity, onOpen }: { activity: RequestActivity; onOp
         <code className="block flex-[1_0_100%] truncate text-xs wrap-anywhere text-muted-foreground">{activity.model ?? activity.path}{pause}</code>
       </span>
       <UsageAmount value={usage?.value ?? "—"} unit={usage?.unit ?? "tokens"} pause={pause} />
-      <UsageAmount value={activity.costUsd === undefined ? "—" : currency(activity.costUsd)} unit="cost" pause={pause} className="max-[620px]:hidden @max-[480px]:hidden" />
+      <UsageAmount value={activity.costUsd === undefined ? "—" : formatMoney(activity.costUsd)} unit="cost" pause={pause} className="max-[620px]:hidden @max-[480px]:hidden" />
       <time className="grid min-w-17.5 flex-none text-right text-xs whitespace-nowrap text-muted-foreground tabular-nums max-[620px]:order-4 max-[620px]:flex-[1_0_100%] max-[620px]:pl-11 max-[440px]:pl-0" dateTime={timestamp.toISOString()}><span>{formatDay(timestamp.getTime())}</span><span>{formatTimestamp(timestamp.getTime())}</span></time>
       <span id={actionId} hidden>View receipt</span>
     </ActionItem>
@@ -174,7 +174,7 @@ function UsageStats({ page }: { page?: UsagePage }): React.JSX.Element {
       ? [`${failedOrRejected.toLocaleString()} failed or rejected`, formatMediaUsage(summary)].filter(Boolean).join(" · ")
       : "—"],
     ["Tokens", summary ? formatTokens(totalTokens) : "—", summary ? `${formatTokens(summary.inputTokens)} in · ${formatTokens(summary.outputTokens)} out` : "—"],
-    ["Cost", summary ? currency(summary.costUsd) : "—", "As reported by the service"],
+    ["Cost", summary ? formatMoney(summary.costUsd) : "—", "As reported by the service"],
     ["Protected", forwarded ? `${Math.round(protectedRate * 100)}%` : "—", summary ? `${summary.protected.toLocaleString()} of ${forwarded.toLocaleString()} responses` : "—"],
   ];
   return <div className="mt-4 grid grid-cols-4 gap-4 @max-[800px]/usage:grid-cols-2">

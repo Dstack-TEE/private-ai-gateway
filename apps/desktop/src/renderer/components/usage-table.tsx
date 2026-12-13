@@ -4,7 +4,7 @@ import type { RequestActivity } from "../../shared/contracts";
 import { agentName, formatAudioDuration, hasMediaUsage, outcomeOf, usageParts, usageTokens } from "../lib/usage-presentation";
 import { StateLabel } from "./state-label";
 import { EmptyState } from "./detail";
-import { currency, formatDay, formatTimestamp } from "../lib/format";
+import { formatDay, formatMoney, formatTimestamp } from "../lib/format";
 import { Button } from "./ui/button";
 import { Hint, HoverDetails } from "./hint";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table";
@@ -51,7 +51,7 @@ export function UsageTable({ items, loading, pageIndex, pageSize, total, empty, 
     </div> },
     { accessorKey: "model", header: "Model", cell: ({ row }) => <Hint content={row.original.model ?? row.original.path}><span className="block max-w-48 truncate font-mono text-xs">{row.original.model ?? row.original.path}</span></Hint> },
     { id: "usage", header: "Usage", cell: ({ row }) => <UsageDetails item={row.original} /> },
-    { accessorKey: "costUsd", header: "Cost", cell: ({ row }) => <span className="block text-right tabular-nums">{row.original.costUsd === undefined ? "—" : currency(row.original.costUsd)}</span> },
+    { accessorKey: "costUsd", header: "Cost", cell: ({ row }) => <span className="block text-right tabular-nums">{row.original.costUsd === undefined ? "—" : formatMoney(row.original.costUsd)}</span> },
     { id: "outcome", header: "Result", cell: ({ row }) => { const outcome = outcomeOf(row.original); return <StateLabel tone={outcome.tone} text={outcome.label} />; } },
   ], [onInspect]);
   const table = useTable({ features, data: items, columns, getRowId: (item) => item.id, manualPagination: true, rowCount: total, state: { pagination: { pageIndex, pageSize } } });
