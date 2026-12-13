@@ -438,7 +438,7 @@ fn status(value: &Value) -> String {
                 lines.push(format!("Media: {}", media.join(" | ")));
             }
             if let Some(cost) = usage["costUsd"].as_f64() {
-                lines.push(format!("Reported cost: {} USD", usd(cost)));
+                lines.push(format!("Reported cost: {} USD", usd_amount(cost)));
             }
         }
     }
@@ -878,13 +878,31 @@ fn model_price(row: &Value) -> String {
 /// `Intl.NumberFormat`, it rounds the shortest decimal form of the value half
 /// away from zero, so `5e-7` is `$0.000001`.
 fn usd(value: f64) -> String {
+    usd_rounded(value, 6)
+}
+
+/// A balance or a total as the app's `formatMoney` writes it: cents from $1
+/// up, `$14,022.58`, and below $1 up to four significant digits but never
+/// fewer than two decimals, `$0.2146`, `$0.000123`, `$0.50`.
+fn usd_amount(value: f64) -> String {
+    let text = value.abs().to_string();
+    let places = match text.strip_prefix("0.") {
+        Some(fraction) => fraction.len() - fraction.trim_start_matches('0').len() + 4,
+        None => 2,
+    };
+    usd_rounded(value, places)
+}
+
+/// US dollars rounded to `places` decimals, grouped, with trailing zeros past
+/// the second decimal dropped.
+fn usd_rounded(value: f64, places: usize) -> String {
     let text = value.abs().to_string();
     let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
-    let kept = &fraction[..fraction.len().min(6)];
-    let mut digits = format!("{whole}{kept:0<6}").into_bytes();
+    let kept = &fraction[..fraction.len().min(places)];
+    let mut digits = format!("{whole}{kept:0<places$}").into_bytes();
     if fraction
         .as_bytes()
-        .get(6)
+        .get(places)
         .is_some_and(|digit| *digit >= b'5')
     {
         let carry = digits.iter_mut().rev().all(|digit| {
@@ -896,7 +914,7 @@ fn usd(value: f64) -> String {
             digits.insert(0, b'1');
         }
     }
-    let (whole, fraction) = digits.split_at(digits.len() - 6);
+    let (whole, fraction) = digits.split_at(digits.len() - places);
     let mut grouped = String::new();
     for (index, digit) in whole.iter().enumerate() {
         if index > 0 && (whole.len() - index) % 3 == 0 {
@@ -972,9 +990,9 @@ fn account_lines(account: &Value) -> Vec<String> {
     if let Some(balance) = amount("balanceUsd") {
         let promo = amount("grantedUsd")
             .filter(|granted| *granted > 0.0)
-            .map(|granted| format!(" ({} promo credits)", usd(granted)))
+            .map(|granted| format!(" ({} promo credits)", usd_amount(granted)))
             .unwrap_or_default();
-        lines.push(format!("Balance: {}{promo}", usd(balance)));
+        lines.push(format!("Balance: {}{promo}", usd_amount(balance)));
     }
     let used = account["usedPercent"]
         .as_u64()
@@ -1503,6 +1521,26 @@ mod tests {
             (-1.5, "-$1.50"),
         ] {
             assert_eq!(usd(value), expected, "{value}");
+        }
+    }
+
+    #[test]
+    fn usd_amount_matches_the_app_money_format() {
+        for (value, expected) in [
+            (14022.579542, "$14,022.58"),
+            (1.23456, "$1.23"),
+            (0.2146123, "$0.2146"),
+            (0.000123, "$0.000123"),
+            (0.0125, "$0.0125"),
+            (0.999, "$0.999"),
+            (0.99996, "$1.00"),
+            (0.5, "$0.50"),
+            (0.05, "$0.05"),
+            (0.0, "$0.00"),
+            (-0.2146123, "-$0.2146"),
+            (-1234.5, "-$1,234.50"),
+        ] {
+            assert_eq!(usd_amount(value), expected, "{value}");
         }
     }
 

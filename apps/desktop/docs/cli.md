@@ -923,10 +923,13 @@ the receipt dialog: verdict, request, outcome, network, usage, cost, receipt
 ID, notes and verification details. `status` adds a `Media` line to the
 session usage once the session has billed images, audio, or speech, and prints
 `Warning:` with the check's id, title and spec section for each check that
-passed with a caveat. Costs, here and in the app, are exact to six decimals
-with at least two, such as `$0.40`, `$0.000035`, `$1,234.50` or `-$1.50`; the
-CLI always groups digits in English style, while the app follows the system
-locale.
+passed with a caveat. A request's cost in `usage show`, like prices, is exact
+to six decimals with at least two, such as `$0.40`, `$0.000035` or `-$1.50`.
+Balances, promo credits and the session cost in `status` show cents from $1
+up, such as `$14,022.58`, and below $1 up to four significant digits with at
+least two decimals, such as `$0.2146`, `$0.000123` or `$0.50`. The app writes
+the same figures; the CLI always groups digits in English style, while the app
+follows the system locale.
 
 Usage time filters take Unix seconds or a duration before now, such as `30m`,
 `24h` or `7d`. Without `--since` the CLI covers all records; the app's Usage
