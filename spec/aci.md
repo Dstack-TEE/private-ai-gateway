@@ -579,9 +579,9 @@ ACI binds E2EE public keys into the workload keyset and advertises extension
 versions, but the core `aci/1` specification does not define an E2EE wire
 protocol or require one for conformance. Each version is specified separately.
 
-E2EE v3 is [Oblivious HTTP for attested inference](ohttp.md): a standard
-Oblivious HTTP (RFC 9458) gateway in front of the service's API, sealed to a
-post-quantum key in the attested keyset.
+E2EE v3 is [OHTTP E2EE](ohttp-e2ee.md): a standard Oblivious HTTP
+(RFC 9458) gateway in front of the service's API, sealed to a post-quantum key
+in the attested keyset.
 
 The currently implemented compatibility extension is
 [E2EE v2](e2ee-v2.md), in versions `2` and `2.1`. Its headers, algorithms,

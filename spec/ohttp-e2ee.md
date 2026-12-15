@@ -1,4 +1,4 @@
-# Oblivious HTTP for attested inference (E2EE v3)
+# OHTTP E2EE: Oblivious HTTP for attested inference
 
 > **Version:** E2EE `3`
 > **Status:** draft; not yet served by the reference gateway
@@ -29,7 +29,7 @@ its own users with its own API key: it sees which model and endpoint each
 request uses and bills from the usage the service reports as the stream runs,
 without seeing any content.
 
-In ACI, this protocol is E2EE version `3`, the successor to
+In ACI, OHTTP E2EE is E2EE version `3`, the successor to
 [E2EE v2](e2ee-v2.md).
 
 ## 1. Overview
