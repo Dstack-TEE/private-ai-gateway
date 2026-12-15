@@ -1,39 +1,50 @@
-# E2EE v3
+# Oblivious HTTP for attested inference (E2EE v3)
 
-> **Version:** `3`
+> **Version:** E2EE `3`
 > **Status:** draft; not yet served by the reference gateway
 > **Audience:** client, relay, and service implementers
 > **Conformance language:** MUST, SHOULD, and MAY are used in the RFC 2119 sense
 
-E2EE v3 encrypts the whole HTTP exchange between a client and an attested
-inference service. The client seals its request with
-[Oblivious HTTP](https://www.rfc-editor.org/rfc/rfc9458) to a post-quantum key
-that the service's attestation covers. Only the attested workload can open it,
-and only the client can open the reply. Everything a request carries is
+An ACI service runs a standard [Oblivious HTTP](https://www.rfc-editor.org/rfc/rfc9458)
+(OHTTP) gateway at `/.well-known/ohttp-gateway`, in front of its whole API.
+Requests use Binary HTTP (RFC 9292), streaming uses chunked OHTTP, and the key
+is post-quantum (X-Wing). What this profile adds to plain OHTTP is
+attestation: the client confirms that the gateway's key belongs to the
+attested workload before it trusts it, so the code that decrypts requests is
+known. Standard OHTTP clients, libraries, and relays work with it.
+
+The client seals the whole HTTP exchange. Everything a request carries is
 sealed: method, host, path, headers, and body. Everything a response carries
-is sealed too: status, headers, body, and every event of a stream.
+is sealed too: status, headers, body, and every event of a stream. Only the
+attested workload can open the request, and only the client can open the
+reply.
 
 Anyone between the client and the service, whether a network observer or a
 relay, can forward the exchange but cannot read it, change it, replay it, cut
 it short unnoticed, or answer in the service's name.
 
 Relays are first-class. A relay that only forwards hides the client's IP
-address from the service, as in any Oblivious HTTP deployment. A relay can
-also serve its own users with its own API key: it sees which model and
-endpoint each request uses and bills from the usage the service reports as
-the stream runs, without seeing any content.
+address from the service, as in any OHTTP deployment. A relay can also serve
+its own users with its own API key: it sees which model and endpoint each
+request uses and bills from the usage the service reports as the stream runs,
+without seeing any content.
 
-V3 is standard Oblivious HTTP (RFC 9458) carrying Binary HTTP (RFC 9292), with
-chunked Oblivious HTTP for streaming and the gateway at its standard location
-(RFC 9540). Standard OHTTP clients, libraries, and relays work with it.
+In ACI, this protocol is E2EE version `3`, the successor to
+[E2EE v2](e2ee-v2.md).
 
 ## 1. Overview
 
-The service runs one Oblivious HTTP gateway in front of its whole API. A
-client:
+```text
+            sealed request                       sealed request
+ client  ───────────────────▶  relay  ───────────────────────────▶  OHTTP gateway ─▶ API
+         ◀───────────────────  (optional) ◀──────────────────────   (inside the attested workload)
+            sealed response                      sealed response
+```
 
-1. Gets the v3 key and confirms it through the service's attestation (§2).
-2. Encodes an ordinary API request as Binary HTTP, seals it to that key, and
+A client:
+
+1. Gets the key and confirms it through the service's attestation (§2).
+2. Writes an ordinary API request as Binary HTTP, seals it to the key, and
    posts it to `/.well-known/ohttp-gateway` (§3).
 3. Opens the sealed response, chunk by chunk as it streams in (§4).
 
@@ -49,14 +60,19 @@ travels in one of two places:
 Requests that need no key, such as fetching the attestation report, carry
 none.
 
-Every v3 inference request is served by attested TEE upstreams
-([ACI §1.2](aci.md#12-aggregators)), whatever hostname it arrives on.
+Every inference request through the gateway is served by attested TEE
+upstreams ([ACI §1.2](aci.md#12-aggregators)), whatever hostname it arrives
+on.
+
+This document says "sealed" for what RFC 9458 calls "encapsulated": encrypted
+to the gateway's key, or, for a response, to the key derived from the
+request.
 
 ## 2. Keys
 
-### 2.1 The v3 key
+### 2.1 The gateway key
 
-The service lists its v3 key in `workload_keyset.e2ee_public_keys`
+The service lists its gateway key in `workload_keyset.e2ee_public_keys`
 ([ACI §3.1](aci.md#31-workload-keyset)) and advertises `"3"` in
 `service_capabilities.supported_e2ee_versions`
 ([ACI §4.1](aci.md#41-response)):
@@ -82,36 +98,39 @@ configuration:
 This is the only suite. There is nothing to negotiate, so there is nothing to
 downgrade.
 
-The service also serves this key configuration at
-`GET /.well-known/ohttp-gateway` (RFC 9540 §6), where standard OHTTP clients
-look for it, as a one-entry `application/ohttp-keys` list: the configuration
-behind a 2-byte length (RFC 9458 §3.2).
+The service also serves this key configuration where standard OHTTP clients
+look for it: `GET /.well-known/ohttp-gateway` (RFC 9540 §6) returns a
+one-entry `application/ohttp-keys` list, which is the configuration behind a
+2-byte length (RFC 9458 §3.2).
 
-All replicas of the service share one v3 key, released by an
+All replicas of the service share one gateway key, released by an
 attestation-gated KMS to each attested replica under
 [ACI §3.3](aci.md#33-key-custody-and-replicas) custody, so any replica can
 serve any request.
 
 ### 2.2 Confirming the key
 
-A client trusts a v3 key only after a report verified with its own nonce
-([ACI §9.1](aci.md#91-verify-the-workload-identity)) lists that exact key
-configuration. It then keeps using the key until the keyset's `not_after`.
+A client trusts a gateway key only after an attestation report verified with
+its own nonce ([ACI §9.1](aci.md#91-verify-the-workload-identity)) lists that
+exact key configuration. It then uses the key until the keyset's `not_after`.
 
-The report can be fetched in plaintext or through v3 itself. Through v3, the
-client takes the key configuration from its SDK or from
-`/.well-known/ohttp-gateway` (through its relay, if it uses one), seals
-`GET /v1/aci/attestation?nonce=<nonce>` to it with no credential, and accepts
-the key only if the returned report verifies with that nonce and lists the key
-it sealed to. A key held by anyone other than the
-attested workload cannot pass this check: the only report that lists a key is
-one produced by the workload that holds it. Until the key is confirmed, the
-client sends no credential and no prompt.
+The client can fetch the report in plaintext, or through the gateway itself,
+which keeps a client behind a relay from ever revealing its IP address to the
+service:
 
-Fetching the report through v3 keeps a client behind a relay from ever
-revealing its IP address to the service. When the service answers with an
-`ohttp-key` problem (§4.2), the client fetches the key configuration again and
-confirms it the same way.
+1. Take the key configuration from the SDK, or from
+   `/.well-known/ohttp-gateway` through the relay.
+2. Seal `GET /v1/aci/attestation?nonce=<nonce>` to that key, with no
+   credential, and send it.
+3. Verify the report against the nonce.
+4. Accept the key only if the report lists the key the request was sealed to.
+
+A key held by anyone other than the attested workload cannot pass step 4: the
+only report that lists a key is one produced by the workload that holds it.
+Until the key is confirmed, the client sends no credential and no prompt.
+
+When the gateway answers with an `ohttp-key` problem (§4.3), the client
+fetches the key configuration again and confirms it the same way.
 
 ## 3. Requests
 
@@ -123,21 +142,20 @@ Host: api.example.com
 Content-Type: message/ohttp-chunked-req
 Incremental: ?1
 
-<chunked encapsulated request>
+<sealed request>
 ```
 
-The service accepts both Oblivious HTTP forms:
+The gateway accepts both OHTTP forms:
 
 | Request media type | Format | Response |
 | --- | --- | --- |
-| `message/ohttp-chunked-req` | [Chunked Oblivious HTTP](https://datatracker.ietf.org/doc/draft-ietf-ohai-chunked-ohttp/) §4 and §6.1 | `message/ohttp-chunked-res`, streamed as it is produced |
+| `message/ohttp-chunked-req` | [Chunked OHTTP](https://datatracker.ietf.org/doc/html/draft-ietf-ohai-chunked-ohttp-08) §4 and §6.1 | `message/ohttp-chunked-res`, streamed as it is produced |
 | `message/ohttp-req` | RFC 9458 §4.3 | `message/ohttp-res`, sent once complete |
 
-Clients use the chunked form; it serves buffered and streamed endpoints alike.
-The non-chunked form lets relays that only forward, and only support it, carry
-v3 traffic: every request with its own credential or none works through it,
-and a streamed response arrives in one piece once complete. A relay that holds
-the API key uses the chunked form (§5).
+Clients use the chunked form, which serves buffered and streamed endpoints
+alike. The non-chunked form is for relays that support nothing else: any
+request that carries its own credential, or none, works through it, and a
+streamed response arrives in one piece once complete.
 
 ### 3.2 Sealed request
 
@@ -148,22 +166,23 @@ indeterminate-length), formed exactly as the plaintext request would be:
 | --- | --- |
 | Method, path, query | Those of the API request |
 | Scheme | `https` |
-| Authority | The API hostname the client verified. The service refuses any authority that is not one of its own hostnames. |
-| `Date` | Required. The client's current time (RFC 9110 format). The service accepts it within 300 seconds of its own clock (§6); a missing or unreadable `Date` gets the `date` problem (§4.2). |
+| Authority | The API hostname the client verified. The gateway refuses any authority that is not one of the service's hostnames. |
+| `Date` | Required. The client's current time (RFC 9110 format), accepted within 300 seconds of the service's clock (§6). A missing or unreadable `Date` gets the `date` problem (§4.3). |
 | `Authorization` | The endpoint's usual credential when the client holds the API key. Absent when a relay holds it (§5) or the endpoint needs none. |
 | Other headers and body | Those of the API request |
 
-The service ignores connection-specific fields, `Content-Length`, and trailer
+The gateway ignores connection-specific fields, `Content-Length`, and trailer
 fields in the sealed request. It refuses a sealed request that targets
 `/.well-known/ohttp-gateway` itself, or that carries headers of an earlier
 E2EE version (`X-E2EE-*` or `X-Signing-Algo`).
 
 ### 3.3 What the gateway serves
 
-The gateway opens the request and serves it through the service's API, exactly
-as if it had arrived in plaintext: same endpoints, same credentials, same
-streaming and usage. Inference, model listing, attestation, attested sessions,
-and receipts all work through v3, and so does any endpoint the API adds later.
+The gateway decrypts the request and serves it through the service's API,
+exactly as if it had arrived in plaintext: same endpoints, same credentials,
+same streaming and usage. Inference, model listing, attestation, attested
+sessions, and receipts all work through it, and so does any endpoint the API
+adds later.
 
 When a relay holds the API key, the request reaches only these inference
 endpoints, as a `POST` to exactly one of these paths with no query string:
@@ -187,16 +206,15 @@ account to them.
 
 ## 4. Responses
 
-A response to an encapsulated request is `200` with the response media type
+The gateway answers a sealed request with `200` and the response media type
 of §3.1. A chunked response also carries `Incremental: ?1`, which tells relays
-and proxies to pass each chunk on as it arrives. §5 describes the form a relay
-that holds the API key receives. The body is an encapsulated response whose
-reply key derives from the request's HPKE context and a fresh response nonce.
+and proxies to pass each chunk on as it arrives. A relay that holds the API
+key receives the form described in §5.2 instead.
 
 The sealed content is the Binary HTTP response the API produced: the real
 status, the response headers (including `X-Receipt-Id` and `x-request-id`),
-and the body. In the chunked form, the last chunk is the authenticated final
-chunk, and a response ends only there.
+and the body. The response is sealed to a key derived from the request and a
+fresh response nonce, so only the client that sent the request can open it.
 
 ### 4.1 Buffered and streamed exchanges
 
@@ -204,49 +222,51 @@ Whether a response is buffered or streamed is decided inside the seal, exactly
 as in plaintext: by the request's `stream` member, or by the endpoint when it
 has no streaming form, such as embeddings, rerank, and images.
 
-The service acts on a request only after the whole request has arrived and
-authenticated. A client may send a large body, such as a multipart upload, in
+The gateway acts on a request only after the whole request has arrived and
+decrypted. A client may send a large body, such as a multipart upload, in
 several chunks of up to 16 KiB.
 
 - **Streamed.** Each server-sent event is sealed and sent as soon as the
   endpoint produces it. The final chunk follows the stream's last event.
   Clients parse the Binary HTTP stream, not chunk boundaries.
-- **Buffered.** The service sends the response once the endpoint has produced
+- **Buffered.** The gateway sends the response once the endpoint has produced
   all of it, ending with the final chunk. The client reads the complete
   response, then parses the body as the endpoint's JSON or binary result.
 
-The response nonce leaves the service as soon as the request opens, so relays
-and proxies see the first response bytes at once.
+In the chunked form, the last chunk is the authenticated final chunk, and a
+response ends only there. The response nonce leaves the gateway as soon as
+the request decrypts, so relays and proxies see the first response bytes at
+once.
 
-### 4.2 Error responses
+### 4.2 Errors from the API
 
-Errors after the request opens are sealed responses with the endpoint's usual
-error shape ([ACI §10](aci.md#10-errors)). The client sees the service's real
-error. Nobody else does.
+Errors after the request decrypts are sealed responses with the endpoint's
+usual error shape ([ACI §10](aci.md#10-errors)). The client sees the
+service's real error. Nobody else does.
 
-Requests that do not open, and a stale `Date`, are reported with the standard
-RFC 9458 problem types:
+### 4.3 Requests that do not decrypt
+
+The gateway reports these with the standard RFC 9458 problem types:
 
 | Problem | Response |
 | --- | --- |
-| The key identifier or suite is not the current v3 key | Plain `400`, `application/problem+json`, type `https://iana.org/assignments/http-problem-types#ohttp-key` |
-| Any other request that does not open | Plain `400` with no detail |
+| The key identifier or suite is not the current gateway key | Plain `400`, `application/problem+json`, type `https://iana.org/assignments/http-problem-types#ohttp-key` |
+| Any other request that does not decrypt | Plain `400` with no detail |
 | The sealed `Date` is outside the window | Sealed `400`, `application/problem+json`, type `https://iana.org/assignments/http-problem-types#date`, with the service's `Date` header |
 
 ## 5. Relays that hold the API key
 
 A relay can do more than forward bytes: it can serve its own users and pay for
-their requests with its own API key. V3 lets it do that while its users'
-content stays sealed end to end. In this section, "relay" means a relay that
-holds the API key; a relay that only forwards needs nothing from this
-section.
+their requests with its own API key, while its users' content stays sealed end
+to end. In this section, "relay" means a relay that holds the API key; a relay
+that only forwards needs nothing from this section.
 
 ### 5.1 Forwarding
 
 The user's client seals an inference request (§3.3) without an
-`Authorization` field, in the chunked form. The service rejects an outer
-`Authorization` on a `message/ohttp-req` request. The relay forwards the body
-unchanged and adds three outer headers:
+`Authorization` field, in the chunked form, and sends it to the relay together
+with two labels: the model and the path. The relay forwards the sealed body
+unchanged, with the labels and its own key as outer headers:
 
 ```http
 POST /.well-known/ohttp-gateway HTTP/1.1
@@ -258,24 +278,26 @@ X-E2EE-Model: <model>
 X-E2EE-Path: /v1/chat/completions
 ```
 
-The user's client sends `X-E2EE-Model` and `X-E2EE-Path` to the relay
-alongside the sealed body, so the relay knows what it is forwarding before it
-forwards it. The service opens the request and compares both labels with the
-sealed request: the path with the sealed path, byte for byte, and the model
-with the decoded string value of the `model` field the endpoint routes and
-bills on (the JSON member or the multipart form field). Any difference, or a
-sealed request without a `model`, rejects the request before it reaches a
-model. The relay can therefore rely on the labels for its own
-policy: which models and endpoints its users may call, and what each costs.
+The gateway decrypts the request and checks the labels against it before
+anything reaches a model:
 
-A request carries at most one credential. The service rejects a request that
-has both an outer `Authorization` and a sealed one, and an outer
-`Authorization` without both labels. A request refused before it opens gets
-the plain response of §4.2; everything after uses the stream of §5.2.
+- `X-E2EE-Path` equals the sealed path, byte for byte.
+- `X-E2EE-Model` equals the decoded string value of the sealed `model` field
+  the endpoint routes and bills on: the JSON member, or the multipart form
+  field. A sealed request without a `model` is rejected.
+
+So the relay knows what it forwards, and can apply its own policy from the
+labels: which models and endpoints its users may call, and what each costs.
+
+A request carries at most one credential. The gateway rejects a request that
+has both an outer `Authorization` and a sealed one, an outer `Authorization`
+without both labels, and an outer `Authorization` on a non-chunked
+(`message/ohttp-req`) request. A request refused before it decrypts gets the
+plain response of §4.3; everything after uses the stream of §5.2.
 
 ### 5.2 Response stream
 
-The service answers the relay with `Content-Type: text/event-stream`, for
+The gateway answers the relay with `Content-Type: text/event-stream`, for
 buffered and streamed endpoints alike. Each event is one JSON object:
 
 ```text
@@ -288,7 +310,7 @@ data: {"chunk":"<base64>","usage":{...},"final":true}
 
 | Member | Event | Meaning |
 | --- | --- | --- |
-| `chunk` | every | Base64 of the next bytes of the chunked encapsulated response. The first event's chunk begins with the response nonce. Each event carries one sealed chunk with its length prefix. |
+| `chunk` | every | Base64 of the next bytes of the sealed chunked response. The first event's chunk begins with the response nonce. Each event carries one sealed chunk with its length prefix. |
 | `status` | first | The sealed response's HTTP status. |
 | `request_id` | first | The service's request id, for reconciliation and support. |
 | `usage` | once known | The latest cumulative usage the service has for the request, updated as the upstream reports it: what the service bills if the exchange ends at this event. It is the endpoint's own `usage` object (Chat Completions, Responses, or Messages format). |
@@ -298,7 +320,7 @@ data: {"chunk":"<base64>","usage":{...},"final":true}
 For a buffered response, the events arrive together once the response is
 complete: the first carries the status, and the last carries the request's
 total usage. While a long buffered request runs, such as an image generation,
-the service sends an SSE comment line (`: keep-alive`) every 15 seconds so
+the gateway sends an SSE comment line (`: keep-alive`) every 15 seconds so
 that idle timeouts do not close the connection. Relays and clients ignore
 comment lines.
 
@@ -318,24 +340,24 @@ client receives the same status and usage inside the sealed response.
 
 The sealed `Date` must be within 300 seconds of the service's clock, so a
 captured request expires within minutes. Within that window, every sealed
-request is accepted once: the service records its HPKE encapsulated key
-(`enc`) until its `Date` leaves the window, in a record shared by all replicas,
-and refuses a repeat. A replayed request never reaches the API. (The reference
-gateway keeps this record in its control plane.)
+request is accepted once: the gateway records the request's HPKE encapsulated
+key (`enc`) until its `Date` leaves the window, in a record shared by all
+replicas, and refuses a repeat. A replayed request never reaches the API. The
+reference gateway keeps this record in its control plane.
 
 ## 7. Client behaviour
 
 A conformant client:
 
-- confirms the v3 key through attestation before it sends any credential or
-  prompt (§2.2);
+- confirms the gateway key through attestation before it sends any credential
+  or prompt (§2.2);
 - seals every request with a fresh HPKE context, and never sends the same
-  encapsulated request twice;
+  sealed request twice;
 - on a sealed `date` problem, re-seals the request once with the response's
   `Date`, using a fresh HPKE context;
-- accepts a response only when it authenticates in full: in the chunked
-  form, up to its final chunk. A stream that ends without it has failed, and
-  the client does not act on any part of it, such as a tool call;
+- accepts a response only when it authenticates in full, which in the chunked
+  form means up to its final chunk. A stream that ends without it has failed,
+  and the client does not act on any part of it, such as a tool call;
 - never falls back to an older E2EE version or to plaintext after any error;
 - behind a relay that holds the API key, sets a private random `cache_salt`
   in the sealed body, so its prompt cache is its own
@@ -343,20 +365,19 @@ A conformant client:
 
 ## 8. Receipts
 
-V3 inference requests get [ACI receipts](aci.md#7-inference-receipts) like
-any other inference request:
+Inference requests through the gateway get
+[ACI receipts](aci.md#7-inference-receipts) like any other inference request:
 
-- `request.received.body_hash` covers the encapsulated request bytes, as
-  received.
-- `response.returned.body_hash` covers the encapsulated response bytes, the
+- `request.received.body_hash` covers the sealed request bytes, as received.
+- `response.returned.body_hash` covers the sealed response bytes, the
   `message/ohttp-chunked-res` or `message/ohttp-res` body. For a relay that
   holds the API key, that is the concatenation of the decoded `chunk` values.
 - `model` is the sealed request's model.
 - `X-Receipt-Id` travels inside the sealed response, so the receipt id reaches
   only the client. A client that holds its own API key fetches the receipt
-  through v3 as well. Behind a relay, the receipt belongs to the relay's API
-  key: a client that wants it gives the receipt id to the relay, which fetches
-  it.
+  through the gateway as well. Behind a relay, the receipt belongs to the
+  relay's API key: a client that wants it gives the receipt id to the relay,
+  which fetches it.
 
 ## 9. Security properties
 
@@ -381,33 +402,33 @@ relay:
 - **IP privacy.** A client that reaches the service only through a relay
   never reveals its IP address to the service, and the relay never learns
   what the client asked.
-- **TEE-only.** Every v3 inference request is served by attested TEE
-  upstreams.
+- **TEE-only.** Every inference request through the gateway is served by
+  attested TEE upstreams.
 
-**Scope.** The v3 key is long-lived, as the v2 keys are, so a party that later
-obtained it could open traffic it had recorded. Message sizes and timing are
-visible on the wire, as with any HTTPS API.
+**Scope.** The gateway key is long-lived, as the v2 keys are, so a party that
+later obtained it could open traffic it had recorded. Message sizes and
+timing are visible on the wire, as with any HTTPS API.
 
 ## 10. Errors
 
-V3 adds these sealed error types to [ACI §10](aci.md#10-errors), in its
-error shape:
+The gateway adds these sealed error types to [ACI §10](aci.md#10-errors), in
+its error shape:
 
 | Type | Status | Meaning |
 | --- | --- | --- |
 | `e2ee_invalid_request` | 400 | The sealed message is not a valid Binary HTTP request under §3.2. |
 | `e2ee_replay_detected` | 400 | The request was already accepted (§6). |
-| `e2ee_credential_conflict` | 400 | The request carries both an outer and a sealed credential, or an outer credential without both labels (§5.1). |
+| `e2ee_credential_conflict` | 400 | The request carries both an outer and a sealed credential, or an outer credential without both labels or on a non-chunked request (§5.1). |
 | `e2ee_label_mismatch` | 400 | `X-E2EE-Model` or `X-E2EE-Path` differs from the sealed request (§5.1). |
 | `e2ee_endpoint_not_allowed` | 403 | A relay's API key was used for a path other than an inference endpoint (§3.3). |
 
-The two RFC 9458 problem types of §4.2 cover a wrong key and a stale `Date`.
+The two RFC 9458 problem types of §4.3 cover a wrong key and a stale `Date`.
 
 ## 11. Protocol constants
 
 | Item | Value |
 | --- | --- |
-| Version | `3` |
+| E2EE version | `3` |
 | Gateway | `POST /.well-known/ohttp-gateway` (requests), `GET /.well-known/ohttp-gateway` (key configuration) |
 | Keyset `algo` | `ohttp-xwing-hkdf-sha256-aes-256-gcm` |
 | KEM | `0x647a` (X-Wing) |
@@ -420,10 +441,10 @@ The two RFC 9458 problem types of §4.2 cover a wrong key and a stale `Date`.
 
 ## 12. Earlier versions
 
-V3 replaces the earlier E2EE protocols. [E2EE v2 and v2.1](e2ee-v2.md) remain
-supported through at least February 10, 2027. The pre-ACI legacy scheme
-selected with `X-Signing-Algo` will be retired after v3 ships; its end date is
-announced separately.
+This protocol replaces the earlier E2EE protocols.
+[E2EE v2 and v2.1](e2ee-v2.md) remain supported through at least
+February 10, 2027. The pre-ACI legacy scheme selected with `X-Signing-Algo`
+will be retired after E2EE v3 ships; its end date is announced separately.
 
 ## 13. References
 

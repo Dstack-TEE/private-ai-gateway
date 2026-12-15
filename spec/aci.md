@@ -572,12 +572,16 @@ carry constraints MUST likewise be refused locally.
 ## 6. E2EE Transport Extensions
 
 > **Warning:** E2EE v2 is a temporary compatibility extension and will be
-> replaced by [E2EE v3](e2ee-v3.md). The reference gateway supports v2 through
-> at least February 10, 2027. V2 clients should plan to migrate to v3.
+> replaced by E2EE v3. The reference gateway supports v2 through at least
+> February 10, 2027. V2 clients should plan to migrate to v3.
 
 ACI binds E2EE public keys into the workload keyset and advertises extension
 versions, but the core `aci/1` specification does not define an E2EE wire
 protocol or require one for conformance. Each version is specified separately.
+
+E2EE v3 is [Oblivious HTTP for attested inference](ohttp.md): a standard
+Oblivious HTTP (RFC 9458) gateway in front of the service's API, sealed to a
+post-quantum key in the attested keyset.
 
 The currently implemented compatibility extension is
 [E2EE v2](e2ee-v2.md), in versions `2` and `2.1`. Its headers, algorithms,
