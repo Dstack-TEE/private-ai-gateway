@@ -572,8 +572,8 @@ carry constraints MUST likewise be refused locally.
 ## 6. E2EE Transport Extensions
 
 > **Warning:** E2EE v2 is a temporary compatibility extension and will be
-> replaced by E2EE v3. The reference gateway supports v2 through at least
-> February 10, 2027. V2 clients should plan to migrate once v3 is specified.
+> replaced by [E2EE v3](e2ee-v3.md). The reference gateway supports v2 through
+> at least February 10, 2027. V2 clients should plan to migrate to v3.
 
 ACI binds E2EE public keys into the workload keyset and advertises extension
 versions, but the core `aci/1` specification does not define an E2EE wire
@@ -710,7 +710,7 @@ receipt hashes.
 
 | Event | Required | Fields | Meaning |
 | --- | --- | --- | --- |
-| `request.received` | yes, first | `body_hash` | The request body the workload processed. Plaintext requests hash the wire body. A transport extension defines the restored request bytes hashed after its protection is removed. |
+| `request.received` | yes, first | `body_hash` | The request body the workload processed. Plaintext requests hash the wire body. A transport extension defines which bytes are hashed for its protected requests. |
 | `request.forwarded` | if forwarded | `body_hash` | The exact bytes used for inference after any service-side rewrite (for an aggregator, the bytes forwarded upstream). A rewrite is this hash differing from `request.received`. Absent when the prompt was not forwarded (a §7.5 refusal). |
 | `upstream.verified` | aggregator | §7.5 | The upstream verification outcome for this request (§7.5). |
 | `response.returned` | yes | `body_hash` | The exact response body bytes emitted on the wire — for a §7.5 refusal, the error body served in place of an inference response. For SSE, the raw in-order stream including framing (`data:` lines, delimiters, terminating sentinel). |
