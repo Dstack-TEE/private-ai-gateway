@@ -56,9 +56,8 @@ GitHub signs a release attestation for every immutable release. It names the
 tag, the tag's commit, and the SHA-256 of each asset, and its signer is
 `https://dotcom.releases.github.com`. The tag and assets of an immutable
 release cannot change after publication, and a file that differs from the
-published one fails `verify-asset`. `gh attestation verify` reports no
-attestation for the same files. It looks for build provenance, and the assets
-are extracted values, not build outputs.
+published one fails `verify-asset`. The [public Sigstore check](#verify-the-public-sigstore-record)
+also verifies the Gateway workflow's signature and transparency log entry.
 
 The release attestation does not show how the values were produced. A maintainer
 extracts them from an attestation report and attaches them. Check a deployment
@@ -100,6 +99,44 @@ Observed on 2026-12-10:
 - The launcher image pinned by `gateway-stable-2026-12-07`
   (`sha256:f1036f40…`, launcher tag `0.3.0`) carries build provenance. The digest
   that `gateway-stable-2026-12-01` pins (`sha256:c083ff9e…`) carries none.
+
+### Verify the public Sigstore record
+
+When a Stable prerelease or Rapid release is published, the
+[Gateway release workflow](../.github/workflows/gateway-release.yml) verifies
+GitHub's immutable release attestation. It signs the tag, commit and all three
+file digests together using public Sigstore. GitHub stores the signed bundle
+and Rekor records the signing event. For Stable this can happen days before
+rollout. Use `pap verify` above to check which version is live.
+
+After downloading and checking the files above, run this in Bash. Specify the
+in-toto Release predicate because `gh attestation verify` defaults to build
+provenance. The tag check matters when two releases share a file digest.
+
+```bash
+set -eo pipefail
+repo=Dstack-TEE/private-ai-gateway
+ref="refs/tags/$TAG"
+for asset in measurements.json app_compose.json docker-compose.yml; do
+  gh attestation verify "$TAG/$asset" --repo "$repo" \
+    --cert-identity "https://github.com/$repo/.github/workflows/gateway-release.yml@$ref" \
+    --deny-self-hosted-runners \
+    --predicate-type https://in-toto.io/attestation/release/v0.2 --format json |
+    jq -e --arg tag "$TAG" 'any(.[];
+      .verificationResult.statement.predicate.tag == $tag and
+      (.attestation.bundle.verificationMaterial.tlogEntries | length) > 0)'
+done
+```
+
+For a manually signed release, use `ref=refs/heads/main` in the check above.
+Maintainers can sign an existing immutable release from `main` if its tagged
+commit predates the workflow or the publication run failed. The log records
+the time of signing. Each successful run creates a public entry.
+
+```sh
+gh workflow run gateway-release.yml --repo Dstack-TEE/private-ai-gateway \
+  --ref main -f tag="$TAG"
+```
 
 ## Extract and render
 

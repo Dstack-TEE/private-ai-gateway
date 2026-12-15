@@ -1,0 +1,67 @@
+name: Attest Gateway release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published Gateway release tag
+        required: true
+        type: string
+
+jobs:
+  attest:
+    if: >-
+      github.repository == 'Dstack-TEE/private-ai-gateway' &&
+      github.event.repository.visibility == 'public' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'release' &&
+        (startsWith(github.ref, 'refs/tags/gateway-stable-') || startsWith(github.ref, 'refs/tags/gateway-rapid-'))))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      attestations: write
+      id-token: write
+    steps:
+      - name: Verify the immutable release and extract its signed checksums
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          if [[ ! $TAG =~ ^gateway-(stable|rapid)-[0-9]{4}-[0-9]{2}-[0-9]{2}(-[1-9][0-9]*)?$ ]]; then
+            echo 'Expected a Stable or Rapid Gateway release tag' >&2
+            exit 1
+          fi
+
+          gh release verify "$TAG" --repo "$GITHUB_REPOSITORY" --format json \
+            | jq -e '.verificationResult.statement' > release.json
+          jq -e --arg tag "$TAG" --arg repo "$GITHUB_REPOSITORY" '
+            select(.predicateType == "https://in-toto.io/attestation/release/v0.2")
+            | select(.predicate.tag == $tag and .predicate.repository == $repo)
+            | select(.predicate.purl == "pkg:github/\($repo)@\($tag)")
+            | .predicate.purl as $purl
+            | .predicate + {commit: (.subject[] | select(.uri == $purl) | .digest.sha1)}
+            | select(.commit | test("^[a-f0-9]{40}$"))
+          ' release.json > predicate.json
+          jq -er '
+            [ .subject[] | select(.name != null) ]
+            | select((map(.name) | sort) == ["app_compose.json", "docker-compose.yml", "measurements.json"])
+            | select(all(.[]; .digest.sha256 | test("^[a-f0-9]{64}$")))
+            | .[] | "\(.digest.sha256)  \(.name)"
+          ' release.json > SHA256SUMS
+
+      - name: Sign the release with public Sigstore
+        id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: SHA256SUMS
+          predicate-type: https://in-toto.io/attestation/release/v0.2
+          predicate-path: predicate.json
+
+      - name: Require a Rekor entry in the signed bundle
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: jq -e '.verificationMaterial.tlogEntries | length > 0' "$BUNDLE"
