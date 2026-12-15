@@ -104,14 +104,21 @@ Observed on 2026-12-10:
 
 When a Stable prerelease or Rapid release is published, the
 [Gateway release workflow](../.github/workflows/gateway-release.yml) verifies
-GitHub's immutable release attestation. It signs the tag, commit and all three
-file digests together using public Sigstore. GitHub stores the signed bundle
-and Rekor records the signing event. For Stable this can happen days before
-rollout. Use `pap verify` above to check which version is live.
+GitHub's immutable release attestation and signs two statements with public
+Sigstore, each covering all three file digests:
+
+- an in-toto Release statement with the tag and commit;
+- a `https://github.com/Dstack-TEE/private-ai-gateway/gateway-measurements/v2`
+  statement whose predicate is the release's `measurements.json`, so a verifier
+  can read the measurement values from the signed bundle alone.
+
+GitHub stores the signed bundles and Rekor records each signing event. For
+Stable this can happen days before rollout. Use `pap verify` above to check
+which version is live.
 
 After downloading and checking the files above, run this in Bash. Specify the
-in-toto Release predicate because `gh attestation verify` defaults to build
-provenance. The tag check matters when two releases share a file digest.
+predicate type because `gh attestation verify` defaults to build provenance.
+The tag check matters when two releases share a file digest.
 
 ```bash
 set -eo pipefail
@@ -128,10 +135,23 @@ for asset in measurements.json app_compose.json docker-compose.yml; do
 done
 ```
 
-For a manually signed release, use `ref=refs/heads/main` in the check above.
+To read the measurements from their signed statement, look it up by the compose
+hash, which is the digest of `app_compose.json`:
+
+```bash
+gh attestation verify "$TAG/app_compose.json" --repo "$repo" \
+  --cert-identity "https://github.com/$repo/.github/workflows/gateway-release.yml@$ref" \
+  --deny-self-hosted-runners \
+  --predicate-type https://github.com/Dstack-TEE/private-ai-gateway/gateway-measurements/v2 \
+  --format json |
+  jq -e --arg tag "$TAG" 'first(.[] | .verificationResult.statement.predicate
+    | select(.release == $tag))'
+```
+
+For a manually signed release, use `ref=refs/heads/main` in the checks above.
 Maintainers can sign an existing immutable release from `main` if its tagged
 commit predates the workflow or the publication run failed. The log records
-the time of signing. Each successful run creates a public entry.
+the time of signing. Each successful run creates new public entries.
 
 ```sh
 gh workflow run gateway-release.yml --repo Dstack-TEE/private-ai-gateway \
