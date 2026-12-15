@@ -91,7 +91,7 @@ configuration:
 
 | Field | Value |
 | --- | --- |
-| OHTTP key identifier | One byte chosen by the service. It is separate from the keyset entry's `key_id`. |
+| OHTTP key identifier | A one-byte field the format requires. The service keeps it fixed. It is separate from the keyset entry's `key_id`. |
 | KEM | `0x647a`, MLKEM768-X25519 (X-Wing: ML-KEM-768 + X25519) |
 | Public key | The 1216-byte X-Wing public key |
 | Symmetric algorithms | Exactly one pair: KDF `0x0001` (HKDF-SHA256), AEAD `0x0002` (AES-256-GCM) |
