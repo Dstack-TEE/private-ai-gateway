@@ -427,15 +427,19 @@ announced separately.
 
 ## 13. References
 
-- RFC 9458: Oblivious HTTP.
-- draft-ietf-ohai-chunked-ohttp-08: Chunked Oblivious HTTP Messages.
-- RFC 9540: Discovery of Oblivious Services via Service Binding Records
-  (`/.well-known/ohttp-gateway`).
-- RFC 9292: Binary Representation of HTTP Messages.
-- RFC 9180: Hybrid Public Key Encryption.
-- draft-connolly-cfrg-xwing-kem-11: X-Wing, the hybrid KEM.
-- draft-ietf-hpke-pq-05: post-quantum and hybrid KEMs for HPKE (MLKEM768-X25519,
-  KEM `0x647a`).
-- RFC 9110: HTTP Semantics (`Date`).
-- draft-ietf-httpbis-incremental: Incremental Forwarding of HTTP Messages
-  (`Incremental`).
+- [RFC 9458](https://www.rfc-editor.org/rfc/rfc9458): Oblivious HTTP.
+- [draft-ietf-ohai-chunked-ohttp-08](https://datatracker.ietf.org/doc/html/draft-ietf-ohai-chunked-ohttp-08):
+  Chunked Oblivious HTTP Messages.
+- [RFC 9540](https://www.rfc-editor.org/rfc/rfc9540): Discovery of Oblivious
+  Services via Service Binding Records (`/.well-known/ohttp-gateway`).
+- [RFC 9292](https://www.rfc-editor.org/rfc/rfc9292): Binary Representation of
+  HTTP Messages.
+- [RFC 9180](https://www.rfc-editor.org/rfc/rfc9180): Hybrid Public Key
+  Encryption.
+- [draft-connolly-cfrg-xwing-kem-11](https://datatracker.ietf.org/doc/html/draft-connolly-cfrg-xwing-kem-11):
+  X-Wing, the hybrid KEM.
+- [draft-ietf-hpke-pq-05](https://datatracker.ietf.org/doc/html/draft-ietf-hpke-pq-05):
+  post-quantum and hybrid KEMs for HPKE (MLKEM768-X25519, KEM `0x647a`).
+- [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110): HTTP Semantics (`Date`).
+- [draft-ietf-httpbis-incremental-04](https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-incremental-04):
+  Incremental Forwarding of HTTP Messages (`Incremental`).
