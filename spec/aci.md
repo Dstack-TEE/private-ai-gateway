@@ -1132,8 +1132,8 @@ Limits that remain after every §9 check passes:
   provider and application identity.
 - No non-repudiation: `served_at` is self-asserted, and nothing orders or
   timestamps receipts. Durable proof needs an external transparency log.
-- The service sees client IPs, credentials, and timing. An OHTTP relay
-  (RFC 9458) in front hides the asker.
+- The service sees client IPs, credentials, and timing. A client that sends
+  [OHTTP E2EE](ohttp-e2ee.md) through an OHTTP relay hides its IP.
 
 ## 12. References
 
@@ -1151,7 +1151,8 @@ Referenced for architecture and composition:
 - RFC 9334 — Remote ATtestation procedureS (RATS) architecture; RFC 9711 —
   Entity Attestation Token (EAT); draft-ietf-rats-ar4si — attestation
   results vocabulary.
-- RFC 9458 — Oblivious HTTP, the composable metadata-privacy layer.
+- RFC 9458 — Oblivious HTTP, the transport of [OHTTP E2EE](ohttp-e2ee.md)
+  and its metadata-privacy layer.
 - RFC 9943 / RFC 9942 — SCITT architecture and COSE Receipts, the
   anticipated transparency-log binding.
 - IETF SEAT working group — attested TLS, the anticipated stronger
