@@ -5,10 +5,11 @@
 > **Audience:** client, relay, and service implementers
 > **Conformance language:** MUST, SHOULD, and MAY are used in the RFC 2119 sense
 
-An ACI service runs a standard [Oblivious HTTP](https://www.rfc-editor.org/rfc/rfc9458)
-(OHTTP) gateway at `/.well-known/ohttp-gateway`, in front of its whole API.
-Requests use Binary HTTP (RFC 9292), streaming uses chunked OHTTP, and the key
-is post-quantum (X-Wing). What this profile adds to plain OHTTP is
+An ACI service runs a standard
+[Oblivious HTTP](https://www.rfc-editor.org/rfc/rfc9458) (OHTTP) gateway at
+`/.well-known/ohttp-gateway`, in front of its whole API. Requests use Binary
+HTTP (RFC 9292), streaming uses chunked OHTTP, and the key is post-quantum
+(X-Wing, MLKEM768-X25519). What this profile adds to plain OHTTP is
 attestation: the client confirms that the gateway's key belongs to the
 attested workload before it trusts it, so the code that decrypts requests is
 known. Standard OHTTP clients, libraries, and relays work with it.
@@ -80,7 +81,7 @@ The service lists its gateway key in `workload_keyset.e2ee_public_keys`
 ```json
 {
   "key_id": "<stable-id>",
-  "algo": "ohttp-xwing-hkdf-sha256-aes-256-gcm",
+  "algo": "ohttp-mlkem768-x25519-hkdf-sha256-aes-256-gcm",
   "public_key": "<hex of the OHTTP key configuration>"
 }
 ```
@@ -90,8 +91,8 @@ configuration:
 
 | Field | Value |
 | --- | --- |
-| Key identifier | One byte chosen by the service |
-| KEM | `0x647a`, X-Wing (ML-KEM-768 + X25519) |
+| OHTTP key identifier | One byte chosen by the service. It is separate from the keyset entry's `key_id`. |
+| KEM | `0x647a`, MLKEM768-X25519 (X-Wing: ML-KEM-768 + X25519) |
 | Public key | The 1216-byte X-Wing public key |
 | Symmetric algorithms | Exactly one pair: KDF `0x0001` (HKDF-SHA256), AEAD `0x0002` (AES-256-GCM) |
 
@@ -250,7 +251,7 @@ The gateway reports these with the standard RFC 9458 problem types:
 
 | Problem | Response |
 | --- | --- |
-| The key identifier or suite is not the current gateway key | Plain `400`, `application/problem+json`, type `https://iana.org/assignments/http-problem-types#ohttp-key` |
+| The OHTTP key identifier or suite is not the current gateway key | Plain `400`, `application/problem+json`, type `https://iana.org/assignments/http-problem-types#ohttp-key` |
 | Any other request that does not decrypt | Plain `400` with no detail |
 | The sealed `Date` is outside the window | Sealed `400`, `application/problem+json`, type `https://iana.org/assignments/http-problem-types#date`, with the service's `Date` header |
 
@@ -265,8 +266,8 @@ that only forwards needs nothing from this section.
 
 The user's client seals an inference request (§3.3) without an
 `Authorization` field, in the chunked form, and sends it to the relay together
-with two labels: the model and the path. The relay forwards the sealed body
-unchanged, with the labels and its own key as outer headers:
+with its model and path. The relay forwards the sealed body unchanged and adds
+its own key and two relay headers, `E2EE-Model` and `E2EE-Path`:
 
 ```http
 POST /.well-known/ohttp-gateway HTTP/1.1
@@ -274,24 +275,25 @@ Host: api.example.com
 Content-Type: message/ohttp-chunked-req
 Incremental: ?1
 Authorization: Bearer <relay api key>
-X-E2EE-Model: <model>
-X-E2EE-Path: /v1/chat/completions
+E2EE-Model: <model>
+E2EE-Path: /v1/chat/completions
 ```
 
-The gateway decrypts the request and checks the labels against it before
-anything reaches a model:
+The gateway decrypts the request and checks the relay headers against it
+before anything reaches a model:
 
-- `X-E2EE-Path` equals the sealed path, byte for byte.
-- `X-E2EE-Model` equals the decoded string value of the sealed `model` field
+- `E2EE-Path` equals the sealed path, byte for byte.
+- `E2EE-Model` equals the decoded string value of the sealed `model` field
   the endpoint routes and bills on: the JSON member, or the multipart form
   field. A sealed request without a `model` is rejected.
 
 So the relay knows what it forwards, and can apply its own policy from the
-labels: which models and endpoints its users may call, and what each costs.
+relay headers: which models and endpoints its users may call, and what each
+costs.
 
 A request carries at most one credential. The gateway rejects a request that
 has both an outer `Authorization` and a sealed one, an outer `Authorization`
-without both labels, and an outer `Authorization` on a non-chunked
+without both relay headers, and an outer `Authorization` on a non-chunked
 (`message/ohttp-req`) request. A request refused before it decrypts gets the
 plain response of §4.3; everything after uses the stream of §5.2.
 
@@ -386,10 +388,10 @@ relay:
 
 - **Confidentiality.** The request and response are readable only by the
   client and the attested workload. A relay that holds the API key also sees
-  the labels, status, error class, and usage of §5.
+  the relay headers, status, error class, and usage of §5.
 - **Integrity.** Any change to the request or the response fails
-  authentication, and a label that differs from the sealed request is
-  rejected. Chunks cannot be reordered, dropped, or added.
+  authentication, and a relay header that differs from the sealed request
+  is rejected. Chunks cannot be reordered, dropped, or added.
 - **Authenticity.** Only the workload that holds the attested key can produce
   a response the client accepts; the reply key derives from the client's own
   request.
@@ -397,8 +399,8 @@ relay:
   chunk, or fails authentication as a whole, and the client rejects it.
 - **No replay.** Each request runs at most once (§6).
 - **No downgrade.** One suite, no negotiation, and no fallback.
-- **Post-quantum.** X-Wing combines ML-KEM-768 with X25519, so recorded
-  traffic stays sealed against a future quantum computer.
+- **Post-quantum.** MLKEM768-X25519 (X-Wing) combines ML-KEM-768 with
+  X25519, so recorded traffic stays sealed against a future quantum computer.
 - **IP privacy.** A client that reaches the service only through a relay
   never reveals its IP address to the service, and the relay never learns
   what the client asked.
@@ -418,8 +420,8 @@ its error shape:
 | --- | --- | --- |
 | `e2ee_invalid_request` | 400 | The sealed message is not a valid Binary HTTP request under §3.2. |
 | `e2ee_replay_detected` | 400 | The request was already accepted (§6). |
-| `e2ee_credential_conflict` | 400 | The request carries both an outer and a sealed credential, or an outer credential without both labels or on a non-chunked request (§5.1). |
-| `e2ee_label_mismatch` | 400 | `X-E2EE-Model` or `X-E2EE-Path` differs from the sealed request (§5.1). |
+| `e2ee_credential_conflict` | 400 | The request carries both an outer and a sealed credential, or an outer credential without both relay headers or on a non-chunked request (§5.1). |
+| `e2ee_relay_header_mismatch` | 400 | `E2EE-Model` or `E2EE-Path` differs from the sealed request (§5.1). |
 | `e2ee_endpoint_not_allowed` | 403 | A relay's API key was used for a path other than an inference endpoint (§3.3). |
 
 The two RFC 9458 problem types of §4.3 cover a wrong key and a stale `Date`.
@@ -430,13 +432,13 @@ The two RFC 9458 problem types of §4.3 cover a wrong key and a stale `Date`.
 | --- | --- |
 | E2EE version | `3` |
 | Gateway | `POST /.well-known/ohttp-gateway` (requests), `GET /.well-known/ohttp-gateway` (key configuration) |
-| Keyset `algo` | `ohttp-xwing-hkdf-sha256-aes-256-gcm` |
-| KEM | `0x647a` (X-Wing) |
+| Keyset `algo` | `ohttp-mlkem768-x25519-hkdf-sha256-aes-256-gcm` |
+| KEM | `0x647a` (MLKEM768-X25519, X-Wing) |
 | KDF | `0x0001` (HKDF-SHA256) |
 | AEAD | `0x0002` (AES-256-GCM) |
 | Request media types | `message/ohttp-chunked-req`, `message/ohttp-req` |
 | Response media types | `message/ohttp-chunked-res`, `message/ohttp-res`, or `text/event-stream` for a relay holding the API key |
-| Relay headers | `X-E2EE-Model`, `X-E2EE-Path` |
+| Relay headers | `E2EE-Model`, `E2EE-Path` |
 | `Date` window | 300 seconds |
 
 ## 12. Earlier versions
