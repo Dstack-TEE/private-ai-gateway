@@ -53,6 +53,12 @@ jobs:
             | .[] | "\(.digest.sha256)  \(.name)"
           ' release.json > SHA256SUMS
 
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern measurements.json
+          grep '  measurements.json$' SHA256SUMS | sha256sum -c -
+          jq -e --arg tag "$TAG" --arg compose "$(grep '  app_compose.json$' SHA256SUMS | cut -d' ' -f1)" '
+            .schema == "gateway-measurements/v2" and .release == $tag and .app.compose_hash == $compose
+          ' measurements.json > /dev/null
+
       - name: Sign the release with public Sigstore
         id: attest
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
@@ -61,7 +67,19 @@ jobs:
           predicate-type: https://in-toto.io/attestation/release/v0.2
           predicate-path: predicate.json
 
-      - name: Require a Rekor entry in the signed bundle
+      - name: Sign the release measurements with public Sigstore
+        id: attest-measurements
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: SHA256SUMS
+          predicate-type: https://github.com/Dstack-TEE/private-ai-gateway/gateway-measurements/v2
+          predicate-path: measurements.json
+
+      - name: Require a Rekor entry in each signed bundle
         env:
-          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
-        run: jq -e '.verificationMaterial.tlogEntries | length > 0' "$BUNDLE"
+          RELEASE_BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+          MEASUREMENTS_BUNDLE: ${{ steps.attest-measurements.outputs.bundle-path }}
+        run: |
+          for bundle in "$RELEASE_BUNDLE" "$MEASUREMENTS_BUNDLE"; do
+            jq -e '.verificationMaterial.tlogEntries | length > 0' "$bundle"
+          done
