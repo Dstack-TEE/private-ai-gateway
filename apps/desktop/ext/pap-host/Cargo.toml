@@ -1,0 +1,40 @@
+[package]
+name = "pap-host"
+version = "0.15.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[features]
+mac-app-store = ["private-ai-proxy-core/mac-app-store"]
+
+[dependencies]
+private-ai-proxy-core = { path = "../../core" }
+nsh-core = "=0.10.0"
+nsh-updater = "=0.10.0"
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+tempfile = "3"
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "fs", "process", "io-util", "sync", "time"] }
+arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+tracing = "0.1"
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+auto-launch = "0.6"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-service-management = "0.3"
+objc2-user-notifications = "0.3"
+objc2-foundation = "0.3"
+objc2 = "0.6"
+block2 = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["UI_Notifications"] }
+
+[dev-dependencies]
+nsh-core = { version = "=0.10.0", features = ["declarations"] }
