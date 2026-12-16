@@ -225,7 +225,9 @@ Because that key derives only from the request's HPKE context, a client can
 hand the secret it exported from that context, together with the request's
 `enc`, to another process, which can then open the same sealed response: for
 example, a browser taking over a stream a server started, or a client that
-restarts mid-stream. This needs nothing from the gateway.
+restarts mid-stream. This needs nothing from the gateway. Whoever holds that
+secret can also write responses the client would accept, so the client gives
+it only to a process it trusts as much as itself.
 
 ### 4.1 Buffered and streamed exchanges
 
@@ -307,6 +309,9 @@ without both relay headers, and an outer `Authorization` on a non-chunked
 (`message/ohttp-req`) request. A request refused before it decrypts gets the
 plain response of §4.3; everything after uses the stream of §5.2.
 
+The relay adds its key only to inference requests. Other requests, such as
+fetching the attestation report (§2.2), it forwards as they are.
+
 ### 5.2 Response stream
 
 The gateway answers the relay with `Content-Type: text/event-stream`, for
@@ -352,10 +357,17 @@ client receives the same status and usage inside the sealed response.
 
 The sealed `Date` must be within 300 seconds of the service's clock, so a
 captured request expires within minutes. Within that window, every sealed
-request is accepted once: the gateway records the request's HPKE encapsulated
-key (`enc`) until its `Date` leaves the window, in a record shared by all
-replicas, and refuses a repeat. A replayed request never reaches the API. The
-reference gateway keeps this record in its control plane.
+request is served only once. For each request that decrypts with its `Date`
+in the window, the gateway remembers the request's `enc` (the HPKE value at the
+start of every sealed request) until that `Date` leaves the window, and refuses
+any later request with the same `enc`. All replicas share this record; the
+reference gateway keeps it in its control plane. A replica that cannot reach
+the record refuses the request with a sealed `503`. A replayed request never
+reaches the API.
+
+The `enc` is a reliable way to recognise a request: with X-Wing, a sealed
+request opens only with its own `enc`, so changing the `enc` makes the request
+fail instead of making it look new.
 
 ## 7. Client behaviour
 
@@ -365,8 +377,15 @@ A conformant client:
   or prompt (§2.2);
 - seals every request with a fresh HPKE context, and never sends the same
   sealed request twice;
-- on a sealed `date` problem, re-seals the request once with the response's
-  `Date`, using a fresh HPKE context;
+- on a sealed `date` problem (§4.3), checks whether its own clock is wrong:
+  - If the `Date` inside the sealed response is more than 301 seconds ahead
+    of the client's clock (the 300-second window plus one second for
+    rounding), the client's clock is behind. Its first request was already
+    too old when sent and can never run, so the client re-seals the request
+    once with that `Date` and a fresh HPKE context.
+  - Otherwise the first request may have run, or may still run. The client
+    treats the exchange as failed and does not resend it: resending would let
+    someone on the path who held back the first request make it run twice;
 - accepts a response only when it authenticates in full, which in the chunked
   form means up to its final chunk. A stream that ends without it has failed,
   and the client does not act on any part of it, such as a tool call;
@@ -402,18 +421,17 @@ relay:
 - **Integrity.** Any change to the request or the response fails
   authentication, and a relay header that differs from the sealed request
   is rejected. Chunks cannot be reordered, dropped, or added.
-- **Authenticity.** Only the workload that holds the attested key can produce
-  a response the client accepts; the reply key derives from the client's own
-  request.
+- **Authenticity.** Only the attested workload, or a process the client gave
+  its response secret to (§4), can produce a response the client accepts. The
+  reply key comes from the client's own request.
 - **Completeness.** A response that is cut short has no authenticated final
   chunk, or fails authentication as a whole, and the client rejects it.
-- **No replay.** Each request runs at most once (§6).
+- **No replay.** Each request runs at most once (§6, §7).
 - **No downgrade.** One suite, no negotiation, and no fallback.
 - **Post-quantum.** MLKEM768-X25519 (X-Wing) combines ML-KEM-768 with
   X25519, so recorded traffic stays sealed against a future quantum computer.
 - **IP privacy.** A client that reaches the service only through a relay
-  never reveals its IP address to the service, and the relay never learns
-  what the client asked.
+  never reveals its IP address to the service.
 - **TEE-only.** Every inference request through the gateway is served by
   attested TEE upstreams.
 
