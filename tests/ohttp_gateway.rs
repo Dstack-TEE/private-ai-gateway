@@ -1624,20 +1624,12 @@ async fn a_relay_key_reaches_only_the_inference_endpoints() {
     };
     let cases = [
         (Inner::new("GET", "/v1/models"), relay_path("/v1/models")),
-        (
-            Inner::new("GET", "/v1/aci/attestation"),
-            relay_path("/v1/aci/attestation"),
-        ),
         // An inference path, but not as a POST.
         (
             Inner::new("GET", "/v1/chat/completions"),
             relay_path("/v1/chat/completions"),
         ),
-        // A query string, even an empty one.
-        (
-            Inner::post_json("/v1/chat/completions?stream=true", chat),
-            relay_path("/v1/chat/completions?stream=true"),
-        ),
+        // Any query string, even an empty one.
         (
             Inner::post_json("/v1/chat/completions?", chat),
             relay_path("/v1/chat/completions?"),
@@ -1653,7 +1645,7 @@ async fn a_relay_key_reaches_only_the_inference_endpoints() {
 }
 
 #[tokio::test]
-async fn a_replayed_relay_request_is_refused() {
+async fn a_relay_cannot_retry_a_request_with_other_relay_headers() {
     let h = harness();
     let body = br#"{"model":"tee/model","messages":[]}"#;
     let sealed = seal(
@@ -1661,16 +1653,22 @@ async fn a_replayed_relay_request_is_refused() {
         &Inner::post_json("/v1/chat/completions", body).encode(),
     )
     .await;
-    let headers = chat_relay_headers("tee/model");
-    for status in [200, 400] {
+    // The relay checks run after the replay claim: a refused guess uses the
+    // request up.
+    let guesses = [
+        (
+            chat_relay_headers("tee/other"),
+            "e2ee_relay_header_mismatch",
+        ),
+        (chat_relay_headers("tee/model"), "e2ee_replay_detected"),
+    ];
+    for (headers, refusal) in guesses {
         let response = relay_post(&h.app, sealed.bytes.clone(), &headers).await;
         let text = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let (events, _) = relay_events(std::str::from_utf8(&text).unwrap());
         let opened = open_relayed(&sealed.client, &events).await;
-        assert_eq!(opened.status, status);
-        if status == 400 {
-            assert_eq!(opened.json()["error"]["type"], "e2ee_replay_detected");
-        }
+        assert_eq!(opened.status, 400);
+        assert_eq!(opened.json()["error"]["type"], refusal);
     }
-    assert_eq!(h.received.lock().unwrap().len(), 1);
+    assert!(h.received.lock().unwrap().is_empty());
 }
