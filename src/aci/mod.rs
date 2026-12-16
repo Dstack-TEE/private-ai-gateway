@@ -8,6 +8,7 @@ pub use aci_protocol::{digest, types};
 pub mod e2ee;
 pub mod identity;
 pub mod keys;
+pub mod ohttp;
 pub mod receipt;
 pub mod upstream;
 pub mod verifier;

@@ -37,7 +37,7 @@ use axum::{
 pub use cache_salt::CacheSaltKey;
 pub use completion::CompletionInput;
 pub use config::MiddlewareConfig;
-pub use control::{hash_api_key, ControlClient};
+pub use control::{hash_api_key, ControlClient, ControlError, ReplayClaim};
 pub use request_features::PrefixHashKey;
 
 use std::collections::BTreeMap;
@@ -189,6 +189,15 @@ impl Middleware {
                 Err(control_unavailable_response())
             }
         }
+    }
+
+    /// Claim a sealed OHTTP request's replay id with the control plane.
+    pub async fn claim_replay(
+        &self,
+        replay_id: &str,
+        expires_at: u64,
+    ) -> Result<ReplayClaim, ControlError> {
+        self.control.claim_replay(replay_id, expires_at).await
     }
 
     /// Run the completion flow: consult the control plane, shape

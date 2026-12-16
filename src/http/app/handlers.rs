@@ -114,11 +114,13 @@ fn tee_only_catalog_query(
     }
 }
 
-/// Whether this request's hostname is TEE-only (see `AciService::is_tee_only_host`).
+/// Whether this request may reach only TEE upstreams: every request through
+/// the OHTTP gateway, otherwise per hostname (see `AciService::is_tee_only_host`).
 fn is_tee_only_request(state: &AppState, headers: &HeaderMap) -> bool {
-    state
-        .service
-        .is_tee_only_host(request_host_domain(headers).as_deref())
+    state.sealed
+        || state
+            .service
+            .is_tee_only_host(request_host_domain(headers).as_deref())
 }
 
 /// The hash of the key a catalog request carried, relayed so the control
@@ -350,6 +352,7 @@ pub(super) async fn attestation_report(
             q.version.unwrap_or(1),
             Some(&nonce),
             domain.as_deref(),
+            is_tee_only_request(&state, &headers),
         )
         .await
     {
@@ -461,7 +464,11 @@ pub(super) async fn aci_attestation_report(
     let domain = request_host_domain(&headers);
     match state
         .service
-        .attestation_report_for_domain(q.nonce, domain.as_deref())
+        .attestation_report_for_domain(
+            q.nonce,
+            domain.as_deref(),
+            is_tee_only_request(&state, &headers),
+        )
         .await
     {
         Ok(report) => Json(report).into_response(),

@@ -97,6 +97,7 @@ use crate::middleware::Middleware;
 mod backend;
 mod error_responses;
 mod handlers;
+mod ohttp;
 mod rejected_body;
 mod util;
 mod write_idle_timeout;
@@ -182,6 +183,9 @@ pub struct AppState {
     pub upstream_config: Option<Arc<UpstreamConfigManager>>,
     pub admin_token: Option<String>,
     middleware: Option<Arc<Middleware>>,
+    /// Set on the router behind the OHTTP gateway: every inference request it
+    /// serves is TEE-only, whatever its hostname.
+    sealed: bool,
 }
 
 pub fn build_router(service: Arc<AciService>) -> Router {
@@ -223,7 +227,24 @@ fn build_router_inner(
         upstream_config,
         admin_token,
         middleware,
+        sealed: false,
     };
+    let api = api_router(state.clone());
+    let Some(key) = state.service.ohttp_gateway_key() else {
+        return api;
+    };
+    // The gateway dispatches to its own copy of the API, which has no gateway
+    // route, so a sealed request cannot reach the gateway again.
+    let sealed_api = api_router(AppState {
+        sealed: true,
+        ..state.clone()
+    });
+    let gateway = ohttp::OhttpGateway::new(key, &state, sealed_api);
+    api.merge(gateway.router(state))
+}
+
+/// The API routes, with the layers every API response gets.
+fn api_router(state: AppState) -> Router {
     Router::new()
         .route("/", get(root))
         .route("/health", get(health))
@@ -290,15 +311,19 @@ async fn aci_headers_middleware(
     next: Next,
 ) -> Response {
     let mut resp = next.run(req).await;
-    let headers = resp.headers_mut();
+    stamp_aci_headers(&state.service, resp.headers_mut());
+    resp
+}
+
+/// Set `X-ACI-Version`, and `X-ACI-Keyset-Digest` unless the handler set it.
+fn stamp_aci_headers(service: &AciService, headers: &mut axum::http::HeaderMap) {
     headers.insert(
         HeaderName::from_static("x-aci-version"),
         HeaderValue::from_static("aci/1"),
     );
     if !headers.contains_key("x-aci-keyset-digest") {
-        if let Ok(v) = HeaderValue::from_str(&state.service.workload_keyset_digest()) {
+        if let Ok(v) = HeaderValue::from_str(&service.workload_keyset_digest()) {
             headers.insert(HeaderName::from_static("x-aci-keyset-digest"), v);
         }
     }
-    resp
 }
