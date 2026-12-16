@@ -11,7 +11,7 @@ import { Overview } from "./Overview";
 import { Models } from "./Models";
 import { Agents } from "./Agents";
 import { Usage } from "./Usage";
-import { startUpdates } from "./settings/updates";
+import { startUpdates } from "./settings/update-state";
 import { Settings } from "./Settings";
 
 const titles = { overview: "Overview", agents: "Agents", usage: "Usage", models: "Models", settings: "Settings" };

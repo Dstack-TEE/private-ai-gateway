@@ -7,7 +7,7 @@ import { BYLINE, type AboutLink, type CliRegistration } from "../../shared/contr
 /** The product name the desktop shell is packaged with (`src-tauri/tauri.conf.json`). */
 const PRODUCT_NAME = "Private AI Proxy";
 import { parentDirectory } from "../../renderer/lib/format";
-import { afterReset, changeChannel, checkForUpdates, checks, ready, restartable, restartToUpdate, statusLabel, updates } from "./updates";
+import { afterReset, changeChannel, checkForUpdates, checks, ready, restartable, restartToUpdate, statusLabel, updates } from "./update-state";
 import { Choice, Code, confirm, failure, List, Notice, operation, Row, SectionTitle } from "./controls";
 
 /** The installed version, the update channel and Restart to Update. */
