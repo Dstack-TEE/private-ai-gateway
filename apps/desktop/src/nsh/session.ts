@@ -1,4 +1,4 @@
-import { batch, platform, setColorScheme, signal } from "nsh";
+import { UrlScheme, batch, platform, setColorScheme, signal } from "nsh";
 import { LOADING_STATE, type AppState, type DesktopApi, type DistributionCapabilities } from "../shared/contracts";
 import type { WebSession } from "../renderer/backends/create-api";
 import { errorMessage } from "../renderer/lib/error-message";
@@ -26,17 +26,21 @@ export function report(error: unknown) {
   notify(errorMessage(error));
 }
 
+export function webAddress() {
+  return new URL(UrlScheme.url() ?? "/", document.baseURI);
+}
+
 function readLocation() {
-  const route = window.location.pathname.slice(1);
+  const route = webAddress().pathname.slice(1);
   page.set(pages.find((candidate) => candidate === route) ?? "overview");
-  section.set(new URLSearchParams(window.location.search).get("section") ?? "");
+  section.set(webAddress().searchParams.get("section") ?? "");
 }
 
 export function navigate(next: Page, panel = "") {
   if (isWeb) {
     const path = next === "overview" ? "/" : "/" + next;
     const query = panel ? "?section=" + encodeURIComponent(panel) : "";
-    window.history.pushState(null, "", path + query);
+    UrlScheme.setUrl(path + query, { history: "push" });
   }
   batch(() => {
     section.set(panel);
@@ -113,14 +117,16 @@ export function signOut() {
 export function initialize() {
   let end: (() => void) | undefined;
   let disposed = false;
+  let removeHistory: (() => void) | undefined;
   if (isWeb) {
     readLocation();
-    window.addEventListener("popstate", readLocation);
+    removeHistory = UrlScheme.on("change", readLocation);
   }
   async function load() {
     const backend = isWeb ? await import("../renderer/backends/http-api") : await import("./native");
     if (disposed) return;
-    const instance = backend.createBackend();
+    const instance = await backend.createBackend();
+    if (disposed) return;
     api = instance.desktopApi;
     capabilities = instance.distributionCapabilities;
     session = instance.session;
@@ -138,7 +144,7 @@ export function initialize() {
   });
   return () => {
     disposed = true;
-    if (isWeb) window.removeEventListener("popstate", readLocation);
+    removeHistory?.();
     end?.();
     disconnect();
   };

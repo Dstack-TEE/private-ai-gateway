@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "packages": [
+    {
+      "name": "pap-host",
+      "version": "0.15.0",
+      "path": "./ext/pap-host",
+      "module": "pap-host"
+    }
+  ]
+}

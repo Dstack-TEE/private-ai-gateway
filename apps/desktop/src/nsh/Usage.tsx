@@ -1,3 +1,5 @@
+import { UrlScheme } from "nsh";
+import { webAddress } from "./session";
 import { cleanup, computed, effect, resource, signal, Text, untracked, View, type JSX } from "nsh";
 import { DatePicker } from "nsh/base";
 import type { UsagePage, UsageQuery } from "../shared/contracts";
@@ -13,7 +15,7 @@ import { DEFAULT_FILTERS, formatUsageSearch, parseUsageSearch, USAGE_PATH, type 
 
 /** The filters the web UI's address names while it shows Usage; the defaults on the desktop. */
 function addressFilters(): UsageFilters {
-  return isWeb && window.location.pathname === USAGE_PATH ? parseUsageSearch(window.location.search) : DEFAULT_FILTERS;
+  return isWeb && webAddress().pathname === USAGE_PATH ? parseUsageSearch(webAddress().search) : DEFAULT_FILTERS;
 }
 
 /** Usage history: filters, totals, a chart by model and the paged records with their receipts. */
@@ -33,18 +35,17 @@ export function Usage(): JSX.Element {
   const update = (next: Partial<UsageFilters>) => {
     const filters = { ...current(), ...next };
     current.set(filters);
-    if (isWeb && window.location.pathname === USAGE_PATH) {
+    if (isWeb && webAddress().pathname === USAGE_PATH) {
       const search = formatUsageSearch(filters);
-      if (search !== window.location.search) window.history.pushState(null, "", USAGE_PATH + search);
+      if (search !== webAddress().search) UrlScheme.setUrl(USAGE_PATH + search, { history: "push" });
     }
   };
   if (isWeb) {
     // Back and Forward between filters, and a link edited in the address bar.
     const restore = () => {
-      if (window.location.pathname === USAGE_PATH) current.set(parseUsageSearch(window.location.search));
+      if (webAddress().pathname === USAGE_PATH) current.set(parseUsageSearch(webAddress().search));
     };
-    window.addEventListener("popstate", restore);
-    cleanup(() => window.removeEventListener("popstate", restore));
+    cleanup(UrlScheme.on("change", restore));
   }
   const filters = computed((): UsageQuery => {
     const { since, until } = usageDateBounds(range());

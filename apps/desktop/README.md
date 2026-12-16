@@ -44,8 +44,10 @@ Working on it:
 
 | Path | Responsibility |
 | --- | --- |
-| `src/renderer` | React UI and native-window content |
-| `src-tauri` | Tauri application, system integration, tray, menus, dialogs, updates |
+| `src/nsh` | Native Shell TSX screens shared by the desktop and browser |
+| `src/renderer` | Shared transport, formatting helpers, assets and legacy React sources |
+| `ext/pap-host` | Native Shell Rust bridge, operating system integration and updates |
+| `src-tauri` | Installer metadata, artwork and the legacy Tauri shell |
 | [`cli`](cli/README.md) | The `pap` CLI, the only command-line surface (arguments, output, completions), ACI relying-party verifier, local streaming proxy, and the `private-ai-proxy-service` entry point |
 | `core` | Client side shared by the app, CLI and background service: contracts, the management API and its client, the local endpoint, the `config.toml` model, paths |
 | `runtime` | Persistent background service: controller, settings files, the management API server, verifier sessions, usage, account login, web UI |
@@ -174,7 +176,8 @@ Requirements:
 - Node.js 22.22.2 or later in the 22.x series, 24.15.0 or later in the 24.x series, or 26 and newer
 - npm 12.2.3
 - Rust 1.100.1 with rustfmt and clippy
-- Tauri platform dependencies for the host OS
+- [Native Shell 0.10.0](https://nsh.dev/docs/installation), including the web component
+- macOS 14+, Windows 10 1809+, or Linux with GTK 4.14+ and WebKitGTK 6 development packages
 - Xcode 26 or newer when generating the adaptive macOS icon
 
 Install dependencies and run the desktop app:
@@ -203,17 +206,19 @@ and write build output to `apps/desktop/target` unless `CARGO_TARGET_DIR` is set
 Tauri, its sidecars, and the standalone CLI therefore resolve one dependency
 graph and reuse one build cache.
 
-The Tauri development server is only the renderer transport used by
-`tauri dev`. The same renderer, built with `npm run build:web`, is the web UI
-the background service serves (see [the CLI guide](docs/cli.md#web-ui)); it talks
-to the real service, never to a mock desktop runtime, and there are no
-screenshot-specific production branches.
+Native Shell loads `src/nsh/App.tsx` on desktop and web. The desktop target links
+`ext/pap-host` as a separate Cargo workspace. The browser uses the existing
+same-origin API and event stream. Run `npm run build:web` before building the service
+to embed the site. See [Web UI](docs/cli.md#web-ui) for sign-in and
+[packaging](packaging/nsh/README.md) for release prerequisites.
 
 ## Verification
 
 Run the focused checks from `apps/desktop`:
 
 ```bash
+nsh check .
+nsh test .
 npm run check
 npm run test:release
 

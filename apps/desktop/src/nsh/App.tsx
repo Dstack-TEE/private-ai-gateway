@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, effect, Image, mount, platform, Scroll, signal, Text, View, windowSize } from "nsh";
+import { cleanup, colorScheme, effect, Image, mount, Scroll, signal, Text, View, windowSize } from "nsh";
 import { Application, currentWindow, Tray, Window } from "nsh/desktop";
 import { Button } from "nsh/base";
 import lightIcon from "../renderer/brand/app-icon-light.png";
@@ -99,9 +99,7 @@ function Desktop() {
   }
   cleanup(Application.on("reopen", () => win.focus()));
   cleanup(win.on("closePress", () => {
-    // Linux panels may have no StatusNotifier host to restore the window.
-    if (platform.os === "linux") Application.quit();
-    else win.hide();
+    void api.closeWindow?.().catch(report);
   }));
   effect(() => {
     const protection = state().protection;

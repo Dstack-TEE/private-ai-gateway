@@ -1,25 +1,26 @@
-import { Application, Window } from "nsh/desktop";
-import { call, distribution, drainEvents } from "pap-host";
+import { Application } from "nsh/desktop";
+let PapHost: typeof import("pap-host").PapHost;
 import { createDesktopApi, type Backend, type UiPlatform, type UiTransport } from "../renderer/backends/create-api";
 import { UNAVAILABLE_STATE } from "../shared/contracts";
-import type { UiEvent, UiEventPayloads } from "../shared/contracts";
+import type { DownloadEvent, UiEvent, UiEventPayloads } from "../shared/contracts";
 
 async function invoke<T>(method: string, params: object = {}): Promise<T> {
-  const result = await call(method, JSON.stringify(params));
+  const result = await PapHost.call(method, JSON.stringify(params));
   return JSON.parse(result);
 }
 
 type Message = { [E in UiEvent]: { event: E; payload: UiEventPayloads[E] } }[UiEvent];
 
-function eventStream(): UiTransport["subscribe"] {
+function eventStream(onProgress: (event: DownloadEvent) => void): UiTransport["subscribe"] {
   const listeners = new Set<(message: Message) => void>();
   let running = false;
   async function next() {
     running = true;
     try {
-      const messages: Message[] = JSON.parse(await drainEvents());
+      const messages: (Message | { event: "pap://download"; payload: DownloadEvent })[] = JSON.parse(await PapHost.drainEvents());
       for (const message of messages) {
-        for (const listener of listeners) listener(message);
+        if (message.event === "pap://download") onProgress(message.payload);
+        else for (const listener of listeners) listener(message);
       }
     } catch {
       for (const listener of listeners) listener({ event: "pap://state", payload: UNAVAILABLE_STATE });
@@ -38,14 +39,23 @@ function eventStream(): UiTransport["subscribe"] {
   };
 }
 
-export function createBackend(): Backend {
-  const subscribe = eventStream();
+export async function createBackend(): Promise<Backend> {
+  PapHost = (await import("pap-host")).PapHost;
+  let download: ((event: DownloadEvent) => void) | undefined;
+  const subscribe = eventStream((event) => download?.(event));
   const transport: UiTransport = { call: (method, ...[params]) => invoke(method, params), subscribe };
   const platform: UiPlatform = {
     getAppVersion: () => invoke("get_app_version"),
     showEditMenu: (editable) => invoke("show_edit_menu", { editable }),
     setUpdateChannel: (channel) => invoke("set_update_channel", { channel }),
-    prepareUpdate: () => invoke("prepare_update"),
+    prepareUpdate: async (onDownload) => {
+      download = onDownload;
+      try {
+        return await invoke("prepare_update");
+      } finally {
+        download = undefined;
+      }
+    },
     restartToUpdate: (version) => invoke("restart_to_update", { version }),
     getCliRegistration: () => invoke("get_cli_registration"),
     setCliRegistration: (installed) => invoke("set_cli_registration", { installed }),
@@ -57,7 +67,7 @@ export function createBackend(): Backend {
     onNavigate: () => () => undefined,
     onActionFailure: () => () => undefined,
     onCheckForUpdates: (listener) => subscribe("pap://check-for-updates", listener),
-    closeWindow: async () => Window.get("main")?.hide(),
+    closeWindow: () => invoke("close_window"),
     quit: async () => Application.quit(),
     relaunch: () => invoke("relaunch_app"),
     copyText: (text, secret = false) => invoke("copy_text", { text, secret }),
@@ -77,7 +87,7 @@ export function createBackend(): Backend {
   };
   return {
     desktopApi: createDesktopApi(transport, platform),
-    distributionCapabilities: JSON.parse(distribution()),
+    distributionCapabilities: JSON.parse(PapHost.distribution()),
     session: undefined,
     windowFocus: undefined,
   };

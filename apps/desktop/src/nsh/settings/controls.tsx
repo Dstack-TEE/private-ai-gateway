@@ -153,12 +153,12 @@ export function Notice(props: { text: string | undefined; tone?: "danger" | "war
   } as const;
   return <If when={Boolean(props.text)}>
     <View class={`my-2 rounded-lg border px-3 py-2 ${tones[props.tone ?? "danger"]}`} role={props.tone === "danger" || !props.tone ? "alert" : "status"}>
-      <Text class="select-text whitespace-pre-wrap text-sm">{props.text ?? ""}</Text>
+      <Text class="select-text text-sm">{props.text ?? ""}</Text>
     </View>
   </If>;
 }
 
 /** A value shown in monospace, selectable, wrapping anywhere. */
 export function Code(props: { text: string }): JSX.Element {
-  return <Text class="select-text break-all rounded-md bg-slate-100 px-2 py-1 font-mono text-xs text-slate-800 dark:bg-slate-800 dark:text-slate-200">{props.text}</Text>;
+  return <Text class="select-text rounded-md bg-slate-100 px-2 py-1 font-mono text-xs text-slate-800 dark:bg-slate-800 dark:text-slate-200">{props.text}</Text>;
 }
