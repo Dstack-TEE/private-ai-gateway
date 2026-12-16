@@ -75,7 +75,7 @@ jobs:
           restore-keys: pap-mas-verify-v3-${{ runner.os }}-
       - run: xcodebuild -version
       - uses: ./.github/actions/desktop-node # zizmor: ignore[ self-repository ]
-      # Desktop Tauri (desktop-native.yml) runs `npm run check`, the release
+      # Desktop verification (desktop-native.yml) runs `npm run check`, the release
       # script tests and cargo fmt for the same changes; this job covers what
       # only compiles on macOS.
       - name: Check the App Store smoke script
@@ -85,10 +85,10 @@ jobs:
         working-directory: apps/desktop
         run: |
           npm run build:sidecars:debug
-          cargo clippy --locked --all-targets --package private-ai-proxy-desktop -- -D warnings
-          cargo test --locked --package private-ai-proxy-desktop
+          cargo clippy --all-targets --manifest-path ext/pap-host/Cargo.toml -- -D warnings
+          cargo test --manifest-path ext/pap-host/Cargo.toml
           cargo test --locked --package private-ai-proxy-core --lib -- --ignored launchd_round_trip
-      - name: Stage Tauri sidecars
+      - name: Stage App Store sidecars
         working-directory: apps/desktop
         env:
           PAP_DISTRIBUTION: mac-app-store
@@ -101,10 +101,8 @@ jobs:
           cargo clippy --locked --all-targets --package private-ai-proxy-runtime --features mac-app-store -- -D warnings
           cargo test --locked --package private-ai-proxy-core --features mac-app-store
           cargo test --locked --package private-ai-proxy-runtime --features mac-app-store
-          TAURI_CONFIG="$(cat src-tauri/tauri.appstore.conf.json)"
-          export TAURI_CONFIG
-          cargo clippy --locked --all-targets --package private-ai-proxy-desktop --features mac-app-store -- -D warnings
-          cargo test --locked --package private-ai-proxy-desktop --features mac-app-store
+          cargo clippy --all-targets --manifest-path ext/pap-host/Cargo.toml --features mac-app-store -- -D warnings
+          cargo test --manifest-path ext/pap-host/Cargo.toml --features mac-app-store
 
   # A manual run's build number, 99999.<run number>, is above every release
   # build (100 + <Desktop release run number>), since ASC may compare a new
@@ -237,8 +235,8 @@ jobs:
         run: |
           set -euo pipefail
           npm run dist:app-store -- --bundles app
-          app_bundle="$(find target/universal-apple-darwin/release/bundle/macos -maxdepth 1 -type d -name '*.app' -print -quit)"
-          test -n "$app_bundle"
+          app_bundle="$(find target/nsh/mac-app-store/universal-apple-darwin/release/bundle/macos -maxdepth 1 -type d -name '*.app' -print -quit)"
+          test -s "$app_bundle/Contents/Resources/nsh/bundle.nshc"
           echo "APPLE_APP_STORE_APP=$PWD/$app_bundle" >> "$GITHUB_ENV"
       - name: Smoke test App Store runtime
         working-directory: apps/desktop

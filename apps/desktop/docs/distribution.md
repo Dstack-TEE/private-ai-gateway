@@ -12,7 +12,7 @@ Gateway server. Build and submission instructions live in [Mac App Store](mac-ap
 | macOS Open at login | `SMAppService.mainAppService` | Same | Shared; explicit user action only |
 | Windows / Linux Open at login | App's tray startup. On by default once on Windows. | Not a MAS target | Platform difference |
 | Start background service at login | systemd user service on Linux, launchd user agent on macOS | Unavailable | Background service startup and crash recovery |
-| Minimum macOS | 13.0 | 13.0 | Shared SMAppService requirement |
+| Minimum macOS | 14.0 | 14.0 | Native Shell requirement |
 | Agent discovery, config projection, token issuance / revocation | Shared projector | Same | Shared |
 | Home filesystem access | Ordinary Home | NSOpenPanel selection and persistent security-scoped bookmark | Sandbox requirement |
 | Agent credentials | Bundled helper / native file reference | Authorized Home token files / native file reference | Sandbox parent boundary |
@@ -707,13 +707,11 @@ installs still use the selected feed and verified release package.
 
 Native package versions keep prereleases ordered before their stable release:
 DEB and RPM `x.y.z~beta.n` (RPM release `1`, no epoch) and Arch `x.y.zbeta.n`.
-Tauri writes the SemVer string verbatim, so the package job repackages the
-Tauri DEB payload as DEB, RPM and Arch packages with
-[nfpm](https://nfpm.goreleaser.com/), GoReleaser's packager. It uses the
-executable from Tauri's RPM in the RPM package so Tauri selects the right
-update format. Older desktop RPMs that shipped the DEB executable need a
+[nfpm](https://nfpm.goreleaser.com/) packages the Native Shell runner,
+its adjacent nsh/ resources and PAP sidecars in /usr/lib/org.dstack.private-ai-proxy,
+with command links in /usr/bin. Older desktop RPMs that shipped the DEB executable need a
 one-time [manual RPM upgrade](../../../docs/private-ai-proxy-install.md#verify-linux-packages).
-nfpm also builds the CLI packages (`scripts/package-linux.mjs`). It writes a
+nfpm also builds the CLI packages (scripts/package-linux.mjs). It writes a
 SemVer prerelease with a tilde, which sorts before the release in dpkg (Debian Policy 5.6.12) and
 rpm (Fedora versioning guidelines). Its archlinux packager drops the
 prerelease from `pkgver`, so Arch packages get the pacman form instead, which
@@ -727,7 +725,7 @@ restarts the active systemd user service. A backend outside that service
 keeps running its old build until it stops. Run `pap service restart` as
 the owning user to switch it to the new build. Package metadata (name,
 maintainer, homepage and the desktop description) comes from the brand
-configuration, as Tauri's does, and every entry carries the commit time (or
+configuration, and every entry carries the commit time (or
 `SOURCE_DATE_EPOCH`), so pacman's file checks match.
 
 Removing a package runs its uninstall cleanup, including when APT or DNF

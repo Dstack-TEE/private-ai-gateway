@@ -8,6 +8,7 @@ import {
 } from "./distribution.mjs";
 import { versionRelease } from "./release-channel.mjs";
 import { releaseConfig } from "./release-config.mjs";
+import { stageStoreProject } from "./package-app-store.mjs";
 import { packageLinux } from "./nsh-linux.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -46,18 +47,6 @@ if (!host?.path || (host.targets && !host.targets.includes(platform))) throw new
 if (manifest.updater) throw new Error("PAP distributes updates through its signed desktop feeds");
 if (host.features?.includes("mac-app-store")) throw new Error("The packaging script selects the App Store feature");
 
-// Give the Store build its own feature selection, lockfile and generated Cargo workspace.
-async function storeProject(scratch) {
-  const project = path.join(scratch, "store");
-  await cp(path.join(root, "src"), path.join(project, "src"), { recursive: true });
-  for (const dependency of Object.values(manifest.dependencies)) {
-    if (dependency.path) dependency.path = path.relative(project, path.resolve(root, dependency.path));
-  }
-  host.features = [...(host.features ?? []), "mac-app-store"];
-  await writeFile(path.join(project, "nsh.json"), JSON.stringify(manifest));
-  return project;
-}
-
 const run = (command, args, environment = env) => execFileSync(command, args, { cwd: root, env: environment, stdio: "inherit" });
 run(process.execPath, ["scripts/bundle-sidecars.mjs"]);
 if (platform === "macos") run(process.execPath, ["scripts/prepare-macos-icon.mjs"]);
@@ -65,12 +54,12 @@ const staging = path.join(root, "target/nsh", distribution);
 await mkdir(staging, { recursive: true });
 const scratch = await mkdtemp(path.join(staging, ".package-"));
 try {
-  const project = store ? await storeProject(scratch) : root;
+  const project = store ? await stageStoreProject(scratch, manifest) : root;
   const arch = { "aarch64-apple-darwin": "arm64", "x86_64-apple-darwin": "x86_64", [UNIVERSAL_MACOS_TARGET]: "universal" }[target];
   run(env.NSH_BIN || "nsh", [
     "package", project, "--target", platform, "--out", scratch,
     "--name", productName, "--id", identifier, "--app-version", version,
-    "--icon", path.join(root, "src-tauri/icons/icon.png"),
+    "--icon", path.join(project, "src-tauri/icons/icon.png"),
     ...(arch ? ["--arch", arch] : []),
   ]);
   const mac = platform === "macos";
@@ -83,7 +72,10 @@ try {
   // NSH 0.10 strips punctuation from Unix executable names and keeps spaces on Windows.
   const executable = productName.replace(/[^a-zA-Z0-9]/g, "");
   if (platform === "linux") {
-    await packageLinux({ directory, executable, identifier, version, env, updater: release.plugins?.updater });
+    await packageLinux({
+      directory, executable, identifier, version, env, updater: release.plugins?.updater,
+      sidecars: path.join(root, "src-tauri/binaries"), output: path.join(root, "release"),
+    });
   } else {
     // Keep Cargo's own build products separate from the prebuilt NSH runner.
     const output = path.join(staging, target || "", "release");
@@ -94,8 +86,7 @@ try {
     await rm(payload, { recursive: true, force: true });
     await cp(resources, payload, { recursive: true });
     const bundle = { ...release.bundle, resources: { [payload]: "nsh/" } };
-    if (mac) bundle.macOS = { ...bundle.macOS, minimumSystemVersion: "14.0" };
-    else bundle.windows = { ...bundle.windows, webviewInstallMode: { type: "skip" } };
+    if (!mac) bundle.windows = { ...bundle.windows, webviewInstallMode: { type: "skip" } };
     const config = path.join(output, "nsh.bundle.json");
     await writeFile(config, JSON.stringify({ ...release, bundle }));
     run(process.execPath, [

@@ -89,7 +89,7 @@ APPLE_APP_STORE_BUILD_NUMBER=1 npm run dist:app-store -- --bundles app
 
 The build number in the example is not an ASC reservation. The dedicated
 Tauri overlay disables native updates and produces an app rather than a DMG.
-The packaging script checks identifier, Developer Tools category, macOS >=13,
+The packaging script checks identifier, Developer Tools category, macOS >=14,
 versions, exact executable inventory, both architectures, and profile validity
 before signing children, app, then installer. The app receives App Sandbox,
 network client/server, user-selected read/write, app-scoped bookmark and
@@ -190,7 +190,7 @@ References: [SDK requirements](https://developer.apple.com/support/third-party-S
   slices. Test both architectures through a development-signed build or
   TestFlight; a Mac App Store distribution-signed app cannot run directly before
   App Store processing.
-- Confirm macOS 13+ login registration requires a user toggle, approval-required
+- Confirm macOS 14+ login registration requires a user toggle, approval-required
   status opens System Settings, disabling unregisters, and login opens quietly.
 - Follow the linked activation flow from both Overview and Agents: their Enable
   buttons share the same action and query. Before Enable, no picker or Home scan

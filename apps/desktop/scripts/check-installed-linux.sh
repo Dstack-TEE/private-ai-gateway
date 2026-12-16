@@ -6,7 +6,7 @@ if dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q 'install ok ins
   echo 'Refusing to replace an existing installation'
   exit 1
 fi
-scratch=$(mktemp -d "$RUNNER_TEMP/tauri-installed.XXXXXX")
+scratch=$(mktemp -d "$RUNNER_TEMP/pap-installed.XXXXXX")
 read -r -a binaries <<< "$PAP_BINARIES"
 read -r -a aliases <<< "$PAP_ALIASES"
 cleanup() {
@@ -30,6 +30,8 @@ curl -fsSL -o "$scratch/stable.deb" "$stable_url"
 sudo apt-get install -y "$scratch/stable.deb"
 sudo dpkg -i "$deb"
 test "$(dpkg-query -W -f='${Version}' "$package")" = "$(dpkg-deb -f "$deb" Version)"
+test -s /usr/lib/org.dstack.private-ai-proxy/nsh/bundle.nshc
+test -s /usr/lib/org.dstack.private-ai-proxy/nsh/app.json
 node scripts/packaged-sidecars-smoke.mjs /usr/bin
 # Install again over the running app and backend, as later in-app updates do.
 xvfb-run -a dbus-run-session -- node scripts/native-backend-smoke.mjs /usr/bin sudo dpkg -i "$deb"
