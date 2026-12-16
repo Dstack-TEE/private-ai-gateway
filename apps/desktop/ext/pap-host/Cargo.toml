@@ -36,6 +36,7 @@ objc2 = "0.6"
 block2 = "0.6"
 
 [target.'cfg(windows)'.dependencies]
+windows-registry = "0.101"
 windows = { version = "0.62", features = ["UI_Notifications"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

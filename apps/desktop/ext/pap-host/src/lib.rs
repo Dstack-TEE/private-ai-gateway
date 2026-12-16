@@ -161,6 +161,10 @@ impl Host for Native {
 async fn host() -> Native {
     static HOST: tokio::sync::OnceCell<Native> = tokio::sync::OnceCell::const_new();
     HOST.get_or_init(|| async {
+        #[cfg(windows)]
+        if let Err(error) = blocking(autostart::enable_default).await {
+            tracing::warn!("Cannot enable the default Open at Login setting: {error}");
+        }
         let (send, receive) = oneshot::channel();
         *NOTICE.lock().await = Some(receive);
         let client =
@@ -308,6 +312,13 @@ async fn dispatch(name: String, params: Value) -> Result<Value, String> {
             .await?
         }
         "open_notification_settings" => open_notification_settings().await?,
+        "started_at_login" => {
+            #[cfg(any(windows, target_os = "linux"))]
+            let started = std::env::args_os().skip(1).any(|arg| arg == autostart::AUTOSTART_ARG);
+            #[cfg(not(any(windows, target_os = "linux")))]
+            let started = false;
+            return Ok(json!(started));
+        }
         "tray_available" | "close_window" => {
             let available = runtime()?
                 .spawn(tray::host_registered())
