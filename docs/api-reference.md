@@ -615,8 +615,7 @@ the sealed request in the chunked form with its key as the outer
 `Authorization`, and names the request's model and path in `E2EE-Model` and
 `E2EE-Path`. The sealed request carries no `Authorization`. The relay's key
 becomes the request's credential: it owns the receipt and, in middleware
-mode, is consulted and billed. Without the middleware nothing is metered, and
-no event carries usage.
+mode, is consulted and billed.
 
 After the `Date` and replay checks, the gateway refuses a relay's request,
 sealed, when:
@@ -642,7 +641,7 @@ data: {"chunk":"<base64: final chunk>","usage":{...},"final":true}
 | --- | --- |
 | `chunk` | One sealed chunk with its length prefix; the first begins with the 32-byte response nonce. Concatenated, the decoded chunks are the `message/ohttp-chunked-res` body. |
 | `status`, `request_id` | First event only: the sealed response's status, and the request id the gateway logs and bills under. |
-| `usage` | Every event once known: the latest cumulative usage the client sees, in the endpoint's own `usage` format with `cost`. Audio speech reports its billed `characters`. |
+| `usage` | Every event once known: the latest `usage` object the client has received, read from the response body or its stream's events. In either mode it is the upstream's usage as the gateway passes it on; in middleware mode it includes `cost` when the route is priced, and it is what the control plane bills. A stream carries it as the upstream reports it, on every event when the upstream reports usage continuously; a buffered response carries the body's once the body is complete. A response with no `usage` object, such as audio speech, has none. |
 | `error` | `{"type", "code"}` once the request has failed. An error response gives its own error's `type` and `code`, and the `date` problem its problem type. In middleware mode, a failure inside a `200` response, such as a broken stream, gives the error type of the recorded status and the failure class as `code`, for example `{"type": "upstream_error", "code": "upstream_transport"}`. |
 | `final` | `true` on the event that carries the final chunk. |
 

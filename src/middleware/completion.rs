@@ -83,7 +83,7 @@ pub struct CompletionInput {
     /// A sealed OHTTP request, recorded as seen by the pre-consult.
     pub seen_request: Option<SeenRequest>,
     /// Set when a relay that holds the API key pays for the request (OHTTP
-    /// E2EE §5): usage and failures are reported to it as they are recorded.
+    /// E2EE §5): failures are reported to it as they are recorded.
     pub relay: Option<super::Relay>,
 }
 
@@ -595,8 +595,6 @@ async fn run_inner(
                     forward.usage.take(),
                     forward.upstream_headers.get("content-type"),
                 ) {
-                    // Speech answers with audio: the billed character count is its usage.
-                    meter.report_relay_usage(&usage);
                     meter.success(
                         upstream_status,
                         attempt_index,
@@ -817,9 +815,6 @@ async fn run_inner(
                 // while retaining the upstream usage for billing.
                 let failed_response = echo.is_some()
                     && transformed.get("status").and_then(Value::as_str) == Some("failed");
-                if let Some(usage) = transformed.get("usage").filter(|usage| usage.is_object()) {
-                    meter.report_relay_usage(usage);
-                }
                 if failed_response {
                     meter.report_relay_failure(surface, 502, ErrorClass::UpstreamResponseFailed);
                 }
@@ -1481,13 +1476,6 @@ impl Meter {
     /// The terminal report has been scheduled or is owned by stream accounting.
     pub(super) fn disarm(&mut self) {
         self.armed = None;
-    }
-
-    /// Tell the paying relay the response's usage, as the client receives it.
-    fn report_relay_usage(&self, usage: &Value) {
-        if let Some(relay) = &self.relay {
-            relay.report_usage(usage.clone());
-        }
     }
 
     /// Tell the paying relay that a successful response carries a failure.
