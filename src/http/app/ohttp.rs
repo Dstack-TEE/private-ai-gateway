@@ -35,7 +35,7 @@ use crate::aci::ohttp::{OhttpGatewayKey, OHTTP_REQUEST_HEADER_LEN};
 use crate::aggregator::service::{AciService, OhttpDateOutsideWindow};
 use crate::endpoint::Endpoint;
 use crate::middleware::errors::{error_response, error_type, replay_detected, Surface};
-use crate::middleware::sse::source_usage;
+use crate::middleware::sse::{body_usage, cumulative_usage, source_usage};
 use crate::middleware::{
     apply_request_id_header, audio, image_edits, Middleware, Relay, SeenRequest,
 };
@@ -435,7 +435,7 @@ fn relay_events(
         let mut reader = None;
         let mut usage = None;
         // An error response's body so far, and whether it is an RFC 9457 problem.
-        let mut error_body: Option<(Vec<u8>, bool)> = None;
+        let mut error_body: Option<(Vec<Bytes>, bool)> = None;
         let mut error = None;
         loop {
             let piece = match tokio::time::timeout(RELAY_KEEP_ALIVE, pieces.next()).await {
@@ -453,6 +453,10 @@ fn relay_events(
                 }
                 Piece::Head(head, headers) => {
                     status = Some(head);
+                    if head.is_success() {
+                        // Usage the service takes from the request, such as speech characters.
+                        usage = relay.as_ref().and_then(Relay::request_usage);
+                    }
                     reader = protocol.and_then(|protocol| UsageReader::new(&headers, protocol));
                     if head.is_client_error() || head.is_server_error() {
                         error_body = Some((Vec::new(), is_problem(&headers)));
@@ -461,7 +465,7 @@ fn relay_events(
                 }
                 Piece::Content(data) => {
                     if let Some((body, _)) = &mut error_body {
-                        body.extend_from_slice(&data);
+                        body.push(data.clone());
                     }
                     if let Some(latest) = reader.as_mut().and_then(|reader| reader.read(data)) {
                         usage = Some(latest);
@@ -474,7 +478,7 @@ fn relay_events(
                     }
                     error = error_body
                         .take()
-                        .and_then(|(body, problem)| error_class(&body, problem));
+                        .and_then(|(body, problem)| error_class(Frames::new(&body), problem));
                     continue;
                 }
                 Piece::Chunk(bytes) => (bytes, false),
@@ -504,14 +508,17 @@ fn relay_events(
 }
 
 /// Reads the usage the inner response reports to its client (§5.2): the
-/// latest `usage` its events carry, or its JSON body's once complete.
+/// cumulative usage its events carry, or its JSON body's once complete.
 enum UsageReader {
     Events {
         input: tokio::sync::mpsc::UnboundedSender<Bytes>,
         events: Box<DecodedStream>,
         protocol: SseProtocol,
+        /// A Messages stream's `message_start` usage.
+        start: Option<Value>,
     },
-    Body(Vec<u8>, SseProtocol),
+    /// The body's frames, read once it is complete.
+    Body(Vec<Bytes>, SseProtocol),
 }
 
 impl UsageReader {
@@ -526,6 +533,7 @@ impl UsageReader {
                     input,
                     events: Box::new(DecodedStream::new(Box::pin(source), None)),
                     protocol,
+                    start: None,
                 })
             }
             "application/json" => Some(Self::Body(Vec::new(), protocol)),
@@ -540,12 +548,13 @@ impl UsageReader {
                 input,
                 events,
                 protocol,
+                start,
             } => {
                 input.send(data).ok()?;
-                latest_usage(events, *protocol)
+                latest_usage(events, *protocol, start)
             }
-            Self::Body(body, _) => {
-                body.extend_from_slice(&data);
+            Self::Body(frames, _) => {
+                frames.push(data);
                 None
             }
         }
@@ -558,26 +567,57 @@ impl UsageReader {
                 input,
                 mut events,
                 protocol,
+                mut start,
             } => {
                 drop(input);
-                latest_usage(&mut events, protocol)
+                latest_usage(&mut events, protocol, &mut start)
             }
-            Self::Body(body, protocol) => {
-                source_usage(&serde_json::from_slice(&body).ok()?, protocol)
-            }
+            Self::Body(frames, protocol) => body_usage(Frames::new(&frames), protocol),
         }
     }
 }
 
-/// The latest usage among the events decoded from the input so far.
-fn latest_usage(events: &mut DecodedStream, protocol: SseProtocol) -> Option<Value> {
+/// The cumulative usage after the events decoded from the input so far.
+fn latest_usage(
+    events: &mut DecodedStream,
+    protocol: SseProtocol,
+    start: &mut Option<Value>,
+) -> Option<Value> {
     let mut usage = None;
     while let Some(Some(Ok(record))) = events.next().now_or_never() {
-        if let Some(found) = record.json().and_then(|body| source_usage(body, protocol)) {
-            usage = Some(found);
+        let Some(body) = record.json() else { continue };
+        if let Some(found) = source_usage(body, protocol) {
+            usage = Some(cumulative_usage(start, body, found, protocol));
         }
     }
     usage
+}
+
+/// Reads a body's frames in order, without joining them.
+struct Frames<'a> {
+    rest: std::slice::Iter<'a, Bytes>,
+    current: &'a [u8],
+}
+
+impl<'a> Frames<'a> {
+    fn new(frames: &'a [Bytes]) -> Self {
+        Self {
+            rest: frames.iter(),
+            current: &[],
+        }
+    }
+}
+
+impl io::Read for Frames<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        while self.current.is_empty() {
+            let Some(frame) = self.rest.next() else {
+                return Ok(0);
+            };
+            self.current = frame;
+        }
+        io::Read::read(&mut self.current, buf)
+    }
 }
 
 fn media_type(headers: &HeaderMap) -> Option<mime::Mime> {
@@ -595,8 +635,8 @@ fn is_problem(headers: &HeaderMap) -> bool {
 
 /// `{type, code}` of an error response: its ACI §10 error, or the type of its
 /// RFC 9457 problem.
-fn error_class(body: &[u8], problem: bool) -> Option<Value> {
-    let document: Value = serde_json::from_slice(body).ok()?;
+fn error_class(body: impl io::Read, problem: bool) -> Option<Value> {
+    let document: Value = serde_json::from_reader(body).ok()?;
     let (error_type, code) = if problem {
         (document.get("type")?, &Value::Null)
     } else {
@@ -1089,5 +1129,39 @@ mod tests {
             .await;
         assert!(items.last().unwrap().is_err());
         assert!(open(&client, &items).await.is_err());
+    }
+
+    #[test]
+    fn a_messages_stream_reports_its_cumulative_usage() {
+        let headers =
+            HeaderMap::from_iter([(header::CONTENT_TYPE, HeaderValue::from_static(EVENT_STREAM))]);
+        let mut reader = UsageReader::new(&headers, SseProtocol::AnthropicMessages).unwrap();
+        let start = "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":7,\"output_tokens\":1}}}\n\n";
+        let delta = "data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":5}}\n\n";
+        assert_eq!(
+            reader.read(Bytes::from_static(start.as_bytes())),
+            Some(json!({"input_tokens": 7, "output_tokens": 1}))
+        );
+        // The delta's output tokens complete the start's input tokens.
+        assert_eq!(
+            reader.read(Bytes::from_static(delta.as_bytes())),
+            Some(json!({"input_tokens": 7, "output_tokens": 5}))
+        );
+    }
+
+    #[test]
+    fn a_json_body_reports_its_usage_across_frames() {
+        let headers = HeaderMap::from_iter([(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        )]);
+        let mut reader = UsageReader::new(&headers, SseProtocol::OpenaiChat).unwrap();
+        for frame in [
+            &b"{\"data\":[[0.5]],\"us"[..],
+            b"age\":{\"total_tokens\":2}}",
+        ] {
+            assert_eq!(reader.read(Bytes::from_static(frame)), None);
+        }
+        assert_eq!(reader.finish(), Some(json!({"total_tokens": 2})));
     }
 }

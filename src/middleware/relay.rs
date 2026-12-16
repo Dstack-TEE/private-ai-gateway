@@ -1,21 +1,22 @@
 //! A request paid for by a relay that holds the API key (`spec/ohttp-e2ee.md`
 //! §5). The OHTTP gateway attaches a [`Relay`] to the decrypted request; the
-//! endpoint checks the model the relay declared, and metering reports the
-//! failure the relay is told about.
+//! endpoint checks the model the relay declared and records the usage it takes
+//! from the request, and metering reports the failure the relay is told about.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use axum::http::HeaderValue;
 use serde_json::{json, Value};
 
-/// A relayed request: its request id, the relay's `E2EE-Model`, and the
-/// failure the service has recorded for it so far.
+/// A relayed request: its request id, the relay's `E2EE-Model`, the usage
+/// the service takes from the request, and the failure recorded so far.
 #[derive(Clone)]
 pub struct Relay(Arc<RelayInner>);
 
 struct RelayInner {
     request_id: String,
     model: HeaderValue,
+    request_usage: OnceLock<Value>,
     error: Mutex<Option<Value>>,
 }
 
@@ -24,6 +25,7 @@ impl Relay {
         Self(Arc::new(RelayInner {
             request_id,
             model,
+            request_usage: OnceLock::new(),
             error: Mutex::default(),
         }))
     }
@@ -36,6 +38,16 @@ impl Relay {
     /// Whether `model` is the decoded value the relay declared, byte for byte.
     pub(crate) fn declares_model(&self, model: &str) -> bool {
         self.0.model.as_bytes() == model.as_bytes()
+    }
+
+    /// Usage the service takes from the request rather than the response,
+    /// such as speech characters (ACI §7.4 `usage.reported`).
+    pub fn request_usage(&self) -> Option<Value> {
+        self.0.request_usage.get().cloned()
+    }
+
+    pub(crate) fn record_request_usage(&self, usage: Value) {
+        let _ = self.0.request_usage.set(usage);
     }
 
     /// `{type, code}` of a failure inside a successful response, once known.

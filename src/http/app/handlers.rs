@@ -1210,6 +1210,12 @@ fn completion_input(
                 },
             )));
         }
+        // A speech response carries no usage; the service counts the input.
+        if endpoint == Endpoint::AudioSpeech {
+            if let Some(usage) = crate::middleware::speech::usage(&parsed) {
+                relay.record_request_usage(usage);
+            }
+        }
     }
 
     if headers.contains_key("x-upstream-verification") {
