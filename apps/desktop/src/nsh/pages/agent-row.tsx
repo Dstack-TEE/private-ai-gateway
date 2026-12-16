@@ -1,0 +1,85 @@
+import { Text, View, type JSX } from "nsh";
+import { Switch } from "nsh/base";
+import type { AgentStatus } from "../../shared/contracts";
+import { Action } from "../ui";
+import { agentsView, openWebsite, presence, requestAccess, setConnection } from "./agents";
+import { StateLabel } from "./kit";
+
+/** The agent's initials in a rounded mark; the brand icons stay in the React renderer's assets. */
+function AgentMark(props: { name: string }): JSX.Element {
+  return (
+    <View class="size-8 items-center justify-center rounded-xl border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800">
+      <Text class="text-xs font-bold text-slate-500 dark:text-slate-300">{props.name.slice(0, 2).toUpperCase()}</Text>
+    </View>
+  );
+}
+
+/**
+ * One agent: its state and a switch that connects it, or a link to its
+ * website while it is not installed. A row that needs attention offers the
+ * repair the backend names.
+ */
+export function AgentRow(props: { agent: AgentStatus; disabled: boolean; detectionLabel?: string; compact?: boolean }): JSX.Element {
+  const change = () => agentsView.pending()[props.agent.id];
+  // Saved or asked for: the switch shows the connection it will have.
+  const on = () => change() ?? props.agent.recorded;
+  const actionable = () => on() || !props.agent.error;
+  const note = () => change() === undefined && !props.detectionLabel ? props.agent.attention ?? props.agent.error : undefined;
+  const state = () => presence(props.agent, props.detectionLabel);
+  const locked = () => props.disabled || Boolean(props.detectionLabel) || !actionable() || change() !== undefined;
+  return (
+    <View class={props.compact ? "flex-row items-center gap-3 rounded-lg bg-slate-50 px-3 py-2.5 dark:bg-slate-800/50" : "flex-row items-center gap-3 px-1 py-3"}>
+      <AgentMark name={props.agent.name} />
+      <View class="min-w-0 flex-1 gap-1">
+        <View class="flex-row flex-wrap items-center gap-x-2 gap-y-1">
+          <Text class="text-sm font-medium text-slate-900 dark:text-slate-100">{props.agent.name}</Text>
+          <StateLabel tone={state().tone} text={state().label} />
+        </View>
+        <If when={note()}>
+          <Text class="select-text text-xs text-amber-700 dark:text-amber-400">{note()}</Text>
+        </If>
+        <If when={!props.compact && props.agent.installed && props.agent.configPath}>
+          <Text class="truncate font-mono text-[11px] text-slate-400 dark:text-slate-500">{props.agent.configPath}</Text>
+        </If>
+      </View>
+      <If when={note() && props.agent.repairAction && !props.disabled}>
+        <Action
+          label={props.agent.repairAction === "reconnect" ? "Reconnect" : "Disconnect"}
+          onPress={() => void setConnection(props.agent, props.agent.repairAction === "reconnect")}
+        />
+      </If>
+      <If when={props.agent.installed || props.detectionLabel} else={<Action label="Website" onPress={() => void openWebsite(props.agent)} />}>
+        <Switch
+          checked={on()}
+          disabled={locked()}
+          accessibilityLabel={`${props.agent.name} connection`}
+          onChange={({ checked }) => { if (!locked()) void setConnection(props.agent, checked); }}
+          class="h-6 w-10 rounded-full"
+          trackClass="h-6 w-10 rounded-full bg-slate-300 dark:bg-slate-700"
+          checkedStyle={{ backgroundColor: "#4f46e5" }}
+          thumbClass="m-0.5 size-5 rounded-full bg-white shadow"
+        />
+      </If>
+    </View>
+  );
+}
+
+/** Explains Home access before the system asks for it. */
+export function AccessNotice(): JSX.Element {
+  const again = () => agentsView.access() === "reauthorizationRequired";
+  return (
+    <If when={agentsView.access() !== "authorized"}>
+      <View role="status" class="flex-row flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-800/40">
+        <Text class="min-w-0 flex-1 text-xs text-slate-600 dark:text-slate-300">
+          <Text class="font-medium text-slate-900 dark:text-slate-100">Home access required. </Text>
+          Allow it to detect installed agents and manage the connections you choose. Workspace files are not read.
+        </Text>
+        <Action
+          label={agentsView.authorizing() ? "Waiting…" : again() ? "Re-enable" : "Enable"}
+          disabled={!agentsView.access() || agentsView.authorizing()}
+          onPress={() => void requestAccess()}
+        />
+      </View>
+    </If>
+  );
+}
