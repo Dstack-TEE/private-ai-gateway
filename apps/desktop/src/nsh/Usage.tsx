@@ -1,28 +1,51 @@
-import { computed, effect, resource, signal, Text, untracked, View, type JSX } from "nsh";
+import { cleanup, computed, effect, resource, signal, Text, untracked, View, type JSX } from "nsh";
 import { DatePicker } from "nsh/base";
 import type { UsagePage, UsageQuery } from "../shared/contracts";
-import { api, state } from "./session";
+import { api, isWeb, state } from "./session";
 import { Action, Card } from "./ui";
 import { agentName, countOf, formatMediaUsage, formatMoney, formatTokens } from "./pages/format";
 import { agentsView, followAgents } from "./pages/agents";
 import { Choice, Divider, Empty, Segmented, Stat } from "./pages/kit";
 import { receiptSheet, UsageRow } from "./pages/receipt";
 import { UsageChart } from "./pages/usage-chart";
-import { DATE_PRESETS, USAGE_PAGE_SIZES, dayKey, usageDateBounds, usageDateLabel, type DatePreset, type PageSize, type UsageMetric, type UsageRange } from "./pages/usage-data";
+import { DATE_PRESETS, USAGE_PAGE_SIZES, dayKey, usageDateBounds, usageDateLabel, type DatePreset, type UsageMetric } from "./pages/usage-data";
+import { DEFAULT_FILTERS, formatUsageSearch, parseUsageSearch, USAGE_PATH, type UsageFilters } from "./pages/usage-search";
 
-// The filters outlive the page, as the React renderer keeps them in its URL.
-const agentFilter = signal("");
-const modelFilter = signal("");
-const range = signal<UsageRange>({ preset: "7d" });
-const pageSize = signal<PageSize>(20);
+/** The filters the web UI's address names while it shows Usage; the defaults on the desktop. */
+function addressFilters(): UsageFilters {
+  return isWeb && window.location.pathname === USAGE_PATH ? parseUsageSearch(window.location.search) : DEFAULT_FILTERS;
+}
 
 /** Usage history: filters, totals, a chart by model and the paged records with their receipts. */
 export function Usage(): JSX.Element {
   followAgents();
+  // The page's own state, made again each time it mounts: nothing outlives a sign-out.
+  const current = signal<UsageFilters>(addressFilters());
   const metric = signal<UsageMetric>("tokens");
   const receipt = receiptSheet();
   // Cursors are opaque positions in one filtered result, so the stack restarts when the filters change.
   const cursors = signal<(string | undefined)[]>([undefined]);
+  const agentFilter = () => current().agent;
+  const modelFilter = () => current().model;
+  const range = () => current().range;
+  const pageSize = () => current().rows;
+  /** A filter change is a new history entry in the web UI, as the React web UI's `navigate` makes one. */
+  const update = (next: Partial<UsageFilters>) => {
+    const filters = { ...current(), ...next };
+    current.set(filters);
+    if (isWeb && window.location.pathname === USAGE_PATH) {
+      const search = formatUsageSearch(filters);
+      if (search !== window.location.search) window.history.pushState(null, "", USAGE_PATH + search);
+    }
+  };
+  if (isWeb) {
+    // Back and Forward between filters, and a link edited in the address bar.
+    const restore = () => {
+      if (window.location.pathname === USAGE_PATH) current.set(parseUsageSearch(window.location.search));
+    };
+    window.addEventListener("popstate", restore);
+    cleanup(() => window.removeEventListener("popstate", restore));
+  }
   const filters = computed((): UsageQuery => {
     const { since, until } = usageDateBounds(range());
     return { agent: agentFilter() || undefined, model: modelFilter() || undefined, since, until, limit: pageSize() };
@@ -49,12 +72,9 @@ export function Usage(): JSX.Element {
     ...(page()?.agents ?? []),
   ])];
   const modelOptions = () => [...new Set([...(modelFilter() ? [modelFilter()] : []), ...(page()?.models ?? [])])];
-  const filtered = () => Boolean(agentFilter() || modelFilter() || range().preset !== "7d");
-  const clearFilters = () => {
-    agentFilter.set("");
-    modelFilter.set("");
-    range.set({ preset: "7d" });
-  };
+  const filtered = () => Boolean(agentFilter() || modelFilter() || range().preset !== DEFAULT_FILTERS.range.preset);
+  // Clearing keeps the page size, as the React web UI does.
+  const clearFilters = () => update({ agent: "", model: "", range: DEFAULT_FILTERS.range });
   const pageIndex = () => cursors().length - 1;
   const position = () => {
     const current = page();
@@ -73,17 +93,17 @@ export function Usage(): JSX.Element {
     <View class="@container/usage w-full max-w-[920px] self-center gap-4">
       <View role="group" accessibilityLabel="Usage filters" class="flex-row flex-wrap items-end gap-2.5">
         <View class="min-w-40 flex-1">
-          <Choice label="Agent" value={agentFilter()} onChange={(value) => agentFilter.set(value)}
+          <Choice label="Agent" value={agentFilter()} onChange={(value) => update({ agent: value })}
             options={[{ value: "", label: "All agents" }, ...agentOptions().map((entry) => ({ value: entry, label: agentName(entry) }))]} />
         </View>
         <View class="min-w-52 flex-[1.25]">
-          <Choice label="Model" value={modelFilter()} onChange={(value) => modelFilter.set(value)}
+          <Choice label="Model" value={modelFilter()} onChange={(value) => update({ model: value })}
             options={[{ value: "", label: "All models" }, ...modelOptions().map((entry) => ({ value: entry, label: entry }))]} />
         </View>
         <View class="min-w-40 flex-1">
           <Choice label="Time" value={range().preset} onChange={(value) => {
-            if (value === "custom") range.set({ preset: "custom", from: customRange()[0], to: customRange()[1] });
-            else if (value in DATE_PRESETS) range.set({ preset: value as DatePreset });
+            if (value === "custom") update({ range: { preset: "custom", from: customRange()[0], to: customRange()[1] } });
+            else if (value in DATE_PRESETS) update({ range: { preset: value as DatePreset } });
           }} options={[...Object.entries(DATE_PRESETS).map(([value, label]) => ({ value, label })), { value: "custom", label: "Custom range…" }]} />
         </View>
         <If when={range().preset === "custom"}>
@@ -94,7 +114,7 @@ export function Usage(): JSX.Element {
               value={customRange()}
               accessibilityLabel={`Usage dates, ${usageDateLabel(range())}`}
               onChange={({ value }) => {
-                if (Array.isArray(value) && value[0] && value[1]) range.set({ preset: "custom", from: value[0], to: value[1] });
+                if (Array.isArray(value) && value[0] && value[1]) update({ range: { preset: "custom", from: value[0], to: value[1] } });
               }}
               class="min-h-9 flex-row items-center rounded-lg border border-slate-300 bg-white px-3 dark:border-slate-700 dark:bg-slate-900"
             />
@@ -135,7 +155,7 @@ export function Usage(): JSX.Element {
           <View class="w-36">
             <Choice label="Rows per page" value={String(pageSize())} disabled={loading()}
               options={USAGE_PAGE_SIZES.map((size) => ({ value: String(size), label: String(size) }))}
-              onChange={(value) => { const size = USAGE_PAGE_SIZES.find((entry) => String(entry) === value); if (size) pageSize.set(size); }} />
+              onChange={(value) => { const size = USAGE_PAGE_SIZES.find((entry) => String(entry) === value); if (size) update({ rows: size }); }} />
           </View>
           <Action label="Previous" disabled={loading() || cursors().length === 1} onPress={() => cursors.update((stack) => stack.slice(0, -1))} />
           <Text role="status" class="min-w-32 text-center text-sm text-slate-500 dark:text-slate-400">{position()}</Text>

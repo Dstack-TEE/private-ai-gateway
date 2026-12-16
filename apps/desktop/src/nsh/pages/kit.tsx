@@ -1,7 +1,7 @@
 // Small presentational pieces the four pages share, on NSH's primitives and
 // the app's `ui.tsx` controls: neutral slate surfaces, indigo accents, and a
 // `dark:` variant for every color.
-import { Clipboard, signal, Text, View, type JSX } from "nsh";
+import { cleanup, Clipboard, signal, Text, View, type JSX } from "nsh";
 import { Dialog, Select } from "nsh/base";
 import type { Tone } from "../../shared/contracts";
 import { report } from "../session";
@@ -158,8 +158,10 @@ export function TextButton(props: { label: string; accessibilityLabel?: string; 
  * of clipboard history where it can; the browser has only its clipboard.
  */
 export function useCopy(copyText?: (text: string, secret?: boolean) => Promise<void>) {
+  // The copied value (the Local API token too) lives only as long as its page.
   const copied = signal<string | undefined>(undefined);
   let timer: number | undefined;
+  cleanup(() => clearTimeout(timer));
   return {
     isCopied: (value: string | undefined) => value !== undefined && copied() === value,
     copy: async (text: string, secret = false) => {

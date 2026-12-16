@@ -28,6 +28,22 @@ const pending = signal<Record<string, boolean>>({});
 /** Codex's service still runs with its old settings and the user may stop it. */
 const serviceStopOffered = signal(false);
 let generation = 0;
+/** Changes when the shared list is cleared, so a change finishing afterwards writes nothing. */
+let epoch = 0;
+let followers = 0;
+
+/** Forgets what was read, as a sign-out or the last page leaving must. */
+function reset(): void {
+  generation++;
+  epoch++;
+  agents.set(unlisted());
+  access.set(undefined);
+  loaded.set(false);
+  failed.set(false);
+  authorizing.set(false);
+  pending.set({});
+  serviceStopOffered.set(false);
+}
 
 const requiresAuthorization = () => capabilities.sandboxHomeAccess;
 
@@ -61,10 +77,19 @@ async function read(enable = false): Promise<void> {
 }
 
 /**
- * Starts following the backend for as long as the calling page shows. Both
- * pages may call it; each keeps the shared list current.
+ * Starts following the backend for as long as the calling page shows. The
+ * pages share one list; once none shows (a sign-out unmounts them all) it is
+ * cleared. A page switch mounts the next page right after the last one goes,
+ * so the check waits a microtask and keeps the list across it.
  */
 export function followAgents(): void {
+  followers++;
+  cleanup(() => {
+    followers--;
+    queueMicrotask(() => {
+      if (followers === 0) reset();
+    });
+  });
   effect(() => {
     const current = state();
     // What the list depends on: a new backend, its agents and catalog, protection.
@@ -108,20 +133,25 @@ export async function requestAccess(): Promise<void> {
 export async function setConnection(agent: AgentStatus, connect: boolean): Promise<void> {
   if (agent.id in pending()) return;
   pending.update((current) => ({ ...current, [agent.id]: connect }));
+  const started = epoch;
   try {
     const status = await api.setAgentConnection(agent.id, connect);
+    if (started !== epoch) return;
     agents.update((list) => list.map((entry) => entry.id === status.id ? status : entry));
     notify(`${agent.name} ${connect ? "connected" : "disconnected"}.`);
-    if (agent.id === SERVICE_AGENT && await api.agentServiceRunning(agent.id).catch(() => false)) serviceStopOffered.set(true);
+    if (agent.id === SERVICE_AGENT && await api.agentServiceRunning(agent.id).catch(() => false) && started === epoch) serviceStopOffered.set(true);
   } catch (error) {
-    report(error);
+    if (started === epoch) report(error);
   } finally {
-    pending.update((current) => {
-      const next = { ...current };
-      delete next[agent.id];
-      return next;
-    });
-    void read();
+    // After a reset the list is someone else's: leave it as it is.
+    if (started === epoch) {
+      pending.update((current) => {
+        const next = { ...current };
+        delete next[agent.id];
+        return next;
+      });
+      void read();
+    }
   }
 }
 
