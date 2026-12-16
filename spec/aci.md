@@ -349,7 +349,9 @@ published in the report's evidence.
 
 A deployment MAY run several replicas of the same measured workload. Each
 replica holds its keys under the custody rules above and serves its own
-attested keyset. ACI defines no key sharing between replicas.
+attested keyset. Replicas may hold the same keys when those rules release
+them to each, as an attestation-gated KMS does; ACI defines no other key
+sharing.
 
 ### 3.4 Expiry and deny-listing
 
