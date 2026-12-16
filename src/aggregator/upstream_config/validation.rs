@@ -144,6 +144,23 @@ fn valid_tdx_boot_chain_subject(value: &str) -> bool {
         })
 }
 
+/// Origins whose measured enclave enforces a TEE-only downstream floor.
+/// `api.trustedrouter.com` can route to non-TEE providers, so it cannot back a
+/// `trustedrouter` upstream.
+const TRUSTEDROUTER_ORIGINS: [&str; 2] = [
+    "https://api.confidential.trustedrouter.com",
+    "https://api.trusted.trustedrouter.com",
+];
+
+fn valid_trustedrouter_origin(value: &str) -> bool {
+    valid_root_https_origin(value)
+        && reqwest::Url::parse(value).is_ok_and(|url| {
+            TRUSTEDROUTER_ORIGINS
+                .iter()
+                .any(|origin| url.origin().ascii_serialization() == *origin)
+        })
+}
+
 /// `gcp-cs-image:sha256:<64 lowercase hex>`: Google Cloud Confidential Space
 /// measured `submods.container.image_digest` pin required for `trustedrouter`.
 fn valid_gcp_cs_image_subject(value: &str) -> bool {
@@ -289,6 +306,13 @@ pub(super) fn validate_config(config: &[UpstreamConfig]) -> Result<(), UpstreamC
                 return Err(UpstreamConfigError::InvalidConfig(format!(
                     "upstream {:?} provider trustedrouter requires a root HTTPS base_url without userinfo, query, or fragment",
                     upstream.name
+                )));
+            }
+            if !valid_trustedrouter_origin(&upstream.base_url) {
+                return Err(UpstreamConfigError::InvalidConfig(format!(
+                    "upstream {:?} provider trustedrouter base_url must be one of {}",
+                    upstream.name,
+                    TRUSTEDROUTER_ORIGINS.join(", ")
                 )));
             }
             let subjects = upstream.accepted_subjects.as_deref().unwrap_or_default();

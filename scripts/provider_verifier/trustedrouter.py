@@ -1,14 +1,16 @@
 """TrustedRouter provider verification: Google Cloud Confidential Space gateway.
 
 TrustedRouter serves an OpenAI-compatible gateway (``quill-cloud-proxy``)
-inside Google Cloud Confidential Space (Intel TDX / AMD SEV) and exposes a
+inside Google Cloud Confidential Space (Intel TDX / AMD SEV-SNP) and exposes a
 fresh, nonce-bound Google-signed OIDC RS256 attestation JWT at
 ``GET {origin}/attestation?nonce=<64 hex>``.
 
 This adapter verifies the **gateway** trust boundary (router scope):
 
 1. requires at least one operator-configured container image digest pin
-   (``gcp-cs-image:sha256:<64 lowercase hex>``) and a root HTTPS origin;
+   (``gcp-cs-image:sha256:<64 lowercase hex>``) and one of the two TEE-only
+   origins, ``https://api.confidential.trustedrouter.com`` or
+   ``https://api.trusted.trustedrouter.com``;
 2. opens one WebPKI-verified HTTPS connection to ``{origin}``, reads the peer
    TLS leaf certificate on that socket, and fetches
    ``GET /attestation?nonce=<fresh 32-byte hex>`` over the same connection
@@ -20,8 +22,8 @@ This adapter verifies the **gateway** trust boundary (router scope):
 5. requires ``iss == "https://confidentialcomputing.googleapis.com"``,
    ``aud`` containing ``"quill-cloud"``, ``swname == "CONFIDENTIAL_SPACE"``,
    ``secboot == true``, ``dbgstat == "disabled-since-boot"``, and a supported
-   confidential hardware model (``GCP_INTEL_TDX``, ``GCP_AMD_SEV``,
-   ``GCP_AMD_SEV_ES``, or ``GCP_AMD_SEV_SNP``);
+   confidential hardware model with memory integrity protection
+   (``GCP_INTEL_TDX`` or ``GCP_AMD_SEV_SNP``; plain SEV and SEV-ES are rejected);
 6. rejects a ``Revoked`` ``tdx.gcp_attester_tcb_status`` when reported and
    preserves the reported status for tri-state session claims;
 7. requires ``submods.container.image_digest`` to match an operator pin in
@@ -87,11 +89,17 @@ ALLOWED_JWKS_HOSTS = frozenset(
 DEFAULT_AUDIENCE = "quill-cloud"
 EXPECTED_SWNAME = "CONFIDENTIAL_SPACE"
 EXPECTED_DBGSTAT = "disabled-since-boot"
+# Only these hostnames enforce a TEE-only downstream floor inside the measured
+# enclave. api.trustedrouter.com can route to non-TEE providers.
+ALLOWED_HOSTS = frozenset(
+    {
+        "api.confidential.trustedrouter.com",
+        "api.trusted.trustedrouter.com",
+    }
+)
 SUPPORTED_HWMODELS = frozenset(
     {
         "GCP_INTEL_TDX",
-        "GCP_AMD_SEV",
-        "GCP_AMD_SEV_ES",
         "GCP_AMD_SEV_SNP",
     }
 )
@@ -138,8 +146,12 @@ def parse_origin(value: Any) -> _Endpoint:
         port = parsed.port or 443
     except ValueError as exc:
         raise ValueError("trustedrouter upstream origin has an invalid port") from exc
-    origin = value[:-1] if parsed.path == "/" else value
-    return _Endpoint(origin=origin, host=parsed.hostname, port=port)
+    if parsed.hostname not in ALLOWED_HOSTS or port != 443:
+        raise ValueError(
+            "trustedrouter upstream origin must be one of "
+            + ", ".join(f"https://{host}" for host in sorted(ALLOWED_HOSTS))
+        )
+    return _Endpoint(origin=f"https://{parsed.hostname}", host=parsed.hostname, port=port)
 
 
 def accepted_subjects(options: dict[str, str]) -> set[str]:
@@ -660,6 +672,12 @@ async def verify_trustedrouter(request: dict[str, Any]) -> None:
     }
     if image_reference_str:
         provider_claims["image_reference"] = image_reference_str
+    # The image digest does not cover launch-time overrides, so record them.
+    env_override = container.get("env_override")
+    if isinstance(env_override, dict) and all(
+        isinstance(key, str) and isinstance(value, str) for key, value in env_override.items()
+    ):
+        provider_claims["env_override"] = dict(sorted(env_override.items()))
     swversion = claims.get("swversion")
     if isinstance(swversion, list) and all(isinstance(item, str) for item in swversion):
         provider_claims["swversion"] = swversion

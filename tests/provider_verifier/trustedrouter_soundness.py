@@ -161,6 +161,7 @@ class Fixture:
                 "container": {
                     "image_digest": IMAGE_DIGEST,
                     "image_reference": IMAGE_REF,
+                    "env_override": {"QUILL_GCP_REGION": "us-central1", "QUILL_API_HOST": "api.confidential.trustedrouter.com"},
                 },
             },
             "tdx": {
@@ -280,6 +281,12 @@ def check() -> list[str]:
     expect("tls spki sha256", claims.get("tls_spki_sha256") == LEAF_SPKI, claims)
     expect("tcb status", claims.get("tcb_status") == "UpToDate", claims)
     expect("hwmodel", claims.get("hwmodel") == "GCP_INTEL_TDX", claims)
+    expect(
+        "env_override recorded",
+        claims.get("env_override")
+        == {"QUILL_API_HOST": "api.confidential.trustedrouter.com", "QUILL_GCP_REGION": "us-central1"},
+        claims,
+    )
 
     evidence = out.get("evidence") or {}
     data = str(evidence.get("data", ""))
@@ -297,10 +304,14 @@ def check() -> list[str]:
     )
     expect("rolling pin + list aud", out.get("result") == "verified", out)
 
-    # AMD SEV-ES without TDX block verifies cleanly and omits tcb_status.
-    out, _ = _run(omit_tdx=True, claims={"hwmodel": "GCP_AMD_SEV_ES"})
-    expect("sev-es verified", out.get("result") == "verified", out)
-    expect("sev-es omits tcb_status", "tcb_status" not in (out.get("provider_claims") or {}), out)
+    # AMD SEV-SNP without TDX block verifies cleanly and omits tcb_status.
+    out, _ = _run(omit_tdx=True, claims={"hwmodel": "GCP_AMD_SEV_SNP"})
+    expect("sev-snp verified", out.get("result") == "verified", out)
+    expect("sev-snp omits tcb_status", "tcb_status" not in (out.get("provider_claims") or {}), out)
+
+    # The trusted-only origin verifies too.
+    out, _ = _run(origin="https://api.trusted.trustedrouter.com")
+    expect("trusted origin verified", out.get("result") == "verified", out)
 
     # OutOfDate TCB is verified and surfaced for tri-state refutation in Rust.
     out, _ = _run(tcb_status="OutOfDate")
@@ -310,9 +321,15 @@ def check() -> list[str]:
     # ---- configuration failures -------------------------------------------
     rejects("no pin", "no accepted_subjects", "verifier_misconfigured", subjects=())
     rejects("malformed pin", "must be gcp-cs-image:sha256:", "verifier_misconfigured", subjects=("sha256:" + "ab" * 32,))
-    rejects("plain http", "must be https", "verifier_misconfigured", origin="http://api.trustedrouter.com")
-    rejects("origin with path", "must not include a path", "verifier_misconfigured", origin="https://api.trustedrouter.com/v1")
-    rejects("origin with userinfo", "must not contain userinfo", "verifier_misconfigured", origin="https://u@api.trustedrouter.com")
+    rejects("plain http", "must be https", "verifier_misconfigured", origin="http://api.confidential.trustedrouter.com")
+    rejects("origin with path", "must not include a path", "verifier_misconfigured", origin="https://api.confidential.trustedrouter.com/v1")
+    rejects("origin with userinfo", "must not contain userinfo", "verifier_misconfigured", origin="https://u@api.confidential.trustedrouter.com")
+    for bad_origin in [
+        "https://api.trustedrouter.com",
+        "https://api.confidential.trustedrouter.com:8443",
+        "https://api.confidential.trustedrouter.com.example.com",
+    ]:
+        rejects(f"origin {bad_origin}", "must be one of", "verifier_misconfigured", origin=bad_origin)
 
     # ---- fetch & wire failures --------------------------------------------
     rejects("unreachable attestation", "failed to fetch trustedrouter attestation", "evidence_unavailable", att_error=OSError("down"))
@@ -343,6 +360,8 @@ def check() -> list[str]:
     rejects("secboot false", "secboot=true", "policy_rejected", claims={"secboot": False})
     rejects("debug enabled", "dbgstat=", "policy_rejected", claims={"dbgstat": "enabled"})
     rejects("unsupported hwmodel", "hardware model", "policy_rejected", claims={"hwmodel": "NONE"})
+    for weak in ("GCP_AMD_SEV", "GCP_AMD_SEV_ES"):
+        rejects(f"{weak} lacks memory integrity", "hardware model", "policy_rejected", omit_tdx=True, claims={"hwmodel": weak})
     rejects("revoked tcb", "Revoked", "policy_rejected", tcb_status="Revoked")
 
     # ---- workload pin failures --------------------------------------------

@@ -249,7 +249,7 @@ fn parse_trustedrouter_requires_a_well_formed_image_pin_and_root_https_origin() 
               "name": "trustedrouter-primary",
               "provider": "trustedrouter",
               "base_url": "{base_url}",
-              "models": {{"tr/e2e": "trustedrouter/e2e"}}{subjects}
+              "models": {{"gpt-oss-120b": "openai/gpt-oss-120b"}}{subjects}
             }}]"#
         )
     };
@@ -308,6 +308,36 @@ fn parse_trustedrouter_requires_a_well_formed_image_pin_and_root_https_origin() 
         .expect_err("trustedrouter must reject a non-root or non-HTTPS origin");
         assert!(
             err.to_string().contains("requires a root HTTPS base_url"),
+            "{base_url:?}: {err}"
+        );
+    }
+
+    for base_url in [
+        "https://api.trusted.trustedrouter.com",
+        "https://api.confidential.trustedrouter.com/",
+        "https://API.Trusted.TrustedRouter.com",
+    ] {
+        parse_config_text(&config_with(
+            &format!(r#", "accepted_subjects": ["{pin}"]"#),
+            base_url,
+        ))
+        .unwrap_or_else(|err| panic!("{base_url:?} must be accepted: {err}"));
+    }
+
+    for base_url in [
+        "https://api.trustedrouter.com",
+        "https://trustedrouter.com",
+        "https://api.confidential.trustedrouter.com:8443",
+        "https://api.confidential.trustedrouter.com.example.com",
+        "https://example.com",
+    ] {
+        let err = parse_config_text(&config_with(
+            &format!(r#", "accepted_subjects": ["{pin}"]"#),
+            base_url,
+        ))
+        .expect_err("trustedrouter must reject origins without a TEE-only floor");
+        assert!(
+            err.to_string().contains("base_url must be one of"),
             "{base_url:?}: {err}"
         );
     }

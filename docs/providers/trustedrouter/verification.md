@@ -1,7 +1,7 @@
 # TrustedRouter verification
 
 The `trustedrouter` adapter verifies a TrustedRouter gateway origin running
-inside Google Cloud Confidential Space (Intel TDX or AMD SEV) and pins the
+inside Google Cloud Confidential Space (Intel TDX or AMD SEV-SNP) and pins the
 gateway's attested TLS public key.
 
 | Property | Value |
@@ -23,7 +23,7 @@ gateway's attested TLS public key.
   "provider": "trustedrouter",
   "base_url": "https://api.confidential.trustedrouter.com",
   "models": {
-    "tr/e2e": "trustedrouter/e2e"
+    "gpt-oss-120b": "openai/gpt-oss-120b"
   },
   "accepted_subjects": [
     "gcp-cs-image:sha256:<64 lowercase hex>"
@@ -34,24 +34,24 @@ gateway's attested TLS public key.
 
 The gateway refuses to load a `trustedrouter` entry unless:
 
-- `base_url` is a root HTTPS origin without user info, path, query, or fragment;
+- `base_url` is `https://api.confidential.trustedrouter.com` or
+  `https://api.trusted.trustedrouter.com` (a root HTTPS origin without user
+  info, path, query, fragment, or non-default port);
 - `accepted_subjects` is non-empty and every entry has the form
   `gcp-cs-image:sha256:<64 lowercase hex>`.
 
-TrustedRouter serves the same GCP Confidential Space gateway image on three
-public origins with different gateway-enforced downstream privacy floors:
+TrustedRouter serves the same GCP Confidential Space gateway image on two
+TEE-only origins with different gateway-enforced downstream privacy floors:
 
 | Origin | Gateway-enforced downstream policy |
 | --- | --- |
 | `https://api.confidential.trustedrouter.com` | Rejects requests below `provider.min_privacy="confidential"` (`confidential_privacy_required`, HTTP 400); no non-TEE cloud fallback permitted. |
 | `https://api.trusted.trustedrouter.com` | Rejects requests below `provider.min_privacy="trusted"` (`trusted_privacy_required`, HTTP 400); restricts endpoints to `/v1/chat/completions`, `/v1/messages`, and `/v1/responses`. |
-| `https://api.trustedrouter.com` | Default multi-provider router (600+ models); downstream providers vary by model ID, routing pool (`trustedrouter/auto`, `trustedrouter/zdr`, `trustedrouter/e2e`, `trustedrouter/trusted`), and per-request `min_privacy` policy, and can include non-TEE cloud providers. |
 
-The gateway does not rewrite request bodies to inject `min_privacy`. Operators
-who require the attested TrustedRouter gateway to block non-TEE downstream
-fallback should point `base_url` at
-`https://api.confidential.trustedrouter.com` or
-`https://api.trusted.trustedrouter.com`.
+The same image also serves `https://api.trustedrouter.com`, which can route to
+non-TEE providers, so it cannot back a `trustedrouter` upstream and the gateway
+refuses it in configuration. Use a plain model ID that has a route at the
+chosen privacy level, not a `trustedrouter/*` routing pool.
 
 During a rolling TrustedRouter release (`release_state: "rolling"` in
 `https://trust.trustedrouter.com/gcp-release.json`), the fleet can serve two
@@ -63,14 +63,17 @@ To inspect the digest currently served by an endpoint, run the bridge with a
 placeholder pin (see [Tests and reproduction](#tests-and-reproduction)). The
 failure reports `observed_subject`, `observed_image_digest`, and
 `observed_image_reference`. Review the release before adding a pin: a pin is an
-acceptance decision, not a formality.
+acceptance decision, not a formality. Reviewing a release means checking the
+confidential route table compiled into that image, which decides which
+downstream providers count as `confidential` or `trusted`.
 
 ## Verification algorithm
 
 For an uncached verification, the adapter:
 
 1. Refuses if `accepted_subjects` is empty or malformed, or if `url_origin` is
-   not a root HTTPS origin.
+   not `https://api.confidential.trustedrouter.com` or
+   `https://api.trusted.trustedrouter.com`.
 2. Generates a fresh 32-byte random lowercase hex challenge nonce.
 3. Opens one WebPKI-verified HTTPS connection to `url_origin`, reads the peer
    TLS leaf certificate DER from that socket, and sends
@@ -96,7 +99,8 @@ For an uncached verification, the adapter:
    - `swname == "CONFIDENTIAL_SPACE"`
    - `secboot == true`
    - `dbgstat == "disabled-since-boot"`
-   - `hwmodel` in `{"GCP_INTEL_TDX", "GCP_AMD_SEV", "GCP_AMD_SEV_ES", "GCP_AMD_SEV_SNP"}`
+   - `hwmodel` in `{"GCP_INTEL_TDX", "GCP_AMD_SEV_SNP"}` (plain SEV and SEV-ES
+     are rejected because they do not protect memory integrity against the host)
 8. When `tdx.gcp_attester_tcb_status` is present, rejects `"Revoked"` (case-insensitive)
    and records the reported status for session claims.
 9. Requires `submods.container.image_digest` to be `sha256:<64 lowercase hex>`
@@ -164,6 +168,7 @@ certificate hash in `eat_nonce`, and the derived `tls_spki_sha256` offline from
 | `accepted_subject` | Matched `gcp-cs-image:sha256:<hex>` pin |
 | `image_digest` | Verified `submods.container.image_digest` |
 | `image_reference` | Reported `submods.container.image_reference` when present |
+| `env_override` | Reported `submods.container.env_override` when present. The image digest does not cover launch-time override values. |
 | `tls_cert_sha256` | SHA-256 of the verified peer TLS leaf certificate DER |
 | `tls_spki_sha256` | SHA-256 of the verified peer TLS leaf SPKI |
 | `eat_nonce_matched` | `true` |
@@ -180,9 +185,9 @@ certificate hash in `eat_nonce`, and the derived `tls_spki_sha256` offline from
 | Claim | Mapping |
 | --- | --- |
 | `tee_attested` | Asserted as `verifier_derived` from the Google-signed Confidential Space OIDC JWT and bound gateway TLS channel. Not `hardware_proven`, because the gateway verifies Google's signed attestation token rather than raw Intel/AMD DCAP collateral directly. |
-| `tcb_up_to_date` | Tri-state `verifier_derived` from `tcb_status` (`tdx.gcp_attester_tcb_status`): asserted for `UpToDate`, refuted for any other reported status, unknown when absent (for example on AMD SEV tokens without a `tdx` block). |
+| `tcb_up_to_date` | Tri-state `verifier_derived` from `tcb_status` (`tdx.gcp_attester_tcb_status`): asserted for `UpToDate`, refuted for any other reported status, unknown when absent (for example on AMD SEV-SNP tokens without a `tdx` block). |
 | `serving_software_known_good` | Asserted as `verifier_derived`, naming the matched operator `accepted_subject` container image pin. |
-| `gpu_attested` | Unknown. Gateway attestation covers the CPU TEE router, not downstream model GPUs. |
+| `no_unattested_accelerators` | Unknown. Gateway attestation covers the CPU TEE router, not the downstream enclaves and accelerators that see the plaintext. |
 | `os_known_good` | Unknown. Google Confidential Space OS image provenance is not traced to a reproducible build by this adapter. |
 | `model_weights_provenance` | Unknown. |
 
@@ -191,9 +196,7 @@ certificate hash in `eat_nonce`, and the derived `tls_spki_sha256` offline from
 - **Gateway boundary only; downstream model providers vary.** This adapter
   proves the TrustedRouter GCP Confidential Space gateway image and its TLS
   channel. It does not independently verify downstream model providers, GPUs,
-  or weights. On `https://api.trustedrouter.com`, downstream routes can include
-  non-TEE cloud providers depending on the model ID and `min_privacy` setting.
-  Even on `https://api.confidential.trustedrouter.com` and
+  or weights. On `https://api.confidential.trustedrouter.com` and
   `https://api.trusted.trustedrouter.com`, downstream TEE enforcement depends
   on the pinned `quill-cloud-proxy` binary and its own downstream verifier and
   routing policy.
@@ -242,7 +245,9 @@ SPKI derivation, multipart evidence preservation, and router scope.
 | --- | --- |
 | Valid TDX JWT, pinned image digest, bound nonce + peer leaf cert | Verified with `tls_spki_sha256`, router scope, and exact multipart evidence (`attestation`, `tls-leaf-cert`, `jwks`). |
 | Rolling deploy with two pinned digests and list `aud` | Verified. |
-| AMD SEV-ES JWT without `tdx` block | Verified without `tcb_status` (`tcb_up_to_date` stays `unknown`). |
+| AMD SEV-SNP JWT without `tdx` block | Verified without `tcb_status` (`tcb_up_to_date` stays `unknown`). |
+| `GCP_AMD_SEV` or `GCP_AMD_SEV_ES` `hwmodel` | Rejected (`policy_rejected`). |
+| `https://api.trustedrouter.com` or any other origin | Rejected (`verifier_misconfigured`). |
 | `OutOfDate` TCB | Verified with `tcb_status: OutOfDate` (`tcb_up_to_date` refuted in Rust). |
 | `Revoked` TCB | Rejected (`policy_rejected`). |
 | Missing or malformed pin, plain HTTP origin, path or userinfo in origin | Rejected (`verifier_misconfigured`). |
