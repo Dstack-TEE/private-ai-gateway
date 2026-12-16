@@ -819,9 +819,10 @@ async fn each_endpoint_keeps_its_own_body_limit_through_the_gateway() {
     const LARGEST: usize = private_ai_gateway::middleware::image_edits::MAX_BODY_BYTES;
     let h = harness();
 
-    // Within the gateway's cap but over the 32 MiB a chat request accepts:
-    // the chat endpoint's own 413, inside the seal.
-    let body = vec![b' '; 32 * MIB + 1];
+    // A body exactly at the largest plaintext limit passes the gateway's cap
+    // with its sealing overhead and meets the chat endpoint's own 32 MiB
+    // limit: a 413 inside the seal.
+    let body = vec![b' '; LARGEST];
     let inner = Inner::post_json("/v1/chat/completions", &body).encode();
     drop(body);
     let (sealed, client) = ohttp::ClientRequest::from_encoded_config_list(&key_list(&h.app).await)
@@ -834,10 +835,27 @@ async fn each_endpoint_keeps_its_own_body_limit_through_the_gateway() {
     let wire = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let opened = Opened::parse(&client.decapsulate(&wire).unwrap());
     assert_eq!(opened.status, 413);
+    assert!(opened.json()["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("32 MiB"));
     assert!(h.received.lock().unwrap().is_empty());
 
-    // Over the largest body any endpoint accepts: a plain 413 before decryption.
-    let response = post(&h.app, HOST, WHOLE, vec![0; LARGEST + 1]).await;
+    // Well past the cap: a plain 413 before decryption. Streamed, not held.
+    let zeros = Bytes::from(vec![0; MIB]);
+    let chunks = (0..2 * LARGEST / MIB).map(move |_| Ok::<_, io::Error>(zeros.clone()));
+    let response = h
+        .app
+        .clone()
+        .oneshot(
+            Request::post(GATEWAY)
+                .header("host", HOST)
+                .header("content-type", WHOLE)
+                .body(Body::from_stream(futures_util::stream::iter(chunks)))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
 }
 

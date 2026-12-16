@@ -46,11 +46,17 @@ const PROBLEM_OHTTP_KEY: &str = "https://iana.org/assignments/http-problem-types
 const PROBLEM_DATE: &str = "https://iana.org/assignments/http-problem-types#date";
 
 /// Cap on a sealed request: the largest body any endpoint accepts (image
-/// edits). Each endpoint's own limit applies after decryption, as in plaintext.
-const MAX_SEALED_REQUEST_BYTES: usize = image_edits::MAX_BODY_BYTES;
+/// edits) plus sealing overhead, so each endpoint's own limit applies after
+/// decryption exactly as in plaintext.
+const MAX_SEALED_REQUEST_BYTES: usize = image_edits::MAX_BODY_BYTES
+    // Chunk framing (a varint length and a 16-byte tag per chunk), for chunks
+    // down to ~320 bytes, plus the OHTTP header, encapsulated key, and the
+    // Binary HTTP control data and header section.
+    + image_edits::MAX_BODY_BYTES / 16
+    + 64 * 1024;
 const _: () = assert!(
-    MAX_SEALED_REQUEST_BYTES >= MAX_REQUEST_BODY_BYTES
-        && MAX_SEALED_REQUEST_BYTES >= audio::MAX_BODY_BYTES
+    image_edits::MAX_BODY_BYTES >= MAX_REQUEST_BODY_BYTES
+        && image_edits::MAX_BODY_BYTES >= audio::MAX_BODY_BYTES
 );
 
 /// Fields that describe one connection, not the message (RFC 9110 §7.6.1).
