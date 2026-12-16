@@ -1,5 +1,6 @@
 import { cleanup, signal, View } from "nsh";
 import type { JSX } from "nsh";
+import { icons, type IconSource } from "./icons";
 import { api, capabilities, navigate, report } from "../session";
 import type { Appearance, LaunchPreference, LaunchPreferences } from "../../shared/contracts";
 import { Choice, confirm, Link, List, Notice, operation, Row, SectionTitle, Toggle } from "./controls";
@@ -45,11 +46,11 @@ export function General(): JSX.Element {
   </View>;
 }
 
-/** The original's Monitor, Sun and Moon icons, as glyphs. */
-const APPEARANCES: ReadonlyArray<{ value: Appearance; label: string; glyph: string }> = [
-  { value: "system", label: "System", glyph: "🖥\uFE0E" },
-  { value: "light", label: "Light", glyph: "☀\uFE0E" },
-  { value: "dark", label: "Dark", glyph: "☾" },
+/** The original's Monitor, Sun and Moon toggles. */
+const APPEARANCES: ReadonlyArray<{ value: Appearance; label: string; icon: IconSource }> = [
+  { value: "system", label: "System", icon: icons.monitor },
+  { value: "light", label: "Light", icon: icons.sun },
+  { value: "dark", label: "Dark", icon: icons.moon },
 ];
 
 /** The saved appearance as icon toggles; the shell applies it to the window natively. */

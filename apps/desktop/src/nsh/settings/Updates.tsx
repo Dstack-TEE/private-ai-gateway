@@ -1,5 +1,6 @@
 import { signal, Text, View } from "nsh";
 import type { JSX } from "nsh";
+import { Icon, icons } from "./icons";
 import { api, capabilities, isWeb, notify, refresh, report, state } from "../session";
 import { Action } from "../ui";
 import type { AboutLink, CliRegistration } from "../../shared/contracts";
@@ -117,7 +118,7 @@ export function Advanced(): JSX.Element {
   return <View class="mt-5">
     <View role="button" focusable accessibilityLabel="Advanced" accessibilityState={{ expanded: open() }} onPress={() => open.set(!open())}
       class="mb-2 h-9 flex-row items-center gap-1.5 self-start rounded-4xl px-2.5 hover:bg-neutral-100 dark:hover:bg-neutral-800">
-      <Text class="text-sm text-neutral-950 dark:text-neutral-50">{open() ? "⌄" : "›"}</Text>
+      <View class={open() ? "rotate-90" : ""}><Icon source={icons.chevronRight} size={15} /></View>
       <Text class="text-sm font-medium text-neutral-950 dark:text-neutral-50">Advanced</Text>
     </View>
     <If when={open()}>

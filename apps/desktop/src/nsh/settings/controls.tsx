@@ -1,6 +1,7 @@
 import { effect, signal, Text, untracked, View } from "nsh";
 import { Switch } from "nsh/base";
 import type { JSX } from "nsh";
+import { Icon, icons, type IconSource } from "./icons";
 import { Action } from "../ui";
 import { errorMessage } from "../../renderer/lib/error-message";
 
@@ -120,7 +121,7 @@ export function Link(props: { title: string; description?: string; external?: bo
       <Text class="text-sm font-medium text-neutral-950 dark:text-neutral-50">{props.title}</Text>
       <If when={Boolean(props.description)}><Text class="text-sm text-neutral-500 dark:text-neutral-400">{props.description ?? ""}</Text></If>
     </View>
-    <If when={!props.action}><Text class="text-base text-neutral-400">{props.external ? "↗" : "›"}</Text></If>
+    <If when={!props.action}><Icon source={props.external ? icons.externalLink : icons.chevronRight} muted /></If>
   </View>;
 }
 
@@ -142,8 +143,8 @@ export function Toggle(props: { title: string; description?: string; checked: bo
 export function Choice<Value extends string>(props: {
   label: string;
   value: Value | undefined;
-  /** A `glyph` shows in place of the label, which then names the option. */
-  options: ReadonlyArray<{ value: Value; label: string; glyph?: string }>;
+  /** An `icon` shows in place of the label, which then names the option. */
+  options: ReadonlyArray<{ value: Value; label: string; icon?: IconSource }>;
   disabled?: boolean;
   onChange: (value: Value) => void;
 }): JSX.Element {
@@ -153,12 +154,14 @@ export function Choice<Value extends string>(props: {
         role="radio"
         focusable={!props.disabled}
         accessibilityLabel={option().label}
-        tooltip={option().glyph ? option().label : undefined}
+        tooltip={option().icon ? option().label : undefined}
         accessibilityState={{ selected: props.value === option().value, disabled: Boolean(props.disabled) }}
         onPress={() => { if (!props.disabled && props.value !== option().value) props.onChange(option().value); }}
         class={`h-8 justify-center px-3 ${props.value === option().value ? "bg-neutral-100 dark:bg-neutral-800" : "bg-transparent hover:bg-neutral-50 dark:hover:bg-neutral-900"} ${props.disabled ? "opacity-50" : ""}`}
       >
-        <Text class={`text-sm font-medium ${props.value === option().value ? "text-neutral-950 dark:text-neutral-50" : "text-neutral-500 dark:text-neutral-400"}`}>{option().glyph ?? option().label}</Text>
+        <If when={option().icon} else={<Text class={`text-sm font-medium ${props.value === option().value ? "text-neutral-950 dark:text-neutral-50" : "text-neutral-500 dark:text-neutral-400"}`}>{option().label}</Text>}>
+          {(icon) => <Icon source={icon()} muted={props.value !== option().value} />}
+        </If>
       </View>}
     </Each>
   </View>;

@@ -1,6 +1,8 @@
 import { isWeb, signOut } from "./session";
 import { Scroll, Text, View } from "nsh";
 import type { JSX } from "nsh";
+import { Dialog } from "nsh/base";
+import { Icon, icons } from "./settings/icons";
 import { capabilities, navigate, section, state } from "./session";
 import { Action } from "./ui";
 import type { WebUiStatus } from "../shared/contracts";
@@ -81,19 +83,27 @@ export function Settings(): JSX.Element {
   </View>;
 }
 
-/** A modal over the page, as the original `AppDialog`: title, body and a Done footer. */
+/** The original `AppDialog` as an NSH Dialog: title with a close button, a scrolling body and a Done footer. */
 function SettingsDialogFrame(props: { id: SettingsDialog }): JSX.Element {
   const close = () => navigate("settings");
-  return <View class="absolute inset-0 z-50 items-center justify-center bg-black/10 p-4 dark:bg-black/50" role="dialog" accessibilityLabel={SETTINGS_DIALOGS.find((entry) => entry.id === props.id)?.title ?? "Settings"}>
-    <View class="max-h-full w-full max-w-xl gap-4 overflow-hidden rounded-4xl bg-white p-6 shadow-xl ring-1 ring-neutral-950/5 dark:bg-neutral-900 dark:ring-white/10">
+  const title = () => SETTINGS_DIALOGS.find((entry) => entry.id === props.id)?.title ?? "Settings";
+  return <Dialog
+    open
+    presentation="formSheet"
+    accessibilityLabel={title()}
+    onOpenChange={({ open }) => { if (!open) close(); }}
+    class="w-full max-w-xl max-h-[85%] rounded-4xl bg-white shadow-md dark:bg-neutral-900"
+    backdropClass="bg-neutral-950/40"
+  >
+    <View class="flex-1 gap-4 p-6">
       <View class="flex-row items-center justify-between gap-2">
-        <Text class="text-base font-medium text-neutral-950 dark:text-neutral-50">{SETTINGS_DIALOGS.find((entry) => entry.id === props.id)?.title ?? ""}</Text>
-        <View role="button" focusable accessibilityLabel="Close" onPress={close} class="size-8 items-center justify-center rounded-4xl hover:bg-neutral-100 dark:hover:bg-neutral-800">
-          <Text class="text-base text-neutral-500">✕</Text>
+        <Text role="header" class="text-base font-medium text-neutral-950 dark:text-neutral-50">{title()}</Text>
+        <View role="button" focusable accessibilityLabel="Close" tooltip="Close" onPress={close} class="size-8 items-center justify-center rounded-full hover:bg-neutral-100 dark:hover:bg-white/10">
+          <Icon source={icons.x} />
         </View>
       </View>
       <ConfirmHost />
-      <Scroll class="min-h-0 flex-shrink">
+      <Scroll class="min-h-0 flex-1">
         <If when={props.id === "profiles"}><Profiles /></If>
         <If when={props.id === "local-api"}><LocalApi /></If>
         <If when={props.id === "web-ui"}><WebUi /></If>
@@ -104,5 +114,5 @@ function SettingsDialogFrame(props: { id: SettingsDialog }): JSX.Element {
         <Action label="Done" onPress={close} />
       </View>
     </View>
-  </View>;
+  </Dialog>;
 }
