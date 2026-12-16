@@ -1191,20 +1191,23 @@ impl UpstreamBackend for RelayUpstream {
     }
     async fn forward(&self, req: UpstreamRequest) -> Result<UpstreamResponse, UpstreamError> {
         let body: Value = serde_json::from_slice(&req.body).unwrap();
-        let (status, answer) = if body["model"] == "tee/error" {
+        let (status, answer, content_type) = if body["model"] == "tee/error" {
             (
                 400,
                 r#"{"error":{"message":"bad input","type":"invalid_request_error","code":null}}"#,
+                "application/json",
             )
-        } else if req.path.as_deref() == Some("/v1/embeddings") {
-            (200, EMBEDDING)
         } else {
-            (200, CHAT_WITH_USAGE)
+            match req.path.as_deref() {
+                Some("/v1/embeddings") => (200, EMBEDDING, "application/json"),
+                Some("/v1/audio/speech") => (200, "audio", "audio/wav"),
+                _ => (200, CHAT_WITH_USAGE, "application/json"),
+            }
         };
         Ok(UpstreamResponse {
             status_code: status,
             body: answer.as_bytes().to_vec(),
-            headers: HashMap::from([("content-type".to_string(), "application/json".to_string())]),
+            headers: HashMap::from([("content-type".to_string(), content_type.to_string())]),
             served_instance_id: None,
             response_attestation: None,
         })
@@ -1276,7 +1279,11 @@ async fn relay_harness() -> RelayHarness {
                         "candidates": [{
                             "routeId": "tee-route",
                             "format": "openai",
-                            "supportedEndpoints": ["/v1/chat/completions", "/v1/embeddings"]
+                            "supportedEndpoints": [
+                                "/v1/chat/completions",
+                                "/v1/embeddings",
+                                "/v1/audio/speech"
+                            ]
                         }],
                         "pricing": {"inputCostPerToken": "1", "outputCostPerToken": "2"}
                     }))
@@ -1438,7 +1445,6 @@ async fn a_relay_streams_a_chat_completion_with_its_status_and_usage() {
 
 #[tokio::test]
 async fn a_relay_gets_a_buffered_response_once_complete() {
-    let h = relay_harness().await;
     let inner = Inner::post_json(
         "/v1/embeddings",
         br#"{"model":"tee/model","input":"hello"}"#,
@@ -1447,19 +1453,25 @@ async fn a_relay_gets_a_buffered_response_once_complete() {
         ("e2ee-model", "tee/model".to_string()),
         ("e2ee-path", "/v1/embeddings".to_string()),
     ];
-    let (events, opened) = relay_exchange(&h.app, &inner, &headers).await;
-    assert_eq!(opened.status, 200);
-    // The body's own usage, priced, from the event that completes the body.
-    let usage = opened.json()["usage"].clone();
-    assert_eq!(
-        usage,
-        json!({"prompt_tokens": 2, "total_tokens": 2, "cost": 2})
-    );
-    assert_eq!(events.last().unwrap()["usage"], usage);
-    assert!(events
-        .iter()
-        .all(|event| event.get("usage").is_none_or(|found| *found == usage)));
-    assert!(events.iter().all(|event| event.get("error").is_none()));
+    let (direct, _) = direct_relay_harness();
+    // The body's own usage, priced by the middleware, from the event that
+    // completes the body.
+    for (app, usage) in [
+        (
+            relay_harness().await.app,
+            json!({"prompt_tokens": 2, "total_tokens": 2, "cost": 2}),
+        ),
+        (direct, json!({"prompt_tokens": 2, "total_tokens": 2})),
+    ] {
+        let (events, opened) = relay_exchange(&app, &inner, &headers).await;
+        assert_eq!(opened.status, 200);
+        assert_eq!(opened.json()["usage"], usage);
+        assert_eq!(events.last().unwrap()["usage"], usage);
+        assert!(events
+            .iter()
+            .all(|event| event.get("usage").is_none_or(|found| *found == usage)));
+        assert!(events.iter().all(|event| event.get("error").is_none()));
+    }
 }
 
 #[tokio::test]
@@ -1478,20 +1490,25 @@ async fn a_relay_streams_usage_without_the_middleware() {
 }
 
 #[tokio::test]
-async fn a_buffered_relay_request_gets_the_body_usage_without_the_middleware() {
-    let (app, _) = direct_relay_harness();
+async fn a_relay_gets_the_speech_usage_the_service_counts() {
     let inner = Inner::post_json(
-        "/v1/chat/completions",
-        br#"{"model":"tee/model","messages":[]}"#,
+        "/v1/audio/speech",
+        br#"{"model":"tee/model","input":"hello","voice":"ryan"}"#,
     );
-    let (events, opened) = relay_exchange(&app, &inner, &chat_relay_headers("tee/model")).await;
-    assert_eq!(opened.status, 200);
-    let usage = opened.json()["usage"].clone();
-    assert_eq!(
-        usage,
-        json!({"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5})
-    );
-    assert_eq!(events.last().unwrap()["usage"], usage);
+    let headers = [
+        ("e2ee-model", "tee/model".to_string()),
+        ("e2ee-path", "/v1/audio/speech".to_string()),
+    ];
+    let (direct, _) = direct_relay_harness();
+    for app in [relay_harness().await.app, direct] {
+        let (events, opened) = relay_exchange(&app, &inner, &headers).await;
+        assert_eq!(opened.status, 200);
+        assert_eq!(opened.body, b"audio");
+        assert_eq!(
+            events.last().unwrap()["usage"],
+            json!({"type": "characters", "characters": 5})
+        );
+    }
 }
 
 #[tokio::test(start_paused = true)]

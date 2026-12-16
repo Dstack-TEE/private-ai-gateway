@@ -341,7 +341,7 @@ data: {"chunk":"<base64>","usage":{...},"final":true}
 | `chunk` | every | Base64 of the next bytes of the sealed chunked response. The first event's chunk begins with the response nonce. Each event carries one sealed chunk with its length prefix. |
 | `status` | first | The sealed response's HTTP status. |
 | `request_id` | first | The service's request id, for reconciliation and support. |
-| `usage` | once known | The latest cumulative usage the response has reported, as the client receives it: the endpoint's own `usage` object (Chat Completions, Responses, or Messages format). With a control plane, this is also what the service bills. |
+| `usage` | once known | The latest cumulative usage the response has reported, as the client receives it: the endpoint's own `usage` object (Chat Completions, Responses, or Messages format). An endpoint whose response carries no usage gives the usage the service records for the request: for speech, the input's characters. With a control plane, this is also what the service bills. |
 | `error` | when the request fails | `{"type": ..., "code": ...}` from the service's error classification. The message stays sealed. |
 | `final` | last | `true` on the event that carries the final chunk. |
 
