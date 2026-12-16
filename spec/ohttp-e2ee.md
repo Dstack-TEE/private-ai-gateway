@@ -221,6 +221,12 @@ status, the response headers (including `X-Receipt-Id` and `x-request-id`),
 and the body. The response is sealed to a key derived from the request and a
 fresh response nonce, so only the client that sent the request can open it.
 
+Because that key derives only from the request's HPKE context, a client can
+hand the secret it exported from that context, together with the request's
+`enc`, to another process, which can then open the same sealed response: for
+example, a browser taking over a stream a server started, or a client that
+restarts mid-stream. This needs nothing from the gateway.
+
 ### 4.1 Buffered and streamed exchanges
 
 Whether a response is buffered or streamed is decided inside the seal, exactly
