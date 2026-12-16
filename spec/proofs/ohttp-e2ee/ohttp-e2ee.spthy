@@ -1,0 +1,1044 @@
+theory OHTTP_E2EE
+begin
+
+/*
+ * Symbolic model of OHTTP E2EE (E2EE version 3), spec/ohttp-e2ee.md, with the
+ * ACI pieces it relies on (spec/aci.md §3.1 keyset, §3.2 attestation binding,
+ * §9.1 checks). Every rule and lemma names the spec section it represents:
+ * "OE §x" is spec/ohttp-e2ee.md, "ACI §x" is spec/aci.md.
+ *
+ * Modelling choices beyond the spec are marked ASSUMPTION or ABSTRACTION and
+ * are listed in README.md, which also has the run commands.
+ */
+
+builtins: signing, hashing
+
+/* ---------------------------------------------------------------------------
+ * Primitives (OE §2.1 suite: X-Wing KEM, HKDF-SHA256, AES-256-GCM;
+ * RFC 9180 HPKE base mode, RFC 9458 §4.3-§4.4, chunked OHTTP draft §6)
+ *
+ * kenc(ss, pk): X-Wing encapsulation of shared secret ss to public key pk
+ * (the request's `enc`). Only the private key recovers ss.
+ * ASSUMPTION: the KEM is ciphertext-binding: a different enc never yields
+ * the same ss (free term algebra). OE §6 keys the replay record on enc.
+ *
+ * hkey(ss, kid), hexp(ss, kid): the HPKE key schedule's AEAD key and
+ * exporter secret for shared secret ss; the info string is the chunked
+ * request label and the key configuration header, of which only the OHTTP
+ * key identifier kid varies (the suite is fixed, OE §2.1).
+ *
+ * rkey(xs, enc, rn): the response key (RFC 9458 §4.4, chunked OHTTP §6):
+ * Expand(Extract(enc || response_nonce, Export(xs, response label)), "key").
+ * The KDFs are random oracles (free functions the adversary cannot invert).
+ *
+ * aenc(m, k, a): AEAD. The third argument stands for the nonce counter and
+ * the AAD: 'req' (the request's only chunk, which is final), 'c0' (first
+ * response chunk, not final, empty AAD), 'c1-final' (second response chunk,
+ * AAD "final").
+ *
+ * gsk, css, akey, prm, res wrap fresh values by role: a gateway private key,
+ * a client's KEM shared secret, an API key, a prompt, API output. They are
+ * private, so the adversary obtains such a term only from a message that
+ * carries it, never by building it. This only labels values for the prover;
+ * each is as unguessable as the fresh name inside it.
+ * --------------------------------------------------------------------------- */
+
+functions: kpk/1, kenc/2, kdec/2, hkey/2, hexp/2, rkey/3, aenc/3, adec/2,
+           gsk/1 [private], css/1 [private], akey/1 [private],
+           prm/1 [private], res/1 [private]
+equations: kdec(kenc(x, kpk(sk)), sk) = x,
+           adec(aenc(m, k, a), k) = m
+
+/* ABSTRACTION: a Binary HTTP request (OE §3.2) is the tuple
+ *   <path, Date, credential, model, body>
+ * path stands for method and path together: 'p_attest' is
+ * GET /v1/aci/attestation (body: the nonce), 'p_inf' is a POST to one of
+ * the inference paths of OE §3.3, any other value is another endpoint.
+ * credential is 'noauth' or an API key; model is 'nomodel' when absent.
+ * Authority and other headers are left out.
+ *
+ * ABSTRACTION: a chunked response (OE §4.1) is two chunks: a first chunk
+ * (status and first output) and the final chunk (rest of the output, usage).
+ * The non-chunked form (OE §3.1) is not modelled.
+ */
+
+/* ---------------------------------------------------------------------------
+ * Restrictions
+ * --------------------------------------------------------------------------- */
+
+restriction Eq:
+  "All x y #i. Eq(x, y) @ #i ==> x = y"
+
+restriction NotEq:
+  "All x y #i. NotEq(x, y) @ #i ==> not (x = y)"
+
+// ACI §3: one hardware root of trust.
+restriction HardwareRootOnce:
+  "All #i #j. HardwareRoot() @ #i & HardwareRoot() @ #j ==> #i = #j"
+
+// OE §2.2 step 4, ACI §9.1 check 6: the key is one the keyset lists.
+restriction KeysetMembership:
+  "All cfg ks #i. InKeyset(cfg, ks) @ #i ==>
+       (Ex y. ks = <'ks', cfg, y>) | (Ex y. ks = <'ks', y, cfg>)"
+
+/* Clock and replay records (OE §3.2 Date, §6, and the pending §6 sentence
+ * "The reference gateway keeps the shared record in its control plane, and
+ * each replica also keeps its own.")
+ *
+ * These are trace conditions, not global restrictions. Lemmas about replay
+ * state them as hypotheses. Every other lemma holds over all traces, with or
+ * without them (dropping a condition only adds behaviour).
+ *
+ *  Clock: each Date leaves the service's window at most once (Expired); a
+ *  Date is inside the window (DateOK) only before it expired, and outside
+ *  (DateStale) only after.
+ *    All d #i #j. Expired(d) @ #i & Expired(d) @ #j ==> #i = #j
+ *    All d #i #j. DateOK(d) @ #i & Expired(d) @ #j ==> #i < #j
+ *    All d #i. DateStale(d) @ #i ==> Ex #j. Expired(d) @ #j & #j < #i
+ *  ASSUMPTION: one service clock for all replicas.
+ *
+ *  Records: a request is accepted only if the replica's own record and the
+ *  shared record have not seen its enc. Records are sets; the shared record
+ *  is honest unless the control plane is corrupted.
+ *    All r e #i #j. ReplicaRecord(r, e) @ #i & ReplicaRecord(r, e) @ #j ==> #i = #j
+ *    All e #i #j. SharedRecord(e) @ #i & SharedRecord(e) @ #j ==> #i = #j
+ *  The spec keeps a record until its Date leaves the window. The Date is
+ *  checked first (Gateway_Accept), so keeping it forever is equivalent.
+ */
+
+/* ---------------------------------------------------------------------------
+ * Hardware root, workload keyset, attestation (ACI §3, §3.1-§3.3; OE §2.1)
+ * --------------------------------------------------------------------------- */
+
+// ACI §3: the TEE hardware root of trust. Only genuine attested workloads
+// sign with it. ASSUMPTION: the verifier-policy checks of ACI §9.1
+// (hardware, provenance, custody) are folded into "signed by this key".
+rule Hardware_Root:
+    [ Fr(~hw) ]
+  --[ HardwareRoot(), HardwareKey(~hw) ]->
+    [ !HW(~hw), !HWpk(pk(~hw)), Out(pk(~hw)) ]
+
+// OE §2.1, ACI §3.1, §3.3: the workload keyset lists the current and the
+// next gateway key, each with its own OHTTP key identifier; the service
+// accepts both and a client seals to either. A key configuration is
+// <OHTTP key identifier, X-Wing public key>. All replicas share the keys
+// (OE §2.1): every Gateway_* rule below may use any !GatewayKey.
+// ABSTRACTION: a keyset that lists one key behaves as this keyset with the
+// second key unused.
+rule Workload_Keyset:
+    let cfg1 = <$kid1, kpk(gsk(~sk1))>
+        cfg2 = <$kid2, kpk(gsk(~sk2))>
+        ks   = <'ks', cfg1, cfg2>
+    in
+    [ Fr(~sk1), Fr(~sk2) ]
+  --[ NotEq($kid1, $kid2),
+      WorkloadKey(cfg1), WorkloadKey(cfg2), KeysetHas(ks, cfg1), KeysetHas(ks, cfg2) ]->
+    [ !GatewayKey(cfg1, gsk(~sk1)), !GatewayKey(cfg2, gsk(~sk2)), !Keyset(ks),
+      !KeysetOf(cfg1, ks), !KeysetOf(cfg2, ks), Out(ks) ]
+
+// Threat model: the gateway key leaks only through this explicit reveal
+// (OE §9 Scope: a party that later obtained the key).
+rule Reveal_Gateway_Key:
+    [ !GatewayKey(cfg, sk) ]
+  --[ RevealGatewayKey(cfg) ]->
+    [ Out(sk) ]
+
+// ACI §3.2; OE §2.2 "fetch the report in plaintext": the workload answers
+// GET /v1/aci/attestation?nonce=n with its keyset and a quote over
+// report_data = sha256(statement(keyset digest, nonce)).
+rule Workload_Attest_Plaintext:
+    [ !Keyset(ks), !HW(hw), In(n) ]
+  --[ Quoted(ks, n), QuotedPlaintext(ks, n) ]->
+    [ Out(<ks, sign(h(<h(ks), n, 'aci.report_data.v1'>), hw)>) ]
+
+/* ---------------------------------------------------------------------------
+ * Accounts and parties (OE §1 table, §5; threat model)
+ * --------------------------------------------------------------------------- */
+
+// OE §1 table row 1: an honest end user that holds its own API key.
+rule Register_User:
+    [ Fr(~ak) ]
+  --[ UserKey($U, akey(~ak)) ]->
+    [ !User($U, akey(~ak)), !ApiKey($U, akey(~ak)) ]
+
+// Threat model: client corruption.
+rule Corrupt_User:
+    [ !User(U, ak) ]
+  --[ CorruptUser(U) ]->
+    [ Out(ak) ]
+
+// OE §1 table row 2, §5: an honest relay that holds its own API key.
+rule Register_Relay:
+    [ Fr(~rk) ]
+  --[ RelayKey($R, akey(~rk)) ]->
+    [ !Relay($R, akey(~rk)), !ApiKey($R, akey(~rk)) ]
+
+// Threat model: relay corruption.
+rule Corrupt_Relay:
+    [ !Relay(R, rk) ]
+  --[ CorruptRelay(R) ]->
+    [ Out(rk) ]
+
+// Threat model: the adversary's own accounts (a malicious relay or end user
+// that holds a key).
+rule Adversary_Account:
+    [ Fr(~k) ]
+  --[ AdversaryKey($A, akey(~k)) ]->
+    [ !ApiKey($A, akey(~k)), Out(akey(~k)) ]
+
+// Threat model: dishonest control plane (it holds only the shared record).
+rule Corrupt_Control_Plane:
+    [ ]
+  --[ CorruptControlPlane() ]->
+    [ ]
+
+// OE §6: the service's clock moves past a Date.
+rule Clock_Expire:
+    [ ]
+  --[ Expired($d) ]->
+    [ ]
+
+/* ---------------------------------------------------------------------------
+ * Client: key confirmation (OE §2.2; ACI §9.1)
+ * --------------------------------------------------------------------------- */
+
+// OE §2.2, ACI §9.1 check 2: plaintext report fetch with a fresh nonce.
+rule Client_Fetch_Report_Plaintext:
+    [ Fr(~n) ]
+  --[ ClientNonce($U, ~n) ]->
+    [ Out(~n), ClientWaitReport($U, ~n) ]
+
+// OE §2.2 steps 3-4; ACI §9.1 checks 1, 2, 6: the quote verifies under the
+// hardware root and binds the keyset and the nonce; the client then trusts
+// a key configuration the keyset lists.
+rule Client_Confirm_Plaintext:
+    [ ClientWaitReport(U, n), In(<ks, sig>), In(cfg), !HWpk(pkhw) ]
+  --[ Eq(verify(sig, h(<h(ks), n, 'aci.report_data.v1'>), pkhw), true),
+      InKeyset(cfg, ks),
+      ClientConfirm(U, cfg, ks, n), ClientConfirmPlaintext(U, cfg) ]->
+    [ !Confirmed(U, cfg) ]
+
+// OE §2.2 steps 1-2: fetch the report through the gateway. The key
+// configuration comes from the SDK or from /.well-known/ohttp-gateway
+// through the relay, so the adversary chooses it. The sealed GET carries
+// no credential and no prompt (OE §2.2 last paragraph).
+rule Client_Fetch_Report_Sealed:
+    let cfg = <kid, pk>
+        req = <'p_attest', $d, 'noauth', 'nomodel', ~n>
+        enc = kenc(css(~r), pk)
+    in
+    [ In(cfg), Fr(~r), Fr(~n) ]
+  --[ ClientNonce($U, ~n), OrigBody(~n),
+      ClientSealed($U, 'attest', cfg, enc, req), ClientKem($U, cfg, css(~r)) ]->
+    [ Out(<<enc, aenc(req, hkey(css(~r), kid), 'req')>, 'direct'>),
+      ClientSent($U, 'attest', cfg, req, css(~r), '1', 'direct'),
+      !Original($U, 'attest', cfg, req, css(~r), 'direct') ]
+
+// OE §2.2 steps 3-4: verify the report against the nonce and accept the key
+// only if the report lists the key the request was sealed to. Runs only on
+// a response accepted in full (OE §7).
+rule Client_Confirm_Sealed:
+    [ ClientAccepted(U, 'attest', cfg, <'p_attest', d, 'noauth', 'nomodel', n>,
+                     ss, att, route, <'200', <ks, sig>>, t),
+      !HWpk(pkhw) ]
+  --[ Eq(verify(sig, h(<h(ks), n, 'aci.report_data.v1'>), pkhw), true),
+      InKeyset(cfg, ks),
+      ClientConfirm(U, cfg, ks, n) ]->
+    [ !Confirmed(U, cfg) ]
+
+/* ---------------------------------------------------------------------------
+ * Client: sealed requests (OE §3, §5.1, §7)
+ * --------------------------------------------------------------------------- */
+
+// OE §1 table row 1, §3.2, §7 bullets 1-2: a client that holds the API key
+// seals the request, Authorization included, to a confirmed key with a
+// fresh HPKE context. Any endpoint ($path): the whole API.
+rule Client_Send_Own_Key:
+    let cfg = <kid, pk>
+        req = <$path, $d, akey(~ak), $model, prm(~p)>
+        enc = kenc(css(~r), pk)
+    in
+    [ !User($U, akey(~ak)), !Confirmed($U, cfg), Fr(~r), Fr(~p) ]
+  --[ ClientPrompt($U, prm(~p)), OrigBody(prm(~p)), ClientSendsSecret($U, cfg),
+      ClientSealed($U, 'own', cfg, enc, req), ClientKem($U, cfg, css(~r)) ]->
+    [ Out(<<enc, aenc(req, hkey(css(~r), kid), 'req')>, 'direct'>),
+      ClientSent($U, 'own', cfg, req, css(~r), '1', 'direct'),
+      !Original($U, 'own', cfg, req, css(~r), 'direct') ]
+
+// OE §5.1: behind a relay that holds the API key, the client seals an
+// inference request without Authorization and sends it to the relay with
+// its model and path.
+rule Client_Send_Via_Relay:
+    let cfg   = <kid, pk>
+        req   = <'p_inf', $d, 'noauth', $model, prm(~p)>
+        enc   = kenc(css(~r), pk)
+        route = <$model, 'p_inf'>
+    in
+    [ !Confirmed($U, cfg), Fr(~r), Fr(~p) ]
+  --[ ClientPrompt($U, prm(~p)), OrigBody(prm(~p)), ClientSendsSecret($U, cfg),
+      ClientSealed($U, 'relay', cfg, enc, req), ClientKem($U, cfg, css(~r)) ]->
+    [ Out(<<enc, aenc(req, hkey(css(~r), kid), 'req')>, route>),
+      ClientSent($U, 'relay', cfg, req, css(~r), '1', route),
+      !Original($U, 'relay', cfg, req, css(~r), route) ]
+
+// OE §7 bullet 3, §4.3: on a sealed date problem, re-seal the request once
+// with the response's Date, using a fresh HPKE context. Only an original
+// request (attempt '1', recorded in !Original) is re-sealed. One rule per
+// route (direct, or through a relay that holds the key).
+rule Client_Date_Retry_Direct:
+    let cfg  = <kid, pk>
+        req  = <$path, d, cred, $model, body>
+        req2 = <$path, $ds, cred, $model, body>
+        enc  = kenc(ss, pk)
+        enc2 = kenc(css(~r2), pk)
+    in
+    [ ClientAccepted(U, kind, cfg, req, ss, '1', 'direct', <'date', $ds>, t),
+      !Original(U, kind, cfg, req, ss, 'direct'),
+      Fr(~r2) ]
+  --[ ClientRetry(U, enc, enc2), RetryBody(body), RetryCred(cred),
+      ClientSealed(U, kind, cfg, enc2, req2), ClientKem(U, cfg, css(~r2)) ]->
+    [ Out(<<enc2, aenc(req2, hkey(css(~r2), kid), 'req')>, 'direct'>),
+      ClientSent(U, kind, cfg, req2, css(~r2), '2', 'direct') ]
+
+rule Client_Date_Retry_Via_Relay:
+    let cfg   = <kid, pk>
+        req   = <'p_inf', d, 'noauth', $model, body>
+        req2  = <'p_inf', $ds, 'noauth', $model, body>
+        enc   = kenc(ss, pk)
+        enc2  = kenc(css(~r2), pk)
+        route = <$model, 'p_inf'>
+    in
+    [ ClientAccepted(U, kind, cfg, req, ss, '1', route, <'date', $ds>, t),
+      !Original(U, kind, cfg, req, ss, route),
+      Fr(~r2) ]
+  --[ ClientRetry(U, enc, enc2), RetryBody(body),
+      ClientSealed(U, kind, cfg, enc2, req2), ClientKem(U, cfg, css(~r2)) ]->
+    [ Out(<<enc2, aenc(req2, hkey(css(~r2), kid), 'req')>, route>),
+      ClientSent(U, kind, cfg, req2, css(~r2), '2', route) ]
+
+/* ---------------------------------------------------------------------------
+ * Client: opening a response (OE §4, §4.1, §7 bullet 4)
+ * --------------------------------------------------------------------------- */
+
+// OE §4.1: the first chunk opens with the key derived from the request's
+// HPKE context, enc and the response nonce that precedes it.
+rule Client_Recv_First_Chunk:
+    let cfg = <kid, pk>
+        enc = kenc(ss, pk)
+        k   = rkey(hexp(ss, kid), enc, rn)
+    in
+    [ ClientSent(U, kind, cfg, req, ss, att, route),
+      In(<rn, aenc(hd, k, 'c0')>) ]
+  --[ ClientPartial(U, enc, hd), ClientFirstChunk(U, cfg, enc, rn, hd) ]->
+    [ ClientHead(U, kind, cfg, req, ss, att, route, rn, hd) ]
+
+// OE §4.1, §7 bullet 4: a response is accepted only up to its authenticated
+// final chunk.
+rule Client_Recv_Final_Chunk:
+    let cfg = <kid, pk>
+        enc = kenc(ss, pk)
+        k   = rkey(hexp(ss, kid), enc, rn)
+    in
+    [ ClientHead(U, kind, cfg, req, ss, att, route, rn, hd),
+      In(aenc(tl, k, 'c1-final')) ]
+  --[ ClientAccepts(U, kind, cfg, enc, req, hd, tl),
+      ClientFinalChunk(U, cfg, enc, rn, tl),
+      ClientAcceptsResponse(U, enc, rn, hd, tl) ]->
+    [ ClientAccepted(U, kind, cfg, req, ss, att, route, hd, tl) ]
+
+/* ---------------------------------------------------------------------------
+ * Relay that holds the API key (OE §5.1, §5.2)
+ * --------------------------------------------------------------------------- */
+
+// OE §5.1: the relay forwards the sealed body unchanged, with its own key and
+// the relay headers E2EE-Model and E2EE-Path set from what its user sent.
+// Its own policy on models and paths is not modelled (it forwards
+// anything). The relay reaches the service over TLS pinned through ACI §9.1
+// check 6 (OE §5.2): a secure channel fact.
+rule Relay_Forward:
+    [ !Relay(R, rk), In(<<enc, ct>, <m, p>>) ]
+  --[ RelayForwarded(R, enc, m, p) ]->
+    [ RelayToGateway(R, <<enc, ct>, <'bearer', rk, m, p>>) ]
+
+// OE §5.2: the relay reads status and usage from the event stream it gets
+// over TLS from the attested service.
+rule Relay_Read_Stream:
+    [ RelayStream(<'relay', R>, enc, st, u) ]
+  --[ RelayBills(R, enc, st, u) ]->
+    [ ]
+
+/* ---------------------------------------------------------------------------
+ * Gateway inside the attested workload (OE §3, §4, §5, §6)
+ * $r is the replica; replicas share the gateway keys (OE §2.1).
+ *
+ * ABSTRACTION: the gateway emits both chunks of a response in one step; the
+ * network adversary decides which chunks reach the client and when. To the
+ * client, a gateway that stops mid-stream looks the same as an adversary
+ * that drops the final chunk, which the model includes.
+ * --------------------------------------------------------------------------- */
+
+// OE §3.1, §3.2, §4.3: open a sealed request from the network, with an outer
+// part the sender chose: 'none', or an outer Authorization with relay
+// headers. A request that does not decrypt gets a plain problem and has no
+// other effect, so it is not modelled.
+rule Gateway_Open_Network:
+    let cfg = <kid, kpk(sk)>
+        enc = kenc(ss, kpk(sk))
+    in
+    [ !GatewayKey(cfg, sk), In(<<enc, aenc(req, hkey(ss, kid), 'req')>, outer>) ]
+  --[ GatewayOpen(enc, req) ]->
+    [ GatewayOpened($r, 'net', outer, cfg, ss, req) ]
+
+// The same, for a request an honest relay sent over its TLS channel (OE §5.1).
+rule Gateway_Open_From_Relay:
+    let cfg = <kid, kpk(sk)>
+        enc = kenc(ss, kpk(sk))
+    in
+    [ !GatewayKey(cfg, sk),
+      RelayToGateway(relay, <<enc, aenc(req, hkey(ss, kid), 'req')>, outer>) ]
+  --[ GatewayOpen(enc, req) ]->
+    [ GatewayOpened($r, <'relay', relay>, outer, cfg, ss, req) ]
+
+// OE §3.2 Date, §6: Date inside the window, then the replay records: the
+// shared record and this replica's own record each accept enc once.
+// ASSUMPTION: the Date is checked before the records, and the records are
+// updated only after the request decrypts (the spec fixes neither).
+rule Gateway_Accept:
+    let cfg = <kid, pk>
+        enc = kenc(ss, pk)
+        req = <path, d, cred, model, body>
+    in
+    [ GatewayOpened(r, chan, outer, cfg, ss, req) ]
+  --[ DateOK(d), SharedRecord(enc), ReplicaRecord(r, enc), GatewayAccepted(r, enc) ]->
+    [ GatewayFresh(r, chan, outer, cfg, ss, req) ]
+
+// OE §4.3 row 3, §6: Date outside the window: a sealed date problem with the
+// service's current Date $ds. The request never reaches the API.
+rule Gateway_Date_Problem:
+    let cfg = <kid, pk>
+        enc = kenc(ss, pk)
+        req = <path, d, cred, model, body>
+        k   = rkey(hexp(ss, kid), enc, ~rn)
+        hd  = <'date', $ds>
+    in
+    [ GatewayOpened(r, chan, outer, cfg, ss, req), Fr(~rn) ]
+  --[ DateStale(d), DateOK($ds), GatewayDateProblem(enc, $ds),
+      GatewaySent(enc, ~rn, req, hd, 'end') ]->
+    [ Out(<~rn, aenc(hd, k, 'c0'), aenc('end', k, 'c1-final')>) ]
+
+// OE §3.3 paragraph 1, §1 table row 1: no outer credential; the request is
+// served as if it had arrived in plaintext, the API checking the sealed
+// credential. Response: status and first output, then the rest and usage.
+rule Gateway_Serve_Direct:
+    let cfg = <kid, pk>
+        enc = kenc(ss, pk)
+        req = <path, d, cred, model, body>
+        k   = rkey(hexp(ss, kid), enc, ~rn)
+        hd  = <'200', res(~o1)>
+        tl  = <res(~o2), ~u>
+    in
+    [ GatewayFresh(r, chan, 'none', cfg, ss, req), !ApiKey(O, cred),
+      Fr(~o1), Fr(~o2), Fr(~u), Fr(~rn) ]
+  --[ GatewayServes(r, enc, cred, path, body),
+      GatewayCredentials('none', cred),
+      GatewayOutput(enc, res(~o1), res(~o2)),
+      GatewaySent(enc, ~rn, req, hd, tl) ]->
+    [ Out(<~rn, aenc(hd, k, 'c0'), aenc(tl, k, 'c1-final')>) ]
+
+// OE §2.2 step 2, ACI §3.2: the attestation endpoint, through the gateway,
+// with no credential. The report carries the keyset that lists the key the
+// request was opened with, and a quote over the client's nonce.
+rule Gateway_Serve_Attestation:
+    let cfg = <kid, pk>
+        enc = kenc(ss, pk)
+        req = <'p_attest', d, 'noauth', model, n>
+        k   = rkey(hexp(ss, kid), enc, ~rn)
+        hd  = <'200', <ks, sign(h(<h(ks), n, 'aci.report_data.v1'>), hw)>>
+    in
+    [ GatewayFresh(r, chan, 'none', cfg, ss, req), !KeysetOf(cfg, ks), !HW(hw),
+      Fr(~rn) ]
+  --[ Quoted(ks, n),
+      GatewayServes(r, enc, 'noauth', 'p_attest', n),
+      GatewayCredentials('none', 'noauth'),
+      GatewaySent(enc, ~rn, req, hd, 'end') ]->
+    [ Out(<~rn, aenc(hd, k, 'c0'), aenc('end', k, 'c1-final')>) ]
+
+// OE §3.3 paragraph 2, §5.1: an outer Authorization with both relay headers,
+// no sealed credential, E2EE-Path equal to the sealed path, E2EE-Model equal
+// to the sealed model, a model present, and an inference path. Anything else
+// gets a sealed error (OE §10), covered by Gateway_API_Error.
+// OE §5.2: status and usage also go to the relay over its TLS channel.
+rule Gateway_Serve_Relay:
+    let cfg = <kid, pk>
+        enc = kenc(ss, pk)
+        req = <path, d, cred, model, body>
+        k   = rkey(hexp(ss, kid), enc, ~rn)
+        hd  = <'200', res(~o1)>
+        tl  = <res(~o2), ~u>
+    in
+    [ GatewayFresh(r, chan, <'bearer', rk, hm, hp>, cfg, ss, req), !ApiKey(O, rk),
+      Fr(~o1), Fr(~o2), Fr(~u), Fr(~rn) ]
+  --[ Eq(cred, 'noauth'), Eq(hp, path), Eq(hm, model), NotEq(model, 'nomodel'),
+      Eq(path, 'p_inf'),
+      GatewayServes(r, enc, rk, path, body),
+      GatewayServesRelay(r, enc, rk, hm, hp, model, path),
+      GatewayCredentials(<'bearer', rk>, cred),
+      GatewayOutput(enc, res(~o1), res(~o2)),
+      GatewaySent(enc, ~rn, req, hd, tl) ]->
+    [ Out(<~rn, aenc(hd, k, 'c0'), aenc(tl, k, 'c1-final')>),
+      RelayStream(chan, enc, '200', ~u) ]
+
+// OE §4.2, §10: a request that decrypted may fail with a sealed error in the
+// endpoint's error shape ($etype: any type, the e2ee_* refusals included).
+rule Gateway_API_Error:
+    let cfg = <kid, pk>
+        enc = kenc(ss, pk)
+        k   = rkey(hexp(ss, kid), enc, ~rn)
+        hd  = <'err', $etype>
+    in
+    [ GatewayFresh(r, chan, outer, cfg, ss, req), Fr(~rn) ]
+  --[ GatewayError(enc, $etype),
+      GatewaySent(enc, ~rn, req, hd, 'end') ]->
+    [ Out(<~rn, aenc(hd, k, 'c0'), aenc('end', k, 'c1-final')>) ]
+
+/* ===========================================================================
+ * Proof strategy
+ *
+ * The tactic changes only the order in which Tamarin solves goals; it cannot
+ * make a false lemma true. It solves cheap, decisive goals first (knowledge
+ * of a fresh value, quote signatures, events, setup facts, protocol state)
+ * and postpones the adversary building ciphertexts and KDF outputs.
+ * =========================================================================== */
+
+tactic: ohttp
+presort: C
+prio:
+    regex "∥"
+prio:
+    regex "!KU\( (~|gsk\(|css\(|akey\(|prm\(|res\()"
+prio:
+    regex "!KU\( (rkey\(hexp|hexp|hkey)\(css\("
+prio:
+    regex "!KU\( sign\("
+prio:
+    regex "!KU\( aenc\(.*sign\("
+prio:
+    regex "^[A-Z][A-Za-z]*\(.*\) @ #"
+prio:
+    regex "!(HW|HWpk|Keyset|KeysetOf|GatewayKey|User|Relay|ApiKey|Confirmed|Original)\("
+prio:
+    regex "^(Client|Gateway|Relay)[A-Za-z]*\("
+prio:
+    regex "!KU\( aenc\(.*rkey\(hexp\(css\("
+prio:
+    regex "!KU\( (kenc|h|kpk)\("
+deprio:
+    regex "!KU\( (hkey|hexp|rkey)\("
+deprio:
+    regex "!KU\( aenc\("
+
+// For integrity and authenticity: solve first how the adversary could have
+// built a message sealed under a client's fresh secret.
+tactic: auth
+presort: C
+prio:
+    regex "∥"
+prio:
+    regex "!KU\( (~|gsk\(|css\(|akey\(|prm\(|res\()"
+prio:
+    regex "!KU\( (rkey\(hexp|hexp|hkey)\(css\("
+prio:
+    regex "!KU\( aenc\(.*(rkey\(hexp|hkey)\(css\("
+prio:
+    regex "^[A-Z][A-Za-z]*\(.*\) @ #"
+prio:
+    regex "!(HW|HWpk|Keyset|KeysetOf|GatewayKey|Relay|ApiKey)\("
+prio:
+    regex "^(Gateway|Relay)[A-Za-z]*\("
+deprio:
+    regex "!KU\( aenc\("
+deprio:
+    regex "!KU\( (hkey|hexp|rkey)\("
+deprio:
+    regex "^Client[A-Za-z]*\("
+deprio:
+    regex "!(Original|Confirmed|User)\("
+
+// For properties of what a client accepts: first trace the client's own
+// state back to its request (this fixes the request's secret), then solve
+// how the adversary could have built a chunk under that secret.
+tactic: resp
+presort: C
+prio:
+    regex "∥"
+prio:
+    regex "!KU\( (~|gsk\(|css\(|akey\(|prm\(|res\()"
+prio:
+    regex "!KU\( (rkey\(hexp|hexp|hkey)\(css\("
+prio:
+    regex "!KU\( aenc\(.*(rkey\(hexp|hkey)\(css\("
+prio:
+    regex "^Client[A-Za-z]*\("
+prio:
+    regex "!(Original|Confirmed|User)\("
+prio:
+    regex "^[A-Z][A-Za-z]*\(.*\) @ #"
+prio:
+    regex "!(HW|HWpk|Keyset|KeysetOf|GatewayKey|Relay|ApiKey)\("
+prio:
+    regex "^(Gateway|Relay)[A-Za-z]*\("
+deprio:
+    regex "!KU\( aenc\("
+deprio:
+    regex "!KU\( (kenc|hkey|hexp|rkey)\("
+
+tactic: resp_final
+presort: C
+prio:
+    regex "∥"
+prio:
+    regex "!KU\( (~|gsk\(|css\(|akey\(|prm\(|res\()"
+prio:
+    regex "!KU\( (rkey\(hexp|hexp|hkey)\(css\("
+prio:
+    regex "!KU\( aenc\(.*(rkey\(hexp|hkey)\(css\(.*'c1-final'"
+prio:
+    regex "^Client[A-Za-z]*\("
+prio:
+    regex "!(Original|Confirmed|User)\("
+prio:
+    regex "^[A-Z][A-Za-z]*\(.*\) @ #"
+prio:
+    regex "!(HW|HWpk|Keyset|KeysetOf|GatewayKey|Relay|ApiKey)\("
+prio:
+    regex "^(Gateway|Relay)[A-Za-z]*\("
+deprio:
+    regex "!KU\( aenc\("
+deprio:
+    regex "!KU\( (kenc|hkey|hexp|rkey)\("
+
+// For lemmas that combine the chunk lemmas: events and the gateway's own
+// state first, the client's history after, adversary knowledge last.
+tactic: combine
+presort: C
+prio:
+    regex "∥"
+prio:
+    regex "!KU\( (~|gsk\(|css\(|akey\(|prm\(|res\()"
+prio:
+    regex "^[A-Z][A-Za-z]*\(.*\) @ #"
+prio:
+    regex "^(Gateway|Relay)[A-Za-z]*\("
+prio:
+    regex "!(HW|HWpk|Keyset|KeysetOf|GatewayKey|Relay|ApiKey)\("
+prio:
+    regex "^Client[A-Za-z]*\("
+prio:
+    regex "!(Original|Confirmed|User)\("
+deprio:
+    regex "!KU\("
+
+// For lemmas about the client's own state machine.
+tactic: client_state
+presort: C
+prio:
+    regex "∥"
+prio:
+    regex "^Client[A-Za-z]*\("
+prio:
+    regex "!(Original|Confirmed|User)\("
+prio:
+    regex "^[A-Z][A-Za-z]*\(.*\) @ #"
+deprio:
+    regex "!KU\("
+
+// For where a credential could have come from: solve the sealed request that
+// carries it first.
+tactic: credential
+presort: C
+prio:
+    regex "∥"
+prio:
+    regex "!KU\( (~|gsk\(|css\(|akey\(|prm\(|res\()"
+prio:
+    regex "!KU\( aenc\(.*akey\(~"
+prio:
+    regex "^[A-Z][A-Za-z]*\(.*\) @ #"
+prio:
+    regex "^(Gateway|Relay)[A-Za-z]*\("
+deprio:
+    regex "!KU\("
+
+/* ===========================================================================
+ * Helper lemmas
+ * =========================================================================== */
+
+// Typing lemma for the prover. A re-sealed request (OE §7 bullet 3)
+// carries the body and the credential of an original request; without this
+// invariant the prover must consider that a re-sealed body could be any
+// secret at all. Proved by induction.
+lemma retry_typing [sources, heuristic={ohttp}]:
+  "(All b #i. RetryBody(b) @ #i ==> Ex #j. OrigBody(b) @ #j & #j < #i)
+ & (All c #i. RetryCred(c) @ #i ==>
+       c = 'noauth' | (Ex U #j. UserKey(U, c) @ #j & #j < #i))"
+
+// OE §2.1, ACI §3.3: the KEM secret of a request a client sealed to a
+// workload key stays secret unless that key is revealed.
+lemma kem_secret_secrecy [reuse, heuristic={ohttp}]:
+  "All U cfg ss #i #w. ClientKem(U, cfg, ss) @ #i & WorkloadKey(cfg) @ #w ==>
+       not (Ex #k. K(ss) @ #k) | (Ex #r. RevealGatewayKey(cfg) @ #r)"
+
+// ACI §3.2: a quote over (keyset, nonce) exists only if the workload made
+// it, in plaintext or through the gateway.
+lemma quote_origin [reuse, heuristic={ohttp}]:
+  "All ks n hw #i #j. K(sign(h(<h(ks), n, 'aci.report_data.v1'>), hw)) @ #i
+                    & HardwareKey(hw) @ #j ==>
+       Ex #k. Quoted(ks, n) @ #k & #k < #i"
+
+/* ===========================================================================
+ * Sanity: each honest flow can complete (exists-trace)
+ *
+ * Each lemma names the events of the flow it shows, so that the search
+ * follows that flow. "No reveal", "no corruption" and "no re-seal" keep the
+ * trace honest.
+ * =========================================================================== */
+
+// OE §2.2 (plaintext report), then §3-§4 with the client's own key.
+lemma exec_own_key [heuristic={combine}]:
+  exists-trace
+  "Ex U cfg ks n enc req rn o1 o2 tl #c #s #o #g #i.
+       ClientConfirmPlaintext(U, cfg) @ #c
+     & ClientConfirm(U, cfg, ks, n) @ #c
+     & (Ex #q. QuotedPlaintext(ks, n) @ #q)
+     & ClientSealed(U, 'own', cfg, enc, req) @ #s
+     & GatewayOutput(enc, o1, o2) @ #o
+     & GatewaySent(enc, rn, req, <'200', o1>, tl) @ #g
+     & ClientAccepts(U, 'own', cfg, enc, req, <'200', o1>, tl) @ #i
+     & not (Ex c #r. RevealGatewayKey(c) @ #r)
+     & not (Ex X e1 e2 #t. ClientRetry(X, e1, e2) @ #t)"
+
+// OE §2.2 steps 1-4: the key is confirmed through the gateway itself.
+lemma exec_confirm_through_gateway [heuristic={combine}]:
+  exists-trace
+  "Ex U cfg enc req rn hd ks n #s #g #i #j.
+       ClientSealed(U, 'attest', cfg, enc, req) @ #s
+     & GatewaySent(enc, rn, req, hd, 'end') @ #g
+     & Quoted(ks, n) @ #g
+     & ClientAccepts(U, 'attest', cfg, enc, req, hd, 'end') @ #i
+     & ClientConfirm(U, cfg, ks, n) @ #j
+     & not (Ex c #r. RevealGatewayKey(c) @ #r)
+     & not (Ex X e1 e2 #t. ClientRetry(X, e1, e2) @ #t)"
+
+// OE §5: the relay flow completes and the relay reads status and usage.
+lemma exec_relay [heuristic={combine}]:
+  exists-trace
+  "Ex U R cfg ks n enc req rn o1 o2 u m p rk r #c #s #f #j #k #b.
+       ClientConfirmPlaintext(U, cfg) @ #c
+     & ClientConfirm(U, cfg, ks, n) @ #c
+     & (Ex #q. QuotedPlaintext(ks, n) @ #q)
+     & ClientSealed(U, 'relay', cfg, enc, req) @ #s
+     & RelayForwarded(R, enc, m, p) @ #f
+     & GatewayServesRelay(r, enc, rk, m, p, m, p) @ #j
+     & GatewaySent(enc, rn, req, <'200', o1>, <o2, u>) @ #j
+     & ClientAccepts(U, 'relay', cfg, enc, req, <'200', o1>, <o2, u>) @ #k
+     & RelayBills(R, enc, '200', u) @ #b
+     & not (Ex c #r2. RevealGatewayKey(c) @ #r2)
+     & not (Ex X #x. CorruptRelay(X) @ #x)
+     & not (Ex X e1 e2 #t. ClientRetry(X, e1, e2) @ #t)"
+
+// OE §4.2: a sealed error reaches the client.
+lemma exec_sealed_error [heuristic={combine}]:
+  exists-trace
+  "Ex U cfg ks n enc req rn e #c #s #g #i.
+       ClientConfirmPlaintext(U, cfg) @ #c
+     & ClientConfirm(U, cfg, ks, n) @ #c
+     & (Ex #q. QuotedPlaintext(ks, n) @ #q)
+     & ClientSealed(U, 'own', cfg, enc, req) @ #s
+     & GatewayError(enc, e) @ #g
+     & GatewaySent(enc, rn, req, <'err', e>, 'end') @ #g
+     & ClientAccepts(U, 'own', cfg, enc, req, <'err', e>, 'end') @ #i
+     & not (Ex c #r. RevealGatewayKey(c) @ #r)
+     & not (Ex X e1 e2 #t. ClientRetry(X, e1, e2) @ #t)"
+
+// OE §4.1: the final chunk of a response never arrives; the client holds
+// the first chunk and never accepts (completeness lemmas below).
+lemma exec_truncated_stream [heuristic={combine}]:
+  exists-trace
+  "Ex U cfg ks n enc req rn hd tl #c #s #g #j.
+       ClientConfirmPlaintext(U, cfg) @ #c
+     & ClientConfirm(U, cfg, ks, n) @ #c
+     & (Ex #q. QuotedPlaintext(ks, n) @ #q)
+     & ClientSealed(U, 'own', cfg, enc, req) @ #s
+     & GatewaySent(enc, rn, req, hd, tl) @ #g
+     & ClientFirstChunk(U, cfg, enc, rn, hd) @ #j
+     & not (Ex hd2 tl2 #k. ClientAccepts(U, 'own', cfg, enc, req, hd2, tl2) @ #k)
+     & not (Ex c #r. RevealGatewayKey(c) @ #r)
+     & not (Ex X e1 e2 #t. ClientRetry(X, e1, e2) @ #t)"
+
+// OE §2.2: an adversary that owns the unconfirmed key answers the sealed
+// report fetch with a genuine report it fetched in plaintext. The client
+// accepts that response, yet key_confirmation shows it never confirms the
+// adversary's key.
+lemma exec_adversary_answers_unconfirmed_fetch [heuristic={combine}]:
+  exists-trace
+  "Ex U cfg enc req ks n sig tl #q #i.
+       QuotedPlaintext(ks, n) @ #q
+     & ClientAccepts(U, 'attest', cfg, enc, req, <'200', <ks, sig>>, tl) @ #i
+     & not (Ex #w. WorkloadKey(cfg) @ #w)
+     & not (Ex X e1 e2 #t. ClientRetry(X, e1, e2) @ #t)"
+
+// OE §6, dishonest control plane: two replicas both serve one sealed
+// request, so once per replica is the best bound then.
+lemma exec_dishonest_cp_two_replicas [heuristic={combine}]:
+  exists-trace
+  "Ex r1 r2 enc c1 c2 p1 p2 b1 b2 #i #j.
+       GatewayServes(r1, enc, c1, p1, b1) @ #i
+     & GatewayServes(r2, enc, c2, p2, b2) @ #j
+     & not (#i = #j)
+     & (All r e #a #b. ReplicaRecord(r, e) @ #a & ReplicaRecord(r, e) @ #b ==> #a = #b)"
+
+// OE §6, §7 bullet 3, §9 "No replay": FINDING 1. With an honest shared
+// record, an honest clock and no key reveal, one client request runs twice:
+// the adversary withholds the first response, replays the request after its
+// Date has left the window, and delivers the resulting sealed date problem;
+// the client re-seals and the request runs again.
+lemma date_retry_runs_request_twice [heuristic={combine}]:
+  exists-trace
+  "Ex U cfg p pa c d mo ds e1 e2 r1 r2 #a #i #x #st #t #j.
+       ClientPrompt(U, p) @ #a
+     & GatewayServes(r1, e1, c, pa, p) @ #i
+     & Expired(d) @ #x
+     & DateStale(d) @ #st
+     & GatewayDateProblem(e1, ds) @ #st
+     & ClientRetry(U, e1, e2) @ #t
+     & GatewayServes(r2, e2, c, pa, p) @ #j
+     & #i < #x & #x < #st & #st < #t & #t < #j
+     & ClientSealed(U, 'own', cfg, e1, <pa, d, c, mo, p>) @ #a
+     & (All e #k #l. SharedRecord(e) @ #k & SharedRecord(e) @ #l ==> #k = #l)
+     & (All dd #k #l. Expired(dd) @ #k & Expired(dd) @ #l ==> #k = #l)
+     & (All dd #k #l. DateOK(dd) @ #k & Expired(dd) @ #l ==> #k < #l)
+     & (All dd #k. DateStale(dd) @ #k ==> Ex #l. Expired(dd) @ #l & #l < #k)
+     & not (Ex cc #r. RevealGatewayKey(cc) @ #r)"
+
+/* ===========================================================================
+ * Security lemmas
+ * =========================================================================== */
+
+// --- Key confirmation (OE §2.2, §7 bullet 1; ACI §3.2, §9.1) ---------------
+
+// OE §2.2: a client trusts a key only after a genuine quote binds its own
+// nonce to a keyset that lists the exact key configuration. This covers both
+// the plaintext report and the report fetched through the gateway with an
+// unconfirmed key.
+lemma key_confirmation [heuristic={ohttp}]:
+  "All U cfg ks n #i. ClientConfirm(U, cfg, ks, n) @ #i ==>
+       (Ex #a. ClientNonce(U, n) @ #a)
+     & (Ex #b. Quoted(ks, n) @ #b)
+     & (Ex #c. KeysetHas(ks, cfg) @ #c)"
+
+// ACI §9.1 check 2: the quote postdates the client's challenge.
+lemma quote_after_nonce [heuristic={ohttp}]:
+  "All U n ks #a #b. ClientNonce(U, n) @ #a & Quoted(ks, n) @ #b ==> #a < #b"
+
+// OE §2.2 last paragraph, §7 bullet 1: credentials and prompts are sealed
+// only to a key the client confirmed, and that key is a workload key.
+lemma secrets_only_to_confirmed_workload_keys [heuristic={ohttp}]:
+  "All U cfg #i. ClientSendsSecret(U, cfg) @ #i ==>
+       (Ex ks n #j. ClientConfirm(U, cfg, ks, n) @ #j & #j < #i)
+     & (Ex #w. WorkloadKey(cfg) @ #w)"
+
+// --- Request confidentiality (OE §9 Confidentiality; §1, §3.2) -------------
+
+// The prompt stays secret from the network, relays and other users unless
+// the gateway key it was sealed to is revealed.
+lemma request_prompt_secrecy [heuristic={ohttp}]:
+  "All U p #i. ClientPrompt(U, p) @ #i ==>
+       not (Ex #k. K(p) @ #k)
+     | (Ex kind cfg enc pa d c mo #s #r.
+          ClientSealed(U, kind, cfg, enc, <pa, d, c, mo, p>) @ #s
+        & RevealGatewayKey(cfg) @ #r)"
+
+// The client's own API key stays secret unless the client is corrupted or a
+// gateway key it was sealed to is revealed.
+lemma request_api_key_secrecy [heuristic={ohttp}]:
+  "All U ak #i. UserKey(U, ak) @ #i ==>
+       not (Ex #k. K(ak) @ #k)
+     | (Ex #c. CorruptUser(U) @ #c)
+     | (Ex kind cfg enc pa d mo b #s #r.
+          ClientSealed(U, kind, cfg, enc, <pa, d, ak, mo, b>) @ #s
+        & RevealGatewayKey(cfg) @ #r)"
+
+// OE §5.2, §9: a relay's API key stays secret from its users and the network.
+lemma relay_api_key_secrecy [reuse, heuristic={ohttp}]:
+  "All R rk #i. RelayKey(R, rk) @ #i ==>
+       not (Ex #k. K(rk) @ #k) | (Ex #c. CorruptRelay(R) @ #c)"
+
+// OE §9 Confidentiality: the response produced for a client's request is
+// readable only by the client, unless the key is revealed.
+// NOT PROVEN within the run limits (README).
+lemma response_secrecy [heuristic={auth}]:
+  "All U kind cfg enc req o1 o2 #i #j #w.
+       ClientSealed(U, kind, cfg, enc, req) @ #i & GatewayOutput(enc, o1, o2) @ #j
+     & WorkloadKey(cfg) @ #w ==>
+       (not (Ex #k. K(o1) @ #k) & not (Ex #k. K(o2) @ #k))
+     | (Ex #r. RevealGatewayKey(cfg) @ #r)"
+
+// OE §9 Integrity (request side): the workload opens exactly the request the
+// client sealed.
+lemma request_integrity [reuse, heuristic={auth}]:
+  "All U kind cfg enc req req2 #i #j #w.
+       ClientSealed(U, kind, cfg, enc, req) @ #i & GatewayOpen(enc, req2) @ #j
+     & WorkloadKey(cfg) @ #w ==>
+       req = req2 | (Ex #r. RevealGatewayKey(cfg) @ #r)"
+
+// --- Response authenticity (OE §4, §9 Authenticity, Integrity) -------------
+
+// OE §4, §4.1: each chunk a client opens under a workload key's request was
+// sent by the workload for that request with that response nonce. Proved per
+// chunk and reused below.
+lemma first_chunk_origin [reuse, heuristic={resp}]:
+  "All U cfg enc rn hd #i #a.
+       ClientFirstChunk(U, cfg, enc, rn, hd) @ #i & WorkloadKey(cfg) @ #a ==>
+       (Ex req tl #j. GatewaySent(enc, rn, req, hd, tl) @ #j & #j < #i)
+     | (Ex #r. RevealGatewayKey(cfg) @ #r)"
+
+lemma final_chunk_origin [reuse, heuristic={resp_final}]:
+  "All U cfg enc rn tl #i #a.
+       ClientFinalChunk(U, cfg, enc, rn, tl) @ #i & WorkloadKey(cfg) @ #a ==>
+       (Ex req hd #j. GatewaySent(enc, rn, req, hd, tl) @ #j & #j < #i)
+     | (Ex #r. RevealGatewayKey(cfg) @ #r)"
+
+
+// For a request sealed to a workload key, an accepted response is exactly
+// what the workload sent, under that response nonce, for exactly the request
+// the client sealed (non-injective agreement on request and response).
+lemma response_authenticity [heuristic={combine}, hide_lemma=relay_api_key_secrecy, hide_lemma=quote_origin]:
+  "All U kind cfg enc req rn hd tl #i #a.
+       ClientAccepts(U, kind, cfg, enc, req, hd, tl) @ #i
+     & ClientAcceptsResponse(U, enc, rn, hd, tl) @ #i
+     & WorkloadKey(cfg) @ #a ==>
+       (Ex #j. GatewaySent(enc, rn, req, hd, tl) @ #j & #j < #i)
+     | (Ex #r. RevealGatewayKey(cfg) @ #r)"
+
+// Injectivity: a client accepts at most one response per sealed request,
+// so each response the workload sent is accepted at most once. With
+// response_authenticity this is injective agreement.
+lemma response_accepted_once [heuristic={client_state}]:
+  "All U U2 kind kind2 cfg cfg2 enc req req2 hd hd2 tl tl2 #i #i2.
+       ClientAccepts(U, kind, cfg, enc, req, hd, tl) @ #i
+     & ClientAccepts(U2, kind2, cfg2, enc, req2, hd2, tl2) @ #i2 ==> #i = #i2"
+
+// --- Sealed errors (OE §4.2, §4.3) -----------------------------------------
+
+// A sealed error the client accepts is the error the workload produced for
+// that request: "The client sees the service's real error."
+lemma sealed_error_authenticity [heuristic={combine}]:
+  "All U kind cfg enc req rn e #i #a.
+       ClientAccepts(U, kind, cfg, enc, req, <'err', e>, 'end') @ #i
+     & ClientAcceptsResponse(U, enc, rn, <'err', e>, 'end') @ #i
+     & WorkloadKey(cfg) @ #a ==>
+       (Ex #j. GatewayError(enc, e) @ #j & #j < #i)
+     | (Ex #r. RevealGatewayKey(cfg) @ #r)"
+
+// A sealed date problem the client acts on came from the workload.
+lemma date_problem_authenticity [heuristic={combine}]:
+  "All U kind cfg enc req rn ds tl #i #a.
+       ClientAccepts(U, kind, cfg, enc, req, <'date', ds>, tl) @ #i
+     & ClientAcceptsResponse(U, enc, rn, <'date', ds>, tl) @ #i
+     & WorkloadKey(cfg) @ #a ==>
+       (Ex #j. GatewayDateProblem(enc, ds) @ #j & #j < #i)
+     | (Ex #r. RevealGatewayKey(cfg) @ #r)"
+
+// --- Completeness (OE §4.1, §7 bullet 4, §9 Completeness) ------------------
+
+// A response is accepted only with the final chunk the workload sent after
+// this first chunk, under the same response nonce: a stream cut short is
+// never accepted, and chunks cannot be reordered or mixed across responses.
+lemma completeness_final_chunk [heuristic={combine}]:
+  "All U kind cfg enc req rn hd tl #i #a.
+       ClientAccepts(U, kind, cfg, enc, req, hd, tl) @ #i
+     & ClientAcceptsResponse(U, enc, rn, hd, tl) @ #i
+     & WorkloadKey(cfg) @ #a ==>
+       (Ex req2 #j. GatewaySent(enc, rn, req2, hd, tl) @ #j & #j < #i)
+     | (Ex #r. RevealGatewayKey(cfg) @ #r)"
+
+// --- No replay (OE §6, §9 No replay) ---------------------------------------
+
+// Honest control plane: each sealed request (identified by enc) reaches the
+// API at most once across all replicas.
+lemma no_replay_across_replicas_honest_cp:
+  "(All e #a #b. SharedRecord(e) @ #a & SharedRecord(e) @ #b ==> #a = #b) ==>
+     (All r1 r2 enc c1 c2 p1 p2 b1 b2 #i #j.
+        GatewayServes(r1, enc, c1, p1, b1) @ #i
+      & GatewayServes(r2, enc, c2, p2, b2) @ #j ==> #i = #j)"
+
+// Dishonest control plane: still at most once per replica.
+lemma no_replay_per_replica:
+  "(All r e #a #b. ReplicaRecord(r, e) @ #a & ReplicaRecord(r, e) @ #b ==> #a = #b) ==>
+     (All r enc c1 c2 p1 p2 b1 b2 #i #j.
+        GatewayServes(r, enc, c1, p1, b1) @ #i
+      & GatewayServes(r, enc, c2, p2, b2) @ #j ==> #i = #j)"
+
+// OE §9 "Each request runs at most once", read as: the prompt of one client
+// request reaches the API at most once (honest shared record, no key
+// reveal). With the re-seal of OE §7 bullet 3 this fails
+// (date_retry_runs_request_twice, README finding 1). This lemma states the
+// property without re-seals. NOT PROVEN within the run limits (README).
+lemma request_runs_at_most_once_without_retry [heuristic={combine}]:
+  "(All e #a #b. SharedRecord(e) @ #a & SharedRecord(e) @ #b ==> #a = #b)
+ & not (Ex U e1 e2 #t. ClientRetry(U, e1, e2) @ #t)
+ & not (Ex c #r. RevealGatewayKey(c) @ #r)
+ ==>
+   (All U p r1 r2 e1 e2 c1 c2 p1 p2 #a #i #j.
+      ClientPrompt(U, p) @ #a
+    & GatewayServes(r1, e1, c1, p1, p) @ #i
+    & GatewayServes(r2, e2, c2, p2, p) @ #j ==> #i = #j)"
+
+// --- Relay headers (OE §5.1, §9 Integrity) ---------------------------------
+
+// The served model and path equal the relay headers.
+lemma relay_headers_equal_served:
+  "All r enc rk hm hp m p #i.
+     GatewayServesRelay(r, enc, rk, hm, hp, m, p) @ #i ==> hm = m & hp = p"
+
+// Served on an honest relay's key: that relay forwarded this sealed request
+// with exactly these relay headers.
+lemma relay_headers_from_relay [heuristic={ohttp}]:
+  "All r enc rk R hm hp m p #i #k.
+     GatewayServesRelay(r, enc, rk, hm, hp, m, p) @ #i & RelayKey(R, rk) @ #k ==>
+       (Ex #j. RelayForwarded(R, enc, hm, hp) @ #j & #j < #i)
+     | (Ex #c. CorruptRelay(R) @ #c)"
+
+// ... and the served model and path are the ones the client sealed.
+lemma relay_served_equals_client_sealed [heuristic={auth}]:
+  "All r enc rk hm hp m p U kind cfg req #i #j #w.
+     GatewayServesRelay(r, enc, rk, hm, hp, m, p) @ #i
+   & ClientSealed(U, kind, cfg, enc, req) @ #j & WorkloadKey(cfg) @ #w ==>
+       (Ex d c b. req = <hp, d, c, hm, b>)
+     | (Ex #r. RevealGatewayKey(cfg) @ #r)"
+
+// OE §5.2: the status and usage an honest relay bills on are the ones the
+// client receives inside the sealed response (honest shared record).
+lemma relay_view_matches_client [heuristic={combine}]:
+  "(All e #a #b. SharedRecord(e) @ #a & SharedRecord(e) @ #b ==> #a = #b) ==>
+   (All R enc st u U kind cfg req rn st2 o1 o2 u2 #i #j #w.
+     RelayBills(R, enc, st, u) @ #i
+   & ClientAccepts(U, kind, cfg, enc, req, <st2, o1>, <o2, u2>) @ #j
+   & ClientAcceptsResponse(U, enc, rn, <st2, o1>, <o2, u2>) @ #j
+   & WorkloadKey(cfg) @ #w ==>
+       (st = st2 & u = u2) | (Ex #r. RevealGatewayKey(cfg) @ #r))"
+
+// --- Relay key confinement and one credential (OE §3.3, §5.1) --------------
+
+// A request carrying an honest relay's key reaches only an inference path.
+lemma relay_key_inference_only [heuristic={credential}]:
+  "All r enc rk path body R #i #k.
+     GatewayServes(r, enc, rk, path, body) @ #i & RelayKey(R, rk) @ #k ==>
+       path = 'p_inf' | (Ex #c. CorruptRelay(R) @ #c)"
+
+// A request is never served with both an outer and a sealed credential.
+lemma at_most_one_credential:
+  "All outer cred #i. GatewayCredentials(outer, cred) @ #i ==>
+       outer = 'none' | cred = 'noauth'"
+
+end
