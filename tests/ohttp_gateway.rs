@@ -383,11 +383,16 @@ async fn seal(app: &Router, inner: &[u8]) -> Sealed {
     }
 }
 
-async fn post(app: &Router, content_type: &str, body: Vec<u8>) -> axum::response::Response {
+async fn post(
+    app: &Router,
+    host: &str,
+    content_type: &str,
+    body: Vec<u8>,
+) -> axum::response::Response {
     app.clone()
         .oneshot(
             Request::post(GATEWAY)
-                .header("host", HOST)
+                .header("host", host)
                 .header("content-type", content_type)
                 .body(Body::from(body))
                 .unwrap(),
@@ -428,27 +433,37 @@ impl Opened {
     }
 }
 
-/// Seal `inner` in the chunked form, post it, and open the whole response.
-async fn exchange(app: &Router, inner: &Inner<'_>) -> Opened {
-    let sealed = seal(app, &inner.encode()).await;
-    let response = post(app, CHUNKED, sealed.bytes).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        response.headers()["content-type"],
-        "message/ohttp-chunked-res"
-    );
-    assert_eq!(response.headers()["incremental"], "?1");
+/// Open a whole chunked response; succeeds only when the final chunk authenticates.
+async fn open(
+    client: &ohttp::stream::ClientRequest<Buf>,
+    response: axum::response::Response,
+) -> Opened {
     let wire = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let mut plain = Vec::new();
-    // Succeeds only when the final chunk authenticates.
-    sealed
-        .client
+    client
         .response(&wire[..])
         .unwrap()
         .read_to_end(&mut plain)
         .await
         .unwrap();
     Opened::parse(&plain)
+}
+
+/// Seal `inner` in the chunked form, post it to `host`, and open the response.
+async fn exchange_on(app: &Router, host: &str, inner: &Inner<'_>) -> Opened {
+    let sealed = seal(app, &inner.encode()).await;
+    let response = post(app, host, CHUNKED, sealed.bytes).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()["content-type"],
+        "message/ohttp-chunked-res"
+    );
+    assert_eq!(response.headers()["incremental"], "?1");
+    open(&sealed.client, response).await
+}
+
+async fn exchange(app: &Router, inner: &Inner<'_>) -> Opened {
+    exchange_on(app, HOST, inner).await
 }
 
 fn receipt_event(service: &AciService, receipt_id: &str, kind: &str) -> Value {
@@ -569,7 +584,7 @@ async fn streamed_chat_events_arrive_as_they_are_produced() {
     let mut inner = Inner::post_json("/v1/chat/completions", body);
     inner.mode = bhttp::Mode::IndeterminateLength;
     let sealed = seal(&h.app, &inner.encode()).await;
-    let response = post(&h.app, CHUNKED, sealed.bytes).await;
+    let response = post(&h.app, HOST, CHUNKED, sealed.bytes).await;
     assert_eq!(response.status(), StatusCode::OK);
     let source = response
         .into_body()
@@ -616,7 +631,7 @@ async fn whole_form_round_trips() {
         .unwrap()
         .encapsulate(&inner)
         .unwrap();
-    let response = post(&h.app, WHOLE, sealed).await;
+    let response = post(&h.app, HOST, WHOLE, sealed).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()["content-type"], "message/ohttp-res");
     let wire = to_bytes(response.into_body(), usize::MAX).await.unwrap();
@@ -663,24 +678,12 @@ async fn a_replayed_request_is_refused() {
         &Inner::post_json("/v1/chat/completions", body).encode(),
     )
     .await;
-    let first = post(&h.app, CHUNKED, sealed.bytes.clone()).await;
-    let replay = post(&h.app, CHUNKED, sealed.bytes).await;
-    for (response, status) in [(first, 200), (replay, 400)] {
-        let wire = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        let mut plain = Vec::new();
-        sealed
-            .client
-            .response(&wire[..])
-            .unwrap()
-            .read_to_end(&mut plain)
-            .await
-            .unwrap();
-        let opened = Opened::parse(&plain);
-        assert_eq!(opened.status, status);
-        if status == 400 {
-            assert_eq!(opened.json()["error"]["type"], "e2ee_replay_detected");
-        }
-    }
+    let first = post(&h.app, HOST, CHUNKED, sealed.bytes.clone()).await;
+    assert_eq!(open(&sealed.client, first).await.status, 200);
+    let replay = post(&h.app, HOST, CHUNKED, sealed.bytes).await;
+    let opened = open(&sealed.client, replay).await;
+    assert_eq!(opened.status, 400);
+    assert_eq!(opened.json()["error"]["type"], "e2ee_replay_detected");
     assert_eq!(h.received.lock().unwrap().len(), 1);
 }
 
@@ -691,17 +694,8 @@ async fn the_control_plane_shares_the_replay_record() {
     let sealed = seal(&h.app, &inner.encode()).await;
     let enc = &sealed.bytes[7..7 + 1120];
     let expected_id = hex::encode(sha2::Sha256::digest([&[1u8][..], enc].concat()));
-    let response = post(&h.app, CHUNKED, sealed.bytes).await;
-    let wire = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let mut plain = Vec::new();
-    sealed
-        .client
-        .response(&wire[..])
-        .unwrap()
-        .read_to_end(&mut plain)
-        .await
-        .unwrap();
-    assert_eq!(Opened::parse(&plain).status, 200);
+    let response = post(&h.app, HOST, CHUNKED, sealed.bytes).await;
+    assert_eq!(open(&sealed.client, response).await.status, 200);
     assert_eq!(
         claims.lock().unwrap().as_slice(),
         [json!({"replayId": expected_id, "expiresAt": NOW + 300})]
@@ -729,7 +723,7 @@ async fn requests_that_do_not_open_get_plain_errors() {
     // Another key identifier: the ohttp-key problem.
     let mut sealed = seal(&h.app, &inner).await.bytes;
     sealed[0] = 2;
-    let response = post(&h.app, CHUNKED, sealed).await;
+    let response = post(&h.app, HOST, CHUNKED, sealed).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
         response.headers()["content-type"],
@@ -754,7 +748,7 @@ async fn requests_that_do_not_open_get_plain_errors() {
         (WHOLE, garbage),
         (CHUNKED, b"short".to_vec()),
     ] {
-        let response = post(&h.app, content_type, body).await;
+        let response = post(&h.app, HOST, content_type, body).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         assert!(to_bytes(response.into_body(), usize::MAX)
             .await
@@ -763,7 +757,7 @@ async fn requests_that_do_not_open_get_plain_errors() {
     }
 
     let sealed = seal(&h.app, &inner).await.bytes;
-    let response = post(&h.app, "application/octet-stream", sealed.clone()).await;
+    let response = post(&h.app, HOST, "application/octet-stream", sealed.clone()).await;
     assert_eq!(response.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
 
     // A relay that holds the API key is not served yet.
@@ -818,34 +812,12 @@ async fn sealed_requests_outside_the_profile_are_refused_inside_the_seal() {
 #[tokio::test]
 async fn requests_through_the_gateway_are_tee_only_on_any_hostname() {
     let h = harness();
-    let on_non_tee_host = |mut inner: Inner<'static>| {
-        inner.authority = TEST_NON_TEE_HOST;
-        inner
-    };
-    let post_sealed = |inner: Inner<'static>| {
+    let on_non_tee_host = |inner: Inner<'static>| {
         let app = h.app.clone();
         async move {
-            let sealed = seal(&app, &inner.encode()).await;
-            let response = app
-                .oneshot(
-                    Request::post(GATEWAY)
-                        .header("host", TEST_NON_TEE_HOST)
-                        .header("content-type", CHUNKED)
-                        .body(Body::from(sealed.bytes))
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            let wire = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-            let mut plain = Vec::new();
-            sealed
-                .client
-                .response(&wire[..])
-                .unwrap()
-                .read_to_end(&mut plain)
-                .await
-                .unwrap();
-            Opened::parse(&plain)
+            let mut inner = inner;
+            inner.authority = TEST_NON_TEE_HOST;
+            exchange_on(&app, TEST_NON_TEE_HOST, &inner).await
         }
     };
     let ids = |catalog: Value| -> Vec<String> {
@@ -886,14 +858,14 @@ async fn requests_through_the_gateway_are_tee_only_on_any_hostname() {
     );
 
     // Through the gateway, the same hostname is TEE-only.
-    let catalog = post_sealed(on_non_tee_host(Inner::new("GET", "/v1/models"))).await;
+    let catalog = on_non_tee_host(Inner::new("GET", "/v1/models")).await;
     assert_eq!(ids(catalog.json()), ["tee/model"]);
-    let report = post_sealed(on_non_tee_host(Inner::new("GET", "/v1/aci/attestation"))).await;
+    let report = on_non_tee_host(Inner::new("GET", "/v1/aci/attestation")).await;
     assert_eq!(report.json()["service_capabilities"]["tee_only"], true);
-    let refused = post_sealed(on_non_tee_host(Inner::post_json(
+    let refused = on_non_tee_host(Inner::post_json(
         "/v1/chat/completions",
         br#"{"model":"plain/model","messages":[]}"#,
-    )))
+    ))
     .await;
     assert_eq!(refused.status, 503);
     assert_eq!(

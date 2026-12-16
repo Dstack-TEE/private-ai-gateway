@@ -184,10 +184,10 @@ async fn serve_chunked(
     host: Option<String>,
     sealed: Bytes,
 ) -> Response {
-    let mut source = futures_util::io::Cursor::new(&sealed[..]);
-    let mut request = gateway.server.clone().decapsulate_stream(&mut source);
+    let mut request = gateway.server.clone().decapsulate_stream(&sealed[..]);
     let mut plain = Vec::new();
-    // Returns only after the final chunk authenticates.
+    // Returns only after the final chunk, which runs to the end of the body,
+    // authenticates.
     if request.read_to_end(&mut plain).await.is_err() {
         return StatusCode::BAD_REQUEST.into_response();
     }
@@ -195,13 +195,8 @@ async fn serve_chunked(
     let Ok(writer) = request.response(sink.clone()) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    drop(request);
-    // Nothing may follow the final chunk.
-    if source.position() != sealed.len() as u64 {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
     let replay_id = replay_id(&gateway, &sealed);
-    let response = async move { gateway.open(host.as_deref(), &plain, replay_id).await };
+    let response = async move { gateway.open(host.as_deref(), plain, replay_id).await };
     (
         [
             (header::CONTENT_TYPE, CHUNKED_RESPONSE),
@@ -219,7 +214,7 @@ fn serve_whole(gateway: Arc<OhttpGateway>, host: Option<String>, sealed: Bytes) 
         return StatusCode::BAD_REQUEST.into_response();
     };
     let replay_id = replay_id(&gateway, &sealed);
-    let response = async move { gateway.open(host.as_deref(), &plain, replay_id).await };
+    let response = async move { gateway.open(host.as_deref(), plain, replay_id).await };
     (
         [(header::CONTENT_TYPE, RESPONSE)],
         Body::from_stream(sealed_whole(sealer, response)),
@@ -297,8 +292,11 @@ fn sealed_whole(
 impl OhttpGateway {
     /// Check the decrypted request, claim it once, and serve it through the
     /// API. Every refusal here is a sealed response.
-    async fn open(&self, host: Option<&str>, plain: &[u8], replay_id: [u8; 32]) -> Response {
-        let (request, date) = match inner_request(plain, host) {
+    async fn open(&self, host: Option<&str>, plain: Vec<u8>, replay_id: [u8; 32]) -> Response {
+        let parsed = inner_request(&plain, host);
+        // The request owns a copy of the body; free the plaintext before serving it.
+        drop(plain);
+        let (request, date) = match parsed {
             Ok(parsed) => parsed,
             Err(message) => return self.sealed_error(400, "e2ee_invalid_request", message),
         };
