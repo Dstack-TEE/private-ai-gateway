@@ -96,7 +96,7 @@ pub(crate) struct StreamReport {
     pub prefix_hash: Option<String>,
     pub session_kind: Option<SessionKind>,
     pub started: Instant,
-    /// The relay paying for the request, told the usage as it is observed.
+    /// The relay paying for the request, told how the stream failed.
     pub relay: Option<super::Relay>,
 }
 
@@ -245,20 +245,6 @@ impl AccountingState {
             prices,
         )))
     }
-    /// The latest usage as the client's endpoint reports it, priced.
-    fn client_usage(&self) -> Option<Value> {
-        let mut usage = self.projected_usage(self.destination)?;
-        filter_observed_usage(
-            Some(&mut usage),
-            self.destination,
-            Some(&self.report.endpoint),
-        );
-        response_transform::normalize_reasoning_usage_value(&mut usage);
-        if let Some(cost) = self.price() {
-            usage["cost"] = cost;
-        }
-        Some(usage)
-    }
     fn projected_usage(&self, destination: SseProtocol) -> Option<Value> {
         let usage = self.last_usage.as_ref()?;
         if self.source == Some(destination) {
@@ -321,11 +307,6 @@ impl AccountingHandle {
             }
         }
         state.last_usage = Some(usage);
-        if let Some(relay) = &state.report.relay {
-            if let Some(usage) = state.client_usage() {
-                relay.report_usage(usage);
-            }
-        }
     }
     /// Tell the paying relay how the stream failed, in the service's error
     /// classification: the type for its status, narrowed by its class.
@@ -428,8 +409,9 @@ impl AccountingHandle {
     }
 }
 
-/// Extract reported usage from the source payload, never a converted envelope.
-/// Control classification does not change the payload's usage schema.
+/// The usage a payload of `protocol` reports. Accounting reads the source
+/// payload, never a converted envelope; the OHTTP gateway reads what a relay's
+/// client receives. Control classification does not change the usage schema.
 pub(crate) fn source_usage(body: &Value, protocol: SseProtocol) -> Option<Value> {
     let usage = match protocol {
         SseProtocol::AnthropicMessages => message_start_usage(body).or_else(|| body.get("usage")),

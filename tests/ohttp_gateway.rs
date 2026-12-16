@@ -1327,6 +1327,66 @@ async fn relay_harness() -> RelayHarness {
     }
 }
 
+/// A router without the middleware, serving relays from [`RelayUpstream`].
+fn direct_relay_harness() -> (Router, Arc<Notify>) {
+    let release = Arc::new(Notify::new());
+    let service = service_with(Arc::new(RelayUpstream {
+        release: release.clone(),
+    }));
+    (build_router(service), release)
+}
+
+/// Stream a chat completion as a relay. Returns the usage of the first event
+/// that carries one, which arrives while the upstream holds its second event;
+/// then every event, and the stream the client opens from them.
+async fn relay_streamed_chat(app: &Router, release: &Notify) -> (Value, Vec<Value>, Opened) {
+    let body = br#"{"model":"tee/model","stream":true,"messages":[]}"#;
+    let sealed = seal(
+        app,
+        &Inner::post_json("/v1/chat/completions", body).encode(),
+    )
+    .await;
+    let response = relay_post(app, sealed.bytes, &chat_relay_headers("tee/model")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["content-type"], "text/event-stream");
+    let mut frames = response.into_body().into_data_stream();
+
+    let mut text = String::new();
+    let first_usage = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let frame = frames.next().await.unwrap().unwrap();
+            text.push_str(std::str::from_utf8(&frame).unwrap());
+            if let Some(usage) = relay_events(&text)
+                .0
+                .iter()
+                .find_map(|event| event.get("usage").cloned())
+            {
+                return usage;
+            }
+        }
+    })
+    .await
+    .expect("no usage before the upstream finished");
+    release.notify_one();
+    while let Some(frame) = frames.next().await {
+        text.push_str(std::str::from_utf8(&frame.unwrap()).unwrap());
+    }
+    let (events, _) = relay_events(&text);
+    let opened = open_relayed(&sealed.client, &events).await;
+    (first_usage, events, opened)
+}
+
+/// The latest usage the events of a chat stream carry.
+fn last_stream_usage(stream: &[u8]) -> Option<Value> {
+    std::str::from_utf8(stream)
+        .unwrap()
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .filter_map(|data| serde_json::from_str::<Value>(data).ok())
+        .filter_map(|event| event.get("usage").filter(|u| !u.is_null()).cloned())
+        .next_back()
+}
+
 /// The terminal usage report for `request_id`, once the control plane has it.
 async fn terminal_report(reports: &Log, request_id: &str) -> Value {
     for _ in 0..100 {
@@ -1347,62 +1407,24 @@ async fn terminal_report(reports: &Log, request_id: &str) -> Value {
 #[tokio::test]
 async fn a_relay_streams_a_chat_completion_with_its_status_and_usage() {
     let h = relay_harness().await;
-    let body = br#"{"model":"tee/model","stream":true,"messages":[]}"#;
-    let sealed = seal(
-        &h.app,
-        &Inner::post_json("/v1/chat/completions", body).encode(),
-    )
-    .await;
-    let response = relay_post(&h.app, sealed.bytes, &chat_relay_headers("tee/model")).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.headers()["content-type"], "text/event-stream");
-    let mut frames = response.into_body().into_data_stream();
-
-    // Events arrive as the upstream produces them, with the usage so far.
-    let mut text = String::new();
-    let first_usage = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let frame = frames.next().await.unwrap().unwrap();
-            text.push_str(std::str::from_utf8(&frame).unwrap());
-            if let Some(usage) = relay_events(&text)
-                .0
-                .iter()
-                .find_map(|event| event.get("usage").cloned())
-            {
-                return usage;
-            }
-        }
-    })
-    .await
-    .expect("no usage before the upstream finished");
+    // Events arrive as the upstream produces them, with the priced usage so far.
+    let (first_usage, events, opened) = relay_streamed_chat(&h.app, &h.release).await;
     assert_eq!(
         first_usage,
         json!({"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4, "cost": 5})
     );
-    h.release.notify_one();
-    while let Some(frame) = frames.next().await {
-        text.push_str(std::str::from_utf8(&frame.unwrap()).unwrap());
-    }
-    let (events, _) = relay_events(&text);
     assert!(events.iter().all(|event| event.get("error").is_none()));
     let total = json!({"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5, "cost": 7});
     assert_eq!(events.last().unwrap()["usage"], total);
 
     // The client opens the same stream it would get without the relay.
-    let opened = open_relayed(&sealed.client, &events).await;
     assert_eq!(opened.status, 200);
     assert!(opened.headers["content-type"].starts_with("text/event-stream"));
     let request_id = events[0]["request_id"].as_str().unwrap();
     assert_eq!(opened.headers["x-request-id"], request_id);
+    assert_eq!(last_stream_usage(&opened.body), Some(total));
     let stream = String::from_utf8(opened.body).unwrap();
     assert!(stream.contains("first") && stream.contains("last") && stream.contains("[DONE]"));
-    let client_usage = stream
-        .lines()
-        .filter_map(|line| line.strip_prefix("data: "))
-        .filter_map(|data| serde_json::from_str::<Value>(data).ok())
-        .filter_map(|event| event.get("usage").filter(|u| !u.is_null()).cloned())
-        .next_back();
-    assert_eq!(client_usage, Some(total));
 
     // The relay's key pays: the request is consulted and billed under it.
     assert_eq!(
@@ -1427,11 +1449,49 @@ async fn a_relay_gets_a_buffered_response_once_complete() {
     ];
     let (events, opened) = relay_exchange(&h.app, &inner, &headers).await;
     assert_eq!(opened.status, 200);
-    // The usage is known before the first event: the body's own usage.
+    // The body's own usage, priced, from the event that completes the body.
     let usage = opened.json()["usage"].clone();
-    assert_eq!(usage["total_tokens"], 2);
-    assert!(events.iter().all(|event| event["usage"] == usage));
+    assert_eq!(
+        usage,
+        json!({"prompt_tokens": 2, "total_tokens": 2, "cost": 2})
+    );
+    assert_eq!(events.last().unwrap()["usage"], usage);
+    assert!(events
+        .iter()
+        .all(|event| event.get("usage").is_none_or(|found| *found == usage)));
     assert!(events.iter().all(|event| event.get("error").is_none()));
+}
+
+#[tokio::test]
+async fn a_relay_streams_usage_without_the_middleware() {
+    let (app, release) = direct_relay_harness();
+    // The upstream reports usage on every event; the relay sees each as it comes.
+    let (first_usage, events, opened) = relay_streamed_chat(&app, &release).await;
+    assert_eq!(
+        first_usage,
+        json!({"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4})
+    );
+    let total = json!({"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5});
+    assert_eq!(events.last().unwrap()["usage"], total);
+    assert_eq!(opened.status, 200);
+    assert_eq!(last_stream_usage(&opened.body), Some(total));
+}
+
+#[tokio::test]
+async fn a_buffered_relay_request_gets_the_body_usage_without_the_middleware() {
+    let (app, _) = direct_relay_harness();
+    let inner = Inner::post_json(
+        "/v1/chat/completions",
+        br#"{"model":"tee/model","messages":[]}"#,
+    );
+    let (events, opened) = relay_exchange(&app, &inner, &chat_relay_headers("tee/model")).await;
+    assert_eq!(opened.status, 200);
+    let usage = opened.json()["usage"].clone();
+    assert_eq!(
+        usage,
+        json!({"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5})
+    );
+    assert_eq!(events.last().unwrap()["usage"], usage);
 }
 
 #[tokio::test(start_paused = true)]

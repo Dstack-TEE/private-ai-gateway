@@ -20,7 +20,7 @@ use axum::{
 };
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use futures_util::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use futures_util::{Stream, StreamExt, TryStreamExt};
+use futures_util::{FutureExt, Stream, StreamExt, TryStreamExt};
 use http_body_util::{BodyExt, LengthLimitError, Limited};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -33,10 +33,14 @@ use super::util::{has_e2ee_headers, normalize_host_domain, request_host_domain};
 use super::{is_inference_route, stamp_aci_headers, AppState, RequestId, MAX_REQUEST_BODY_BYTES};
 use crate::aci::ohttp::{OhttpGatewayKey, OHTTP_REQUEST_HEADER_LEN};
 use crate::aggregator::service::{AciService, OhttpDateOutsideWindow};
+use crate::endpoint::Endpoint;
 use crate::middleware::errors::{error_response, error_type, replay_detected, Surface};
+use crate::middleware::sse::source_usage;
 use crate::middleware::{
     apply_request_id_header, audio, image_edits, Middleware, Relay, SeenRequest,
 };
+use crate::sse::DecodedStream;
+use crate::sse_protocol::SseProtocol;
 
 /// Where the gateway serves requests and its key configurations (RFC 9540).
 pub const OHTTP_GATEWAY_PATH: &str = "/.well-known/ohttp-gateway";
@@ -197,7 +201,7 @@ struct Relayed {
 struct RelayCredential {
     authorization: HeaderValue,
     path: HeaderValue,
-    /// Carries `E2EE-Model` to the endpoint, and the usage back.
+    /// Carries `E2EE-Model` to the endpoint, and a failure back.
     relay: Relay,
 }
 
@@ -297,10 +301,12 @@ async fn serve_chunked(
             .into_response();
     };
     let request_id = relayed.request_id.clone();
-    let relay = relayed
-        .credential
-        .as_ref()
-        .map(|credential| credential.relay.clone());
+    let credential = relayed.credential.as_ref();
+    let relay = credential.map(|credential| credential.relay.clone());
+    // The endpoint's protocol says where its response carries `usage`.
+    let protocol = credential
+        .and_then(|credential| credential.path.to_str().ok())
+        .map(|path| SseProtocol::from(Endpoint::from_path(path)));
     let response = async move {
         gateway
             .open(host.as_deref(), plain, replay_id, Some(&relayed))
@@ -316,6 +322,7 @@ async fn serve_chunked(
             sealed_pieces(sealer, response),
             request_id,
             relay,
+            protocol,
         )),
     )
         .into_response()
@@ -419,11 +426,14 @@ fn relay_events(
     pieces: impl Stream<Item = io::Result<Piece>> + Send + 'static,
     request_id: String,
     relay: Option<Relay>,
+    protocol: Option<SseProtocol>,
 ) -> impl Stream<Item = io::Result<Bytes>> + Send + 'static {
     async_stream::try_stream! {
         let mut pieces = std::pin::pin!(pieces);
         let mut nonce = Bytes::new();
         let mut status = None;
+        let mut reader = None;
+        let mut usage = None;
         // An error response's body so far, and whether it is an RFC 9457 problem.
         let mut error_body: Option<(Vec<u8>, bool)> = None;
         let mut error = None;
@@ -443,6 +453,7 @@ fn relay_events(
                 }
                 Piece::Head(head, headers) => {
                     status = Some(head);
+                    reader = protocol.and_then(|protocol| UsageReader::new(&headers, protocol));
                     if head.is_client_error() || head.is_server_error() {
                         error_body = Some((Vec::new(), is_problem(&headers)));
                     }
@@ -452,9 +463,15 @@ fn relay_events(
                     if let Some((body, _)) = &mut error_body {
                         body.extend_from_slice(&data);
                     }
+                    if let Some(latest) = reader.as_mut().and_then(|reader| reader.read(data)) {
+                        usage = Some(latest);
+                    }
                     continue;
                 }
                 Piece::End => {
+                    if let Some(latest) = reader.take().and_then(UsageReader::finish) {
+                        usage = Some(latest);
+                    }
                     error = error_body
                         .take()
                         .and_then(|(body, problem)| error_class(&body, problem));
@@ -471,8 +488,8 @@ fn relay_events(
                 event.insert("status".into(), status.as_u16().into());
                 event.insert("request_id".into(), request_id.clone().into());
             }
-            if let Some(usage) = relay.as_ref().and_then(Relay::usage) {
-                event.insert("usage".into(), usage);
+            if let Some(usage) = &usage {
+                event.insert("usage".into(), usage.clone());
             }
             // An error response's own error, else a failure inside a success.
             if let Some(error) = error.clone().or_else(|| relay.as_ref().and_then(Relay::error)) {
@@ -486,12 +503,94 @@ fn relay_events(
     }
 }
 
-fn is_problem(headers: &HeaderMap) -> bool {
+/// Reads the usage the inner response reports to its client (§5.2): the
+/// latest `usage` its events carry, or its JSON body's once complete.
+enum UsageReader {
+    Events {
+        input: tokio::sync::mpsc::UnboundedSender<Bytes>,
+        events: Box<DecodedStream>,
+        protocol: SseProtocol,
+    },
+    Body(Vec<u8>, SseProtocol),
+}
+
+impl UsageReader {
+    fn new(headers: &HeaderMap, protocol: SseProtocol) -> Option<Self> {
+        match media_type(headers)?.essence_str() {
+            EVENT_STREAM => {
+                let (input, mut received) = tokio::sync::mpsc::unbounded_channel();
+                let source = futures_util::stream::poll_fn(move |cx| {
+                    received.poll_recv(cx).map(|bytes| bytes.map(Ok))
+                });
+                Some(Self::Events {
+                    input,
+                    events: Box::new(DecodedStream::new(Box::pin(source), None)),
+                    protocol,
+                })
+            }
+            "application/json" => Some(Self::Body(Vec::new(), protocol)),
+            _ => None,
+        }
+    }
+
+    /// Read more of the body: the latest usage it reports, if any.
+    fn read(&mut self, data: Bytes) -> Option<Value> {
+        match self {
+            Self::Events {
+                input,
+                events,
+                protocol,
+            } => {
+                input.send(data).ok()?;
+                latest_usage(events, *protocol)
+            }
+            Self::Body(body, _) => {
+                body.extend_from_slice(&data);
+                None
+            }
+        }
+    }
+
+    /// The body is complete: the latest usage it reports, if any.
+    fn finish(self) -> Option<Value> {
+        match self {
+            Self::Events {
+                input,
+                mut events,
+                protocol,
+            } => {
+                drop(input);
+                latest_usage(&mut events, protocol)
+            }
+            Self::Body(body, protocol) => {
+                source_usage(&serde_json::from_slice(&body).ok()?, protocol)
+            }
+        }
+    }
+}
+
+/// The latest usage among the events decoded from the input so far.
+fn latest_usage(events: &mut DecodedStream, protocol: SseProtocol) -> Option<Value> {
+    let mut usage = None;
+    while let Some(Some(Ok(record))) = events.next().now_or_never() {
+        if let Some(found) = record.json().and_then(|body| source_usage(body, protocol)) {
+            usage = Some(found);
+        }
+    }
+    usage
+}
+
+fn media_type(headers: &HeaderMap) -> Option<mime::Mime> {
     headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<mime::Mime>().ok())
-        .is_some_and(|media_type| media_type.essence_str() == PROBLEM_JSON)
+        .get(header::CONTENT_TYPE)?
+        .to_str()
+        .ok()?
+        .parse()
+        .ok()
+}
+
+fn is_problem(headers: &HeaderMap) -> bool {
+    media_type(headers).is_some_and(|media_type| media_type.essence_str() == PROBLEM_JSON)
 }
 
 /// `{type, code}` of an error response: its ACI §10 error, or the type of its
