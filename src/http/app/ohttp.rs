@@ -206,7 +206,7 @@ async fn serve_chunked(
         [
             (header::CONTENT_TYPE, CHUNKED_RESPONSE),
             (HeaderName::from_static("incremental"), "?1"),
-            // `Incremental` for relays; this for reverse proxies that buffer.
+            // Like the gateway's other streams: tells buffering reverse proxies not to.
             (HeaderName::from_static("x-accel-buffering"), "no"),
         ],
         Body::from_stream(sealed_chunks(ChunkSealer { writer, sink }, response)),

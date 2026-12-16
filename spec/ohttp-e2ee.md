@@ -361,9 +361,9 @@ request is served only once. For each request that decrypts with its `Date`
 in the window, the gateway remembers the request's `enc` (the HPKE value at the
 start of every sealed request) until that `Date` leaves the window, and refuses
 any later request with the same `enc`. All replicas share this record; the
-reference gateway keeps it in its control plane. A replica that cannot reach
-the record refuses the request with a sealed `503`. A replayed request never
-reaches the API.
+reference gateway keeps it in its control plane, and each replica also keeps
+its own. A replica that cannot reach the shared record refuses the request with
+a sealed `503`. A replayed request never reaches the API.
 
 The `enc` is a reliable way to recognise a request: with X-Wing, a sealed
 request opens only with its own `enc`, so changing the `enc` makes the request
