@@ -8,6 +8,7 @@ mod clipboard;
 mod distribution;
 mod permission;
 mod supervision;
+mod tray;
 mod update;
 
 use desktop_core::{
@@ -307,7 +308,20 @@ async fn dispatch(name: String, params: Value) -> Result<Value, String> {
             .await?
         }
         "open_notification_settings" => open_notification_settings().await?,
-        "close_window" => desktop::main_window().hide(),
+        "tray_available" | "close_window" => {
+            let available = runtime()?
+                .spawn(tray::host_registered())
+                .await
+                .unwrap_or(false);
+            if name == "tray_available" {
+                return Ok(json!(available));
+            }
+            if available {
+                desktop::main_window().hide();
+            } else {
+                desktop::main_window().minimize();
+            }
+        }
         "quit_app" => {
             clipboard::release();
             desktop::quit();
@@ -359,7 +373,12 @@ async fn dispatch(name: String, params: Value) -> Result<Value, String> {
                     clipboard::release();
                     desktop::quit();
                 }
-                "restart_to_update" => desktop::restart(),
+                "restart_to_update" => {
+                    #[cfg(windows)]
+                    desktop::quit(); // NSIS /R relaunches the app.
+                    #[cfg(not(windows))]
+                    desktop::restart();
+                }
                 _ => return Ok(value),
             }
         }
