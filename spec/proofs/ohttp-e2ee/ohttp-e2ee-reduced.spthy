@@ -6,27 +6,27 @@ begin
  * prover's reach in the full model (ohttp-e2ee.spthy):
  *   - response_secrecy (OE §9 Confidentiality of responses), and
  *   - prompt_runs_at_most_once_one_sided_rule (OE §6, §7 date rule, §9 No
- *     replay), with the attacks on the earlier two-sided date rule.
+ *     replay), with attacks on date rules without the one-sided condition.
  *
  * It keeps the full model's rules for keys, accounts, sealing, relays, the
- * gateway's open/accept/serve path and the clock, unchanged, and replaces
- * the rest by over-approximations. README.md ("Reduced model") argues why a
+ * gateway's open/accept/serve path and the clock, less the facts and action
+ * labels that only removed rules or full-model lemmas use, and replaces the
+ * rest by over-approximations. README.md ("The reduced model") argues why a
  * violation in the full model is also a violation here, so a proof here
  * holds for the full model.
  *
  * Replaced or removed, compared with the full model:
- *   - Key confirmation (hardware root, reports, Client_Confirm_*) is replaced
- *     by Client_Confirm_Workload_Key: a client may confirm any workload key.
- *     In the full model it confirms only workload keys (key_confirmation).
+ *   - Key confirmation (hardware root, reports, Client_Fetch_Report_*,
+ *     Client_Confirm_*) is replaced by Client_Confirm_Workload_Key: a client
+ *     may confirm any workload key. In the full model it confirms only
+ *     workload keys (key_confirmation).
  *   - The client's response handling (Client_Recv_*) and the date-problem
  *     re-seal are replaced by Client_Reseal_*: once per original request, at
  *     any time, with any Date, whether or not a date problem arrived.
- *   - Gateway_Date_Problem, Gateway_Serve_Attestation, Gateway_API_Error,
- *     Relay_Read_Stream and Corrupt_Control_Plane are removed.
+ *   - Gateway_Date_Problem, Gateway_Serve_Attestation, Gateway_API_Error and
+ *     Relay_Read_Stream are removed.
  * "OE §x" is spec/ohttp-e2ee.md, "ACI §x" is spec/aci.md.
  */
-
-builtins: hashing
 
 // Primitives as in the full model (see its header).
 functions: kpk/1, kenc/2, kdec/2, hkey/2, hexp/2, rkey/3, aenc/3, adec/2,
@@ -100,7 +100,7 @@ rule Corrupt_Relay:
 
 rule Adversary_Account:
     [ Fr(~k) ]
-  --[ AdversaryKey($A, akey(~k)) ]->
+  -->
     [ !ApiKey($A, akey(~k)), Out(akey(~k)) ]
 
 // OE §3.2, §6: the service's clock.
@@ -122,7 +122,7 @@ rule Clock_Expire:
 // workload key (the full model proves it trusts no other: key_confirmation).
 rule Client_Confirm_Workload_Key:
     [ !GatewayKey(cfg, sk) ]
-  --[ ClientConfirm($U, cfg) ]->
+  -->
     [ !Confirmed($U, cfg) ]
 
 // OE §1 table row 1, §3.2, §7 (as in the full model).
@@ -214,7 +214,7 @@ rule Gateway_Accept:
         req = <path, d, cred, model, body>
     in
     [ GatewayOpened(r, chan, outer, cfg, ss, req) ]
-  --[ DateOK(d), SharedRecord(enc), ReplicaRecord(r, enc), GatewayAccepted(r, enc) ]->
+  --[ DateOK(d), SharedRecord(enc), ReplicaRecord(r, enc) ]->
     [ GatewayFresh(r, chan, outer, cfg, ss, req) ]
 
 // OE §3.3 paragraph 1.
@@ -253,6 +253,8 @@ rule Gateway_Serve_Relay:
  * Proof strategy (goal ordering only; see the full model and README)
  * =========================================================================== */
 
+// Secrets first: how the adversary could know a fresh value or a key
+// derived from a client's KEM secret, then events and state.
 tactic: secret
 presort: C
 prio:
@@ -344,32 +346,35 @@ lemma prompt_origin [reuse, heuristic={prompt}]:
 
 /* OE §7 date rule. The client checks the service's Date Dg (inside the
  * sealed date problem) against its own clock c at the moment the problem
- * arrives; the adversary may delay that moment. ABSTRACTION: the client's
- * clock keeps a constant offset from the service's, and the service's clock
- * only moves forward, so Dg is at most the service's time at arrival. With
- * the offset in one of three classes, the original request's Date d (the
- * client's clock at the send) relates to the service's window at the send as
+ * arrives; the adversary may delay that moment. ASSUMPTION: the client
+ * measures c as the original request's Date d plus the time elapsed since
+ * the send, on a clock that never jumps and runs at the service clock's
+ * rate, so c keeps a constant offset from the service's clock during the
+ * exchange. The service's clock only moves forward, so Dg is at most the
+ * service's time at arrival. With the offset in one of three classes, d
+ * relates to the service's window at the send as
  *   behind by more than the window: d had already expired,
  *   within the window:              d had entered and not expired,
  *   ahead by more than the window:  d had not entered yet.
  * A re-seal is recorded as ClockOff(enc, d); ClientDate(enc, d) marks the
  * send.
  *
- * Proposed one-sided rule: re-seal only if Dg is more than 301 s ahead of c.
+ * One-sided rule (OE §7): re-seal only if Dg is more than 301 s ahead of c.
  * Then the service's time at arrival is also more than 301 s ahead of c, so
  * the client is behind by more than the window, so d had expired at the send
  * (the extra second covers Date's whole-second rounding):
  *   ClockOff(e, d) @ r & ClientDate(e, d) @ s ==> Expired(d) before s.
  *
- * Two-sided rule (re-seal if Dg and c differ by more than 300 s): a client
- * in any class can re-seal. Ahead by more than the window: c - Dg exceeds the
- * offset. Within the window and ahead by some delta: the adversary delays the
- * date problem by more than 300 - delta. Behind: an undelayed problem. So the
- * re-seal carries no clock condition.
+ * Two-sided rule (re-seal if Dg and c differ by more than 300 s), or a
+ * re-seal on every date problem: a client in any class can re-seal. Ahead by
+ * more than the window: c - Dg exceeds the offset. Within the window and
+ * ahead by some delta: the adversary delays the date problem by more than
+ * 300 - delta. Behind: an undelayed problem. So the attack lemmas put no
+ * clock condition on the re-seal.
  */
 
-// OE §6, §7 (proposed one-sided rule), §9 No replay: with an honest shared
-// record and no key reveal, the prompt of one client request reaches the
+// OE §6, §7 (one-sided rule), §9 No replay: with an honest shared record
+// and no gateway key revealed, the prompt of one client request reaches the
 // API at most once, re-seal included.
 lemma prompt_runs_at_most_once_one_sided_rule [heuristic={combine}]:
   "(All e #a #b. SharedRecord(e) @ #a & SharedRecord(e) @ #b ==> #a = #b)
@@ -382,8 +387,9 @@ lemma prompt_runs_at_most_once_one_sided_rule [heuristic={combine}]:
     & GatewayServes(r1, e1, c1, p1, p) @ #i
     & GatewayServes(r2, e2, c2, p2, p) @ #j ==> #i = #j)"
 
-// Sanity for the one-sided rule: a client behind by more than the window
-// re-seals and the re-sealed request is served.
+// Sanity for the one-sided rule, under the hypotheses of the lemma above: a
+// client behind by more than the window re-seals and the re-sealed request
+// is served.
 lemma exec_reseal_clock_behind [heuristic={secret}]:
   exists-trace
   "Ex U cfg pa d c mo p e1 e2 r #a #x #t #j.
@@ -391,6 +397,9 @@ lemma exec_reseal_clock_behind [heuristic={secret}]:
      & ClientDate(e1, d) @ #a & Expired(d) @ #x & #x < #a
      & ClientRetry(U, e1, e2) @ #t & ClockOff(e1, d) @ #t
      & GatewayServes(r, e2, c, pa, p) @ #j
+     & (All e #k #l. SharedRecord(e) @ #k & SharedRecord(e) @ #l ==> #k = #l)
+     & (All e dd #k #l. ClockOff(e, dd) @ #k & ClientDate(e, dd) @ #l ==>
+          Ex #y. Expired(dd) @ #y & #y < #l)
      & not (Ex cc #r. RevealGatewayKey(cc) @ #r)"
 
 // Two-sided rule, attack A (client clock within the window, ahead): the

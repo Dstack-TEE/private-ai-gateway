@@ -5,23 +5,15 @@ A [Tamarin](https://tamarin-prover.com) model of [OHTTP E2EE](../../ohttp-e2ee.m
 workload keyset (ACI §3.1), the attestation binding (§3.2) and the client's
 identity checks (§9.1). The model is written from the two specs alone. Every
 rule and lemma cites the section it stands for: "OE §x" for the OHTTP E2EE
-spec, "ACI §x" for ACI.
-
-It follows the spec as updated after the first version of this model: the
-§7 date rule (re-seal only when the response's `Date` is more than 301 s
-ahead of the client's clock), §4.3 (`Date` inside the sealed response), §6
-(decrypt, then check `Date`, then record; a replica that cannot reach the
-shared record refuses; replay protection relies on the KEM binding its
-ciphertext), §4 (the exported secret's holder can also forge responses),
-§5.1 (credential-less requests are forwarded without the relay's key) and
-§9 (IP privacy wording).
+spec, "ACI §x" for ACI. [Spec findings](#spec-findings) lists the spec text
+this model led to and what is still open.
 
 Two files:
 
 - [`ohttp-e2ee.spthy`](ohttp-e2ee.spthy): the full model.
 - [`ohttp-e2ee-reduced.spthy`](ohttp-e2ee-reduced.spthy): a smaller model
-  for response secrecy and the replay property with the date rule, which do
-  not finish in the full model within the limits. Its soundness argument is
+  for response secrecy and the date rule's replay property, which do not
+  finish in the full model within the limits. Its soundness argument is
   under [The reduced model](#the-reduced-model).
 
 ## Running it
@@ -38,8 +30,13 @@ systemd-run --user --scope -q -p MemoryMax=12G -p MemorySwapMax=0 \
 
 Each lemma names its own proof strategy (`[heuristic={...}]`, see
 [Proof strategy](#proof-strategy)), so no other flag is needed. Some proofs
-in the full model need up to 9 GB; running several at once on one machine
+in the full model need up to 7.2 GB; running several at once on one machine
 will run out of memory.
+
+Tamarin prints one wellformedness warning per file, both expected: the full
+model's derivation check times out, and in the reduced model
+`Client_Send_Own_Key` matches the `akey(~ak)` that only `Register_User`
+creates.
 
 ## Results
 
@@ -47,7 +44,7 @@ Tamarin 1.12.0, Maude 3.5.1, every run capped at 12 GB and 600 s.
 "Verified" means proved for all traces; "trace found" means Tamarin
 built the trace an exists-trace lemma asks for. Memory is the peak
 resident size of the prover and Maude together. Lemmas marked "reduced
-model" are in `ohttp-e2ee-reduced.spthy` (see [The reduced model](#the-reduced-model)).
+model" are in `ohttp-e2ee-reduced.spthy`.
 
 | Spec claim | Lemma | Result |
 | --- | --- | --- |
@@ -58,48 +55,61 @@ model" are in `ohttp-e2ee-reduced.spthy` (see [The reduced model](#the-reduced-m
 | OE §9 Confidentiality: the relay and the network never see request content or API keys | `request_prompt_secrecy` | verified, 59 s, 1.1 GB, 396 steps |
 |  | `request_api_key_secrecy` | verified, 37 s, 0.9 GB, 199 steps |
 |  | `relay_api_key_secrecy` | verified, 10 s, 0.6 GB, 3 steps |
-| OE §9 Confidentiality: responses | `response_secrecy` | verified, 100 s, 1.1 GB, 812 steps (reduced model) |
-| OE §9 Integrity (request) | `request_integrity` | verified, 73 s, 2.4 GB, 1936 steps |
-|  | `request_integrity_timed` | verified, 11 s, 0.4 GB, 130 steps (reduced model) |
-| OE §4, §9 Authenticity: the accepted response is what the workload sent for that request (agreement), accepted once (injectivity) | `response_authenticity` | verified, 310 s, 6.0 GB, 3316 steps |
+| OE §9 Confidentiality: responses | `response_secrecy` | verified, 104 s, 1.1 GB, 812 steps (reduced model) |
+| OE §9 Integrity: the workload opens exactly the request the client sealed | `request_integrity` | verified, 73 s, 2.4 GB, 1936 steps |
+|  | `request_integrity_timed` | verified, 14 s, 0.4 GB, 130 steps (reduced model) |
+| OE §4, §4.1, §9 Authenticity, Integrity, Completeness: the accepted response is what the workload sent for that request, both chunks from one response (agreement), accepted once (injectivity) | `response_authenticity` | verified, 310 s, 6.0 GB, 3316 steps |
 |  | `response_accepted_once` | verified, 12 s, 0.7 GB, 96 steps |
+|  | `exec_truncated_stream` | trace found, 146 s, 3.3 GB, 28 steps |
+| OE §4.2, §4.3: sealed errors and sealed date problems (`Date` inside the seal) are authentic | `sealed_error_authenticity` | verified, 30 s, 1.2 GB, 498 steps |
+|  | `date_problem_authenticity` | verified, 30 s, 1.2 GB, 498 steps |
+| OE §6, §9 No replay: a sealed request reaches the API once across replicas (honest shared record; a replica without it refuses) | `no_replay_across_replicas_honest_cp` | verified, 14 s, 0.7 GB, 350 steps |
+| OE §6: once per replica with a dishonest control plane, and no better | `no_replay_per_replica` | verified, 16 s, 0.8 GB, 350 steps |
+|  | `exec_dishonest_cp_two_replicas` | trace found, 27 s, 1.7 GB, 16 steps |
+| OE §6, §7 date rule, §9 "Each request runs at most once": a prompt runs at most once, re-seal included | `prompt_runs_at_most_once_one_sided_rule` | verified, 69 s, 2.8 GB, 3944 steps (reduced model) |
+|  | `exec_reseal_clock_behind` | trace found, 12 s, 0.4 GB, 15 steps (reduced model) |
+| OE §7: without the one-sided condition, a request runs twice ([finding](#why-the-re-seal-condition-is-one-sided)) | `two_sided_rule_attack_clock_within` | **attack** trace found, 17 s, 0.6 GB, 24 steps (reduced model) |
+|  | `two_sided_rule_attack_clock_ahead` | **attack** trace found, 13 s, 0.5 GB, 25 steps (reduced model) |
+| OE §5.1, §9 Integrity: relay headers equal the served and the sealed model and path | `relay_headers_equal_served` | verified, 1 s, memory not sampled, 2 steps |
+|  | `relay_headers_from_relay` | verified, 10 s, 0.6 GB, 11 steps |
+|  | `relay_served_equals_client_sealed` | verified, 12 s, 0.7 GB, 283 steps |
+| OE §5.2: the relay bills on the status and usage the client receives | `relay_view_matches_client` | verified, 16 s, 0.7 GB, 88 steps |
+| OE §3.3, §5.1: relay key reaches inference endpoints only; at most one credential | `relay_key_inference_only` | verified, 10 s, 0.6 GB, 12 steps |
+|  | `at_most_one_credential` | verified, 10 s, 0.6 GB, 5 steps |
+| Helpers | `retry_typing` | verified, 31 s, 0.7 GB, 36 steps |
+|  | `retry_typing` | verified, 11 s, 0.4 GB, 32 steps (reduced model) |
+|  | `kem_secret_secrecy` | verified, 132 s, 0.9 GB, 217 steps |
+|  | `quote_origin` | verified, 14 s, 0.6 GB, 6 steps |
 |  | `first_chunk_origin_attest` | verified, 32 s, 1.0 GB, 224 steps |
 |  | `first_chunk_origin_own` | verified, 260 s, 5.1 GB, 2302 steps |
 |  | `first_chunk_origin_relay` | verified, 415 s, 5.7 GB, 2846 steps |
 |  | `final_chunk_origin_attest` | verified, 28 s, 1.0 GB, 196 steps |
 |  | `final_chunk_origin_own` | verified, 227 s, 5.4 GB, 2041 steps |
 |  | `final_chunk_origin_relay` | verified, 376 s, 5.9 GB, 2585 steps |
-| OE §4.1, §7, §9 Completeness: accepted only with the final chunk of the same response | `completeness_final_chunk` | verified, 393 s, 8.9 GB, 5042 steps |
-|  | `exec_truncated_stream` | trace found, 146 s, 3.3 GB, 28 steps |
-| OE §4.2, §4.3: sealed errors and sealed date problems (Date inside the seal) are authentic | `sealed_error_authenticity` | verified, 30 s, 1.2 GB, 498 steps |
-|  | `date_problem_authenticity` | verified, 30 s, 1.2 GB, 498 steps |
-| OE §6, §9 No replay: a sealed request reaches the API once across replicas (honest shared record; a replica without it refuses) | `no_replay_across_replicas_honest_cp` | verified, 14 s, 0.7 GB, 350 steps |
-| OE §6: once per replica with a dishonest control plane, and no better | `no_replay_per_replica` | verified, 16 s, 0.8 GB, 350 steps |
-|  | `exec_dishonest_cp_two_replicas` | trace found, 27 s, 1.7 GB, 16 steps |
-| OE §6, §7 date rule, §9 "Each request runs at most once": a prompt runs at most once, re-seal included | `prompt_runs_at_most_once_one_sided_rule` | verified, 78 s, 2.8 GB, 3944 steps (reduced model) |
-|  | `prompt_origin` | verified, 13 s, 0.5 GB, 174 steps (reduced model) |
-|  | `exec_reseal_clock_behind` | trace found, 25 s, 0.4 GB, 15 steps (reduced model) |
-| Earlier two-sided date rule: double run (superseded) | `two_sided_rule_attack_clock_within` | **attack** trace found, 49 s, 0.6 GB, 24 steps (reduced model) |
-|  | `two_sided_rule_attack_clock_ahead` | **attack** trace found, 31 s, 0.5 GB, 25 steps (reduced model) |
-| OE §5.1: relay headers equal the served and the sealed model and path | `relay_headers_equal_served` | verified, 1 s, memory not sampled, 2 steps |
-|  | `relay_headers_from_relay` | verified, 10 s, 0.6 GB, 11 steps |
-|  | `relay_served_equals_client_sealed` | verified, 12 s, 0.7 GB, 283 steps |
-| OE §5.2, §9: the relay bills on the status and usage the client receives | `relay_view_matches_client` | verified, 16 s, 0.7 GB, 88 steps |
-| OE §3.3, §5.1: relay key reaches inference endpoints only; at most one credential | `relay_key_inference_only` | verified, 10 s, 0.6 GB, 12 steps |
-|  | `at_most_one_credential` | verified, 10 s, 0.6 GB, 5 steps |
-| Helpers | `retry_typing` | verified, 31 s, 0.7 GB, 36 steps |
-|  | `retry_typing` | verified, 7 s, 0.4 GB, 32 steps (reduced model) |
-|  | `kem_secret_secrecy` | verified, 132 s, 0.9 GB, 217 steps |
-|  | `quote_origin` | verified, 14 s, 0.6 GB, 6 steps |
+|  | `prompt_origin` | verified, 17 s, 0.5 GB, 174 steps (reduced model) |
 | Sanity: honest flows complete | `exec_own_key` | trace found, 254 s, 7.2 GB, 28 steps |
 |  | `exec_confirm_through_gateway` | trace found, 155 s, 3.7 GB, 23 steps |
 |  | `exec_relay` | trace found, 206 s, 7.2 GB, 28 steps |
 |  | `exec_sealed_error` | trace found, 137 s, 5.7 GB, 32 steps |
+|  | `exec_date_problem_reseal` | trace found, 204 s, 4.1 GB, 21 steps |
 
 OE §9 No downgrade holds by construction: the model has one suite, and no
-client rule sends plaintext or an older version after an error. OE §9
-Post-quantum and TEE-only are outside a symbolic model of this protocol.
+client rule sends plaintext or an older version after an error. Nor does any
+client rule send the same sealed request twice (OE §7). OE §9 Post-quantum
+and TEE-only are outside a symbolic model of this protocol.
 
+What the lemmas do not say:
+
+- Secrecy is proved for prompts, API output and API keys. Paths and model
+  names are public constants: hiding such guessable values is an
+  equivalence property, like IP privacy (see [Out of scope](#out-of-scope)).
+- With one inference-path constant, the path half of
+  `relay_served_equals_client_sealed` holds by construction. The model half
+  carries the argument, and the gateway checks both headers the same way.
+- The relay's view is modelled for served requests (status and usage). The
+  `error` member a relay receives for a failed request is not modelled.
+- `prompt_runs_at_most_once_one_sided_rule` assumes that no gateway key is
+  revealed, not only the key the request was sealed to.
 
 ## What the model covers
 
@@ -109,13 +119,13 @@ Post-quantum and TEE-only are outside a symbolic model of this protocol.
 | OE §2.2 key confirmation, plaintext report | `Client_Fetch_Report_Plaintext`, `Workload_Attest_Plaintext`, `Client_Confirm_Plaintext` |
 | OE §2.2 report fetched through the gateway with an unconfirmed key | `Client_Fetch_Report_Sealed` (key chosen by the adversary, no credential, no prompt), `Gateway_Serve_Attestation`, `Client_Confirm_Sealed` |
 | OE §3.2 sealed request | `Client_Send_Own_Key`, `Client_Send_Via_Relay`; the gateway opens it in `Gateway_Open_*` |
-| OE §3.3 what the gateway serves | `Gateway_Serve_Direct` (sealed credential, any endpoint), `Gateway_Serve_Attestation`, `Gateway_Serve_Relay` (relay key, inference only) |
+| OE §3.3 what the gateway serves | `Gateway_Serve_Direct` (sealed credential, any endpoint), `Gateway_Serve_Attestation` (no credential), `Gateway_Serve_Relay` (relay key, inference only) |
 | OE §4, §4.1 response key and chunks | each gateway response rule; `Client_Recv_First_Chunk`, `Client_Recv_Final_Chunk` |
-| OE §4.2 sealed errors | `Gateway_API_Error` |
+| OE §4.2, §10 sealed errors | `Gateway_API_Error`, for any request that decrypted |
 | OE §4.3 sealed date problem, `Date` inside the seal | `Gateway_Date_Problem` |
 | OE §5.1 relay key, relay headers, one credential; requests without a credential forwarded without the relay's key | `Relay_Forward`, `Gateway_Serve_Relay`; a key-less forward is plain forwarding, which the network adversary already does |
 | OE §5.2 status and usage to the relay | `RelayStream` fact, `Relay_Read_Stream` |
-| OE §6 decrypt, check `Date`, record; shared and per-replica records; a replica without the shared record refuses; dishonest control plane | `Gateway_Accept` (every accept writes both records), `Clock_Enter`, `Clock_Expire`, `Corrupt_Control_Plane`; record honesty is a lemma hypothesis |
+| OE §6 decrypt, check `Date`, record; shared and per-replica records; a replica without the shared record refuses | `Gateway_Open_*`, then `Gateway_Accept` (every accept writes both records); `Clock_Enter`, `Clock_Expire`; record honesty is a lemma hypothesis |
 | OE §7 client behaviour | confirm before any credential or prompt; fresh HPKE context per request; the date rule (`Client_Date_Retry_*`, with its clock condition in the reduced model); accept only up to the final chunk; no rule ever sends plaintext or an older version |
 | ACI §3.1, §3.2, §9.1 | the quote signs `h(<h(keyset), nonce, 'aci.report_data.v1'>)` under the hardware key; the client checks the signature, the nonce, and that the keyset lists the key |
 
@@ -123,62 +133,7 @@ The sealed `503` a replica sends when it cannot reach the shared record is a
 refusal with no other effect, so it is not modelled: in the model a request
 is accepted only through both records.
 
-## The reduced model
-
-`response_secrecy` and the replay property for prompts did not finish in
-the full model within 12 GB and 600 s. [`ohttp-e2ee-reduced.spthy`](ohttp-e2ee-reduced.spthy)
-proves them on a smaller model. It keeps, unchanged, the rules for keys and
-accounts, corruption and key reveal, sealing (`Client_Send_*`), relays, the
-gateway's open, accept and serve rules, and the clock. It changes three
-things:
-
-1. **Key confirmation** (hardware root, reports, `Client_Confirm_*`) becomes
-   `Client_Confirm_Workload_Key`: a client may trust any workload key.
-2. **The client's response handling and the date-rule re-seal** become
-   `Client_Reseal_*`: each original request may be re-sealed once, at any
-   time, with any `Date`. The clock condition of the date rule is an
-   explicit hypothesis on the re-seal event (`ClockOff`).
-3. **`Gateway_Date_Problem`, `Gateway_Serve_Attestation`,
-   `Gateway_API_Error`, `Relay_Read_Stream` and `Corrupt_Control_Plane`**
-   are removed.
-
-**Why a proof there holds for the full model.** Both properties are safety
-properties, so it is enough that every full-model trace that breaks one maps
-to a reduced-model trace that breaks it too. Take such a trace and delete the
-instances of the removed rules.
-
-- What the kept rules consume is still produced. `!Confirmed` comes from
-  `Client_Confirm_Workload_Key`, because in the full model a client only
-  confirms workload keys (`key_confirmation`). The re-seal used a
-  `ClientAccepted` fact; `Client_Reseal_*` needs only the original send,
-  allows the same single re-seal, and carries the same clock condition.
-  Facts that a removed rule would have consumed stay unconsumed, which is
-  allowed.
-- The adversary loses nothing it needs. The removed rules output public
-  values (public keys, nonces, Dates, statuses, error types), quote
-  signatures, and ciphertexts under keys used for nothing else: each response
-  key includes a fresh response nonce, and an attestation request's KEM
-  secret belongs to that request alone. None of these terms contains a
-  prompt, API output, API key, a client's KEM secret of a kept request, or a
-  gateway private key, and nothing can be extracted from them that is not
-  public. The gateway treats request fields it does not check as opaque, so
-  any such term the adversary used inside a request can be replaced by a
-  public value.
-- The violating events stay. `GatewayOutput` and `GatewayServes` with a
-  prompt come only from `Gateway_Serve_Direct` and `Gateway_Serve_Relay`,
-  which are kept. `Gateway_Serve_Attestation` serves a prompt only if the
-  adversary knows it, which `request_prompt_secrecy` rules out.
-- Removing `Gateway_Date_Problem` and `Gateway_API_Error` removes accepts and
-  records nothing else depends on; fewer record events only make the
-  record-honesty hypothesis easier to meet.
-
-The same argument holds for the attack traces in the other direction only
-with one extra step, given with each attack below: the re-seal in the
-reduced model needs a date problem in the full model, and the adversary can
-always get one by delivering the original request when its `Date` is outside
-the window.
-
-### Threat model
+## Threat model
 
 The network is a Dolev-Yao adversary: it reads, drops, delays, reorders,
 replays and injects every message. On top of that the adversary can:
@@ -189,20 +144,21 @@ replays and injects every message. On top of that the adversary can:
   (`Adversary_Account`), or act as a malicious end user behind an honest
   relay (`Relay_Forward` forwards whatever it is given);
 - corrupt clients (`Corrupt_User`) and relays (`Corrupt_Relay`);
-- run a dishonest control plane: lemmas that rely on the shared replay record
-  take its honesty as a hypothesis, and lemmas without that hypothesis hold
-  with any control plane;
+- run a dishonest control plane, which lets the shared record accept a
+  request twice: lemmas that rely on the shared record take its honesty as a
+  hypothesis, and lemmas without that hypothesis hold with any control plane;
 - learn a gateway private key through `Reveal_Gateway_Key`. Every secrecy and
   authenticity lemma is conditional on no reveal of the key in question.
 
 The hardware root of trust is a signing key used only by genuine attested
-workloads (`Hardware_Root`).
+workloads (`Hardware_Root`). There is one (`HardwareRootOnce`): several
+genuine roots would behave alike.
 
-### Abstractions
+## Abstractions
 
 - **Primitives are perfect.** X-Wing is a KEM in which only the private key
   recovers the shared secret, and a different `enc` never gives the same
-  secret (OE §6 now states that replay protection relies on this; the free
+  secret (OE §6 states that replay protection relies on this; the free
   symbolic KEM has it built in). HPKE's key schedule, the export and the
   response key derivation are random oracles. AES-256-GCM is an AEAD: it
   opens only with the right key and the right nonce counter and AAD.
@@ -210,7 +166,9 @@ workloads (`Hardware_Root`).
 - **Binary HTTP request** is the tuple `<path, Date, credential, model,
   body>`. The path stands for method and path; `'p_inf'` stands for all
   inference paths of OE §3.3, `'p_attest'` for `GET /v1/aci/attestation`.
-  Authority, query and other headers are left out.
+  Authority, query and other headers are left out. The attestation endpoint
+  is the only one served without a credential; any other request without
+  one gets a sealed error.
 - **Chunked response** is two chunks: a first chunk (status and first
   output, AAD empty) and the final chunk (rest and usage, AAD `final`). The
   gateway emits both in one step; the adversary chooses which reach the
@@ -224,31 +182,36 @@ workloads (`Hardware_Root`).
   back are a secure channel (TLS pinned under ACI §9.1 check 6).
 - **The service's clock**, per `Date` value: `Entered(d)` when the service's
   clock comes within the window of `d`, `Expired(d)` when it moves past the
-  window; the gateway accepts `d` only between the two.
-- **The client's clock** keeps a constant offset from the service's during
-  one exchange. The date rule's check ("the response's `Date` is more than
-  301 s ahead of its own clock as the response arrives") then reduces to a
-  condition on the original request: the service's clock only moves
-  forward, so the response's `Date` is at most the service's time at
-  arrival; the client is therefore behind by more than the window, and the
-  `Date` it put on the original request had already left the window when it
-  sent it. The reduced model states exactly that as the hypothesis on
-  `ClockOff`. The extra second covers `Date`'s whole-second rounding.
+  window; the gateway accepts `d` only between the two. These laws are
+  restrictions in the reduced model; no full-model lemma uses them.
+- **The client's clock at arrival** is the original request's `Date` plus
+  the time elapsed since the send, on a clock that never jumps (assumption
+  3). The date rule's check ("the response's `Date` is more than 301 s
+  ahead of its own clock as the response arrives") then reduces to a
+  condition on the original request. The response's `Date` is at most the
+  service's time at arrival, which is the service's time at the send plus
+  the same elapsed time. So the check passes only if the service's clock was
+  more than 301 s past the request's `Date` when the client sent it: that
+  `Date` had already left the window. The reduced model states exactly that
+  as the hypothesis on `ClockOff`. The extra second covers `Date`'s
+  whole-second rounding.
 
-### Assumptions beyond the spec
+## Assumptions beyond the spec
 
 1. **Verifier policy checks fold into the hardware signature.** ACI §9.1
    checks 1, 4 and 5 (hardware, provenance, custody) are modelled as "the
    quote is signed by the hardware key", which only the genuine workload
    uses.
 2. **One service clock** for all replicas.
-3. **The client's clock is not set back during an exchange** (constant
-   offset, above). See finding 2.
+3. **The client measures its clock at arrival as the request's `Date` plus
+   monotonic elapsed time**, and that clock runs at the service clock's rate.
+   OE §7 says only "its own clock"; see
+   [the open finding](#open-the-clock-at-arrival-must-not-jump).
 4. **The relay-to-service channel is authentic and confidential**, as OE
    §5.2 describes for the response direction; the model also uses it for the
    request that carries the relay's key.
 5. **The client keeps its exported secret.** Handing it to another process
-   (OE §4) is not modelled; the spec now says the recipient can also forge
+   (OE §4) is not modelled; the spec says the recipient can also forge
    responses, so it must be trusted as the client.
 
 Integrity and authenticity lemmas are stated for requests sealed to a
@@ -256,6 +219,65 @@ workload key (`WorkloadKey(cfg)`). A client only seals credentials and
 prompts to such keys (`secrets_only_to_confirmed_workload_keys`); the one
 request it sends to an unconfirmed key, the report fetch, may be answered by
 whoever holds that key, which is why the report itself carries the proof.
+
+## The reduced model
+
+`response_secrecy` and the date rule's replay property do not finish in the
+full model within 12 GB and 600 s.
+[`ohttp-e2ee-reduced.spthy`](ohttp-e2ee-reduced.spthy) proves them on a
+smaller model. Compared with the full model it:
+
+1. replaces key confirmation (`Hardware_Root`, `Workload_Attest_Plaintext`,
+   `Client_Fetch_Report_*`, `Client_Confirm_*`) by
+   `Client_Confirm_Workload_Key`: a client may trust any workload key;
+2. replaces the client's response handling (`Client_Recv_*`) and the
+   date-rule re-seal by `Client_Reseal_*`: each original request may be
+   re-sealed once, at any time, with any `Date`, whether or not a date
+   problem arrived. The re-seal keeps the event `ClockOff`, on which the
+   replay lemma states the date rule's clock condition as a hypothesis;
+3. removes `Gateway_Date_Problem`, `Gateway_Serve_Attestation`,
+   `Gateway_API_Error` and `Relay_Read_Stream`;
+4. makes the service clock's laws restrictions.
+
+The other rules are the full model's, less the facts and action labels that
+only removed rules or full-model lemmas use.
+
+**Why a proof there holds for the full model.** Both properties are safety
+properties, so it is enough that every full-model trace that breaks one (and,
+for the replay property, meets its hypotheses and the clock's laws) maps to a
+reduced-model trace that breaks it too. Take such a trace, delete the
+instances of the removed rules, and replace each confirmation and re-seal by
+its reduced counterpart.
+
+- What the kept rules consume is still produced. `!Confirmed` comes from
+  `Client_Confirm_Workload_Key`, because in the full model a client confirms
+  only workload keys (`key_confirmation`). A full-model re-seal consumed the
+  `ClientAccepted` fact of an original request; `Client_Reseal_*` consumes
+  the `CanReseal` fact of the same send, at most once, with the same `Date`
+  and the same `ClockOff` event. Facts that a removed rule would have
+  consumed stay unconsumed, which is allowed.
+- A client's report fetch goes with its send. Only removed rules answer it
+  (it has no credential and is not an inference request), so the gateway's
+  open and accept of it are deleted too. That removes replay records, which
+  only makes the record-honesty hypothesis easier to meet.
+- The adversary loses nothing it needs. The removed rules output public
+  values (public keys, nonces, Dates, statuses, error types), quote
+  signatures, and ciphertexts of public content or under keys used for
+  nothing else: each response key includes a fresh response nonce, and a
+  report fetch's KEM secret belongs to that request alone. None of these
+  terms contains a prompt, API output, API key, the KEM secret of a kept
+  request, or a gateway private key, and nothing can be extracted from them
+  that is not public. The gateway treats request fields it does not check as
+  opaque, so any such term the adversary used inside a request can be
+  replaced by a public value.
+- The violating events stay. `GatewayOutput`, and `GatewayServes` with a
+  client's prompt, come only from `Gateway_Serve_Direct` and
+  `Gateway_Serve_Relay`, which are kept. `Gateway_Serve_Attestation` serves
+  only requests with no credential and the attestation path, which no client
+  seals with a prompt; it serves a prompt only if the adversary built the
+  request, which `request_prompt_secrecy` rules out without a key reveal.
+- The rest of the hypotheses carry over: the kept rules' clock and record
+  events are unchanged.
 
 ## Proof strategy
 
@@ -277,45 +299,40 @@ what is proved:
   `kem_secret_secrecy`, `quote_origin`, `relay_api_key_secrecy`,
   `request_integrity`, and `first_chunk_origin_*` and `final_chunk_origin_*`,
   split by kind of request (report fetch, own key, via a relay) so that
-  each fits the time limit; in the
-  reduced model `request_integrity_timed` and `prompt_origin`.
-  `response_authenticity` hides two it does not need (`hide_lemma`), which
-  keeps it under the memory cap.
+  each fits the time limit; in the reduced model `request_integrity_timed`
+  and `prompt_origin`. `response_authenticity` hides two it does not need
+  (`hide_lemma`), which keeps it under the memory cap.
 - **Record honesty** is a hypothesis of the replay lemmas rather than a
   restriction, so every other lemma holds with a dishonest control plane.
-  The service's clock is a set of restrictions in the reduced model (it
-  describes how time works) and does not appear in the full model's
-  lemmas.
 - **Injective agreement** is split in two lemmas: `response_authenticity`
   (the accepted response is what the workload sent for that request) and
   `response_accepted_once` (a client accepts at most one response per sealed
   request).
 - **Sanity lemmas** name the events of the flow they show, so that the
   search follows that flow.
-- **The reduced model**, above, for the two properties that do not finish
-  in the full model.
 
 ## Spec findings
 
-### Addressed by the spec update
+### Addressed in the spec
 
-| Earlier finding | Spec now | In the model |
+| Finding | Spec | In the model |
 | --- | --- | --- |
-| A date-problem re-seal let an on-path adversary run one request twice | §7: re-seal only when the response's `Date` is more than 301 s ahead of the client's clock | `prompt_runs_at_most_once_one_sided_rule` verified |
-| Behaviour without the shared record was unspecified | §6: the replica refuses (sealed `503`) | every accept writes the shared record; `no_replay_across_replicas_honest_cp` |
-| The exported secret also lets its holder forge responses | §4 says so | assumption 5 |
-| No replay rests on the KEM binding its ciphertext | §6 says so (X-Wing does) | built into the symbolic KEM |
-| Order of decryption, `Date` check and recording was unspecified | §6: decrypt, check `Date`, record | `Gateway_Open_*` then `Gateway_Accept` |
-| Where the date problem's `Date` sits was unclear | §4.3: inside the sealed response | `Gateway_Date_Problem`; `date_problem_authenticity` |
-| Report fetch behind a key-holding relay; IP privacy wording | §5.1 and §9 reworded | covers table |
+| A date-problem re-seal let an on-path adversary run one request twice | OE §7: re-seal only when the response's `Date` is more than 301 s ahead of the client's clock | `prompt_runs_at_most_once_one_sided_rule`; the attacks below |
+| Behaviour without the shared record was unspecified | OE §6: the replica refuses (sealed `503`) | every accept writes the shared record; `no_replay_across_replicas_honest_cp` |
+| The exported secret also lets its holder forge responses | OE §4, §9 Authenticity | assumption 5 |
+| No replay rests on the KEM binding its ciphertext | OE §6 (X-Wing does) | built into the symbolic KEM |
+| Order of decryption, `Date` check and recording was unspecified | OE §6: decrypt, check `Date`, record | `Gateway_Open_*` then `Gateway_Accept` |
+| Where the date problem's `Date` sits was unclear | OE §4.3: inside the sealed response | `Gateway_Date_Problem`; `date_problem_authenticity` |
+| Report fetch behind a key-holding relay; IP privacy wording | OE §5.1, §9 | [What the model covers](#what-the-model-covers) |
+| ACI said replicas share no keys, while OE §2.1 has them share the gateway key | ACI §3.3: replicas share a key when the custody rules release it to each | `Workload_Keyset`, any replica `$r` |
 
-### The two-sided date rule does not fix the double run
+### Why the re-seal condition is one-sided
 
-An intermediate wording re-sealed whenever the response's `Date` and the
-client's clock differed by more than 300 s. Both attacks a reviewer
-described are found:
+Without it, re-sealing on every date problem, or whenever the response's
+`Date` and the client's clock differ by more than 300 s, lets a request run
+twice. Both attacks are found:
 
-- **Client clock ahead within the window**
+- **Client clock ahead, within the window**
   (`two_sided_rule_attack_clock_within`). The original request is in the
   window and runs. The adversary drops the response, replays the request
   after its `Date` leaves the window to get a sealed date problem, and
@@ -332,42 +349,35 @@ described are found:
 In the reduced model the re-seal needs no date problem. In the full model
 the adversary obtains one in each case by delivering the original request
 when its `Date` is outside the window (after it expired in the first
-attack, before it entered in the second), and the client's two-sided check
-passes for the reasons given. The one-sided rule rules out both: a client
-ahead of the service, or within the window, never re-seals.
+attack, before it entered in the second), and the client's check passes for
+the reasons given. The one-sided rule rules out both: a client ahead of the
+service, or within the window, never re-seals.
 
-### New: the one-sided rule assumes the client's clock is not set back mid-exchange
+### Open: the clock at arrival must not jump
 
-**Spec (§7).** "re-seals the request once ... only when that `Date` is more
-than 301 seconds ahead of its own clock as the response arrives".
+**Spec (OE §7).** "re-seals the request once ... only when that `Date` is
+more than 301 seconds ahead of its own clock as the response arrives".
 
-**Counterexample (by hand; the model assumes a constant offset, assumption
-3).** The client's clock is right when it sends request R1, and R1 runs.
-The adversary drops the response, replays R1 after its `Date` leaves the
-window, and holds the sealed date problem. Before the problem arrives, the
-client's clock is set back by more than 301 s, for instance by a time-sync
-correction or by the user. The response's `Date` is now more than 301 s
-ahead of the client's clock, so the client re-seals, and the request runs
-a second time.
+**Counterexample (by hand), if "its own clock" is the wall clock.** The
+client's clock is right when it sends request R1, and R1 runs. The adversary
+drops the response, replays R1 after its `Date` leaves the window, and holds
+the sealed date problem. Before the problem arrives, the client's clock is
+set back by more than 301 s, for instance by a time-sync correction or by
+the user. The response's `Date` is now more than 301 s ahead of the client's
+clock, so the client re-seals, and the request runs a second time.
 
-**Suggested fix.** Measure "its own clock as the response arrives" as the
-`Date` the client put on the request plus the time elapsed since it sent
-it, on a clock that never jumps (a monotonic clock). If the response's
-`Date` is then more than 301 s ahead, the service's clock was more than
-301 s past the request's `Date` when the request was sent, so the request
-was outside the window from the start and can never run, whatever happens
-to the wall clock.
-
-### Still open: ACI §3.3 wording
-
-ACI §3.3 says "ACI defines no key sharing between replicas"; OE §2.1 has
-all replicas share one gateway key under the third custody option
-(attestation-gated KMS). Not a contradiction, but ACI §3.3 could point to
-E2EE extensions that define sharing.
+**Fix.** Measure "its own clock as the response arrives" as the `Date` the
+client put on the request plus the time elapsed since it sent it, on a clock
+that never jumps (a monotonic clock). If the response's `Date` is then more
+than 301 s ahead, the service's clock was more than 301 s past the request's
+`Date` when the request was sent, so the request was outside the window from
+the start and can never run, whatever happens to the wall clock. The model
+assumes this measurement (assumption 3).
 
 ## Out of scope
 
-- Side channels: message sizes and timing (OE §9 Scope).
+- Side channels: message sizes and timing (OE §9 Scope), and the prompt
+  cache that `cache_salt` isolates (OE §7).
 - TEE compromise, other than the explicit reveal of a gateway key.
 - Computational security of the primitives. The symbolic model treats them
   as perfect. Other analyses cover the pieces: a Tamarin analysis of

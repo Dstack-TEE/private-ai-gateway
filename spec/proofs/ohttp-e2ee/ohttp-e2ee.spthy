@@ -73,7 +73,8 @@ restriction Eq:
 restriction NotEq:
   "All x y #i. NotEq(x, y) @ #i ==> not (x = y)"
 
-// ACI §3: one hardware root of trust.
+// ACI §3: one hardware root of trust. Several genuine roots would behave
+// alike (only genuine workloads sign with any of them), so one is enough.
 restriction HardwareRootOnce:
   "All #i #j. HardwareRoot() @ #i & HardwareRoot() @ #j ==> #i = #j"
 
@@ -118,6 +119,10 @@ restriction KeysetMembership:
  *    All e #i #j. SharedRecord(e) @ #i & SharedRecord(e) @ #j ==> #i = #j
  *  The spec keeps a record until its Date leaves the window. The Date is
  *  checked first (Gateway_Accept), so keeping it forever is equivalent.
+ *
+ *  No lemma here uses the clock events (Entered, Expired, DateOK, DateStale,
+ *  ClientDate, ClockOff). They stay so that the clock conditions above, which
+ *  the reduced model imposes, speak about the same events in both models.
  */
 
 /* ---------------------------------------------------------------------------
@@ -157,7 +162,7 @@ rule Reveal_Gateway_Key:
   --[ RevealGatewayKey(cfg) ]->
     [ Out(sk) ]
 
-// ACI §3.2; OE §2.2 "fetch the report in plaintext": the workload answers
+// ACI §3.2, §4; OE §2.2 "fetch the report in plaintext": the workload answers
 // GET /v1/aci/attestation?nonce=n with its keyset and a quote over
 // report_data = sha256(statement(keyset digest, nonce)).
 rule Workload_Attest_Plaintext:
@@ -197,14 +202,12 @@ rule Corrupt_Relay:
 // that holds a key).
 rule Adversary_Account:
     [ Fr(~k) ]
-  --[ AdversaryKey($A, akey(~k)) ]->
+  -->
     [ !ApiKey($A, akey(~k)), Out(akey(~k)) ]
 
-// Threat model: dishonest control plane (it holds only the shared record).
-rule Corrupt_Control_Plane:
-    [ ]
-  --[ CorruptControlPlane() ]->
-    [ ]
+// Threat model: a dishonest control plane (it holds only the shared record)
+// is a trace in which SharedRecord repeats; lemmas that need an honest one
+// take record uniqueness as a hypothesis.
 
 // OE §3.2, §6: the service's clock reaches a Date's window.
 rule Clock_Enter:
@@ -241,7 +244,7 @@ rule Client_Confirm_Plaintext:
 // OE §2.2 steps 1-2: fetch the report through the gateway. The key
 // configuration comes from the SDK or from /.well-known/ohttp-gateway
 // through the relay, so the adversary chooses it. The sealed GET carries
-// no credential and no prompt (OE §2.2 last paragraph).
+// no credential and no prompt (OE §2.2, paragraph after the steps).
 rule Client_Fetch_Report_Sealed:
     let cfg = <kid, pk>
         req = <'p_attest', $d, 'noauth', 'nomodel', ~n>
@@ -304,12 +307,13 @@ rule Client_Send_Via_Relay:
       !Original($U, 'relay', cfg, req, css(~r), route) ]
 
 // OE §7 date rule, §4.3: on a sealed date problem (whose Date is inside the
-// seal), the client compares the response's Date with its own clock. If
-// they differ by more than the window, its clock is off: it re-seals once
-// with the response's Date and a fresh HPKE context (ClockOff; see the
-// client-clock condition at the top). Otherwise it treats the exchange as
-// failed and sends nothing: no rule. Only an original request (attempt '1',
-// recorded in !Original) is re-sealed. One rule per route.
+// seal), the client re-seals once, with that Date and a fresh HPKE context,
+// only when that Date is more than 301 s ahead of its own clock as the
+// response arrives. That clock condition is the event ClockOff(enc, d); the
+// reduced model, where the replay lemmas are, constrains it. Otherwise the
+// client treats the exchange as failed and sends nothing: no rule. Only an
+// original request (attempt '1', recorded in !Original) is re-sealed. One
+// rule per route.
 rule Client_Date_Retry_Direct:
     let cfg  = <kid, pk>
         req  = <$path, d, cred, $model, body>
@@ -354,7 +358,7 @@ rule Client_Recv_First_Chunk:
     in
     [ ClientSent(U, kind, cfg, req, ss, att, route),
       In(<rn, aenc(hd, k, 'c0')>) ]
-  --[ ClientPartial(U, enc, hd), ClientFirstChunk(U, kind, cfg, enc, rn, hd) ]->
+  --[ ClientFirstChunk(U, kind, cfg, enc, rn, hd) ]->
     [ ClientHead(U, kind, cfg, req, ss, att, route, rn, hd) ]
 
 // OE §4.1, §7 bullet 4: a response is accepted only up to its authenticated
@@ -435,7 +439,7 @@ rule Gateway_Accept:
         req = <path, d, cred, model, body>
     in
     [ GatewayOpened(r, chan, outer, cfg, ss, req) ]
-  --[ DateOK(d), SharedRecord(enc), ReplicaRecord(r, enc), GatewayAccepted(r, enc) ]->
+  --[ DateOK(d), SharedRecord(enc), ReplicaRecord(r, enc) ]->
     [ GatewayFresh(r, chan, outer, cfg, ss, req) ]
 
 // OE §4.3 row 3, §6: Date outside the window: a sealed date problem with the
@@ -619,6 +623,7 @@ deprio:
 deprio:
     regex "!KU\( (kenc|hkey|hexp|rkey)\("
 
+// As resp, for the final chunk.
 tactic: resp_final
 presort: C
 prio:
@@ -787,8 +792,23 @@ lemma exec_sealed_error [heuristic={combine}]:
      & not (Ex c #r. RevealGatewayKey(c) @ #r)
      & not (Ex X e1 e2 #t. ClientRetry(X, e1, e2) @ #t)"
 
+// OE §4.3, §7 date rule: a sealed date problem for a request sealed to a
+// workload key reaches the client, which re-seals. The report fetch is used
+// because it needs no confirmed key; the re-seal rule is the same for every
+// kind of request.
+lemma exec_date_problem_reseal [heuristic={combine}]:
+  exists-trace
+  "Ex U cfg enc req rn ds e2 #s #w #g #i #t.
+       ClientSealed(U, 'attest', cfg, enc, req) @ #s
+     & WorkloadKey(cfg) @ #w
+     & GatewayDateProblem(enc, ds) @ #g
+     & GatewaySent(enc, rn, req, <'date', ds>, 'end') @ #g
+     & ClientAccepts(U, 'attest', cfg, enc, req, <'date', ds>, 'end') @ #i
+     & ClientRetry(U, enc, e2) @ #t
+     & not (Ex c #r. RevealGatewayKey(c) @ #r)"
+
 // OE §4.1: the final chunk of a response never arrives; the client holds
-// the first chunk and never accepts (completeness lemmas below).
+// the first chunk and never accepts (completeness: response_authenticity).
 lemma exec_truncated_stream [heuristic={combine}]:
   exists-trace
   "Ex U cfg ks n enc req rn hd tl #c #s #g #j.
@@ -848,8 +868,9 @@ lemma key_confirmation [heuristic={ohttp}]:
 lemma quote_after_nonce [heuristic={ohttp}]:
   "All U n ks #a #b. ClientNonce(U, n) @ #a & Quoted(ks, n) @ #b ==> #a < #b"
 
-// OE §2.2 last paragraph, §7 bullet 1: credentials and prompts are sealed
-// only to a key the client confirmed, and that key is a workload key.
+// OE §2.2 (paragraph after the steps), §7 bullet 1: credentials and
+// prompts are sealed only to a key the client confirmed, and that key is a
+// workload key.
 lemma secrets_only_to_confirmed_workload_keys [heuristic={ohttp}]:
   "All U cfg #i. ClientSendsSecret(U, cfg) @ #i ==>
        (Ex ks n #j. ClientConfirm(U, cfg, ks, n) @ #j & #j < #i)
@@ -892,7 +913,7 @@ lemma request_integrity [reuse, heuristic={auth}]:
      & WorkloadKey(cfg) @ #w ==>
        req = req2 | (Ex #r. RevealGatewayKey(cfg) @ #r)"
 
-// --- Response authenticity (OE §4, §9 Authenticity, Integrity) -------------
+// --- Response authenticity (OE §4, §9 Authenticity, Integrity, Completeness)
 
 // OE §4, §4.1: each chunk a client opens under a workload key's request was
 // sent by the workload for that request with that response nonce. Proved per
@@ -934,10 +955,12 @@ lemma final_chunk_origin_relay [reuse, heuristic={resp_final}]:
        (Ex req hd #j. GatewaySent(enc, rn, req, hd, tl) @ #j & #j < #i)
      | (Ex #r. RevealGatewayKey(cfg) @ #r)"
 
-
-// For a request sealed to a workload key, an accepted response is exactly
-// what the workload sent, under that response nonce, for exactly the request
-// the client sealed (non-injective agreement on request and response).
+// OE §4, §4.1, §9 Authenticity, Integrity, Completeness: for a request
+// sealed to a workload key, an accepted response is exactly what the
+// workload sent, under that response nonce, for exactly the request the
+// client sealed (non-injective agreement on request and response). Both
+// chunks come from one GatewaySent, so a stream cut short, reordered or mixed
+// across responses is never accepted.
 lemma response_authenticity [heuristic={combine}, hide_lemma=relay_api_key_secrecy, hide_lemma=quote_origin]:
   "All U kind cfg enc req rn hd tl #i #a.
        ClientAccepts(U, kind, cfg, enc, req, hd, tl) @ #i
@@ -973,19 +996,6 @@ lemma date_problem_authenticity [heuristic={combine}]:
      & ClientAcceptsResponse(U, enc, rn, <'date', ds>, tl) @ #i
      & WorkloadKey(cfg) @ #a ==>
        (Ex #j. GatewayDateProblem(enc, ds) @ #j & #j < #i)
-     | (Ex #r. RevealGatewayKey(cfg) @ #r)"
-
-// --- Completeness (OE §4.1, §7 bullet 4, §9 Completeness) ------------------
-
-// A response is accepted only with the final chunk the workload sent after
-// this first chunk, under the same response nonce: a stream cut short is
-// never accepted, and chunks cannot be reordered or mixed across responses.
-lemma completeness_final_chunk [heuristic={combine}]:
-  "All U kind cfg enc req rn hd tl #i #a.
-       ClientAccepts(U, kind, cfg, enc, req, hd, tl) @ #i
-     & ClientAcceptsResponse(U, enc, rn, hd, tl) @ #i
-     & WorkloadKey(cfg) @ #a ==>
-       (Ex req2 #j. GatewaySent(enc, rn, req2, hd, tl) @ #j & #j < #i)
      | (Ex #r. RevealGatewayKey(cfg) @ #r)"
 
 // --- No replay (OE §6, §9 No replay) ---------------------------------------
