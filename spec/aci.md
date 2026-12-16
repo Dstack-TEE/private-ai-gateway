@@ -349,8 +349,8 @@ published in the report's evidence.
 
 A deployment MAY run several replicas of the same measured workload. Each
 replica holds its keys under the custody rules above and serves its own
-attested keyset. Replicas share a key only when those rules release it to
-each, as an attestation-gated KMS does.
+attested keyset. Replicas can share a key when the custody rules above give
+the same key to each of them, as an attestation-gated KMS does.
 
 ### 3.4 Expiry and deny-listing
 
