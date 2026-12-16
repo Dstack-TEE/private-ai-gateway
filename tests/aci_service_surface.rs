@@ -5791,7 +5791,7 @@ async fn e2ee_v2_1_encrypts_tool_call_arguments_both_ways() {
     let call = &json_body(&resp)["choices"][0]["message"]["tool_calls"][0];
     assert_eq!(call["function"]["name"], "lookup");
     let encrypted = call["function"]["arguments"].as_str().unwrap();
-    assert!(!encrypted.contains("4421"));
+    assert!(!encrypted.contains("account"));
     let aad = v2_1_aad(
         "aci.e2ee.response.v2.1",
         E2EE_ALGO_X25519_AESGCM_V2_1,
