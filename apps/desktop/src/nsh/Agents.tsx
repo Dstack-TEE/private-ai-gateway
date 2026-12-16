@@ -1,8 +1,8 @@
 import { Text, View, type JSX } from "nsh";
-import { Action, Card, Muted } from "./ui";
+import { Action } from "./ui";
 import { agentsView, followAgents, stopService } from "./pages/agents";
 import { AccessNotice, AgentRow } from "./pages/agent-row";
-import { Divider, Empty } from "./pages/kit";
+import { Divider, Empty, Section } from "./pages/kit";
 
 /** Every supported agent: the detected ones with their connection switch, the rest with their website. */
 export function Agents(): JSX.Element {
@@ -15,7 +15,7 @@ export function Agents(): JSX.Element {
   const listed = () => !label() && !agentsView.detecting();
   const connected = () => installed().filter((agent) => agent.connected).length;
   return (
-    <View class="w-full max-w-[920px] self-center gap-4">
+    <View class="w-full max-w-[920px] self-center gap-5">
       <AccessNotice />
       <If when={agentsView.serviceStopOffered()}>
         <View role="alert" class="flex-row flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 dark:border-amber-900 dark:bg-amber-950/40">
@@ -28,7 +28,7 @@ export function Agents(): JSX.Element {
           </View>
         </View>
       </If>
-      <Card title={label() ? "Agents" : listed() ? `Detected · ${connected()} connected` : "Detected"}>
+      <Section title={label() ? "Agents" : "Detected"} detail={listed() ? `${connected()} connected` : undefined}>
         <If when={label()} else={
           <If when={installed().length > 0} else={<Empty text={agentsView.detecting() ? "Detecting agents…" : "No agents detected"} />}>
             <Each of={installed()} key={(agent) => agent.id}>
@@ -50,9 +50,9 @@ export function Agents(): JSX.Element {
             )}
           </Each>
         </If>
-      </Card>
+      </Section>
       <If when={listed() && missing().length > 0}>
-        <Card title="Not detected">
+        <Section title="Not detected">
           <Each of={missing()} key={(agent) => agent.id}>
             {(agent, index) => (
               <View>
@@ -61,10 +61,10 @@ export function Agents(): JSX.Element {
               </View>
             )}
           </Each>
-        </Card>
+        </Section>
       </If>
       <If when={listed()}>
-        <Muted text="Agents are detected by the configuration folder each one creates on first run, such as ~/.codex, however it was installed. Run a new agent once to list it here; an uninstalled agent stays listed while its folder remains." />
+        <Text class="mx-0.5 text-xs leading-5 text-neutral-500 dark:text-neutral-400">Agents are detected by the configuration folder each one creates on first run, such as ~/.codex, however it was installed. Run a new agent once to list it here; an uninstalled agent stays listed while its folder remains.</Text>
       </If>
     </View>
   );

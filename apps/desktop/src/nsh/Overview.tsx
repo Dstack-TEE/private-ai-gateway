@@ -4,7 +4,7 @@ import { api, capabilities, navigate, refresh, report, state } from "./session";
 import { Action, Card, Muted } from "./ui";
 import { agentsView, followAgents } from "./pages/agents";
 import { AccessNotice, AgentRow } from "./pages/agent-row";
-import { Divider, Empty, Stat, StateLabel, TextButton, TONE_TEXT, useCopy } from "./pages/kit";
+import { CardHeader, Divider, Empty, IconButton, Stat, StateLabel, TONE_TEXT, useCopy } from "./pages/kit";
 import { elapsed, formatMediaUsage, formatMoney, formatTokens } from "./pages/format";
 import { receiptSheet, UsageRow } from "./pages/receipt";
 
@@ -45,21 +45,17 @@ export function Overview(): JSX.Element {
       </View>
       <View class="flex-row items-start gap-4 @max-[600px]/overview:flex-col @max-[600px]/overview:items-stretch">
         <View class="min-w-0 flex-1 gap-4">
-          <Card title="Local API">
-            <View class="flex-row items-center justify-between gap-2">
-              <Muted text="Use private AI in your tools." />
-              <StateLabel tone={protectedNow() && state().proxyUrl ? "success" : "neutral"} text={protectedNow() && state().proxyUrl ? "Available" : "Unavailable"} />
-            </View>
+          <Card>
+            <CardHeader
+              title="Local API"
+              description="Use private AI in your tools."
+              adornment={<StateLabel tone={protectedNow() && state().proxyUrl ? "success" : "neutral"} text={protectedNow() && state().proxyUrl ? "Available" : "Unavailable"} />}
+              action={<IconButton label="Local API settings" glyph="⚙" onPress={() => navigate("settings", "local-api")} />}
+            />
             <LocalApiPanel />
-            <View class="flex-row justify-end">
-              <Action label="Local API Settings" onPress={() => navigate("settings", "local-api")} />
-            </View>
           </Card>
-          <Card title="Agents">
-            <View class="flex-row items-center justify-between gap-2">
-              <Muted text="Use private AI in your agents." />
-              <Action label="View All" onPress={() => navigate("agents")} />
-            </View>
+          <Card>
+            <CardHeader title="Agents" description="Use private AI in your agents." action={<Action label="View All" onPress={() => navigate("agents")} />} />
             <If when={agentsView.access() === "authorized"} else={<AccessNotice />}>
               <If when={previewAgents().length > 0} else={<Empty text={agentsView.problem() ? "Agent detection unavailable" : agentsView.detecting() ? "Detecting agents…" : "No agents detected"} />}>
                 <View class="gap-2">
@@ -72,11 +68,8 @@ export function Overview(): JSX.Element {
           </Card>
         </View>
         <View class="min-w-0 flex-1">
-          <Card title="Recent usage">
-            <View class="flex-row items-center justify-between gap-2">
-              <Muted text="Latest requests in this session." />
-              <Action label="View All" onPress={() => navigate("usage")} />
-            </View>
+          <Card>
+            <CardHeader title="Recent usage" description="Latest requests in this session." action={<Action label="View All" onPress={() => navigate("usage")} />} />
             <If when={recent().length > 0} else={<Empty text={recentEmpty()} />}>
               <View>
                 <Each of={recent()} key={(item) => item.id}>
@@ -166,8 +159,8 @@ function StatusCard(): JSX.Element {
       role="region"
       accessibilityLabel="Protection status"
       class={protectedNow()
-        ? "min-h-36 gap-3 rounded-xl border border-indigo-500 bg-white p-4 shadow-sm shadow-indigo-500/10 dark:bg-slate-900"
-        : "min-h-36 gap-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900"}
+        ? "min-h-36 gap-4 rounded-xl border border-[#8BC34A] bg-white p-4 shadow-sm shadow-lime-500/10 dark:bg-neutral-900"
+        : "min-h-36 gap-4 rounded-xl border border-neutral-200 bg-white p-4 dark:border-white/10 dark:bg-neutral-900"}
     >
       <View class="flex-row items-start justify-between gap-3">
         <View class="min-w-0 flex-1 gap-1">
@@ -175,7 +168,7 @@ function StatusCard(): JSX.Element {
           <If when={retrying()}><Muted text="Retrying…" /></If>
           <If when={verifying() && state().progress}><Muted text={`${state().progress ?? ""}…`} /></If>
           <If when={sessionTime()}>
-            <Text class="font-mono text-xs text-slate-500 dark:text-slate-400" accessibilityLabel={`Session elapsed ${sessionTime() ?? ""}`}>{sessionTime()}</Text>
+            <Text class="font-mono text-xs text-neutral-500 dark:text-neutral-400" accessibilityLabel={`Session elapsed ${sessionTime() ?? ""}`}>{sessionTime()}</Text>
           </If>
         </View>
         <If when={!backendDown() && protection().action.operation !== "setUpProfile"}>
@@ -190,24 +183,24 @@ function StatusCard(): JSX.Element {
       <If when={failedCheck()}>
         {(check) => (
           <View class="gap-0.5">
-            <Text class="text-xs font-medium text-slate-900 dark:text-slate-100">{`Check did not pass: ${CHECK_SUBJECTS[check().id] ?? check().title}`}</Text>
-            <Text class="select-text text-xs text-slate-500 dark:text-slate-400">{check().detail}</Text>
+            <Text class="text-xs font-medium text-neutral-900 dark:text-neutral-100">{`Check did not pass: ${CHECK_SUBJECTS[check().id] ?? check().title}`}</Text>
+            <Text class="select-text text-xs text-neutral-500 dark:text-neutral-400">{check().detail}</Text>
           </View>
         )}
       </If>
       <If when={warning()}>
-        <Text class="text-xs text-amber-700 dark:text-amber-400">{`Warning: ${warning() ?? ""}`}</Text>
+        <Text class="text-xs text-amber-800 dark:text-amber-400">{`Warning: ${warning() ?? ""}`}</Text>
       </If>
       {/* The problem is the title; the cause and the way out follow it. */}
       <If when={backendDown() && state().error}>
         <If when={appUpdated()} else={
           <View class="gap-0.5">
-            <Text class="select-text text-xs text-slate-500 dark:text-slate-400">{`Details: ${state().error ?? ""}`}</Text>
+            <Text class="select-text text-xs text-neutral-500 dark:text-neutral-400">{`Details: ${state().error ?? ""}`}</Text>
             <Muted text="Start the background service to continue. If it keeps stopping, export diagnostics from Settings and report the problem." />
           </View>
         }>
           <View class="gap-0.5">
-            <Text class="text-xs font-medium text-slate-900 dark:text-slate-100">The app was updated.</Text>
+            <Text class="text-xs font-medium text-neutral-900 dark:text-neutral-100">The app was updated.</Text>
             <Muted text="Restart the app to use the new version. The background service keeps running." />
           </View>
         </If>
@@ -220,7 +213,7 @@ function StatusCard(): JSX.Element {
               <If when={balanceProfile()}>
                 {(shown) => <AccountBalanceValue profile={shown()} enabled={protectedNow()} />}
               </If>
-              <TextButton label="Privacy verification" onPress={() => navigate("settings", "privacy")} />
+              <IconButton label="Privacy verification" glyph="ⓘ" onPress={() => navigate("settings", "privacy")} />
             </>
           }>
             <Action label={startingBackend() ? "Starting…" : "Start Background Service"} disabled={startingBackend()} onPress={() => void startBackend()} />
@@ -271,7 +264,7 @@ function AccountBalanceValue(props: { profile: ConfidentialProfile; enabled: boo
           </View>
         }>
           <If when={value().subscriptionInactive || value().usedPercent != null}>
-            <Text class="min-w-0 flex-1 text-xs text-slate-600 dark:text-slate-300">{weekly(value())}</Text>
+            <Text class="min-w-0 flex-1 text-xs text-neutral-600 dark:text-neutral-300">{weekly(value())}</Text>
           </If>
         </If>
       )}
@@ -298,7 +291,7 @@ function LocalApiPanel(): JSX.Element {
         copied={isCopied(token())}
         onCopy={(value) => void copy(value, true)}
       >
-        <TextButton label={visible() ? "Hide" : "Show"} accessibilityLabel={visible() ? "Hide Local API token" : "Show Local API token"} disabled={!token()} onPress={() => visible.update((v) => !v)} />
+        <IconButton label={visible() ? "Hide Local API token" : "Show Local API token"} glyph={visible() ? "◌" : "◉"} disabled={!token()} onPress={() => visible.update((v) => !v)} />
       </CopyRow>
     </View>
   );
@@ -306,7 +299,7 @@ function LocalApiPanel(): JSX.Element {
 
 function CopyRow(props: { title: string; value?: string; shown?: string; copied: boolean; onCopy: (value: string) => void; children?: JSX.Element }): JSX.Element {
   return (
-    <View class="flex-row items-center gap-2 rounded-lg bg-slate-50 px-3 py-2 dark:bg-slate-800/50">
+    <View class="min-h-14 flex-row items-center gap-2 rounded-2xl bg-neutral-100/70 px-3 py-2 dark:bg-white/5">
       <View
         role="button"
         accessibilityLabel={props.value ? `Copy ${props.title}` : `${props.title} unavailable`}
@@ -314,8 +307,8 @@ function CopyRow(props: { title: string; value?: string; shown?: string; copied:
         onPress={() => { if (props.value) props.onCopy(props.value); }}
         class="min-w-0 flex-1 gap-0.5"
       >
-        <Text class="text-xs text-slate-500 dark:text-slate-400">{props.copied ? `${props.title} · Copied` : props.title}</Text>
-        <Text class="font-mono text-sm text-slate-900 dark:text-slate-100">{props.shown ?? "Unavailable"}</Text>
+        <Text class="text-xs text-neutral-500 dark:text-neutral-400">{props.copied ? `${props.title} · Copied` : props.title}</Text>
+        <Text class="font-mono text-sm text-neutral-900 dark:text-neutral-100">{props.shown ?? "Unavailable"}</Text>
       </View>
       {props.children}
     </View>
@@ -338,9 +331,9 @@ function GettingStarted(): JSX.Element {
         <Each of={steps} key="index">
           {(step, index) => (
             <View class="flex-row gap-1.5">
-              <Text class="w-5 text-xs font-semibold text-slate-500 dark:text-slate-400">{`${index() + 1}.`}</Text>
-              <Text class="min-w-0 flex-1 text-xs text-slate-500 dark:text-slate-400">
-                <Text class="font-medium text-slate-900 dark:text-slate-100">{`${step()[0]}. `}</Text>
+              <Text class="w-5 text-xs font-semibold text-neutral-500 dark:text-neutral-400">{`${index() + 1}.`}</Text>
+              <Text class="min-w-0 flex-1 text-xs text-neutral-500 dark:text-neutral-400">
+                <Text class="font-medium text-neutral-900 dark:text-neutral-100">{`${step()[0]}. `}</Text>
                 {step()[1]}
               </Text>
             </View>
@@ -357,9 +350,9 @@ function SessionSummary(props: { active: boolean }): JSX.Element {
     <Card title="Current session">
       <View role="group" accessibilityLabel="Usage in this session" class="flex-row items-stretch gap-3">
         <Stat label="Requests" value={props.active ? summary().requests.toLocaleString() : "—"} detail={props.active ? formatMediaUsage(summary()) || undefined : undefined} />
-        <View class="w-px bg-slate-200 dark:bg-slate-800" />
+        <View class="w-px bg-neutral-200 dark:bg-neutral-800" />
         <Stat label="Tokens" value={props.active ? formatTokens(summary().inputTokens + summary().outputTokens) : "—"} />
-        <View class="w-px bg-slate-200 dark:bg-slate-800" />
+        <View class="w-px bg-neutral-200 dark:bg-neutral-800" />
         <Stat label="Cost" value={props.active ? formatMoney(summary().costUsd) : "—"} />
       </View>
     </Card>

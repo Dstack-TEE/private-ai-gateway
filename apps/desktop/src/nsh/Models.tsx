@@ -4,7 +4,7 @@ import type { ModelKind, ModelSummary } from "../shared/contracts";
 import { api, state } from "./session";
 import { Action, Card } from "./ui";
 import { countOf, formatCalendarDate } from "./pages/format";
-import { Badge, Detail, Divider, Empty, Segmented, Sheet, StateLabel, TextButton, useCopy, Value } from "./pages/kit";
+import { Badge, CardHeader, Detail, Divider, Empty, Segmented, Sheet, StateLabel, TextButton, useCopy, Value } from "./pages/kit";
 import { catalogLabel, displayName, hasContextWindow, hasOutputTokens, MODEL_KINDS, modelColumns, modelLifecycle, modelMatches, modelPrices, type ModelColumn } from "./pages/models";
 
 type Filter = ModelKind | "all";
@@ -29,8 +29,8 @@ export function Models(): JSX.Element {
     : "Unavailable";
   return (
     <View class="@container/models w-full max-w-[920px] self-center gap-4">
-      <Card title="Catalog">
-        <Text class="text-sm text-slate-500 dark:text-slate-400">{description()}</Text>
+      <Card>
+        <CardHeader title="Catalog" description={description()} />
         <If when={models().length > 0}>
           <View class="flex-row flex-wrap items-center justify-between gap-2">
             <If when={kinds().length > 1}>
@@ -48,7 +48,7 @@ export function Models(): JSX.Element {
               autoCorrect={false}
               autoCapitalize="none"
               onChange={({ value }) => search.set(value)}
-              class="h-9 w-60 rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-indigo-500 @max-[640px]/models:w-full dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+              class="h-9 w-60 rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-900 focus:border-[#8BC34A] @max-[640px]/models:w-full dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100"
             />
           </View>
         </If>
@@ -60,8 +60,8 @@ export function Models(): JSX.Element {
                   <View class="gap-1">
                     <If when={filter() === "all"}>
                       <View class="flex-row items-center gap-1.5 px-2 pb-1">
-                        <Text role="header" class="text-sm font-semibold text-slate-900 dark:text-slate-100">{section().kind.label}</Text>
-                        <Text class="text-sm text-slate-500 dark:text-slate-400">{section().models.length.toLocaleString()}</Text>
+                        <Text role="header" class="text-sm font-semibold text-neutral-900 dark:text-neutral-100">{section().kind.label}</Text>
+                        <Text class="text-sm text-neutral-500 dark:text-neutral-400">{section().models.length.toLocaleString()}</Text>
                       </View>
                     </If>
                     <HeaderRow columns={section().columns} />
@@ -100,11 +100,11 @@ const SECONDARY = "@max-[640px]/models:hidden";
 function HeaderRow(props: { columns: ModelColumn[] }): JSX.Element {
   return (
     <View role="row" class="flex-row items-center px-2 py-1.5">
-      <Text role="columnheader" class="min-w-32 flex-1 text-xs font-medium text-slate-500 dark:text-slate-400">Model</Text>
+      <Text role="columnheader" class="min-w-32 flex-1 text-xs font-medium text-neutral-500 dark:text-neutral-400">Model</Text>
       <Each of={props.columns} key={(column) => column.label}>
         {(column) => (
           <View class={`${FIGURE} ${column().secondary ? SECONDARY : ""}`}>
-            <Text role="columnheader" class="text-right text-xs font-medium text-slate-500 dark:text-slate-400">{column().label}</Text>
+            <Text role="columnheader" class="text-right text-xs font-medium text-neutral-500 dark:text-neutral-400">{column().label}</Text>
           </View>
         )}
       </Each>
@@ -119,11 +119,11 @@ function ModelRow(props: { model: ModelSummary; columns: ModelColumn[]; copied: 
       role="row"
       accessibilityLabel={`${displayName(props.model)}. View details`}
       onPress={props.onOpen}
-      class="flex-row items-center rounded-lg px-2 py-2.5 hover:bg-slate-50 active:bg-slate-100 dark:hover:bg-slate-800/60 dark:active:bg-slate-800"
+      class="flex-row items-center rounded-lg px-2 py-2.5 hover:bg-neutral-50 active:bg-neutral-100 dark:hover:bg-neutral-800/60 dark:active:bg-neutral-800"
     >
       <View class="min-w-32 flex-1 gap-1">
         <View class="flex-row flex-wrap items-center gap-x-1.5 gap-y-1">
-          <Text class="line-clamp-2 text-sm font-medium text-slate-900 dark:text-slate-100" tooltip={displayName(props.model)}>{displayName(props.model)}</Text>
+          <Text class="line-clamp-2 text-sm font-medium text-neutral-900 dark:text-neutral-100" tooltip={displayName(props.model)}>{displayName(props.model)}</Text>
           <If when={props.model.isTee}><Badge text="TEE" /></If>
           <If when={props.model.uncensored}><Badge text="Uncensored" /></If>
           <If when={lifecycle()}>
@@ -133,14 +133,14 @@ function ModelRow(props: { model: ModelSummary; columns: ModelColumn[]; copied: 
           </If>
         </View>
         <View class="flex-row items-center gap-1">
-          <Text class="select-text min-w-0 shrink truncate font-mono text-xs text-slate-500 dark:text-slate-400">{props.model.id}</Text>
+          <Text class="select-text min-w-0 shrink truncate font-mono text-xs text-neutral-500 dark:text-neutral-400">{props.model.id}</Text>
           <TextButton label={props.copied ? "Copied" : "Copy"} accessibilityLabel={`Copy ${props.model.id}`} onPress={props.onCopy} />
         </View>
       </View>
       <Each of={props.columns} key={(column) => column.label}>
         {(column) => (
           <View class={`${FIGURE} ${column().secondary ? SECONDARY : ""}`}>
-            <Text class={column().value(props.model) ? "text-right text-sm text-slate-900 dark:text-slate-100" : "text-right text-sm text-slate-400 dark:text-slate-500"} style={{ fontVariant: ["tabular-nums"] }}>
+            <Text class={column().value(props.model) ? "text-right text-sm text-neutral-900 dark:text-neutral-100" : "text-right text-sm text-neutral-400 dark:text-neutral-500"} style={{ fontVariant: ["tabular-nums"] }}>
               {column().value(props.model) ?? "—"}
             </Text>
           </View>
@@ -159,7 +159,7 @@ function ModelSheet(props: { model: ModelSummary; copied: boolean; onCopy: () =>
   return (
     <Sheet open title={displayName(m())} description={[kind(), m().isTee && "TEE", m().uncensored && "Uncensored"].filter(Boolean).join(" · ")} onClose={props.onClose}>
       <View class="gap-4">
-        <If when={m().description}><Text class="select-text text-sm text-slate-500 dark:text-slate-400">{m().description}</Text></If>
+        <If when={m().description}><Text class="select-text text-sm text-neutral-500 dark:text-neutral-400">{m().description}</Text></If>
         <Detail term="Id">
           <View class="flex-row items-center gap-1">
             <Value mono text={m().id} />
@@ -180,8 +180,8 @@ function ModelSheet(props: { model: ModelSummary; copied: boolean; onCopy: () =>
               <Each of={modelPrices(m())} key={(price) => price.label}>
                 {(price) => (
                   <View class="flex-row justify-between gap-4">
-                    <Text class="text-sm text-slate-500 dark:text-slate-400">{price().label}</Text>
-                    <Text class="text-sm text-slate-900 dark:text-slate-100" style={{ fontVariant: ["tabular-nums"] }}>{price().value}</Text>
+                    <Text class="text-sm text-neutral-500 dark:text-neutral-400">{price().label}</Text>
+                    <Text class="text-sm text-neutral-900 dark:text-neutral-100" style={{ fontVariant: ["tabular-nums"] }}>{price().value}</Text>
                   </View>
                 )}
               </Each>

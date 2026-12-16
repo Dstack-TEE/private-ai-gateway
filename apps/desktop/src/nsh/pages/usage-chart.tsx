@@ -18,6 +18,9 @@ function periodLabel(period: string, monthly: boolean): string {
   return date ? (monthly ? shortMonth : shortDay).format(date) : period;
 }
 
+/** The x axis' tick, as the React renderer's recharts axis writes it. */
+const axisLabel = (period: string, monthly: boolean) => monthly ? period : period.slice(5);
+
 /** Grid values at a "nice" step (1, 2 or 5 × 10^k) up to `top`. */
 function ticks(top: number): number[] {
   if (top <= 0) return [];
@@ -39,7 +42,7 @@ export function UsageChart(props: { page?: UsagePage; loading: boolean; metric: 
     return grid.length ? grid[grid.length - 1] : 1;
   };
   // Label about six periods so the axis stays readable at any width.
-  const every = () => Math.max(1, Math.ceil(chart().rows.length / 6));
+  const every = () => Math.max(1, Math.ceil(chart().rows.length / 7));
   const shown = () => chart().rows[hover() ?? chart().rows.length - 1];
   const yLabel = (value: number) => props.metric === "cost" ? `$${formatCompact(value)}` : formatCompact(value);
   const summary = () => {
@@ -49,8 +52,8 @@ export function UsageChart(props: { page?: UsagePage; loading: boolean; metric: 
   };
   return (
     <View class="gap-3">
-      <If when={props.page} else={<View class="h-72 items-center justify-center"><Text class="text-sm text-slate-500 dark:text-slate-400">{props.loading ? "Loading usage…" : "Usage data unavailable."}</Text></View>}>
-        <Text class="text-xs text-slate-500 dark:text-slate-400" style={{ fontVariant: ["tabular-nums"] }}>{summary()}</Text>
+      <If when={props.page} else={<View class="h-72 items-center justify-center"><Text class="text-sm text-neutral-500 dark:text-neutral-400">{props.loading ? "Loading usage…" : "Usage data unavailable."}</Text></View>}>
+        <Text class="text-xs text-neutral-500 dark:text-neutral-400" style={{ fontVariant: ["tabular-nums"] }}>{summary()}</Text>
         <Plot
           data={chart().rows}
           xScale={{ type: "band", paddingInner: 0.3, paddingOuter: 0.15, maxBandWidth: 48 }}
@@ -60,7 +63,7 @@ export function UsageChart(props: { page?: UsagePage; loading: boolean; metric: 
           onHoverChange={({ index }) => hover.set(index)}
           class="mb-6 ml-12 h-64"
         >
-          <Grid y={ticks(top())} class="border-slate-200 dark:border-slate-800" />
+          <Grid y={ticks(top())} class="border-neutral-200 dark:border-neutral-800" />
           <Each of={chart().series} key={(entry) => entry.key}>
             {(entry) => (
               <Bar
@@ -71,20 +74,20 @@ export function UsageChart(props: { page?: UsagePage; loading: boolean; metric: 
               />
             )}
           </Each>
-          <PlotAxis placement="left" tickValues={ticks(top())} format={(value) => yLabel(value)} labelClass="w-12 pr-2 text-right text-[10px] text-slate-500 dark:text-slate-400" />
-          <PlotAxis format={(_, index) => index % every() === 0 ? periodLabel(chart().rows[index]?.period ?? "", chart().monthly) : ""} labelClass="pt-2 text-[10px] text-slate-500 dark:text-slate-400" />
+          <PlotAxis placement="left" tickValues={ticks(top())} format={(value) => yLabel(value)} labelClass="w-12 pr-2 text-right text-[10px] text-neutral-500 dark:text-neutral-400" />
+          <PlotAxis format={(_, index) => index % every() === 0 ? axisLabel(chart().rows[index]?.period ?? "", chart().monthly) : ""} labelClass="pt-2 text-[10px] text-neutral-500 dark:text-neutral-400" />
         </Plot>
         <If when={props.page?.summary.requests === 0}>
-          <Text class="text-sm text-slate-500 dark:text-slate-400">No usage in this range.</Text>
+          <Text class="text-sm text-neutral-500 dark:text-neutral-400">No usage in this range.</Text>
         </If>
         <View class="max-h-24 flex-row flex-wrap gap-x-4 gap-y-1.5 overflow-hidden">
           <Each of={chart().series} key={(entry) => entry.key}>
             {(entry) => (
               <View class="max-w-full flex-row items-center gap-1.5">
                 <View class="size-2 rounded-full" style={{ backgroundColor: entry().color }} />
-                <Text class="truncate text-xs text-slate-600 dark:text-slate-300">{entry().label}</Text>
+                <Text class="truncate text-xs text-neutral-600 dark:text-neutral-300">{entry().label}</Text>
                 <If when={shown()}>
-                  <Text class="text-xs text-slate-900 dark:text-slate-100" style={{ fontVariant: ["tabular-nums"] }}>{formatUsageValue(props.metric, Number(shown()?.[entry().key] ?? 0))}</Text>
+                  <Text class="text-xs text-neutral-900 dark:text-neutral-100" style={{ fontVariant: ["tabular-nums"] }}>{formatUsageValue(props.metric, Number(shown()?.[entry().key] ?? 0))}</Text>
                 </If>
               </View>
             )}

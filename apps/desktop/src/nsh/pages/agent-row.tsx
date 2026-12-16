@@ -29,8 +29,8 @@ const AGENT_ICONS: Record<string, typeof codexIcon> = {
 function AgentMark(props: { id: string; name: string }): JSX.Element {
   const icon = () => AGENT_ICONS[props.id];
   return (
-    <View class={`size-8 items-center justify-center overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700 ${props.id === "oh-my-pi" ? "bg-[#0d0d0d]" : "bg-white"}`}>
-      <If when={icon()} else={<Text class="text-xs font-bold text-slate-500">{props.name.slice(0, 2).toUpperCase()}</Text>}>
+    <View class={`size-8 items-center justify-center overflow-hidden rounded-full border border-neutral-200 dark:border-neutral-700 ${props.id === "oh-my-pi" ? "bg-[#0d0d0d]" : "bg-white"}`}>
+      <If when={icon()} else={<Text class="text-xs font-bold text-neutral-500">{props.name.slice(0, 2).toUpperCase()}</Text>}>
         {(source) => <Image src={source()} accessibilityElementsHidden class="size-5" style={{ objectFit: "contain" }} />}
       </If>
     </View>
@@ -51,18 +51,18 @@ export function AgentRow(props: { agent: AgentStatus; disabled: boolean; detecti
   const state = () => presence(props.agent, props.detectionLabel);
   const locked = () => props.disabled || Boolean(props.detectionLabel) || !actionable() || change() !== undefined;
   return (
-    <View class={props.compact ? "flex-row items-center gap-3 rounded-lg bg-slate-50 px-3 py-2.5 dark:bg-slate-800/50" : "flex-row items-center gap-3 px-1 py-3"}>
+    <View class={props.compact ? "flex-row items-center gap-3 rounded-lg bg-neutral-50 px-3 py-2.5 dark:bg-neutral-800/50" : "flex-row items-center gap-3 px-4 py-3"}>
       <AgentMark id={props.agent.id} name={props.agent.name} />
       <View class="min-w-0 flex-1 gap-1">
         <View class="flex-row flex-wrap items-center gap-x-2 gap-y-1">
-          <Text class="text-sm font-medium text-slate-900 dark:text-slate-100">{props.agent.name}</Text>
+          <Text class="text-sm font-medium text-neutral-900 dark:text-neutral-100">{props.agent.name}</Text>
           <StateLabel tone={state().tone} text={state().label} />
         </View>
         <If when={note()}>
-          <Text class="select-text text-xs text-amber-700 dark:text-amber-400">{note()}</Text>
+          <Text class="select-text text-xs text-amber-800 dark:text-amber-400">{note()}</Text>
         </If>
         <If when={!props.compact && props.agent.installed && props.agent.configPath}>
-          <Text class="truncate font-mono text-[11px] text-slate-400 dark:text-slate-500">{props.agent.configPath}</Text>
+          <Text class="truncate font-mono text-[11px] text-neutral-400 dark:text-neutral-500">{props.agent.configPath}</Text>
         </If>
       </View>
       <If when={note() && props.agent.repairAction && !props.disabled}>
@@ -78,8 +78,8 @@ export function AgentRow(props: { agent: AgentStatus; disabled: boolean; detecti
           accessibilityLabel={`${props.agent.name} connection`}
           onChange={({ checked }) => { if (!locked()) void setConnection(props.agent, checked); }}
           class="h-6 w-10 rounded-full"
-          trackClass="h-6 w-10 rounded-full bg-slate-300 dark:bg-slate-700"
-          checkedStyle={{ backgroundColor: "#4f46e5" }}
+          trackClass="h-6 w-10 rounded-full bg-neutral-300 dark:bg-neutral-700"
+          checkedStyle={{ backgroundColor: "#8BC34A" }}
           thumbClass="m-0.5 size-5 rounded-full bg-white shadow"
         />
       </If>
@@ -92,9 +92,9 @@ export function AccessNotice(): JSX.Element {
   const again = () => agentsView.access() === "reauthorizationRequired";
   return (
     <If when={agentsView.access() !== "authorized"}>
-      <View role="status" class="flex-row flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-800/40">
-        <Text class="min-w-0 flex-1 text-xs text-slate-600 dark:text-slate-300">
-          <Text class="font-medium text-slate-900 dark:text-slate-100">Home access required. </Text>
+      <View role="status" class="flex-row flex-wrap items-center justify-between gap-3 rounded-xl border border-neutral-200 bg-neutral-50 px-3.5 py-2.5 dark:border-neutral-800 dark:bg-neutral-800/40">
+        <Text class="min-w-0 flex-1 text-xs text-neutral-600 dark:text-neutral-300">
+          <Text class="font-medium text-neutral-900 dark:text-neutral-100">Home access required. </Text>
           Allow it to detect installed agents and manage the connections you choose. Workspace files are not read.
         </Text>
         <Action

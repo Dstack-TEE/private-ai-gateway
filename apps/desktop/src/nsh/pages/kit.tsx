@@ -1,31 +1,32 @@
 // Small presentational pieces the four pages share, on NSH's primitives and
-// the app's `ui.tsx` controls: neutral slate surfaces, indigo accents, and a
+// the app's `ui.tsx` controls: neutral surfaces and the green primary of the React renderer, and a
 // `dark:` variant for every color.
 import { cleanup, Clipboard, signal, Text, View, type JSX } from "nsh";
 import { Dialog, Select } from "nsh/base";
 import type { Tone } from "../../shared/contracts";
 import { report } from "../session";
+import { Action } from "../ui";
 
 export const TONE_TEXT: Record<Tone, string> = {
-  success: "text-emerald-700 dark:text-emerald-400",
-  warning: "text-amber-700 dark:text-amber-400",
+  success: "text-lime-700 dark:text-[#A5D66D]",
+  warning: "text-amber-800 dark:text-amber-400",
   danger: "text-red-700 dark:text-red-400",
-  neutral: "text-slate-600 dark:text-slate-400",
+  neutral: "text-neutral-600 dark:text-neutral-400",
 };
 
 const TONE_DOT: Record<Tone, string> = {
-  success: "bg-emerald-500",
-  warning: "bg-amber-500",
-  danger: "bg-red-500",
-  neutral: "bg-slate-400 dark:bg-slate-500",
+  success: "bg-[#8BC34A]",
+  warning: "bg-amber-800 dark:bg-amber-400",
+  danger: "bg-red-700 dark:bg-red-400",
+  neutral: "bg-neutral-500 dark:bg-neutral-400",
 };
 
 /** A dot and a short state, such as "Connected" or "Protected". */
 export function StateLabel(props: { tone: Tone; text: string }): JSX.Element {
   return (
-    <View class="flex-row items-center gap-1.5" role="status" accessibilityLabel={props.text}>
-      <View class={`size-2 rounded-full ${TONE_DOT[props.tone]}`} />
-      <Text class={`text-xs font-medium ${TONE_TEXT[props.tone]}`}>{props.text}</Text>
+    <View class="h-5 flex-row items-center gap-1 self-start rounded-3xl border border-neutral-200 px-2 dark:border-white/10" role="status" accessibilityLabel={props.text}>
+      <View class={`size-1.5 rounded-full ${TONE_DOT[props.tone]}`} />
+      <Text class="text-xs font-medium text-neutral-500 dark:text-neutral-400">{props.text}</Text>
     </View>
   );
 }
@@ -33,8 +34,8 @@ export function StateLabel(props: { tone: Tone; text: string }): JSX.Element {
 /** An outlined tag beside a name: "TEE", "Uncensored". */
 export function Badge(props: { text: string; tone?: Tone }): JSX.Element {
   return (
-    <View class="rounded-md border border-slate-300 px-1.5 py-0.5 dark:border-slate-700">
-      <Text class={`text-[11px] font-medium ${props.tone ? TONE_TEXT[props.tone] : "text-slate-700 dark:text-slate-300"}`}>{props.text}</Text>
+    <View class="rounded-md border border-neutral-300 px-1.5 py-0.5 dark:border-neutral-700">
+      <Text class={`text-[11px] font-medium ${props.tone ? TONE_TEXT[props.tone] : "text-neutral-700 dark:text-neutral-300"}`}>{props.text}</Text>
     </View>
   );
 }
@@ -43,10 +44,10 @@ export function Badge(props: { text: string; tone?: Tone }): JSX.Element {
 export function Stat(props: { label: string; value: string; detail?: string }): JSX.Element {
   return (
     <View class="min-w-0 flex-1 gap-1">
-      <Text class="text-xs text-slate-500 dark:text-slate-400">{props.label}</Text>
-      <Text class="truncate text-xl font-semibold text-slate-900 dark:text-slate-50" style={{ fontVariant: ["tabular-nums"] }}>{props.value}</Text>
+      <Text class="text-xs text-neutral-500 dark:text-neutral-400">{props.label}</Text>
+      <Text class="truncate text-xl font-semibold text-neutral-900 dark:text-neutral-50" style={{ fontVariant: ["tabular-nums"] }}>{props.value}</Text>
       <If when={props.detail}>
-        <Text class="text-xs text-slate-500 dark:text-slate-400">{props.detail}</Text>
+        <Text class="text-xs text-neutral-500 dark:text-neutral-400">{props.detail}</Text>
       </If>
     </View>
   );
@@ -56,7 +57,7 @@ export function Stat(props: { label: string; value: string; detail?: string }): 
 export function Empty(props: { text: string; children?: JSX.Element }): JSX.Element {
   return (
     <View class="items-center justify-center gap-3 px-4 py-10">
-      <Text class="text-center text-sm text-slate-500 dark:text-slate-400">{props.text}</Text>
+      <Text class="text-center text-sm text-neutral-500 dark:text-neutral-400">{props.text}</Text>
       {props.children}
     </View>
   );
@@ -64,14 +65,14 @@ export function Empty(props: { text: string; children?: JSX.Element }): JSX.Elem
 
 /** A hairline between rows. */
 export function Divider(): JSX.Element {
-  return <View class="h-px bg-slate-200 dark:bg-slate-800" />;
+  return <View class="h-px bg-neutral-200 dark:bg-neutral-800" />;
 }
 
 /** A term and its value in a details list; narrow windows stack them. */
 export function Detail(props: { term: string; children?: JSX.Element }): JSX.Element {
   return (
     <View class="flex-row gap-4 max-sm:flex-col max-sm:gap-1">
-      <Text class="w-28 text-sm text-slate-500 max-sm:w-auto dark:text-slate-400">{props.term}</Text>
+      <Text class="w-28 text-sm text-neutral-500 max-sm:w-auto dark:text-neutral-400">{props.term}</Text>
       <View class="min-w-0 flex-1">{props.children}</View>
     </View>
   );
@@ -80,7 +81,7 @@ export function Detail(props: { term: string; children?: JSX.Element }): JSX.Ele
 /** A value in a details list: plain or code. */
 export function Value(props: { text: string; mono?: boolean }): JSX.Element {
   return (
-    <Text class={`select-text text-sm text-slate-900 dark:text-slate-100 ${props.mono ? "font-mono text-xs" : ""}`}>{props.text}</Text>
+    <Text class={`select-text text-sm text-neutral-900 dark:text-neutral-100 ${props.mono ? "font-mono text-xs" : ""}`}>{props.text}</Text>
   );
 }
 
@@ -90,7 +91,7 @@ export function Value(props: { text: string; mono?: boolean }): JSX.Element {
  */
 export function Segmented<T extends string>(props: { label: string; value: T; options: { value: T; label: string }[]; onChange: (value: T) => void }): JSX.Element {
   return (
-    <View role="tablist" accessibilityLabel={props.label} class="flex-row self-start rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800">
+    <View role="tablist" accessibilityLabel={props.label} class="flex-row self-start rounded-full bg-neutral-100 p-1 dark:bg-neutral-800">
       <Each of={props.options} key={(option) => option.value}>
         {(option) => (
           <View
@@ -99,12 +100,12 @@ export function Segmented<T extends string>(props: { label: string; value: T; op
             accessibilityLabel={option().label}
             onPress={() => props.onChange(option().value)}
             class={props.value === option().value
-              ? "rounded-md bg-white px-3 py-1 shadow-sm dark:bg-slate-950"
-              : "rounded-md px-3 py-1 hover:bg-slate-200 dark:hover:bg-slate-700"}
+              ? "rounded-full bg-white px-3 py-1.5 shadow-sm dark:bg-neutral-950"
+              : "rounded-full px-3 py-1.5 hover:bg-neutral-200 dark:hover:bg-neutral-700"}
           >
             <Text class={props.value === option().value
-              ? "text-xs font-medium text-slate-900 dark:text-slate-50"
-              : "text-xs font-medium text-slate-600 dark:text-slate-300"}>{option().label}</Text>
+              ? "text-sm text-neutral-950 dark:text-neutral-50"
+              : "text-sm text-neutral-500 dark:text-neutral-400"}>{option().label}</Text>
           </View>
         )}
       </Each>
@@ -116,7 +117,7 @@ export function Segmented<T extends string>(props: { label: string; value: T; op
 export function Choice(props: { label: string; value: string; options: { value: string; label: string }[]; disabled?: boolean; onChange: (value: string) => void }): JSX.Element {
   return (
     <View class="min-w-0 flex-1 gap-1.5">
-      <Text class="text-xs font-medium text-slate-700 dark:text-slate-300">{props.label}</Text>
+      <Text class="text-sm font-medium text-neutral-950 dark:text-neutral-50">{props.label}</Text>
       <Select
         accessibilityLabel={props.label}
         items={props.options.map((option) => ({ value: option.value, title: option.label }))}
@@ -126,13 +127,13 @@ export function Choice(props: { label: string; value: string; options: { value: 
         onChange={({ value }) => props.onChange(value ?? "")}
         offset={4}
         trigger={
-          <View class={`min-h-9 flex-row items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800 ${props.disabled ? "opacity-50" : ""}`}>
-            <Text class="min-w-0 flex-1 truncate text-sm text-slate-900 dark:text-slate-100">{props.options.find((option) => option.value === props.value)?.label ?? props.value}</Text>
-            <Text class="text-xs text-slate-500 dark:text-slate-400">▾</Text>
+          <View class={`h-9 flex-row items-center gap-2 rounded-full border border-neutral-200 bg-neutral-100 px-3 hover:bg-neutral-200 dark:border-white/15 dark:bg-white/5 dark:hover:bg-white/10 ${props.disabled ? "opacity-50" : ""}`}>
+            <Text class="min-w-0 flex-1 truncate text-sm text-neutral-600 dark:text-neutral-300">{props.options.find((option) => option.value === props.value)?.label ?? props.value}</Text>
+            <Text class="text-xs text-neutral-500 dark:text-neutral-400">▾</Text>
           </View>
         }
-        popupClass="rounded-lg border border-slate-200 bg-white shadow-lg dark:border-slate-700 dark:bg-slate-900"
-        itemClass="px-3 py-1.5 text-sm text-slate-900 hover:bg-slate-100 dark:text-slate-100 dark:hover:bg-slate-800"
+        popupClass="rounded-lg border border-neutral-200 bg-white shadow-lg dark:border-neutral-700 dark:bg-neutral-900"
+        itemClass="px-3 py-1.5 text-sm text-neutral-900 hover:bg-neutral-100 dark:text-neutral-100 dark:hover:bg-neutral-800"
       />
     </View>
   );
@@ -146,9 +147,9 @@ export function TextButton(props: { label: string; accessibilityLabel?: string; 
       accessibilityLabel={props.accessibilityLabel ?? props.label}
       accessibilityState={{ disabled: props.disabled }}
       onPress={() => { if (!props.disabled) props.onPress(); }}
-      class={props.disabled ? "rounded-md px-1.5 py-0.5 opacity-50" : "rounded-md px-1.5 py-0.5 hover:bg-slate-100 active:bg-slate-200 dark:hover:bg-slate-800 dark:active:bg-slate-700"}
+      class={props.disabled ? "rounded-md px-1.5 py-0.5 opacity-50" : "rounded-md px-1.5 py-0.5 hover:bg-neutral-100 active:bg-neutral-200 dark:hover:bg-neutral-800 dark:active:bg-neutral-700"}
     >
-      <Text class="text-xs font-medium text-indigo-600 dark:text-indigo-400">{props.label}</Text>
+      <Text class="text-xs font-medium text-lime-700 dark:text-[#A5D66D]">{props.label}</Text>
     </View>
   );
 }
@@ -186,23 +187,75 @@ export function Sheet(props: { open: boolean; title: string; description?: strin
       presentation="formSheet"
       accessibilityLabel={props.title}
       onOpenChange={({ open }) => { if (!open) props.onClose(); }}
-      class="w-full max-w-xl max-h-[85%] rounded-2xl bg-white dark:bg-slate-900"
-      backdropClass="bg-slate-950/40"
+      class="w-full max-w-xl max-h-[85%] rounded-4xl bg-white shadow-md dark:bg-neutral-900"
+      backdropClass="bg-neutral-950/40"
     >
       <View class="flex-1 gap-4 p-5">
         <View class="gap-1">
-          <Text role="header" class="text-lg font-semibold text-slate-900 dark:text-slate-50">{props.title}</Text>
+          <Text role="header" class="text-lg font-semibold text-neutral-900 dark:text-neutral-50">{props.title}</Text>
           <If when={props.description}>
-            <Text class="text-sm text-slate-500 dark:text-slate-400">{props.description}</Text>
+            <Text class="text-sm text-neutral-500 dark:text-neutral-400">{props.description}</Text>
           </If>
         </View>
         {props.children}
         <View class="flex-row justify-end">
-          <View role="button" accessibilityLabel="Done" onPress={props.onClose} class="rounded-lg bg-indigo-600 px-4 py-2 hover:bg-indigo-500 active:bg-indigo-700">
-            <Text class="text-sm font-medium text-white">Done</Text>
-          </View>
+          <Action label="Done" onPress={props.onClose} />
         </View>
       </View>
     </Dialog>
+  );
+}
+
+/**
+ * A card's header as the React renderer's `CardHeader` lays it out: the title
+ * (with what follows it, such as a state), the description under it, and the
+ * card's action at the top right.
+ */
+export function CardHeader(props: { title: string; description?: string; adornment?: JSX.Element; action?: JSX.Element }): JSX.Element {
+  return (
+    <View class="flex-row items-start gap-3">
+      <View class="min-w-0 flex-1 gap-1.5">
+        <View class="flex-row flex-wrap items-center gap-2">
+          <Text role="header" class="text-base font-medium text-neutral-950 dark:text-neutral-50">{props.title}</Text>
+          {props.adornment}
+        </View>
+        <If when={props.description}>
+          <Text class="text-sm text-neutral-500 dark:text-neutral-400">{props.description}</Text>
+        </If>
+      </View>
+      {props.action}
+    </View>
+  );
+}
+
+/**
+ * A titled list as the React renderer's `SettingsSection`: a bold title and a
+ * detail above a bordered list whose rows a hairline divides.
+ */
+export function Section(props: { title: string; detail?: string; children?: JSX.Element }): JSX.Element {
+  return (
+    <View class="gap-2">
+      <View class="flex-row items-center justify-between gap-3 px-0.5">
+        <Text role="header" class="text-sm font-semibold text-neutral-950 dark:text-neutral-50">{props.title}</Text>
+        <If when={props.detail}><Text class="text-xs text-neutral-500 dark:text-neutral-400">{props.detail}</Text></If>
+      </View>
+      <View class="overflow-hidden rounded-2xl border border-neutral-200 bg-white dark:border-white/10 dark:bg-neutral-900">{props.children}</View>
+    </View>
+  );
+}
+
+/** A round outlined icon button, such as the Local API's settings and the token's eye. */
+export function IconButton(props: { label: string; glyph: string; disabled?: boolean; onPress: () => void }): JSX.Element {
+  return (
+    <View
+      role="button"
+      accessibilityLabel={props.label}
+      tooltip={props.label}
+      accessibilityState={{ disabled: props.disabled }}
+      onPress={() => { if (!props.disabled) props.onPress(); }}
+      class={`size-9 items-center justify-center rounded-full border border-neutral-200 bg-white hover:bg-neutral-100 dark:border-white/15 dark:bg-neutral-900 dark:hover:bg-neutral-800 ${props.disabled ? "opacity-50" : ""}`}
+    >
+      <Text class="text-sm text-neutral-900 dark:text-neutral-100">{props.glyph}</Text>
+    </View>
   );
 }

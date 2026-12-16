@@ -7,7 +7,7 @@ import { api, isWeb, state } from "./session";
 import { Action, Card } from "./ui";
 import { agentName, countOf, formatMediaUsage, formatMoney, formatTokens } from "./pages/format";
 import { agentsView, followAgents } from "./pages/agents";
-import { Choice, Divider, Empty, Segmented, Stat } from "./pages/kit";
+import { CardHeader, Choice, Divider, Empty, Segmented, Stat } from "./pages/kit";
 import { receiptSheet, UsageRow } from "./pages/receipt";
 import { UsageChart } from "./pages/usage-chart";
 import { DATE_PRESETS, USAGE_PAGE_SIZES, dayKey, usageDateBounds, usageDateLabel, type DatePreset, type UsageMetric } from "./pages/usage-data";
@@ -109,7 +109,7 @@ export function Usage(): JSX.Element {
         </View>
         <If when={range().preset === "custom"}>
           <View class="min-w-56 flex-1 gap-1.5">
-            <Text class="text-xs font-medium text-slate-700 dark:text-slate-300">Dates</Text>
+            <Text class="text-xs font-medium text-neutral-700 dark:text-neutral-300">Dates</Text>
             <DatePicker
               range
               value={customRange()}
@@ -117,25 +117,25 @@ export function Usage(): JSX.Element {
               onChange={({ value }) => {
                 if (Array.isArray(value) && value[0] && value[1]) update({ range: { preset: "custom", from: value[0], to: value[1] } });
               }}
-              class="min-h-9 flex-row items-center rounded-lg border border-slate-300 bg-white px-3 dark:border-slate-700 dark:bg-slate-900"
+              class="min-h-9 flex-row items-center rounded-lg border border-neutral-300 bg-white px-3 dark:border-neutral-700 dark:bg-neutral-900"
             />
           </View>
         </If>
       </View>
       <UsageStats page={page()} />
-      <Card title="Usage over time">
-        <Segmented<UsageMetric>
-          label="Chart metric"
-          value={metric()}
-          options={[{ value: "tokens", label: "Tokens" }, { value: "cost", label: "Cost" }, { value: "requests", label: "Requests" }]}
-          onChange={(value) => metric.set(value)}
-        />
+      <Card>
+        <CardHeader title="Usage over time" action={
+          <Segmented<UsageMetric>
+            label="Chart metric"
+            value={metric()}
+            options={[{ value: "tokens", label: "Tokens" }, { value: "cost", label: "Cost" }, { value: "requests", label: "Requests" }]}
+            onChange={(value) => metric.set(value)}
+          />
+        } />
         <UsageChart page={page()} loading={loading()} metric={metric()} bounds={bounds()} />
       </Card>
-      <Card title="Usage history">
-        <Text role="status" class="text-sm text-slate-500 dark:text-slate-400">
-          {loading() && !page() ? "Loading" : page() ? `${countOf(page()?.summary.requests ?? 0, "record", "records")} · kept on this device` : page.error() ? "Could not load usage" : "Unavailable"}
-        </Text>
+      <Card>
+        <CardHeader title="Usage history" description={loading() && !page() ? "Loading" : page() ? `${countOf(page()?.summary.requests ?? 0, "record", "records")} · kept on this device` : page.error() ? "Could not load usage" : "Unavailable"} />
         <If when={(page()?.items.length ?? 0) > 0} else={
           <If when={filtered()} else={<Empty text={`No requests in the ${usageDateLabel(range()).toLowerCase()}. Requests appear here once your agents or tools use the Local API with protection on.`} />}>
             <Empty text="No requests match these filters."><Action label="Clear Filters" onPress={clearFilters} /></Empty>
@@ -159,7 +159,7 @@ export function Usage(): JSX.Element {
               onChange={(value) => { const size = USAGE_PAGE_SIZES.find((entry) => String(entry) === value); if (size) update({ rows: size }); }} />
           </View>
           <Action label="Previous" disabled={loading() || cursors().length === 1} onPress={() => cursors.update((stack) => stack.slice(0, -1))} />
-          <Text role="status" class="min-w-32 text-center text-sm text-slate-500 dark:text-slate-400">{position()}</Text>
+          <Text role="status" class="min-w-32 text-center text-sm text-neutral-500 dark:text-neutral-400">{position()}</Text>
           <Action label="Next" disabled={loading() || !page()?.nextCursor} onPress={() => {
             const next = page()?.nextCursor;
             if (next) cursors.update((stack) => [...stack, next]);
@@ -189,7 +189,7 @@ function UsageStats(props: { page?: UsagePage }): JSX.Element {
     <View class="flex-row flex-wrap gap-4">
       <Each of={stats()} key={(stat) => stat.label}>
         {(stat) => (
-          <View class="min-w-40 flex-1 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+          <View class="min-w-40 flex-1 rounded-xl border border-neutral-200 bg-white p-4 dark:border-white/10 dark:bg-neutral-900">
             <Stat label={stat().label} value={stat().value} detail={stat().detail} />
           </View>
         )}
