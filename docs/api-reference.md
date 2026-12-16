@@ -602,7 +602,7 @@ Refusals after decryption are sealed:
 | Condition | Sealed response |
 | --- | --- |
 | The sealed `Date` is missing, unreadable, or more than 300 seconds from the gateway clock | `400` `application/problem+json` with the `date` problem type and the gateway's `Date` header |
-| The authority is not the outer `Host`, the scheme is not `https`, the target is the gateway itself, a header is `X-E2EE-*` or `X-Signing-Algo`, or the message is not Binary HTTP | `400 e2ee_invalid_request` |
+| The authority is not the outer `Host`, the scheme is not `https`, the target is the gateway itself, a header is `X-E2EE-*`, `X-Client-Pub-Key`, `X-Model-Pub-Key`, or `X-Signing-Algo`, or the message is not Binary HTTP | `400 e2ee_invalid_request` |
 | The same sealed request was already accepted | `400 e2ee_replay_detected` |
 | In middleware mode, the control-plane [replay claim](control-plane-contract.md#post-replay) fails | `503 control plane unavailable` |
 
