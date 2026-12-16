@@ -1,0 +1,56 @@
+import { signal, Text, View } from "nsh";
+import type { JSX } from "nsh";
+import { api } from "../session";
+import { Field, Muted } from "../ui";
+import type { ListenAddress } from "../../shared/contracts";
+import { localAddressKind, type ListenerDraft } from "../../renderer/lib/local-api-config";
+import { Notice } from "./controls";
+
+/**
+ * Listen address, port and client host shared by the Local API and the web
+ * UI; `listenerPort` checks them on save.
+ */
+export function ListenerFields<Draft extends ListenerDraft>(props: {
+  value: Draft;
+  /** Completes the network warning: "Requests use unencrypted HTTP and …". */
+  access?: string;
+  clientHostNote: string;
+  onChange: (value: Draft) => void;
+}): JSX.Element {
+  const addresses = signal<ListenAddress[]>([]);
+  const addressError = signal(false);
+  void api.listListenAddresses().then((next) => addresses.set(next), () => addressError.set(true));
+  const update = <Key extends keyof Draft>(key: Key, next: Draft[Key]) => props.onChange({ ...props.value, [key]: next });
+  const kind = () => localAddressKind(props.value.listenAddress);
+  const suggestions = () => [...new Set(["127.0.0.1", "::1", ...addresses().map((item) => item.address), "0.0.0.0", "::"])];
+  const nameOf = (address: string) => address === "0.0.0.0" || address === "::" ? "All interfaces" : addresses().find((item) => item.address === address)?.name;
+  return <View class="gap-3">
+    <View class="flex-row flex-wrap gap-3">
+      <View class="min-w-[12rem] flex-1">
+        <Field label="Listen address" value={props.value.listenAddress} placeholder="127.0.0.1" onChange={(next) => update("listenAddress", next.trim())} />
+      </View>
+      <View class="w-28">
+        <Field label="Port" value={props.value.port} placeholder="4180" onChange={(next) => update("port", next)} />
+      </View>
+    </View>
+    <View class="flex-row flex-wrap gap-1.5" accessibilityLabel="Suggested listen addresses">
+      <Each of={suggestions()}>
+        {(address) => <View
+          role="button"
+          focusable
+          accessibilityLabel={`Listen on ${address()}`}
+          onPress={() => update("listenAddress", address())}
+          class={`rounded-full border px-2.5 py-1 ${props.value.listenAddress === address() ? "border-indigo-500 bg-indigo-50 dark:bg-indigo-500/15" : "border-slate-300 dark:border-slate-600"}`}
+        >
+          <Text class="text-xs text-slate-700 dark:text-slate-200">{nameOf(address()) ? `${address()} · ${nameOf(address())}` : address()}</Text>
+        </View>}
+      </Each>
+    </View>
+    <If when={addressError()}><Muted text="Network interfaces unavailable. Enter an IP address manually." /></If>
+    <If when={Boolean(kind()) && kind() !== "loopback"}>
+      <Notice tone="warning" text={`Other devices can connect. Requests use unencrypted HTTP and ${props.access ?? "need the Local API token"}. Only use a trusted network, and never expose this port to the internet.`} />
+    </If>
+    <Field label="Client host" value={props.value.clientHost ?? ""} placeholder="Same as listen address" onChange={(next) => update("clientHost", (next.trim() || undefined) as Draft["clientHost"])} />
+    <Muted text={kind() === "unspecified" ? "Required for all-interface listeners. Use an address reachable by your clients." : props.clientHostNote} />
+  </View>;
+}

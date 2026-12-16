@@ -1,0 +1,163 @@
+import { signal, Text, View } from "nsh";
+import type { JSX } from "nsh";
+import { api, capabilities, isWeb, notify, refresh, report, state } from "../session";
+import { Action, Muted } from "../ui";
+import { BYLINE, type AboutLink, type CliRegistration } from "../../shared/contracts";
+
+/** The product name the desktop shell is packaged with (`src-tauri/tauri.conf.json`). */
+const PRODUCT_NAME = "Private AI Proxy";
+import { parentDirectory } from "../../renderer/lib/format";
+import { afterReset, changeChannel, checkForUpdates, checks, ready, restartable, restartToUpdate, startUpdates, statusLabel, updates } from "./updates";
+import { Choice, Code, confirm, failure, List, Notice, operation, Row, SectionTitle } from "./controls";
+
+/** The installed version, the update channel and Restart to Update. */
+export function Updates(): JSX.Element {
+  startUpdates();
+  const ops = operation();
+  const manual = () => {
+    const info = updates.info();
+    return !updates.activity() && !ready() && info?.version ? info : undefined;
+  };
+  const instructions = () => {
+    const info = manual();
+    if (!info || info.packageUrl) return undefined;
+    return info.upgradeCommands.length ? info.upgradeCommands.join("\n") : info.downloadUrl ?? undefined;
+  };
+  const restart = () => ops.run(async () => {
+    const version = updates.info()?.version;
+    if (!restartable() || !version) return;
+    if (!await confirm({ title: "Restart to update?", message: `Version ${version} is ready. Protection will pause during the restart and resume only after fresh verification. In-flight requests may be interrupted.`, confirmLabel: "Restart to Update" })) return;
+    await restartToUpdate(version);
+  });
+  const channelManaged = () => Boolean(updates.info()?.packageManagerChannel || updates.info()?.packageUrl);
+  return <View>
+    <SectionTitle title="Updates" />
+    <List>
+      <Row title={PRODUCT_NAME} description={statusLabel()}>
+        <Text class="text-sm font-medium text-slate-900 dark:text-slate-100">{updates.installedVersion() ?? updates.info()?.currentVersion ? `v${updates.installedVersion() ?? updates.info()?.currentVersion}` : "Version unavailable"}</Text>
+        <If when={restartable()}>
+          <Action label="Restart to Update" kind="primary" disabled={ops.busy()} onPress={() => void restart()} />
+        </If>
+        <If when={!ready() && checks}>
+          <Action label="Check for Updates" disabled={Boolean(updates.activity())} onPress={() => void checkForUpdates()} />
+        </If>
+      </Row>
+      <If when={ready() ? updates.info()?.releaseUrl : undefined}>
+        {(url) => <Row title={`What’s new in ${updates.info()?.version ?? ""}`} description={url()} />}
+      </If>
+      <If when={manual()?.packageUrl}>
+        {(url) => <Row title="Update with your AUR helper" description={url()} />}
+      </If>
+      <If when={instructions()}>
+        {(text) => <Row title={manual()?.upgradeCommands.length ? (isWeb ? "Run:" : `Quit ${PRODUCT_NAME}, then run:`) : "Extract this archive into a new directory:"}>
+          <Code text={text()} />
+          <Action label="Copy" onPress={() => void api.copyText(text()).then(() => notify("Copied"), (error: unknown) => ops.error.set(failure("Could not copy.", error)))} />
+        </Row>}
+      </If>
+      <If when={capabilities.nativeUpdates}>
+        <Row title="Update channel" description={channelManaged()
+          ? updates.info()?.packageUrl ? "Stable releases from the Arch User Repository" : "Managed by your package repositories"
+          : updates.info()?.channel === "beta" ? "Beta and stable releases" : "Stable releases"}>
+          <If when={!channelManaged()}>
+            <Choice label="Update channel" value={updates.info()?.channel} options={[{ value: "stable", label: "Stable" }, { value: "beta", label: "Beta" }]}
+              disabled={!updates.info()?.channel || Boolean(updates.activity())}
+              onChange={(next) => void ops.run(() => changeChannel(next))} />
+          </If>
+        </Row>
+      </If>
+    </List>
+    <Notice text={ops.error()} />
+  </View>;
+}
+
+/** The pap command, the settings file, diagnostics and reset. */
+export function Advanced(): JSX.Element {
+  const ops = operation();
+  const locked = () => state().status === "verifying";
+  const resetSettings = () => ops.run(async () => {
+    const kept = new Intl.ListFormat("en").format([
+      "Profiles", "credentials", "the Local API token", "usage history",
+      ...capabilities.notifications ? ["system notification permission"] : [],
+      ...capabilities.cliRegistration ? ["the pap command"] : [],
+    ]);
+    if (!await confirm({
+      title: "Reset settings?",
+      message: `Protection stops, agents disconnect and their configurations are restored, and settings return to their defaults. ${kept} are unchanged.`,
+      confirmLabel: "Reset Settings",
+      destructive: true,
+    })) return;
+    try {
+      await api.resetSettings();
+    } finally {
+      afterReset();
+      await refresh();
+    }
+    notify("Settings reset");
+  });
+  return <View>
+    <SectionTitle title="Advanced" />
+    <List>
+      <If when={capabilities.cliRegistration}><CliCommand /></If>
+      <If when={state().configFiles.configPath}>
+        {(path) => <Row title="Settings file" description={`${path()}. API keys and the web UI password are in credentials.toml beside it.`}>
+          <Action label="Copy Path" onPress={() => void api.copyText(path()).then(() => notify("Path copied"), (error: unknown) => ops.error.set(failure("Could not copy the path.", error)))} />
+          <If when={!isWeb}>
+            <Action label="Show in Folder" onPress={() => void api.revealSettingsFile().catch((error: unknown) => ops.error.set(failure("Could not show the settings file.", error)))} />
+          </If>
+        </Row>}
+      </If>
+      <Row title="Diagnostics" description="Saves a report without credentials for troubleshooting.">
+        <Action label={ops.busy() ? "Working…" : "Export Diagnostics"} disabled={ops.busy()} onPress={() => void ops.run(() => api.saveDiagnosticsExport())} />
+      </Row>
+      <Row title="Reset settings" description="Returns settings to their defaults.">
+        <Action label="Reset Settings…" kind="danger" disabled={locked() || ops.busy()} onPress={() => void resetSettings()} />
+      </Row>
+    </List>
+    <Notice text={ops.error()} />
+  </View>;
+}
+
+function CliCommand(): JSX.Element {
+  const registration = signal<CliRegistration | undefined>(undefined);
+  const ops = operation();
+  void api.getCliRegistration().then((next) => registration.set(next), report);
+  const description = () => {
+    const current = registration();
+    if (!current) return "Command registration is unavailable.";
+    const directory = parentDirectory(current.commandPath);
+    if (!current.installed) return `Default location: ${directory}`;
+    return current.onPath ? `Installed at ${directory}. This app can run pap; your terminal’s PATH may differ.` : `Installed at ${directory}. Add this directory to your terminal’s PATH.`;
+  };
+  return <View>
+    <Row title="pap command" description={description()}>
+      <Action label={ops.busy() ? "Working…" : registration()?.installed ? "Remove" : "Install"} disabled={ops.busy() || !registration()} onPress={() => void ops.run(async () => {
+        const current = registration();
+        if (current) registration.set(await api.setCliRegistration(!current.installed));
+      })} />
+    </Row>
+    <If when={registration()?.startupError}>{(error) => <Notice tone="warning" text={error()} />}</If>
+    <Notice text={ops.error()} />
+  </View>;
+}
+
+const ABOUT: ReadonlyArray<{ target: AboutLink; label: string }> = [
+  { target: "documentation", label: "Documentation" },
+  { target: "github", label: "GitHub" },
+  { target: "aci", label: "Attested Confidential Inference" },
+];
+
+export function About(): JSX.Element {
+  const error = signal<string | undefined>(undefined);
+  return <View>
+    <SectionTitle title="About" />
+    <List>
+      <Each of={ABOUT} key={(link) => link.target}>
+        {(link) => <Row title={link().label}>
+          <Action label="Open" onPress={() => void api.openAboutLink(link().target).catch((failed: unknown) => error.set(failure("Could not open the link.", failed)))} />
+        </Row>}
+      </Each>
+    </List>
+    <Muted text={`${PRODUCT_NAME} ${BYLINE}`} />
+    <Notice text={error()} />
+  </View>;
+}
