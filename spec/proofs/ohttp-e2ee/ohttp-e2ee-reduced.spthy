@@ -1,0 +1,432 @@
+theory OHTTP_E2EE_Reduced
+begin
+
+/*
+ * Reduced model of OHTTP E2EE for two properties that are out of the
+ * prover's reach in the full model (ohttp-e2ee.spthy):
+ *   - response_secrecy (OE §9 Confidentiality of responses), and
+ *   - prompt_runs_at_most_once_one_sided_rule (OE §6, §7 date rule, §9 No
+ *     replay), with the attacks on the earlier two-sided date rule.
+ *
+ * It keeps the full model's rules for keys, accounts, sealing, relays, the
+ * gateway's open/accept/serve path and the clock, unchanged, and replaces
+ * the rest by over-approximations. README.md ("Reduced model") argues why a
+ * violation in the full model is also a violation here, so a proof here
+ * holds for the full model.
+ *
+ * Replaced or removed, compared with the full model:
+ *   - Key confirmation (hardware root, reports, Client_Confirm_*) is replaced
+ *     by Client_Confirm_Workload_Key: a client may confirm any workload key.
+ *     In the full model it confirms only workload keys (key_confirmation).
+ *   - The client's response handling (Client_Recv_*) and the date-problem
+ *     re-seal are replaced by Client_Reseal_*: once per original request, at
+ *     any time, with any Date, whether or not a date problem arrived.
+ *   - Gateway_Date_Problem, Gateway_Serve_Attestation, Gateway_API_Error,
+ *     Relay_Read_Stream and Corrupt_Control_Plane are removed.
+ * "OE §x" is spec/ohttp-e2ee.md, "ACI §x" is spec/aci.md.
+ */
+
+builtins: hashing
+
+// Primitives as in the full model (see its header).
+functions: kpk/1, kenc/2, kdec/2, hkey/2, hexp/2, rkey/3, aenc/3, adec/2,
+           gsk/1 [private], css/1 [private], akey/1 [private],
+           prm/1 [private], res/1 [private]
+equations: kdec(kenc(x, kpk(sk)), sk) = x,
+           adec(aenc(m, k, a), k) = m
+
+restriction Eq:
+  "All x y #i. Eq(x, y) @ #i ==> x = y"
+
+restriction NotEq:
+  "All x y #i. NotEq(x, y) @ #i ==> not (x = y)"
+
+/* The service's clock (OE §3.2, §6). Each Date value enters the service's
+ * 300-second window once (Entered) and leaves it once (Expired), in that
+ * order; the gateway finds a Date inside the window (DateOK) only between
+ * the two. These describe how time works, so they are restrictions here.
+ * ASSUMPTION: one service clock for all replicas. */
+restriction EnterOnce:
+  "All d #i #j. Entered(d) @ #i & Entered(d) @ #j ==> #i = #j"
+restriction ExpireOnce:
+  "All d #i #j. Expired(d) @ #i & Expired(d) @ #j ==> #i = #j"
+restriction EnterBeforeExpire:
+  "All d #i #j. Entered(d) @ #i & Expired(d) @ #j ==> #i < #j"
+restriction DateInWindow:
+  "All d #i. DateOK(d) @ #i ==>
+       (Ex #e. Entered(d) @ #e & #e < #i) & not (Ex #x. Expired(d) @ #x & #x < #i)"
+
+/* ---------------------------------------------------------------------------
+ * Keys and accounts (as in the full model)
+ * --------------------------------------------------------------------------- */
+
+// OE §2.1, ACI §3.1, §3.3: the keyset lists the current and the next key.
+rule Workload_Keyset:
+    let cfg1 = <$kid1, kpk(gsk(~sk1))>
+        cfg2 = <$kid2, kpk(gsk(~sk2))>
+        ks   = <'ks', cfg1, cfg2>
+    in
+    [ Fr(~sk1), Fr(~sk2) ]
+  --[ NotEq($kid1, $kid2), WorkloadKey(cfg1), WorkloadKey(cfg2) ]->
+    [ !GatewayKey(cfg1, gsk(~sk1)), !GatewayKey(cfg2, gsk(~sk2)), Out(ks) ]
+
+// Threat model: explicit reveal of a gateway key (OE §9 Scope).
+rule Reveal_Gateway_Key:
+    [ !GatewayKey(cfg, sk) ]
+  --[ RevealGatewayKey(cfg) ]->
+    [ Out(sk) ]
+
+// OE §1 table row 1.
+rule Register_User:
+    [ Fr(~ak) ]
+  --[ UserKey($U, akey(~ak)) ]->
+    [ !User($U, akey(~ak)), !ApiKey($U, akey(~ak)) ]
+
+rule Corrupt_User:
+    [ !User(U, ak) ]
+  --[ CorruptUser(U) ]->
+    [ Out(ak) ]
+
+// OE §1 table row 2, §5.
+rule Register_Relay:
+    [ Fr(~rk) ]
+  --[ RelayKey($R, akey(~rk)) ]->
+    [ !Relay($R, akey(~rk)), !ApiKey($R, akey(~rk)) ]
+
+rule Corrupt_Relay:
+    [ !Relay(R, rk) ]
+  --[ CorruptRelay(R) ]->
+    [ Out(rk) ]
+
+rule Adversary_Account:
+    [ Fr(~k) ]
+  --[ AdversaryKey($A, akey(~k)) ]->
+    [ !ApiKey($A, akey(~k)), Out(akey(~k)) ]
+
+// OE §3.2, §6: the service's clock.
+rule Clock_Enter:
+    [ ]
+  --[ Entered($d) ]->
+    [ ]
+
+rule Clock_Expire:
+    [ ]
+  --[ Expired($d) ]->
+    [ ]
+
+/* ---------------------------------------------------------------------------
+ * Client
+ * --------------------------------------------------------------------------- */
+
+// OE §2.2: over-approximation of key confirmation: a client may trust any
+// workload key (the full model proves it trusts no other: key_confirmation).
+rule Client_Confirm_Workload_Key:
+    [ !GatewayKey(cfg, sk) ]
+  --[ ClientConfirm($U, cfg) ]->
+    [ !Confirmed($U, cfg) ]
+
+// OE §1 table row 1, §3.2, §7 (as in the full model).
+rule Client_Send_Own_Key:
+    let cfg = <kid, pk>
+        req = <$path, $d, akey(~ak), $model, prm(~p)>
+        enc = kenc(css(~r), pk)
+    in
+    [ !User($U, akey(~ak)), !Confirmed($U, cfg), Fr(~r), Fr(~p) ]
+  --[ ClientPrompt($U, prm(~p)), OrigBody(prm(~p)), ClientDate(enc, $d),
+      ClientSealed($U, 'own', cfg, enc, req), ClientKem($U, cfg, css(~r)) ]->
+    [ Out(<<enc, aenc(req, hkey(css(~r), kid), 'req')>, 'direct'>),
+      CanReseal($U, 'own', cfg, req, css(~r), 'direct') ]
+
+// OE §5.1 (as in the full model).
+rule Client_Send_Via_Relay:
+    let cfg   = <kid, pk>
+        req   = <'p_inf', $d, 'noauth', $model, prm(~p)>
+        enc   = kenc(css(~r), pk)
+        route = <$model, 'p_inf'>
+    in
+    [ !Confirmed($U, cfg), Fr(~r), Fr(~p) ]
+  --[ ClientPrompt($U, prm(~p)), OrigBody(prm(~p)), ClientDate(enc, $d),
+      ClientSealed($U, 'relay', cfg, enc, req), ClientKem($U, cfg, css(~r)) ]->
+    [ Out(<<enc, aenc(req, hkey(css(~r), kid), 'req')>, route>),
+      CanReseal($U, 'relay', cfg, req, css(~r), route) ]
+
+// OE §7 date rule, over-approximated: an original request may be re-sealed
+// once, at any time, with any Date ($ds). The full model re-seals only after
+// a sealed date problem and only when the client's clock is off; the clock
+// condition is kept as the action ClockOff(enc, d) for lemmas to constrain.
+rule Client_Reseal_Direct:
+    let cfg  = <kid, pk>
+        req  = <$path, d, cred, $model, body>
+        req2 = <$path, $ds, cred, $model, body>
+        enc  = kenc(ss, pk)
+        enc2 = kenc(css(~r2), pk)
+    in
+    [ CanReseal(U, kind, cfg, req, ss, 'direct'), Fr(~r2) ]
+  --[ ClientRetry(U, enc, enc2), ClockOff(enc, d), RetryBody(body), RetryCred(cred),
+      ClientSealed(U, kind, cfg, enc2, req2), ClientKem(U, cfg, css(~r2)) ]->
+    [ Out(<<enc2, aenc(req2, hkey(css(~r2), kid), 'req')>, 'direct'>) ]
+
+rule Client_Reseal_Via_Relay:
+    let cfg   = <kid, pk>
+        req   = <'p_inf', d, 'noauth', $model, body>
+        req2  = <'p_inf', $ds, 'noauth', $model, body>
+        enc   = kenc(ss, pk)
+        enc2  = kenc(css(~r2), pk)
+        route = <$model, 'p_inf'>
+    in
+    [ CanReseal(U, kind, cfg, req, ss, route), Fr(~r2) ]
+  --[ ClientRetry(U, enc, enc2), ClockOff(enc, d), RetryBody(body),
+      ClientSealed(U, kind, cfg, enc2, req2), ClientKem(U, cfg, css(~r2)) ]->
+    [ Out(<<enc2, aenc(req2, hkey(css(~r2), kid), 'req')>, route>) ]
+
+/* ---------------------------------------------------------------------------
+ * Relay and gateway (as in the full model)
+ * --------------------------------------------------------------------------- */
+
+// OE §5.1.
+rule Relay_Forward:
+    [ !Relay(R, rk), In(<<enc, ct>, <m, p>>) ]
+  --[ RelayForwarded(R, enc, m, p) ]->
+    [ RelayToGateway(R, <<enc, ct>, <'bearer', rk, m, p>>) ]
+
+// OE §3.1, §3.2.
+rule Gateway_Open_Network:
+    let cfg = <kid, kpk(sk)>
+        enc = kenc(ss, kpk(sk))
+    in
+    [ !GatewayKey(cfg, sk), In(<<enc, aenc(req, hkey(ss, kid), 'req')>, outer>) ]
+  --[ GatewayOpen(enc, req) ]->
+    [ GatewayOpened($r, 'net', outer, cfg, ss, req) ]
+
+rule Gateway_Open_From_Relay:
+    let cfg = <kid, kpk(sk)>
+        enc = kenc(ss, kpk(sk))
+    in
+    [ !GatewayKey(cfg, sk),
+      RelayToGateway(relay, <<enc, aenc(req, hkey(ss, kid), 'req')>, outer>) ]
+  --[ GatewayOpen(enc, req) ]->
+    [ GatewayOpened($r, <'relay', relay>, outer, cfg, ss, req) ]
+
+// OE §6: decrypt, check Date, record.
+rule Gateway_Accept:
+    let cfg = <kid, pk>
+        enc = kenc(ss, pk)
+        req = <path, d, cred, model, body>
+    in
+    [ GatewayOpened(r, chan, outer, cfg, ss, req) ]
+  --[ DateOK(d), SharedRecord(enc), ReplicaRecord(r, enc), GatewayAccepted(r, enc) ]->
+    [ GatewayFresh(r, chan, outer, cfg, ss, req) ]
+
+// OE §3.3 paragraph 1.
+rule Gateway_Serve_Direct:
+    let cfg = <kid, pk>
+        enc = kenc(ss, pk)
+        req = <path, d, cred, model, body>
+        k   = rkey(hexp(ss, kid), enc, ~rn)
+        hd  = <'200', res(~o1)>
+        tl  = <res(~o2), ~u>
+    in
+    [ GatewayFresh(r, chan, 'none', cfg, ss, req), !ApiKey(O, cred),
+      Fr(~o1), Fr(~o2), Fr(~u), Fr(~rn) ]
+  --[ GatewayServes(r, enc, cred, path, body),
+      GatewayOutput(enc, res(~o1), res(~o2)) ]->
+    [ Out(<~rn, aenc(hd, k, 'c0'), aenc(tl, k, 'c1-final')>) ]
+
+// OE §3.3 paragraph 2, §5.1.
+rule Gateway_Serve_Relay:
+    let cfg = <kid, pk>
+        enc = kenc(ss, pk)
+        req = <path, d, cred, model, body>
+        k   = rkey(hexp(ss, kid), enc, ~rn)
+        hd  = <'200', res(~o1)>
+        tl  = <res(~o2), ~u>
+    in
+    [ GatewayFresh(r, chan, <'bearer', rk, hm, hp>, cfg, ss, req), !ApiKey(O, rk),
+      Fr(~o1), Fr(~o2), Fr(~u), Fr(~rn) ]
+  --[ Eq(cred, 'noauth'), Eq(hp, path), Eq(hm, model), NotEq(model, 'nomodel'),
+      Eq(path, 'p_inf'),
+      GatewayServes(r, enc, rk, path, body),
+      GatewayOutput(enc, res(~o1), res(~o2)) ]->
+    [ Out(<~rn, aenc(hd, k, 'c0'), aenc(tl, k, 'c1-final')>) ]
+
+/* ===========================================================================
+ * Proof strategy (goal ordering only; see the full model and README)
+ * =========================================================================== */
+
+tactic: secret
+presort: C
+prio:
+    regex "∥"
+prio:
+    regex "!KU\( (~|gsk\(|css\(|akey\(|prm\(|res\()"
+prio:
+    regex "!KU\( (rkey\(hexp|hexp|hkey)\(css\("
+prio:
+    regex "^[A-Z][A-Za-z]*\(.*\) @ #"
+prio:
+    regex "^(Gateway|Relay|Can)[A-Za-z]*\("
+prio:
+    regex "!KU\( aenc\(.*(rkey\(hexp|hkey)\(css\("
+deprio:
+    regex "!KU\( aenc\("
+deprio:
+    regex "!KU\( (kenc|hkey|hexp|rkey)\("
+
+// Where a prompt the gateway opened came from: solve the sealed request
+// carrying it first.
+tactic: prompt
+presort: C
+prio:
+    regex "∥"
+prio:
+    regex "!KU\( (~|gsk\(|css\(|akey\(|prm\(|res\()"
+prio:
+    regex "!KU\( (hkey|hexp)\(css\("
+prio:
+    regex "!KU\( aenc\(.*prm\("
+prio:
+    regex "^[A-Z][A-Za-z]*\(.*\) @ #"
+prio:
+    regex "^(Gateway|Relay|Can)[A-Za-z]*\("
+deprio:
+    regex "!KU\("
+
+// Events and the gateway's state first.
+tactic: combine
+presort: C
+prio:
+    regex "∥"
+prio:
+    regex "!KU\( (~|gsk\(|css\(|akey\(|prm\(|res\()"
+prio:
+    regex "^[A-Z][A-Za-z]*\(.*\) @ #"
+prio:
+    regex "^(Gateway|Relay|Can)[A-Za-z]*\("
+deprio:
+    regex "!KU\("
+
+/* ===========================================================================
+ * Lemmas
+ * =========================================================================== */
+
+// As in the full model: a re-sealed request carries an original body and
+// credential.
+lemma retry_typing [sources, heuristic={secret}]:
+  "(All b #i. RetryBody(b) @ #i ==> Ex #j. OrigBody(b) @ #j & #j < #i)
+ & (All c #i. RetryCred(c) @ #i ==>
+       c = 'noauth' | (Ex U #j. UserKey(U, c) @ #j & #j < #i))"
+
+// OE §9 Confidentiality (response): the output the workload produced for a
+// client's request is readable only by the client, unless the gateway key
+// the request was sealed to is revealed.
+lemma response_secrecy [heuristic={secret}]:
+  "All U kind cfg enc req o1 o2 #i #j #w.
+       ClientSealed(U, kind, cfg, enc, req) @ #i & GatewayOutput(enc, o1, o2) @ #j
+     & WorkloadKey(cfg) @ #w ==>
+       (not (Ex #k. K(o1) @ #k) & not (Ex #k. K(o2) @ #k))
+     | (Ex #r. RevealGatewayKey(cfg) @ #r)"
+
+// OE §9 Integrity (request side), with timing: the workload opens exactly
+// the request the client sealed, and only after the client sent it.
+lemma request_integrity_timed [reuse, heuristic={secret}]:
+  "All U kind cfg enc req req2 #i #j #w.
+       ClientSealed(U, kind, cfg, enc, req) @ #i & GatewayOpen(enc, req2) @ #j
+     & WorkloadKey(cfg) @ #w ==>
+       (req = req2 & #i < #j) | (Ex #r. RevealGatewayKey(cfg) @ #r)"
+
+// A prompt reaches the gateway only inside a request its client sealed.
+lemma prompt_origin [reuse, heuristic={prompt}]:
+  "All U p enc pa d c m #a #o.
+       ClientPrompt(U, p) @ #a & GatewayOpen(enc, <pa, d, c, m, p>) @ #o ==>
+       (Ex kind cfg pa2 d2 c2 m2 #s.
+          ClientSealed(U, kind, cfg, enc, <pa2, d2, c2, m2, p>) @ #s)
+     | (Ex cfg #r. RevealGatewayKey(cfg) @ #r)"
+
+/* OE §7 date rule. The client checks the service's Date Dg (inside the
+ * sealed date problem) against its own clock c at the moment the problem
+ * arrives; the adversary may delay that moment. ABSTRACTION: the client's
+ * clock keeps a constant offset from the service's, and the service's clock
+ * only moves forward, so Dg is at most the service's time at arrival. With
+ * the offset in one of three classes, the original request's Date d (the
+ * client's clock at the send) relates to the service's window at the send as
+ *   behind by more than the window: d had already expired,
+ *   within the window:              d had entered and not expired,
+ *   ahead by more than the window:  d had not entered yet.
+ * A re-seal is recorded as ClockOff(enc, d); ClientDate(enc, d) marks the
+ * send.
+ *
+ * Proposed one-sided rule: re-seal only if Dg is more than 301 s ahead of c.
+ * Then the service's time at arrival is also more than 301 s ahead of c, so
+ * the client is behind by more than the window, so d had expired at the send
+ * (the extra second covers Date's whole-second rounding):
+ *   ClockOff(e, d) @ r & ClientDate(e, d) @ s ==> Expired(d) before s.
+ *
+ * Two-sided rule (re-seal if Dg and c differ by more than 300 s): a client
+ * in any class can re-seal. Ahead by more than the window: c - Dg exceeds the
+ * offset. Within the window and ahead by some delta: the adversary delays the
+ * date problem by more than 300 - delta. Behind: an undelayed problem. So the
+ * re-seal carries no clock condition.
+ */
+
+// OE §6, §7 (proposed one-sided rule), §9 No replay: with an honest shared
+// record and no key reveal, the prompt of one client request reaches the
+// API at most once, re-seal included.
+lemma prompt_runs_at_most_once_one_sided_rule [heuristic={combine}]:
+  "(All e #a #b. SharedRecord(e) @ #a & SharedRecord(e) @ #b ==> #a = #b)
+ & (All e d #a #b. ClockOff(e, d) @ #a & ClientDate(e, d) @ #b ==>
+        Ex #x. Expired(d) @ #x & #x < #b)
+ & not (Ex c #r. RevealGatewayKey(c) @ #r)
+ ==>
+   (All U p r1 r2 e1 e2 c1 c2 p1 p2 #a #i #j.
+      ClientPrompt(U, p) @ #a
+    & GatewayServes(r1, e1, c1, p1, p) @ #i
+    & GatewayServes(r2, e2, c2, p2, p) @ #j ==> #i = #j)"
+
+// Sanity for the one-sided rule: a client behind by more than the window
+// re-seals and the re-sealed request is served.
+lemma exec_reseal_clock_behind [heuristic={secret}]:
+  exists-trace
+  "Ex U cfg pa d c mo p e1 e2 r #a #x #t #j.
+       ClientSealed(U, 'own', cfg, e1, <pa, d, c, mo, p>) @ #a
+     & ClientDate(e1, d) @ #a & Expired(d) @ #x & #x < #a
+     & ClientRetry(U, e1, e2) @ #t & ClockOff(e1, d) @ #t
+     & GatewayServes(r, e2, c, pa, p) @ #j
+     & not (Ex cc #r. RevealGatewayKey(cc) @ #r)"
+
+// Two-sided rule, attack A (client clock within the window, ahead): the
+// original request runs; the adversary drops the response, replays the
+// request after its Date expires to get a sealed date problem, and delays it
+// until the client's clock is more than 300 s past the problem's Date while
+// the service still accepts that Date. The client re-seals; it runs again.
+lemma two_sided_rule_attack_clock_within [heuristic={secret}]:
+  exists-trace
+  "Ex U cfg pa d c mo p e1 e2 r1 r2 #a #n #i #t #j.
+       ClientPrompt(U, p) @ #a
+     & ClientSealed(U, 'own', cfg, e1, <pa, d, c, mo, p>) @ #a
+     & ClientDate(e1, d) @ #a
+     & Entered(d) @ #n & #n < #a & not (Ex #x. Expired(d) @ #x & #x < #a)
+     & GatewayServes(r1, e1, c, pa, p) @ #i
+     & ClientRetry(U, e1, e2) @ #t & ClockOff(e1, d) @ #t & #i < #t
+     & GatewayServes(r2, e2, c, pa, p) @ #j
+     & (All e #k #l. SharedRecord(e) @ #k & SharedRecord(e) @ #l ==> #k = #l)
+     & not (Ex cc #r. RevealGatewayKey(cc) @ #r)"
+
+// Two-sided rule, attack B (client clock ahead by more than the window): the
+// original request is dated in the future and refused with a date problem;
+// the client re-seals and the re-sealed request runs; the adversary keeps a
+// copy of the original and delivers it once its Date enters the window.
+lemma two_sided_rule_attack_clock_ahead [heuristic={secret}]:
+  exists-trace
+  "Ex U cfg pa d c mo p e1 e2 r1 r2 #a #t #j #n #i.
+       ClientPrompt(U, p) @ #a
+     & ClientSealed(U, 'own', cfg, e1, <pa, d, c, mo, p>) @ #a
+     & ClientDate(e1, d) @ #a
+     & not (Ex #m. Entered(d) @ #m & #m < #a)
+     & ClientRetry(U, e1, e2) @ #t & ClockOff(e1, d) @ #t
+     & GatewayServes(r2, e2, c, pa, p) @ #j
+     & Entered(d) @ #n & #t < #n
+     & GatewayServes(r1, e1, c, pa, p) @ #i & #n < #i
+     & (All e #k #l. SharedRecord(e) @ #k & SharedRecord(e) @ #l ==> #k = #l)
+     & not (Ex cc #r. RevealGatewayKey(cc) @ #r)"
+
+end

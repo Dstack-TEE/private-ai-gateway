@@ -19,8 +19,9 @@ builtins: signing, hashing
  *
  * kenc(ss, pk): X-Wing encapsulation of shared secret ss to public key pk
  * (the request's `enc`). Only the private key recovers ss.
- * ASSUMPTION: the KEM is ciphertext-binding: a different enc never yields
- * the same ss (free term algebra). OE §6 keys the replay record on enc.
+ * OE §6: the KEM binds its ciphertext (a different enc never yields the
+ * same ss); the free term algebra has this built in. The replay record is
+ * keyed on enc.
  *
  * hkey(ss, kid), hexp(ss, kid): the HPKE key schedule's AEAD key and
  * exporter secret for shared secret ss; the info string is the chunked
@@ -81,21 +82,34 @@ restriction KeysetMembership:
   "All cfg ks #i. InKeyset(cfg, ks) @ #i ==>
        (Ex y. ks = <'ks', cfg, y>) | (Ex y. ks = <'ks', y, cfg>)"
 
-/* Clock and replay records (OE §3.2 Date, §6, and the pending §6 sentence
- * "The reference gateway keeps the shared record in its control plane, and
- * each replica also keeps its own.")
+/* Clock and replay records (OE §3.2 Date, §6: the gateway decrypts, then
+ * checks Date, then records; it keeps a shared record in its control plane
+ * and each replica keeps its own; a replica that cannot reach the shared
+ * record refuses the request).
  *
  * These are trace conditions, not global restrictions. Lemmas about replay
  * state them as hypotheses. Every other lemma holds over all traces, with or
  * without them (dropping a condition only adds behaviour).
  *
- *  Clock: each Date leaves the service's window at most once (Expired); a
- *  Date is inside the window (DateOK) only before it expired, and outside
- *  (DateStale) only after.
+ *  Service clock: each Date value enters the service's 300-second window
+ *  once (Entered: the service clock is no longer more than 300 s behind it)
+ *  and leaves it once (Expired: the service clock is more than 300 s past
+ *  it), in that order. A Date is inside the window (DateOK) only between
+ *  the two events, and outside (DateStale) only before the first or after
+ *  the second.
+ *    All d #i #j. Entered(d) @ #i & Entered(d) @ #j ==> #i = #j
  *    All d #i #j. Expired(d) @ #i & Expired(d) @ #j ==> #i = #j
- *    All d #i #j. DateOK(d) @ #i & Expired(d) @ #j ==> #i < #j
- *    All d #i. DateStale(d) @ #i ==> Ex #j. Expired(d) @ #j & #j < #i
+ *    All d #i #j. Entered(d) @ #i & Expired(d) @ #j ==> #i < #j
+ *    All d #i. DateOK(d) @ #i ==> (Ex #e. Entered(d) @ #e & #e < #i)
+ *                                & not (Ex #x. Expired(d) @ #x & #x < #i)
+ *    All d #i. DateStale(d) @ #i ==> (Ex #x. Expired(d) @ #x & #x < #i)
+ *                                  | not (Ex #e. Entered(d) @ #e & #e < #i)
  *  ASSUMPTION: one service clock for all replicas.
+ *
+ *  Client clock (OE §7 date rule): the client stamps a request with its own
+ *  clock (ClientDate(enc, d) at the send) and a re-seal is recorded as
+ *  ClockOff(enc, d). How the client's clock relates to the service's is
+ *  modelled in ohttp-e2ee-reduced.spthy, where the replay lemmas are.
  *
  *  Records: a request is accepted only if the replica's own record and the
  *  shared record have not seen its enc. Records are sets; the shared record
@@ -192,7 +206,13 @@ rule Corrupt_Control_Plane:
   --[ CorruptControlPlane() ]->
     [ ]
 
-// OE §6: the service's clock moves past a Date.
+// OE §3.2, §6: the service's clock reaches a Date's window.
+rule Clock_Enter:
+    [ ]
+  --[ Entered($d) ]->
+    [ ]
+
+// OE §3.2, §6: the service's clock moves past a Date's window.
 rule Clock_Expire:
     [ ]
   --[ Expired($d) ]->
@@ -228,7 +248,7 @@ rule Client_Fetch_Report_Sealed:
         enc = kenc(css(~r), pk)
     in
     [ In(cfg), Fr(~r), Fr(~n) ]
-  --[ ClientNonce($U, ~n), OrigBody(~n),
+  --[ ClientNonce($U, ~n), OrigBody(~n), ClientDate(enc, $d),
       ClientSealed($U, 'attest', cfg, enc, req), ClientKem($U, cfg, css(~r)) ]->
     [ Out(<<enc, aenc(req, hkey(css(~r), kid), 'req')>, 'direct'>),
       ClientSent($U, 'attest', cfg, req, css(~r), '1', 'direct'),
@@ -259,7 +279,8 @@ rule Client_Send_Own_Key:
         enc = kenc(css(~r), pk)
     in
     [ !User($U, akey(~ak)), !Confirmed($U, cfg), Fr(~r), Fr(~p) ]
-  --[ ClientPrompt($U, prm(~p)), OrigBody(prm(~p)), ClientSendsSecret($U, cfg),
+  --[ ClientPrompt($U, prm(~p)), OrigBody(prm(~p)), ClientDate(enc, $d),
+      ClientSendsSecret($U, cfg),
       ClientSealed($U, 'own', cfg, enc, req), ClientKem($U, cfg, css(~r)) ]->
     [ Out(<<enc, aenc(req, hkey(css(~r), kid), 'req')>, 'direct'>),
       ClientSent($U, 'own', cfg, req, css(~r), '1', 'direct'),
@@ -275,16 +296,20 @@ rule Client_Send_Via_Relay:
         route = <$model, 'p_inf'>
     in
     [ !Confirmed($U, cfg), Fr(~r), Fr(~p) ]
-  --[ ClientPrompt($U, prm(~p)), OrigBody(prm(~p)), ClientSendsSecret($U, cfg),
+  --[ ClientPrompt($U, prm(~p)), OrigBody(prm(~p)), ClientDate(enc, $d),
+      ClientSendsSecret($U, cfg),
       ClientSealed($U, 'relay', cfg, enc, req), ClientKem($U, cfg, css(~r)) ]->
     [ Out(<<enc, aenc(req, hkey(css(~r), kid), 'req')>, route>),
       ClientSent($U, 'relay', cfg, req, css(~r), '1', route),
       !Original($U, 'relay', cfg, req, css(~r), route) ]
 
-// OE §7 bullet 3, §4.3: on a sealed date problem, re-seal the request once
-// with the response's Date, using a fresh HPKE context. Only an original
-// request (attempt '1', recorded in !Original) is re-sealed. One rule per
-// route (direct, or through a relay that holds the key).
+// OE §7 date rule, §4.3: on a sealed date problem (whose Date is inside the
+// seal), the client compares the response's Date with its own clock. If
+// they differ by more than the window, its clock is off: it re-seals once
+// with the response's Date and a fresh HPKE context (ClockOff; see the
+// client-clock condition at the top). Otherwise it treats the exchange as
+// failed and sends nothing: no rule. Only an original request (attempt '1',
+// recorded in !Original) is re-sealed. One rule per route.
 rule Client_Date_Retry_Direct:
     let cfg  = <kid, pk>
         req  = <$path, d, cred, $model, body>
@@ -295,7 +320,7 @@ rule Client_Date_Retry_Direct:
     [ ClientAccepted(U, kind, cfg, req, ss, '1', 'direct', <'date', $ds>, t),
       !Original(U, kind, cfg, req, ss, 'direct'),
       Fr(~r2) ]
-  --[ ClientRetry(U, enc, enc2), RetryBody(body), RetryCred(cred),
+  --[ ClientRetry(U, enc, enc2), ClockOff(enc, d), RetryBody(body), RetryCred(cred),
       ClientSealed(U, kind, cfg, enc2, req2), ClientKem(U, cfg, css(~r2)) ]->
     [ Out(<<enc2, aenc(req2, hkey(css(~r2), kid), 'req')>, 'direct'>),
       ClientSent(U, kind, cfg, req2, css(~r2), '2', 'direct') ]
@@ -311,7 +336,7 @@ rule Client_Date_Retry_Via_Relay:
     [ ClientAccepted(U, kind, cfg, req, ss, '1', route, <'date', $ds>, t),
       !Original(U, kind, cfg, req, ss, route),
       Fr(~r2) ]
-  --[ ClientRetry(U, enc, enc2), RetryBody(body),
+  --[ ClientRetry(U, enc, enc2), ClockOff(enc, d), RetryBody(body),
       ClientSealed(U, kind, cfg, enc2, req2), ClientKem(U, cfg, css(~r2)) ]->
     [ Out(<<enc2, aenc(req2, hkey(css(~r2), kid), 'req')>, route>),
       ClientSent(U, kind, cfg, req2, css(~r2), '2', route) ]
@@ -329,7 +354,7 @@ rule Client_Recv_First_Chunk:
     in
     [ ClientSent(U, kind, cfg, req, ss, att, route),
       In(<rn, aenc(hd, k, 'c0')>) ]
-  --[ ClientPartial(U, enc, hd), ClientFirstChunk(U, cfg, enc, rn, hd) ]->
+  --[ ClientPartial(U, enc, hd), ClientFirstChunk(U, kind, cfg, enc, rn, hd) ]->
     [ ClientHead(U, kind, cfg, req, ss, att, route, rn, hd) ]
 
 // OE §4.1, §7 bullet 4: a response is accepted only up to its authenticated
@@ -342,7 +367,7 @@ rule Client_Recv_Final_Chunk:
     [ ClientHead(U, kind, cfg, req, ss, att, route, rn, hd),
       In(aenc(tl, k, 'c1-final')) ]
   --[ ClientAccepts(U, kind, cfg, enc, req, hd, tl),
-      ClientFinalChunk(U, cfg, enc, rn, tl),
+      ClientFinalChunk(U, kind, cfg, enc, rn, tl),
       ClientAcceptsResponse(U, enc, rn, hd, tl) ]->
     [ ClientAccepted(U, kind, cfg, req, ss, att, route, hd, tl) ]
 
@@ -401,8 +426,9 @@ rule Gateway_Open_From_Relay:
 
 // OE §3.2 Date, §6: Date inside the window, then the replay records: the
 // shared record and this replica's own record each accept enc once.
-// ASSUMPTION: the Date is checked before the records, and the records are
-// updated only after the request decrypts (the spec fixes neither).
+// OE §6 fixes the order: decrypt, then check Date, then record. A replica
+// that cannot reach the shared record refuses the request, so every accept
+// goes through the shared record.
 rule Gateway_Accept:
     let cfg = <kid, pk>
         enc = kenc(ss, pk)
@@ -413,7 +439,8 @@ rule Gateway_Accept:
     [ GatewayFresh(r, chan, outer, cfg, ss, req) ]
 
 // OE §4.3 row 3, §6: Date outside the window: a sealed date problem with the
-// service's current Date $ds. The request never reaches the API.
+// service's current Date $ds inside the seal. The request never reaches
+// the API.
 rule Gateway_Date_Problem:
     let cfg = <kid, pk>
         enc = kenc(ss, pk)
@@ -770,7 +797,7 @@ lemma exec_truncated_stream [heuristic={combine}]:
      & (Ex #q. QuotedPlaintext(ks, n) @ #q)
      & ClientSealed(U, 'own', cfg, enc, req) @ #s
      & GatewaySent(enc, rn, req, hd, tl) @ #g
-     & ClientFirstChunk(U, cfg, enc, rn, hd) @ #j
+     & ClientFirstChunk(U, 'own', cfg, enc, rn, hd) @ #j
      & not (Ex hd2 tl2 #k. ClientAccepts(U, 'own', cfg, enc, req, hd2, tl2) @ #k)
      & not (Ex c #r. RevealGatewayKey(c) @ #r)
      & not (Ex X e1 e2 #t. ClientRetry(X, e1, e2) @ #t)"
@@ -797,28 +824,9 @@ lemma exec_dishonest_cp_two_replicas [heuristic={combine}]:
      & not (#i = #j)
      & (All r e #a #b. ReplicaRecord(r, e) @ #a & ReplicaRecord(r, e) @ #b ==> #a = #b)"
 
-// OE §6, §7 bullet 3, §9 "No replay": FINDING 1. With an honest shared
-// record, an honest clock and no key reveal, one client request runs twice:
-// the adversary withholds the first response, replays the request after its
-// Date has left the window, and delivers the resulting sealed date problem;
-// the client re-seals and the request runs again.
-lemma date_retry_runs_request_twice [heuristic={combine}]:
-  exists-trace
-  "Ex U cfg p pa c d mo ds e1 e2 r1 r2 #a #i #x #st #t #j.
-       ClientPrompt(U, p) @ #a
-     & GatewayServes(r1, e1, c, pa, p) @ #i
-     & Expired(d) @ #x
-     & DateStale(d) @ #st
-     & GatewayDateProblem(e1, ds) @ #st
-     & ClientRetry(U, e1, e2) @ #t
-     & GatewayServes(r2, e2, c, pa, p) @ #j
-     & #i < #x & #x < #st & #st < #t & #t < #j
-     & ClientSealed(U, 'own', cfg, e1, <pa, d, c, mo, p>) @ #a
-     & (All e #k #l. SharedRecord(e) @ #k & SharedRecord(e) @ #l ==> #k = #l)
-     & (All dd #k #l. Expired(dd) @ #k & Expired(dd) @ #l ==> #k = #l)
-     & (All dd #k #l. DateOK(dd) @ #k & Expired(dd) @ #l ==> #k < #l)
-     & (All dd #k. DateStale(dd) @ #k ==> Ex #l. Expired(dd) @ #l & #l < #k)
-     & not (Ex cc #r. RevealGatewayKey(cc) @ #r)"
+// OE §7 date rule and §9 No replay for prompts: see ohttp-e2ee-reduced.spthy
+// (two-sided rule attacks, one-sided rule proof). The lemmas with the clock
+// conditions did not finish here within the limits.
 
 /* ===========================================================================
  * Security lemmas
@@ -873,15 +881,8 @@ lemma relay_api_key_secrecy [reuse, heuristic={ohttp}]:
   "All R rk #i. RelayKey(R, rk) @ #i ==>
        not (Ex #k. K(rk) @ #k) | (Ex #c. CorruptRelay(R) @ #c)"
 
-// OE §9 Confidentiality: the response produced for a client's request is
-// readable only by the client, unless the key is revealed.
-// NOT PROVEN within the run limits (README).
-lemma response_secrecy [heuristic={auth}]:
-  "All U kind cfg enc req o1 o2 #i #j #w.
-       ClientSealed(U, kind, cfg, enc, req) @ #i & GatewayOutput(enc, o1, o2) @ #j
-     & WorkloadKey(cfg) @ #w ==>
-       (not (Ex #k. K(o1) @ #k) & not (Ex #k. K(o2) @ #k))
-     | (Ex #r. RevealGatewayKey(cfg) @ #r)"
+// OE §9 Confidentiality of responses: proved in ohttp-e2ee-reduced.spthy
+// (response_secrecy), see README.
 
 // OE §9 Integrity (request side): the workload opens exactly the request the
 // client sealed.
@@ -895,16 +896,41 @@ lemma request_integrity [reuse, heuristic={auth}]:
 
 // OE §4, §4.1: each chunk a client opens under a workload key's request was
 // sent by the workload for that request with that response nonce. Proved per
-// chunk and reused below.
-lemma first_chunk_origin [reuse, heuristic={resp}]:
+// chunk and per kind of request (report fetch, own key, via a relay), which
+// together cover every request a client sends, and reused below.
+lemma first_chunk_origin_attest [reuse, heuristic={resp}]:
   "All U cfg enc rn hd #i #a.
-       ClientFirstChunk(U, cfg, enc, rn, hd) @ #i & WorkloadKey(cfg) @ #a ==>
+       ClientFirstChunk(U, 'attest', cfg, enc, rn, hd) @ #i & WorkloadKey(cfg) @ #a ==>
        (Ex req tl #j. GatewaySent(enc, rn, req, hd, tl) @ #j & #j < #i)
      | (Ex #r. RevealGatewayKey(cfg) @ #r)"
 
-lemma final_chunk_origin [reuse, heuristic={resp_final}]:
+lemma first_chunk_origin_own [reuse, heuristic={resp}]:
+  "All U cfg enc rn hd #i #a.
+       ClientFirstChunk(U, 'own', cfg, enc, rn, hd) @ #i & WorkloadKey(cfg) @ #a ==>
+       (Ex req tl #j. GatewaySent(enc, rn, req, hd, tl) @ #j & #j < #i)
+     | (Ex #r. RevealGatewayKey(cfg) @ #r)"
+
+lemma first_chunk_origin_relay [reuse, heuristic={resp}]:
+  "All U cfg enc rn hd #i #a.
+       ClientFirstChunk(U, 'relay', cfg, enc, rn, hd) @ #i & WorkloadKey(cfg) @ #a ==>
+       (Ex req tl #j. GatewaySent(enc, rn, req, hd, tl) @ #j & #j < #i)
+     | (Ex #r. RevealGatewayKey(cfg) @ #r)"
+
+lemma final_chunk_origin_attest [reuse, heuristic={resp_final}]:
   "All U cfg enc rn tl #i #a.
-       ClientFinalChunk(U, cfg, enc, rn, tl) @ #i & WorkloadKey(cfg) @ #a ==>
+       ClientFinalChunk(U, 'attest', cfg, enc, rn, tl) @ #i & WorkloadKey(cfg) @ #a ==>
+       (Ex req hd #j. GatewaySent(enc, rn, req, hd, tl) @ #j & #j < #i)
+     | (Ex #r. RevealGatewayKey(cfg) @ #r)"
+
+lemma final_chunk_origin_own [reuse, heuristic={resp_final}]:
+  "All U cfg enc rn tl #i #a.
+       ClientFinalChunk(U, 'own', cfg, enc, rn, tl) @ #i & WorkloadKey(cfg) @ #a ==>
+       (Ex req hd #j. GatewaySent(enc, rn, req, hd, tl) @ #j & #j < #i)
+     | (Ex #r. RevealGatewayKey(cfg) @ #r)"
+
+lemma final_chunk_origin_relay [reuse, heuristic={resp_final}]:
+  "All U cfg enc rn tl #i #a.
+       ClientFinalChunk(U, 'relay', cfg, enc, rn, tl) @ #i & WorkloadKey(cfg) @ #a ==>
        (Ex req hd #j. GatewaySent(enc, rn, req, hd, tl) @ #j & #j < #i)
      | (Ex #r. RevealGatewayKey(cfg) @ #r)"
 
@@ -979,20 +1005,8 @@ lemma no_replay_per_replica:
         GatewayServes(r, enc, c1, p1, b1) @ #i
       & GatewayServes(r, enc, c2, p2, b2) @ #j ==> #i = #j)"
 
-// OE §9 "Each request runs at most once", read as: the prompt of one client
-// request reaches the API at most once (honest shared record, no key
-// reveal). With the re-seal of OE §7 bullet 3 this fails
-// (date_retry_runs_request_twice, README finding 1). This lemma states the
-// property without re-seals. NOT PROVEN within the run limits (README).
-lemma request_runs_at_most_once_without_retry [heuristic={combine}]:
-  "(All e #a #b. SharedRecord(e) @ #a & SharedRecord(e) @ #b ==> #a = #b)
- & not (Ex U e1 e2 #t. ClientRetry(U, e1, e2) @ #t)
- & not (Ex c #r. RevealGatewayKey(c) @ #r)
- ==>
-   (All U p r1 r2 e1 e2 c1 c2 p1 p2 #a #i #j.
-      ClientPrompt(U, p) @ #a
-    & GatewayServes(r1, e1, c1, p1, p) @ #i
-    & GatewayServes(r2, e2, c2, p2, p) @ #j ==> #i = #j)"
+// OE §9 "Each request runs at most once" for prompts, with the §7 date
+// rule: see ohttp-e2ee-reduced.spthy.
 
 // --- Relay headers (OE §5.1, §9 Integrity) ---------------------------------
 
