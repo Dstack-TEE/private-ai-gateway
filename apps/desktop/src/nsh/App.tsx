@@ -1,6 +1,11 @@
 import { cleanup, colorScheme, effect, Image, mount, Scroll, signal, Text, View, windowSize } from "nsh";
 import { Application, currentWindow, Tray, Window } from "nsh/desktop";
-import { Button } from "nsh/base";
+import { Button, Switch } from "nsh/base";
+import overview from "./icons/overview.svg";
+import agents from "./icons/agents.svg";
+import usage from "./icons/usage.svg";
+import models from "./icons/models.svg";
+import settings from "./icons/settings.svg";
 import lightIcon from "../renderer/brand/app-icon-light.png";
 import darkIcon from "../renderer/brand/app-icon-dark.png";
 import protectedIcon from "../../assets/tray/protected.png";
@@ -15,13 +20,26 @@ import { startUpdates } from "./settings/update-state";
 import { Settings } from "./Settings";
 
 const titles = { overview: "Overview", agents: "Agents", usage: "Usage", models: "Models", settings: "Settings" };
-const compact = () => windowSize().width < 720;
+const compact = () => windowSize().width <= 620;
+const sidebarWidth = () => {
+  const width = windowSize().width;
+  if (width <= 440) return 56;
+  if (width <= 620) return 68;
+  return width <= 780 ? 154 : 196;
+};
+
+const icons = { overview, agents, usage, models, settings };
 
 function Brand() {
   return (
-    <View class="flex-row items-center gap-2">
+    <View class="h-[38px] flex-row items-center gap-2" classList={{ "justify-center": compact() }}>
       <Image src={colorScheme() === "dark" ? darkIcon : lightIcon} class="h-9 w-9" />
-      <Text class="text-base font-semibold text-slate-950 dark:text-white">Private AI Proxy</Text>
+      <If when={!compact()}>
+        <View class="flex-1 gap-0.5">
+          <Text class="text-sm font-semibold text-neutral-950 dark:text-white">Private AI Proxy</Text>
+          <Text class="text-xs text-neutral-600 dark:text-neutral-400">by dstack TEE</Text>
+        </View>
+      </If>
     </View>
   );
 }
@@ -43,12 +61,15 @@ function Login() {
   }
   return (
     <View class="flex-1 items-center justify-center px-5">
-      <View class="w-full max-w-sm">
-        <Card>
-          <Brand />
-          <Field label="Web UI password" value={password()} onChange={password.set} onSubmit={submit} secret />
-          <Action label={busy() ? "Signing in…" : "Sign in"} kind="primary" onPress={submit} disabled={busy() || !password()} />
-        </Card>
+      <View class="w-full max-w-sm gap-7 rounded-[26px] border border-neutral-200 bg-white p-6 shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
+        <View class="gap-3">
+          <Image src={colorScheme() === "dark" ? darkIcon : lightIcon} class="size-10" />
+          <Text class="text-lg font-medium text-neutral-950 dark:text-white">Sign in to Private AI Proxy</Text>
+          <Muted text="Enter the web UI password." />
+        </View>
+        <Field autoFocus label="Password" value={password()} onChange={password.set} onSubmit={submit} secret />
+        <Action label={busy() ? "Signing in…" : "Sign In"} kind="primary" onPress={submit} disabled={busy() || !password()} />
+        <Text class="text-sm text-neutral-600 dark:text-neutral-400">Find the password in the desktop app under Settings › Web UI, or run <Text class="font-mono text-xs">pap web-ui password show</Text>.</Text>
       </View>
     </View>
   );
@@ -56,21 +77,47 @@ function Login() {
 
 function Navigation() {
   return (
-    <View class="gap-1 border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900"
-      classList={{ "flex-row flex-wrap border-b": compact(), "w-56 border-r": !compact() }}>
-      <If when={!compact()}><View class="px-2 py-4"><Brand /></View></If>
+    <View style={{ width: sidebarWidth() }} class="gap-0.5 border-r border-neutral-200 bg-neutral-50 px-2 py-3 dark:border-neutral-800 dark:bg-neutral-900">
+      <View class="mb-5 mx-1.5"><Brand /></View>
       <Each of={pages}>{(item) => (
-        <Button onPress={() => navigate(item())} selected={page() === item()}
-          class="rounded-lg px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800"
-          classList={{ "bg-indigo-50 dark:bg-indigo-950": page() === item() }}>
-          <Text class="font-medium text-sm" classList={{
-            "text-indigo-700 dark:text-indigo-300": page() === item(),
-            "text-slate-700 dark:text-slate-300": page() !== item(),
-          }}>{titles[item()]}</Text>
+        <Button onPress={() => navigate(item())} selected={page() === item()} accessibilityLabel={titles[item()]}
+          class="h-9 flex-row items-center gap-2 rounded-[14px] px-3 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+          classList={{ "bg-neutral-100 dark:bg-neutral-800": page() === item(), "justify-center": compact() }}>
+          <Image src={icons[item()]} style={{ width: 16, height: 16, tintColor: colorScheme() === "dark" ? "#fafafa" : "#171717" }} />
+          <If when={!compact()}><Text class="text-sm text-neutral-950 dark:text-neutral-50">{titles[item()]}</Text></If>
         </Button>
       )}</Each>
-      <If when={!compact()}><View class="flex-1" /></If>
-      <If when={isWeb}><Action label="Sign out" onPress={signOut} /></If>
+    </View>
+  );
+}
+
+const pending = signal(false);
+async function toggle() {
+  if (pending()) return;
+  pending.set(true);
+  try {
+    const { operation } = state().protection.action;
+    if (operation === "setUpProfile") {
+      if (!isWeb) Window.get("main")?.focus();
+      navigate("settings", "profile-setup");
+      return;
+    }
+    if (operation === "stop") await api.stop();
+    else await api.start(state().config);
+    await refresh();
+  } catch (error) {
+    report(error);
+  } finally {
+    pending.set(false);
+  }
+}
+
+function ProtectionHeader() {
+  return (
+    <View class="flex-row items-center gap-2">
+      <Text class="text-xs font-semibold text-neutral-600 dark:text-neutral-400">{state().protection.title}</Text>
+      <Switch checked={state().protection.action.operation === "stop"} accessibilityLabel="Protection"
+        disabled={pending() || !state().protection.action.enabled} onChange={toggle} />
     </View>
   );
 }
@@ -80,22 +127,6 @@ function Desktop() {
   function show(target: Page) {
     win.focus();
     navigate(target);
-  }
-  async function toggle() {
-    try {
-      const { operation } = state().protection.action;
-      if (operation === "setUpProfile") {
-        win.focus();
-        navigate("settings", "profiles");
-        return;
-      }
-      if (operation === "stop") await api.stop();
-      else await api.start(state().config);
-      await refresh();
-    } catch (error) {
-      win.focus();
-      report(error);
-    }
   }
   cleanup(Application.on("reopen", () => win.focus()));
   cleanup(win.on("closePress", () => {
@@ -109,7 +140,7 @@ function Desktop() {
       onClick: () => win.focus(),
       menu: [
         { label: "Show Private AI Proxy", onSelect: () => win.focus() },
-        { label: protection.action.label, disabled: !protection.action.enabled, onSelect: toggle },
+        { label: protection.action.label, disabled: pending() || !protection.action.enabled, onSelect: toggle },
         { type: "separator" },
         ...pages.map((target) => ({ label: titles[target], onSelect: () => show(target) })),
         { type: "separator" },
@@ -124,11 +155,15 @@ function Workspace() {
   cleanup(startUpdates());
   if (!isWeb) Desktop();
   return (
-    <View class="flex-1" classList={{ "flex-row": !compact() }}>
+    <View class="flex-1 flex-row">
       <Navigation />
-      <Scroll class="flex-1">
-        <View class="mx-auto w-full max-w-5xl gap-5 p-4 md:p-8">
-          <Text class="text-2xl font-semibold text-slate-950 dark:text-white">{titles[page()]}</Text>
+      <View class="flex-1">
+        <View class="h-14 flex-row items-center justify-between gap-2 px-3 pt-2 md:px-6">
+          <Text class="text-xl font-semibold text-neutral-950 dark:text-white">{titles[page()]}</Text>
+          <If when={page() !== "overview"}><ProtectionHeader /></If>
+        </View>
+        <Scroll class="flex-1">
+          <View class="gap-4 px-3 py-4 md:px-6">
           <If when={state().backendConnected === false}>
             <Card title="Background service unavailable">
               <Muted text={state().error ?? "Reconnect to refresh the proxy status."} />
@@ -140,8 +175,10 @@ function Workspace() {
           <If when={page() === "usage"}><Usage /></If>
           <If when={page() === "models"}><Models /></If>
           <If when={page() === "settings"}><Settings /></If>
-        </View>
-      </Scroll>
+            <If when={isWeb && page() === "settings"}><Action label="Sign Out" onPress={signOut} /></If>
+          </View>
+        </Scroll>
+      </View>
     </View>
   );
 }
@@ -156,9 +193,9 @@ function App() {
     dispose = initialize();
   };
   return (
-    <View class="flex-1 bg-slate-50 dark:bg-slate-950">
+    <View class="flex-1 bg-white dark:bg-neutral-950">
       <If when={notice()}>
-        <View class="flex-row items-center gap-2 bg-indigo-50 px-4 py-2 dark:bg-indigo-950">
+        <View class="flex-row items-center gap-2 bg-neutral-50 px-4 py-2 dark:bg-neutral-900">
           <View class="flex-1"><Muted text={notice()} /></View>
           <Action label="Dismiss" onPress={() => notify("")} />
         </View>

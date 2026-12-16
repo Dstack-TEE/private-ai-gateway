@@ -1,4 +1,4 @@
-import { Application } from "nsh/desktop";
+import { Application, Window } from "nsh/desktop";
 let PapHost: typeof import("pap-host").PapHost;
 import { createDesktopApi, type Backend, type UiPlatform, type UiTransport } from "../renderer/backends/create-api";
 import { UNAVAILABLE_STATE } from "../shared/contracts";
@@ -42,6 +42,13 @@ function eventStream(onProgress: (event: DownloadEvent) => void): UiTransport["s
 export async function createBackend(): Promise<Backend> {
   PapHost = (await import("pap-host")).PapHost;
   let download: ((event: DownloadEvent) => void) | undefined;
+  async function closeWindow() {
+    const tray = await invoke<boolean>("tray_available");
+    const main = Window.get("main");
+    if (tray) main?.hide();
+    else main?.minimize();
+  }
+  if (await invoke<boolean>("started_at_login")) await closeWindow();
   const subscribe = eventStream((event) => download?.(event));
   const transport: UiTransport = { call: (method, ...[params]) => invoke(method, params), subscribe };
   const platform: UiPlatform = {
@@ -67,7 +74,7 @@ export async function createBackend(): Promise<Backend> {
     onNavigate: () => () => undefined,
     onActionFailure: () => () => undefined,
     onCheckForUpdates: (listener) => subscribe("pap://check-for-updates", listener),
-    closeWindow: () => invoke("close_window"),
+    closeWindow,
     quit: async () => Application.quit(),
     relaunch: () => invoke("relaunch_app"),
     copyText: (text, secret = false) => invoke("copy_text", { text, secret }),

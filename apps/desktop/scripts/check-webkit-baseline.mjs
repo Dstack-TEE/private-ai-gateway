@@ -38,10 +38,10 @@ try {
     await page.emulateMedia({ colorScheme });
     for (const width of [390, 768, 1280]) {
       await page.setViewportSize({ width, height: 820 });
-      await page.getByRole("button", { name: "Sign in", exact: true }).waitFor({ timeout: 15000 });
+      await page.getByRole("button", { name: "Sign In", exact: true }).waitFor({ timeout: 15000 });
       const password = page.locator('input[type="password"]');
       await password.fill("test");
-      await page.getByRole("button", { name: "Sign in", exact: true }).click();
+      await page.getByRole("button", { name: "Sign In", exact: true }).click();
       await page.getByRole("button", { name: "Dismiss", exact: true }).click();
     }
   }
