@@ -77,6 +77,7 @@ impl Control {
             prefix_hash: None,
             session_kind: None,
             started: Instant::now(),
+            relay: None,
         }
     }
     async fn captured(&self) -> Value {

@@ -96,6 +96,8 @@ pub(crate) struct StreamReport {
     pub prefix_hash: Option<String>,
     pub session_kind: Option<SessionKind>,
     pub started: Instant,
+    /// The relay paying for the request, told the usage as it is observed.
+    pub relay: Option<super::Relay>,
 }
 
 impl StreamReport {
@@ -243,6 +245,20 @@ impl AccountingState {
             prices,
         )))
     }
+    /// The latest usage as the client's endpoint reports it, priced.
+    fn client_usage(&self) -> Option<Value> {
+        let mut usage = self.projected_usage(self.destination)?;
+        filter_observed_usage(
+            Some(&mut usage),
+            self.destination,
+            Some(&self.report.endpoint),
+        );
+        response_transform::normalize_reasoning_usage_value(&mut usage);
+        if let Some(cost) = self.price() {
+            usage["cost"] = cost;
+        }
+        Some(usage)
+    }
     fn projected_usage(&self, destination: SseProtocol) -> Option<Value> {
         let usage = self.last_usage.as_ref()?;
         if self.source == Some(destination) {
@@ -305,6 +321,23 @@ impl AccountingHandle {
             }
         }
         state.last_usage = Some(usage);
+        if let Some(relay) = &state.report.relay {
+            if let Some(usage) = state.client_usage() {
+                relay.report_usage(usage);
+            }
+        }
+    }
+    /// Tell the paying relay how the stream failed, in the service's error
+    /// classification: the type for its status, narrowed by its class.
+    pub(crate) fn report_relay_failure(&self, failure: StreamFailure) {
+        let state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(relay) = &state.report.relay {
+            let surface = super::errors::surface_for_path(&state.report.endpoint);
+            relay.report_error(
+                super::errors::error_type(surface, failure.status),
+                serde_json::json!(failure.class),
+            );
+        }
     }
     pub fn selected(
         &self,

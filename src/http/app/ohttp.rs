@@ -1,6 +1,7 @@
 //! The OHTTP E2EE (v3) gateway at `/.well-known/ohttp-gateway`
 //! (`spec/ohttp-e2ee.md`). It decrypts a sealed Binary HTTP request, serves it
-//! through the API router in-process, and seals the response back.
+//! through the API router in-process, and seals the response back. A relay
+//! that holds the API key gets the sealed response as an event stream (§5).
 
 use std::future::Future;
 use std::io::{self, Cursor};
@@ -17,10 +18,11 @@ use axum::{
     routing::get,
     Router,
 };
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use futures_util::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use futures_util::Stream;
+use futures_util::{Stream, StreamExt, TryStreamExt};
 use http_body_util::{BodyExt, LengthLimitError, Limited};
-use serde_json::json;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tower::ServiceExt as _;
 use tower_http::cors::CorsLayer;
@@ -28,11 +30,13 @@ use tower_http::cors::CorsLayer;
 use super::backend::generate_request_id;
 use super::rejected_body::discard_before_reply;
 use super::util::{has_e2ee_headers, normalize_host_domain, request_host_domain};
-use super::{is_inference_route, stamp_aci_headers, AppState, MAX_REQUEST_BODY_BYTES};
+use super::{is_inference_route, stamp_aci_headers, AppState, RequestId, MAX_REQUEST_BODY_BYTES};
 use crate::aci::ohttp::{OhttpGatewayKey, OHTTP_REQUEST_HEADER_LEN};
 use crate::aggregator::service::{AciService, OhttpDateOutsideWindow};
 use crate::middleware::errors::{error_response, error_type, replay_detected, Surface};
-use crate::middleware::{apply_request_id_header, audio, image_edits, Middleware, SeenRequest};
+use crate::middleware::{
+    apply_request_id_header, audio, image_edits, Middleware, Relay, SeenRequest,
+};
 
 /// Where the gateway serves requests and its key configurations (RFC 9540).
 pub const OHTTP_GATEWAY_PATH: &str = "/.well-known/ohttp-gateway";
@@ -45,6 +49,27 @@ const KEYS: &str = "application/ohttp-keys";
 const PROBLEM_JSON: &str = "application/problem+json";
 const PROBLEM_OHTTP_KEY: &str = "https://iana.org/assignments/http-problem-types#ohttp-key";
 const PROBLEM_DATE: &str = "https://iana.org/assignments/http-problem-types#date";
+const EVENT_STREAM: &str = "text/event-stream";
+
+/// The relay headers of a relay that holds the API key (§5.1).
+const E2EE_MODEL: HeaderName = HeaderName::from_static("e2ee-model");
+const E2EE_PATH: HeaderName = HeaderName::from_static("e2ee-path");
+/// The inference endpoints a relay's API key reaches (§3.3).
+const RELAY_PATHS: [&str; 11] = [
+    "/v1/chat/completions",
+    "/v1/completions",
+    "/v1/responses",
+    "/v1/messages",
+    "/v1/systemone",
+    "/v1/embeddings",
+    "/v1/rerank",
+    "/v1/images/generations",
+    "/v1/images/edits",
+    "/v1/audio/speech",
+    "/v1/audio/transcriptions",
+];
+/// How long a relay's event stream stays silent before a keep-alive (§5.2).
+const RELAY_KEEP_ALIVE: Duration = Duration::from_secs(15);
 
 /// Cap on a sealed request: the largest body any endpoint accepts (image
 /// edits) plus sealing overhead, so each endpoint's own limit applies after
@@ -130,12 +155,17 @@ async fn gateway(
         let refusal = StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
         return discard_before_reply(&headers, body, MAX_REQUEST_BODY_BYTES, refusal).await;
     };
-    // Relays that hold the API key (spec §5) are not served: refuse any outer
-    // credential before reading the request.
-    if headers.contains_key(header::AUTHORIZATION) {
-        let refusal = StatusCode::BAD_REQUEST.into_response();
-        return discard_before_reply(&headers, body, MAX_REQUEST_BODY_BYTES, refusal).await;
-    }
+    // An outer credential makes this a relay's request (§5.1), which only the
+    // chunked form can answer with its event stream.
+    let relayed = if headers.contains_key(header::AUTHORIZATION) {
+        if form == Form::Whole {
+            let refusal = StatusCode::BAD_REQUEST.into_response();
+            return discard_before_reply(&headers, body, MAX_REQUEST_BODY_BYTES, refusal).await;
+        }
+        Some(Relayed::from_headers(&headers))
+    } else {
+        None
+    };
     let sealed = match Limited::new(body, MAX_SEALED_REQUEST_BYTES).collect().await {
         Ok(collected) => collected.to_bytes(),
         Err(err) if err.is::<LengthLimitError>() => {
@@ -151,8 +181,52 @@ async fn gateway(
     }
     let host = request_host_domain(&headers);
     match form {
-        Form::Chunked => serve_chunked(gateway, host, sealed).await,
+        Form::Chunked => serve_chunked(gateway, host, sealed, relayed).await,
         Form::Whole => serve_whole(gateway, host, sealed),
+    }
+}
+
+/// A request from a relay that holds the API key (§5).
+struct Relayed {
+    /// The id the service gives the request, reported on the first event.
+    request_id: String,
+    /// `None` unless `Authorization` and each relay header came exactly once.
+    credential: Option<RelayCredential>,
+}
+
+struct RelayCredential {
+    authorization: HeaderValue,
+    path: HeaderValue,
+    /// Carries `E2EE-Model` to the endpoint, and the usage back.
+    relay: Relay,
+}
+
+impl Relayed {
+    fn from_headers(headers: &HeaderMap) -> Self {
+        let single = |name: HeaderName| {
+            let mut values = headers.get_all(name).iter();
+            match (values.next(), values.next()) {
+                (Some(value), None) => Some(value.clone()),
+                _ => None,
+            }
+        };
+        let request_id = generate_request_id();
+        let credential = match (
+            single(header::AUTHORIZATION),
+            single(E2EE_MODEL),
+            single(E2EE_PATH),
+        ) {
+            (Some(authorization), Some(model), Some(path)) => Some(RelayCredential {
+                authorization,
+                path,
+                relay: Relay::new(request_id.clone(), model),
+            }),
+            _ => None,
+        };
+        Self {
+            request_id,
+            credential,
+        }
     }
 }
 
@@ -194,6 +268,7 @@ async fn serve_chunked(
     gateway: Arc<OhttpGateway>,
     host: Option<String>,
     sealed: Bytes,
+    relayed: Option<Relayed>,
 ) -> Response {
     let mut request = gateway.server.clone().decapsulate_stream(&sealed[..]);
     let mut plain = Vec::new();
@@ -207,15 +282,41 @@ async fn serve_chunked(
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     let replay_id = replay_id(&gateway, &sealed);
-    let response = async move { gateway.open(host.as_deref(), plain, replay_id).await };
+    let sealer = ChunkSealer { writer, sink };
+    let Some(relayed) = relayed else {
+        let response = async move { gateway.open(host.as_deref(), plain, replay_id, None).await };
+        return (
+            [
+                (header::CONTENT_TYPE, CHUNKED_RESPONSE),
+                (HeaderName::from_static("incremental"), "?1"),
+                // Like the gateway's other streams: tells buffering reverse proxies not to.
+                (HeaderName::from_static("x-accel-buffering"), "no"),
+            ],
+            Body::from_stream(sealed_chunks(sealer, response)),
+        )
+            .into_response();
+    };
+    let request_id = relayed.request_id.clone();
+    let relay = relayed
+        .credential
+        .as_ref()
+        .map(|credential| credential.relay.clone());
+    let response = async move {
+        gateway
+            .open(host.as_deref(), plain, replay_id, Some(&relayed))
+            .await
+    };
     (
         [
-            (header::CONTENT_TYPE, CHUNKED_RESPONSE),
-            (HeaderName::from_static("incremental"), "?1"),
-            // Like the gateway's other streams: tells buffering reverse proxies not to.
+            (header::CONTENT_TYPE, EVENT_STREAM),
+            (header::CACHE_CONTROL, "no-cache"),
             (HeaderName::from_static("x-accel-buffering"), "no"),
         ],
-        Body::from_stream(sealed_chunks(ChunkSealer { writer, sink }, response)),
+        Body::from_stream(relay_events(
+            sealed_pieces(sealer, response),
+            request_id,
+            relay,
+        )),
     )
         .into_response()
 }
@@ -225,7 +326,7 @@ fn serve_whole(gateway: Arc<OhttpGateway>, host: Option<String>, sealed: Bytes) 
         return ohttp_key_problem();
     };
     let replay_id = replay_id(&gateway, &sealed);
-    let response = async move { gateway.open(host.as_deref(), plain, replay_id).await };
+    let response = async move { gateway.open(host.as_deref(), plain, replay_id, None).await };
     (
         [(header::CONTENT_TYPE, RESPONSE)],
         Body::from_stream(sealed_whole(sealer, response)),
@@ -233,18 +334,37 @@ fn serve_whole(gateway: Arc<OhttpGateway>, host: Option<String>, sealed: Bytes) 
         .into_response()
 }
 
-/// The chunked response body: the nonce at once, then the inner response as
-/// an indeterminate-length Binary HTTP message, sealed as it is produced. A
-/// failing inner body ends the stream without the final chunk, so the client
-/// rejects the response.
-fn sealed_chunks(
+/// One step of sealing a chunked response.
+enum Piece {
+    /// The response nonce, sent before the inner response exists.
+    Nonce(Bytes),
+    /// The inner response's status and headers, sealed by the chunks that follow.
+    Head(StatusCode, HeaderMap),
+    /// Inner body content, sealed by the chunks that follow.
+    Content(Bytes),
+    /// The inner body is complete; the chunks that follow seal its end.
+    End,
+    /// One sealed chunk with its length prefix.
+    Chunk(Bytes),
+    /// The final chunk.
+    Final(Bytes),
+}
+
+/// Seal the inner response as an indeterminate-length Binary HTTP message, as
+/// it is produced. A failing inner body ends the pieces without the final
+/// chunk, so the client rejects the response.
+fn sealed_pieces(
     mut sealer: ChunkSealer,
     response: impl Future<Output = Response> + Send + 'static,
-) -> impl Stream<Item = io::Result<Bytes>> + Send + 'static {
+) -> impl Stream<Item = io::Result<Piece>> + Send + 'static {
     async_stream::try_stream! {
-        yield sealer.nonce().await?;
+        yield Piece::Nonce(sealer.nonce().await?);
         let (parts, mut body) = response.await.into_parts();
-        yield sealer.seal(&response_head(parts.status, &parts.headers)).await?;
+        let head = response_head(parts.status, &parts.headers);
+        yield Piece::Head(parts.status, parts.headers);
+        for chunk in sealer.seal(&head).await? {
+            yield Piece::Chunk(chunk);
+        }
         let mut trailers = HeaderMap::new();
         while let Some(frame) = body.frame().await {
             let frame = frame.map_err(io::Error::other)?;
@@ -254,7 +374,10 @@ fn sealed_chunks(
                     let mut content = Vec::with_capacity(data.len() + 8);
                     put_varint(&mut content, data.len() as u64);
                     content.extend_from_slice(&data);
-                    yield sealer.seal(&content).await?;
+                    yield Piece::Content(data);
+                    for chunk in sealer.seal(&content).await? {
+                        yield Piece::Chunk(chunk);
+                    }
                 }
                 Err(frame) => {
                     if let Ok(fields) = frame.into_trailers() {
@@ -263,12 +386,130 @@ fn sealed_chunks(
                 }
             }
         }
+        yield Piece::End;
         // Content terminator, then the trailer section.
         let mut tail = vec![0];
         put_fields(&mut tail, &trailers);
         put_varint(&mut tail, 0);
-        yield sealer.finish(&tail).await?;
+        for chunk in sealer.seal(&tail).await? {
+            yield Piece::Chunk(chunk);
+        }
+        yield Piece::Final(sealer.finish().await?);
     }
+}
+
+/// The chunked response body (§4): the nonce at once, then each chunk as it
+/// is sealed.
+fn sealed_chunks(
+    sealer: ChunkSealer,
+    response: impl Future<Output = Response> + Send + 'static,
+) -> impl Stream<Item = io::Result<Bytes>> + Send + 'static {
+    sealed_pieces(sealer, response).try_filter_map(|piece| {
+        std::future::ready(Ok(match piece {
+            Piece::Nonce(bytes) | Piece::Chunk(bytes) | Piece::Final(bytes) => Some(bytes),
+            Piece::Head(..) | Piece::Content(_) | Piece::End => None,
+        }))
+    })
+}
+
+/// The event stream of a relay that holds the API key (§5.2): one event per
+/// sealed chunk, the first prefixed with the nonce and carrying the status
+/// and request id, each carrying the usage and error once known.
+fn relay_events(
+    pieces: impl Stream<Item = io::Result<Piece>> + Send + 'static,
+    request_id: String,
+    relay: Option<Relay>,
+) -> impl Stream<Item = io::Result<Bytes>> + Send + 'static {
+    async_stream::try_stream! {
+        let mut pieces = std::pin::pin!(pieces);
+        let mut nonce = Bytes::new();
+        let mut status = None;
+        // An error response's body so far, and whether it is an RFC 9457 problem.
+        let mut error_body: Option<(Vec<u8>, bool)> = None;
+        let mut error = None;
+        loop {
+            let piece = match tokio::time::timeout(RELAY_KEEP_ALIVE, pieces.next()).await {
+                Err(_) => {
+                    yield Bytes::from_static(b": keep-alive\n\n");
+                    continue;
+                }
+                Ok(None) => break,
+                Ok(Some(piece)) => piece?,
+            };
+            let (chunk, last) = match piece {
+                Piece::Nonce(bytes) => {
+                    nonce = bytes;
+                    continue;
+                }
+                Piece::Head(head, headers) => {
+                    status = Some(head);
+                    if head.is_client_error() || head.is_server_error() {
+                        error_body = Some((Vec::new(), is_problem(&headers)));
+                    }
+                    continue;
+                }
+                Piece::Content(data) => {
+                    if let Some((body, _)) = &mut error_body {
+                        body.extend_from_slice(&data);
+                    }
+                    continue;
+                }
+                Piece::End => {
+                    error = error_body
+                        .take()
+                        .and_then(|(body, problem)| error_class(&body, problem));
+                    continue;
+                }
+                Piece::Chunk(bytes) => (bytes, false),
+                Piece::Final(bytes) => (bytes, true),
+            };
+            let mut wire = std::mem::take(&mut nonce).to_vec();
+            wire.extend_from_slice(&chunk);
+            let mut event = serde_json::Map::new();
+            event.insert("chunk".into(), BASE64.encode(wire).into());
+            if let Some(status) = status.take() {
+                event.insert("status".into(), status.as_u16().into());
+                event.insert("request_id".into(), request_id.clone().into());
+            }
+            if let Some(usage) = relay.as_ref().and_then(Relay::usage) {
+                event.insert("usage".into(), usage);
+            }
+            // An error response's own error, else a failure inside a success.
+            if let Some(error) = error.clone().or_else(|| relay.as_ref().and_then(Relay::error)) {
+                event.insert("error".into(), error);
+            }
+            if last {
+                event.insert("final".into(), true.into());
+            }
+            yield Bytes::from(format!("data: {}\n\n", Value::Object(event)));
+        }
+    }
+}
+
+fn is_problem(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<mime::Mime>().ok())
+        .is_some_and(|media_type| media_type.essence_str() == PROBLEM_JSON)
+}
+
+/// `{type, code}` of an error response: its ACI §10 error, or the type of its
+/// RFC 9457 problem.
+fn error_class(body: &[u8], problem: bool) -> Option<Value> {
+    let document: Value = serde_json::from_slice(body).ok()?;
+    let (error_type, code) = if problem {
+        (document.get("type")?, &Value::Null)
+    } else {
+        let error = document.get("error")?;
+        (
+            error.get("type")?,
+            error.get("code").unwrap_or(&Value::Null),
+        )
+    };
+    error_type
+        .is_string()
+        .then(|| json!({ "type": error_type, "code": code }))
 }
 
 /// The non-chunked response body: the whole inner response as one
@@ -305,7 +546,13 @@ impl OhttpGateway {
     /// API. Every refusal here is a sealed response. With the middleware, an
     /// inference request is recorded as seen by its pre-consult, and any
     /// other request here before it is served (spec §6).
-    async fn open(&self, host: Option<&str>, plain: Vec<u8>, replay_id: [u8; 32]) -> Response {
+    async fn open(
+        &self,
+        host: Option<&str>,
+        plain: Vec<u8>,
+        replay_id: [u8; 32],
+        relayed: Option<&Relayed>,
+    ) -> Response {
         let parsed = inner_request(&plain, host);
         // The request owns a copy of the body; free the plaintext before serving it.
         drop(plain);
@@ -342,10 +589,68 @@ impl OhttpGateway {
                 }
             }
         }
+        // After the replay claim, so one sealed request cannot be probed with
+        // different relay headers.
+        if let Some(relayed) = relayed {
+            if let Err(refusal) = self.admit_relayed(&mut request, relayed) {
+                return refusal;
+            }
+        }
         match self.api.clone().oneshot(request).await {
             Ok(response) => response,
             Err(infallible) => match infallible {},
         }
+    }
+
+    /// Check a relay's request against its outer headers (§5.1) and give it
+    /// the relay's credential. The endpoint checks the model, against the
+    /// field it routes on.
+    fn admit_relayed(
+        &self,
+        request: &mut Request<Body>,
+        relayed: &Relayed,
+    ) -> Result<(), Response> {
+        let Some(credential) = &relayed.credential else {
+            return Err(self.sealed_error(
+                400,
+                "e2ee_credential_conflict",
+                "an outer Authorization needs one E2EE-Model and one E2EE-Path",
+            ));
+        };
+        if request.headers().contains_key(header::AUTHORIZATION) {
+            return Err(self.sealed_error(
+                400,
+                "e2ee_credential_conflict",
+                "the request carries both an outer and a sealed Authorization",
+            ));
+        }
+        let uri = request.uri();
+        if request.method() != Method::POST
+            || uri.query().is_some()
+            || !RELAY_PATHS.contains(&uri.path())
+        {
+            return Err(self.sealed_error(
+                403,
+                "e2ee_endpoint_not_allowed",
+                "a relay's API key reaches only the inference endpoints",
+            ));
+        }
+        if credential.path.as_bytes() != uri.path().as_bytes() {
+            return Err(self.sealed_error(
+                400,
+                "e2ee_relay_header_mismatch",
+                "E2EE-Path differs from the sealed request's path",
+            ));
+        }
+        request
+            .headers_mut()
+            .insert(header::AUTHORIZATION, credential.authorization.clone());
+        request.extensions_mut().insert(credential.relay.clone());
+        // The id the relay's event stream reports names the API response too.
+        request
+            .extensions_mut()
+            .insert(RequestId(credential.relay.request_id().to_string()));
+        Ok(())
     }
 
     fn sealed_error(&self, status: u16, error_type: &str, message: &str) -> Response {
@@ -541,15 +846,24 @@ impl ChunkSealer {
         Ok(self.sink.take())
     }
 
-    async fn seal(&mut self, plain: &[u8]) -> io::Result<Bytes> {
-        self.writer.write_all(plain).await?;
-        self.writer.flush().await?;
-        Ok(self.sink.take())
+    /// Seal `plain`: each item is one chunk with its length prefix.
+    async fn seal(&mut self, mut plain: &[u8]) -> io::Result<Vec<Bytes>> {
+        let mut chunks = Vec::new();
+        while !plain.is_empty() {
+            // Each write seals one chunk of up to 16 KiB.
+            let written = self.writer.write(plain).await?;
+            if written == 0 {
+                return Err(io::ErrorKind::WriteZero.into());
+            }
+            plain = &plain[written..];
+            self.writer.flush().await?;
+            chunks.push(self.sink.take());
+        }
+        Ok(chunks)
     }
 
-    /// Seal `plain`, then the final chunk.
-    async fn finish(&mut self, plain: &[u8]) -> io::Result<Bytes> {
-        self.writer.write_all(plain).await?;
+    /// The final chunk.
+    async fn finish(&mut self) -> io::Result<Bytes> {
         self.writer.close().await?;
         Ok(self.sink.take())
     }

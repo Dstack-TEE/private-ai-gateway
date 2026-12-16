@@ -1166,6 +1166,7 @@ fn chat_input() -> CompletionInput {
         stream: false,
         tee_only: false,
         seen_request: None,
+        relay: None,
     }
 }
 
@@ -1200,6 +1201,7 @@ fn systemone_input() -> CompletionInput {
         stream: false,
         tee_only: false,
         seen_request: None,
+        relay: None,
     }
 }
 
@@ -1228,6 +1230,7 @@ fn responses_input(stream: bool) -> CompletionInput {
         stream,
         tee_only: false,
         seen_request: None,
+        relay: None,
     }
 }
 
