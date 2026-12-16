@@ -1,7 +1,7 @@
 # OHTTP E2EE: Oblivious HTTP for attested inference
 
 > **Version:** E2EE `3`
-> **Status:** draft; the reference gateway serves all of it except relays that hold the API key (§5)
+> **Status:** draft; served by the reference gateway
 > **Audience:** client, relay, and service implementers
 > **Conformance language:** MUST, SHOULD, and MAY are used in the RFC 2119 sense
 
