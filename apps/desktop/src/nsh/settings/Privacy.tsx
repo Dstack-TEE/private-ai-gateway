@@ -5,7 +5,7 @@ import { Action, Card } from "../ui";
 import type { AppState, VerificationCheck } from "../../shared/contracts";
 import { checkTitle, detailWithoutWarning, hasLiveVerification } from "../../renderer/lib/protection";
 import { formatTimestamp, hardwareName, shorten, trustName } from "../../renderer/lib/format";
-import { List, Notice, Row, SectionTitle } from "./controls";
+import { List, Notice, Row } from "./controls";
 
 const STATUS_LABEL: Record<VerificationCheck["status"], string> = { pass: "Pass", fail: "Fail", skip: "Skipped", info: "Note" };
 const STATUS_CLASS = {
@@ -65,7 +65,6 @@ export function Privacy(): JSX.Element {
   const identity = () => state().identity;
   const passed = (id: string) => state().checks.some((check) => check.id === id && check.status === "pass");
   return <View>
-    <SectionTitle title="Privacy" detail="How this app verifies the service before any request leaves this device." />
     <Notice text={failureText()} />
     <Notice
       tone={verified() ? "success" : state().status === "error" ? "danger" : "neutral"}
@@ -78,7 +77,7 @@ export function Privacy(): JSX.Element {
         {(fact) => <Row title={`${fact().ok ? "✓" : "○"} ${fact().title}`} description={fact().detail} />}
       </Each>
     </List>
-    <Text class="mt-3 text-xs text-slate-500 dark:text-slate-400">{`${passed("id-5") ? "Key custody evidence passed." : "Key custody is not independently established by these checks."} Responses are forwarded immediately; receipts are audited afterward and cannot retract delivered content. This summary does not verify upstream inference or answer accuracy. This app does not check whether the gateway uses a production or development dstack OS image. Development images allow operator access. For OS assurance, use an independent dstack verifier.`}</Text>
+    <Text class="mt-3 text-xs text-neutral-500 dark:text-neutral-400">{`${passed("id-5") ? "Key custody evidence passed." : "Key custody is not independently established by these checks."} Responses are forwarded immediately; receipts are audited afterward and cannot retract delivered content. This summary does not verify upstream inference or answer accuracy. This app does not check whether the gateway uses a production or development dstack OS image. Development images allow operator access. For OS assurance, use an independent dstack verifier.`}</Text>
     <View class="mt-3 flex-row justify-end">
       <Action label="Open Usage" onPress={() => navigate("usage")} />
     </View>

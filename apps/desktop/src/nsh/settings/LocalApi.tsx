@@ -5,7 +5,7 @@ import { Action, Card } from "../ui";
 import { DEFAULT_LOCAL_API_CONFIG } from "../../shared/contracts";
 import { maskClientKey } from "../../renderer/lib/format";
 import { listenerDraft, listenerPort, localAddressKind } from "../../renderer/lib/local-api-config";
-import { Code, confirm, failure, followSaved, List, Notice, operation, Row, SectionTitle } from "./controls";
+import { Code, confirm, failure, followSaved, List, Notice, operation, Row } from "./controls";
 import { ListenerFields } from "./Listener";
 
 const LOCAL_API_MIN_PORT = 1024;
@@ -58,7 +58,6 @@ export function LocalApi(): JSX.Element {
   });
 
   return <View>
-    <SectionTitle title="Local API" detail="OpenAI- and Anthropic-compatible endpoint for your agents and tools." />
     <List>
       <Row title="Endpoint" description={state().endpointError ?? (state().proxyUrl ? undefined : "Not listening")}>
         <If when={Boolean(state().proxyUrl)}><Code text={state().proxyUrl ?? ""} /></If>

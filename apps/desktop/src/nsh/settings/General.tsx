@@ -1,8 +1,8 @@
 import { cleanup, signal, View } from "nsh";
 import type { JSX } from "nsh";
-import { api, capabilities, report } from "../session";
+import { api, capabilities, navigate, report } from "../session";
 import type { Appearance, LaunchPreference, LaunchPreferences } from "../../shared/contracts";
-import { Choice, confirm, List, Notice, operation, Row, SectionTitle, Toggle } from "./controls";
+import { Choice, confirm, Link, List, Notice, operation, Row, SectionTitle, Toggle } from "./controls";
 
 /** Launch at login, background service and protect on launch. */
 export function General(): JSX.Element {
@@ -36,33 +36,35 @@ export function General(): JSX.Element {
         <Toggle title="Start background service at login" description="Starts the background service when you log in and restarts it after a crash, without opening the app." checked={preferences()?.backgroundAtLogin ?? false} disabled={unavailable()} onToggle={() => void toggleBackground()} />
       </If>
       <Toggle title="Protect on launch" description="Turns protection on whenever the background service starts." checked={preferences()?.connectOnLaunch ?? false} disabled={unavailable()} onToggle={() => void change("connectOnLaunch", !preferences()?.connectOnLaunch)} />
+      <AppearanceRow />
+      <If when={capabilities.notifications}>
+        <Link title="Notifications" onPress={() => navigate("settings", "notifications")} />
+      </If>
     </List>
     <Notice text={saving.error() && `Could not change the preference. ${saving.error()}`} />
   </View>;
 }
 
-const APPEARANCES: ReadonlyArray<{ value: Appearance; label: string }> = [
-  { value: "system", label: "System" },
-  { value: "light", label: "Light" },
-  { value: "dark", label: "Dark" },
+/** The original's Monitor, Sun and Moon icons, as glyphs. */
+const APPEARANCES: ReadonlyArray<{ value: Appearance; label: string; glyph: string }> = [
+  { value: "system", label: "System", glyph: "🖥\uFE0E" },
+  { value: "light", label: "Light", glyph: "☀\uFE0E" },
+  { value: "dark", label: "Dark", glyph: "☾" },
 ];
 
-/** The saved appearance; the shell applies it to the window natively. */
-export function AppearanceSettings(): JSX.Element {
+/** The saved appearance as icon toggles; the shell applies it to the window natively. */
+function AppearanceRow(): JSX.Element {
   const appearance = signal<Appearance | undefined>(undefined);
   const saving = operation();
   void api.getAppearance().then((next) => appearance.set(next), report);
   cleanup(api.onAppearanceChange((next) => appearance.set(next)));
   return <View>
-    <SectionTitle title="Appearance" />
-    <List>
-      <Row title="Theme" description="Follow the system, or always use light or dark.">
-        <Choice label="Theme" value={appearance()} options={APPEARANCES} disabled={!appearance() || saving.busy()} onChange={(next) => void saving.run(async () => {
-          await api.setAppearance(next);
-          appearance.set(next);
-        })} />
-      </Row>
-    </List>
+    <Row title="Appearance">
+      <Choice label="Appearance" value={appearance()} options={APPEARANCES} disabled={!appearance() || saving.busy()} onChange={(next) => void saving.run(async () => {
+        await api.setAppearance(next);
+        appearance.set(next);
+      })} />
+    </Row>
     <Notice text={saving.error() && `Could not change the appearance. ${saving.error()}`} />
   </View>;
 }

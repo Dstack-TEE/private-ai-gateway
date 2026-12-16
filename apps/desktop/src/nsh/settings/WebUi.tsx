@@ -5,7 +5,7 @@ import { Action, Card, Field } from "../ui";
 import { DEFAULT_WEB_UI_CONFIG, WEB_UI_PASSWORD_MIN_LENGTH, type WebUiConfig, type WebUiStatus } from "../../shared/contracts";
 import { AuthoredError } from "../../renderer/lib/error-message";
 import { listenerDraft, listenerPort, localAddressKind, type ListenerDraft } from "../../renderer/lib/local-api-config";
-import { Code, confirm, failure, followSaved, List, Notice, operation, Row, SectionTitle, Toggle } from "./controls";
+import { Code, confirm, failure, followSaved, List, Notice, operation, Row, Toggle } from "./controls";
 import { ListenerFields } from "./Listener";
 
 const WEB_UI_MIN_PORT = 1;
@@ -90,7 +90,6 @@ export function WebUi(): JSX.Element {
   });
 
   return <View>
-    <SectionTitle title="Web UI" detail="Manage this app from a browser on this device or your network." />
     <List>
       <Row title="Status" description={summary(state().webUi)}>
         <If when={!isWeb && Boolean(state().webUi.url)}>

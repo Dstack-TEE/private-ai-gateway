@@ -3,7 +3,7 @@ import type { JSX } from "nsh";
 import { api, capabilities, refresh, report } from "../session";
 import { Action } from "../ui";
 import type { AgentAccessStatus, NotificationConfiguration, NotificationPreferences } from "../../shared/contracts";
-import { failure, List, Notice, operation, Row, SectionTitle, Toggle } from "./controls";
+import { failure, List, Notice, operation, Row, Toggle } from "./controls";
 
 const NOTIFICATION_KINDS: ReadonlyArray<readonly [Exclude<keyof NotificationPreferences, "enabled">, string, string]> = [
   ["gateway", "Protection problems", "Protection, connection and agent configuration errors."],
@@ -27,7 +27,6 @@ function permissionNotice(config: NotificationConfiguration | undefined): string
  */
 export function Permissions(): JSX.Element {
   return <View>
-    <SectionTitle title="Permissions" detail="What this app may show and access on this device." />
     <If when={capabilities.notifications}><Notifications /></If>
     <If when={capabilities.sandboxHomeAccess}><HomeAccess /></If>
     <If when={!capabilities.notifications && !capabilities.sandboxHomeAccess}>

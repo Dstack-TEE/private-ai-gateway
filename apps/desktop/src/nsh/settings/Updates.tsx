@@ -1,17 +1,18 @@
 import { signal, Text, View } from "nsh";
 import type { JSX } from "nsh";
 import { api, capabilities, isWeb, notify, refresh, report, state } from "../session";
-import { Action, Muted } from "../ui";
-import { BYLINE, type AboutLink, type CliRegistration } from "../../shared/contracts";
+import { Action } from "../ui";
+import type { AboutLink, CliRegistration } from "../../shared/contracts";
 
 /** The product name the desktop shell is packaged with (`src-tauri/tauri.conf.json`). */
 const PRODUCT_NAME = "Private AI Proxy";
 import { parentDirectory } from "../../renderer/lib/format";
 import { afterReset, changeChannel, checkForUpdates, checks, ready, restartable, restartToUpdate, statusLabel, updates } from "./update-state";
-import { Choice, Code, confirm, failure, List, Notice, operation, Row, SectionTitle } from "./controls";
+import { Choice, Code, confirm, failure, Link, List, Notice, operation, Row, SectionTitle } from "./controls";
 
-/** The installed version, the update channel and Restart to Update. */
-export function Updates(): JSX.Element {
+
+/** About: the installed version with Check for Updates or Restart to Update, and the project links. */
+export function About(): JSX.Element {
   const ops = operation();
   const manual = () => {
     const info = updates.info();
@@ -28,12 +29,15 @@ export function Updates(): JSX.Element {
     if (!await confirm({ title: "Restart to update?", message: `Version ${version} is ready. Protection will pause during the restart and resume only after fresh verification. In-flight requests may be interrupted.`, confirmLabel: "Restart to Update" })) return;
     await restartToUpdate(version);
   });
-  const channelManaged = () => Boolean(updates.info()?.packageManagerChannel || updates.info()?.packageUrl);
+  const linkError = signal<string | undefined>(undefined);
   return <View>
-    <SectionTitle title="Updates" />
+    <SectionTitle title="About" />
     <List>
-      <Row title={PRODUCT_NAME} description={statusLabel()}>
-        <Text class="text-sm font-medium text-slate-900 dark:text-slate-100">{updates.installedVersion() ?? updates.info()?.currentVersion ? `v${updates.installedVersion() ?? updates.info()?.currentVersion}` : "Version unavailable"}</Text>
+      <Row title={PRODUCT_NAME}>
+        <Text class="text-sm font-medium tabular-nums text-neutral-950 dark:text-neutral-50">{updates.installedVersion() ?? updates.info()?.currentVersion ? `v${updates.installedVersion() ?? updates.info()?.currentVersion}` : "Version unavailable"}</Text>
+        <If when={!restartable() || Boolean(updates.activity())}>
+          <Text class="select-text text-sm text-neutral-500 dark:text-neutral-400" role="status">{statusLabel()}</Text>
+        </If>
         <If when={restartable()}>
           <Action label="Restart to Update" kind="primary" disabled={ops.busy()} onPress={() => void restart()} />
         </If>
@@ -53,7 +57,20 @@ export function Updates(): JSX.Element {
           <Action label="Copy" onPress={() => void api.copyText(text()).then(() => notify("Copied"), (error: unknown) => ops.error.set(failure("Could not copy.", error)))} />
         </Row>}
       </If>
-      <If when={capabilities.nativeUpdates}>
+      <Each of={ABOUT} key={(link) => link.target}>
+        {(link) => <Link title={link().label} external onPress={() => void api.openAboutLink(link().target).catch((failed: unknown) => linkError.set(failure("Could not open the link.", failed)))} />}
+      </Each>
+    </List>
+    <Notice text={ops.error()} />
+    <Notice text={linkError()} />
+  </View>;
+}
+
+/** The update channel, unless a package manager owns it. */
+function ChannelRow(): JSX.Element {
+  const ops = operation();
+  const channelManaged = () => Boolean(updates.info()?.packageManagerChannel || updates.info()?.packageUrl);
+  return <View>
         <Row title="Update channel" description={channelManaged()
           ? updates.info()?.packageUrl ? "Stable releases from the Arch User Repository" : "Managed by your package repositories"
           : updates.info()?.channel === "beta" ? "Beta and stable releases" : "Stable releases"}>
@@ -63,11 +80,14 @@ export function Updates(): JSX.Element {
               onChange={(next) => void ops.run(() => changeChannel(next))} />
           </If>
         </Row>
-      </If>
-    </List>
     <Notice text={ops.error()} />
   </View>;
 }
+
+const ABOUT: ReadonlyArray<{ target: AboutLink; label: string }> = [
+  { target: "documentation", label: "Documentation" },
+  { target: "github", label: "GitHub" },
+];
 
 /** The pap command, the settings file, diagnostics and reset. */
 export function Advanced(): JSX.Element {
@@ -93,9 +113,16 @@ export function Advanced(): JSX.Element {
     }
     notify("Settings reset");
   });
-  return <View>
-    <SectionTitle title="Advanced" />
+  const open = signal(false);
+  return <View class="mt-5">
+    <View role="button" focusable accessibilityLabel="Advanced" accessibilityState={{ expanded: open() }} onPress={() => open.set(!open())}
+      class="mb-2 h-9 flex-row items-center gap-1.5 self-start rounded-4xl px-2.5 hover:bg-neutral-100 dark:hover:bg-neutral-800">
+      <Text class="text-sm text-neutral-950 dark:text-neutral-50">{open() ? "⌄" : "›"}</Text>
+      <Text class="text-sm font-medium text-neutral-950 dark:text-neutral-50">Advanced</Text>
+    </View>
+    <If when={open()}>
     <List>
+      <If when={capabilities.nativeUpdates}><ChannelRow /></If>
       <If when={capabilities.cliRegistration}><CliCommand /></If>
       <If when={state().configFiles.configPath}>
         {(path) => <Row title="Settings file" description={`${path()}. API keys and the web UI password are in credentials.toml beside it.`}>
@@ -105,13 +132,10 @@ export function Advanced(): JSX.Element {
           </If>
         </Row>}
       </If>
-      <Row title="Diagnostics" description="Saves a report without credentials for troubleshooting.">
-        <Action label={ops.busy() ? "Working…" : "Export Diagnostics"} disabled={ops.busy()} onPress={() => void ops.run(() => api.saveDiagnosticsExport())} />
-      </Row>
-      <Row title="Reset settings" description="Returns settings to their defaults.">
-        <Action label="Reset Settings…" kind="danger" disabled={locked() || ops.busy()} onPress={() => void resetSettings()} />
-      </Row>
+      <Link action title={ops.busy() ? "Exporting diagnostics" : "Export diagnostics"} disabled={ops.busy()} onPress={() => void ops.run(() => api.saveDiagnosticsExport())} />
+      <Link action title="Reset settings" disabled={locked() || ops.busy()} onPress={() => void resetSettings()} />
     </List>
+    </If>
     <Notice text={ops.error()} />
   </View>;
 }
@@ -136,27 +160,5 @@ function CliCommand(): JSX.Element {
     </Row>
     <If when={registration()?.startupError}>{(error) => <Notice tone="warning" text={error()} />}</If>
     <Notice text={ops.error()} />
-  </View>;
-}
-
-const ABOUT: ReadonlyArray<{ target: AboutLink; label: string }> = [
-  { target: "documentation", label: "Documentation" },
-  { target: "github", label: "GitHub" },
-  { target: "aci", label: "Attested Confidential Inference" },
-];
-
-export function About(): JSX.Element {
-  const error = signal<string | undefined>(undefined);
-  return <View>
-    <SectionTitle title="About" />
-    <List>
-      <Each of={ABOUT} key={(link) => link.target}>
-        {(link) => <Row title={link().label}>
-          <Action label="Open" onPress={() => void api.openAboutLink(link().target).catch((failed: unknown) => error.set(failure("Could not open the link.", failed)))} />
-        </Row>}
-      </Each>
-    </List>
-    <Muted text={`${PRODUCT_NAME} ${BYLINE}`} />
-    <Notice text={error()} />
   </View>;
 }
