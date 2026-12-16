@@ -26,12 +26,12 @@ use tower::ServiceExt as _;
 use tower_http::cors::CorsLayer;
 
 use super::rejected_body::discard_before_reply;
-use super::util::{normalize_host_domain, request_host_domain};
+use super::util::{has_e2ee_headers, normalize_host_domain, request_host_domain};
 use super::{stamp_aci_headers, AppState, MAX_REQUEST_BODY_BYTES};
 use crate::aci::ohttp::{OhttpGatewayKey, OHTTP_REQUEST_HEADER_LEN};
 use crate::aggregator::service::{AciService, OhttpDateOutsideWindow};
 use crate::middleware::errors::{error_response, error_type, Surface};
-use crate::middleware::{Middleware, ReplayClaim};
+use crate::middleware::{audio, image_edits, Middleware, ReplayClaim};
 
 /// Where the gateway serves requests and its key configurations (RFC 9540).
 pub const OHTTP_GATEWAY_PATH: &str = "/.well-known/ohttp-gateway";
@@ -44,6 +44,14 @@ const KEYS: &str = "application/ohttp-keys";
 const PROBLEM_JSON: &str = "application/problem+json";
 const PROBLEM_OHTTP_KEY: &str = "https://iana.org/assignments/http-problem-types#ohttp-key";
 const PROBLEM_DATE: &str = "https://iana.org/assignments/http-problem-types#date";
+
+/// Cap on a sealed request: the largest body any endpoint accepts (image
+/// edits). Each endpoint's own limit applies after decryption, as in plaintext.
+const MAX_SEALED_REQUEST_BYTES: usize = image_edits::MAX_BODY_BYTES;
+const _: () = assert!(
+    MAX_SEALED_REQUEST_BYTES >= MAX_REQUEST_BODY_BYTES
+        && MAX_SEALED_REQUEST_BYTES >= audio::MAX_BODY_BYTES
+);
 
 /// Fields that describe one connection, not the message (RFC 9110 §7.6.1).
 const CONNECTION_FIELDS: [&str; 6] = [
@@ -125,7 +133,7 @@ async fn gateway(
         let refusal = StatusCode::BAD_REQUEST.into_response();
         return discard_before_reply(&headers, body, MAX_REQUEST_BODY_BYTES, refusal).await;
     }
-    let sealed = match Limited::new(body, MAX_REQUEST_BODY_BYTES).collect().await {
+    let sealed = match Limited::new(body, MAX_SEALED_REQUEST_BYTES).collect().await {
         Ok(collected) => collected.to_bytes(),
         Err(err) if err.is::<LengthLimitError>() => {
             return StatusCode::PAYLOAD_TOO_LARGE.into_response()
@@ -411,13 +419,13 @@ fn inner_request(
         let value = HeaderValue::from_bytes(field.value()).map_err(|_| NOT_BHTTP)?;
         fields.append(name, value);
     }
-    if fields
-        .keys()
-        .any(|name| name.as_str().starts_with("x-e2ee-") || name == "x-signing-algo")
+    if has_e2ee_headers(&fields)
+        || fields
+            .keys()
+            .any(|name| name.as_str().starts_with("x-e2ee-"))
     {
-        return Err(
-            "a sealed request cannot carry earlier E2EE headers (X-E2EE-*, X-Signing-Algo)",
-        );
+        return Err("a sealed request cannot carry earlier E2EE headers \
+             (X-E2EE-*, X-Client-Pub-Key, X-Model-Pub-Key, X-Signing-Algo)");
     }
     let mut date_values = fields.get_all(header::DATE).iter();
     let date = match (date_values.next(), date_values.next()) {

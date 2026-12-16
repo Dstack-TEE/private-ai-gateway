@@ -796,7 +796,11 @@ async fn sealed_requests_outside_the_profile_are_refused_inside_the_seal() {
     signing_algo
         .headers
         .push(("x-signing-algo", "ecdsa".to_string()));
-    for inner in [other_host, nested, v2_header, signing_algo] {
+    let mut client_key = Inner::new("GET", "/v1/models");
+    client_key
+        .headers
+        .push(("x-client-pub-key", "00".repeat(32)));
+    for inner in [other_host, nested, v2_header, signing_algo, client_key] {
         let opened = exchange(&h.app, &inner).await;
         assert_eq!(opened.status, 400, "{}", inner.path);
         assert_eq!(opened.json()["error"]["type"], "e2ee_invalid_request");
@@ -807,6 +811,34 @@ async fn sealed_requests_outside_the_profile_are_refused_inside_the_seal() {
     let mut with_port = Inner::new("GET", "/v1/models");
     with_port.authority = "api.example.com:443";
     assert_eq!(exchange(&h.app, &with_port).await.status, 200);
+}
+
+#[tokio::test]
+async fn each_endpoint_keeps_its_own_body_limit_through_the_gateway() {
+    const MIB: usize = 1024 * 1024;
+    const LARGEST: usize = private_ai_gateway::middleware::image_edits::MAX_BODY_BYTES;
+    let h = harness();
+
+    // Within the gateway's cap but over the 32 MiB a chat request accepts:
+    // the chat endpoint's own 413, inside the seal.
+    let body = vec![b' '; 32 * MIB + 1];
+    let inner = Inner::post_json("/v1/chat/completions", &body).encode();
+    drop(body);
+    let (sealed, client) = ohttp::ClientRequest::from_encoded_config_list(&key_list(&h.app).await)
+        .unwrap()
+        .encapsulate(&inner)
+        .unwrap();
+    drop(inner);
+    let response = post(&h.app, HOST, WHOLE, sealed).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let wire = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let opened = Opened::parse(&client.decapsulate(&wire).unwrap());
+    assert_eq!(opened.status, 413);
+    assert!(h.received.lock().unwrap().is_empty());
+
+    // Over the largest body any endpoint accepts: a plain 413 before decryption.
+    let response = post(&h.app, HOST, WHOLE, vec![0; LARGEST + 1]).await;
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
 }
 
 #[tokio::test]

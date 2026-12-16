@@ -171,7 +171,7 @@ indeterminate-length), formed exactly as the plaintext request would be:
 | --- | --- |
 | Method, path, query | Those of the API request |
 | Scheme | `https` |
-| Authority | The API hostname the client verified. The gateway refuses any authority that is not one of the service's hostnames. |
+| Authority | The API hostname the client verified. The gateway refuses an authority other than the hostname the request was sent to. |
 | `Date` | Required. The client's current time (RFC 9110 format), accepted within 300 seconds of the service's clock (§6). A missing or unreadable `Date` gets the `date` problem (§4.3). |
 | `Authorization` | The endpoint's usual credential when the client holds the API key. Absent when a relay holds it (§5) or the endpoint needs none. |
 | Other headers and body | Those of the API request |
@@ -179,7 +179,8 @@ indeterminate-length), formed exactly as the plaintext request would be:
 The gateway ignores connection-specific fields, `Content-Length`, and trailer
 fields in the sealed request. It refuses a sealed request that targets
 `/.well-known/ohttp-gateway` itself, or that carries headers of an earlier
-E2EE version (`X-E2EE-*` or `X-Signing-Algo`).
+E2EE version (`X-E2EE-*`, `X-Client-Pub-Key`, `X-Model-Pub-Key`, or
+`X-Signing-Algo`).
 
 ### 3.3 What the gateway serves
 
