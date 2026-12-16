@@ -1,7 +1,7 @@
 # OHTTP E2EE: Oblivious HTTP for attested inference
 
 > **Version:** E2EE `3`
-> **Status:** draft; not yet served by the reference gateway
+> **Status:** draft; the reference gateway serves all of it except relays that hold the API key (§5)
 > **Audience:** client, relay, and service implementers
 > **Conformance language:** MUST, SHOULD, and MAY are used in the RFC 2119 sense
 
@@ -399,10 +399,9 @@ A conformant client:
 Inference requests through the gateway get
 [ACI receipts](aci.md#7-inference-receipts) like any other inference request:
 
-- `request.received.body_hash` covers the sealed request bytes, as received.
-- `response.returned.body_hash` covers the sealed response bytes, the
-  `message/ohttp-chunked-res` or `message/ohttp-res` body. For a relay that
-  holds the API key, that is the concatenation of the decoded `chunk` values.
+- `request.received.body_hash` and `response.returned.body_hash` cover the
+  request and response bodies inside the seal: the bodies the API processed
+  and produced, the same bytes a plaintext request would hash.
 - `model` is the sealed request's model.
 - `X-Receipt-Id` travels inside the sealed response, so the receipt id reaches
   only the client. A client that holds its own API key fetches the receipt

@@ -573,6 +573,39 @@ defined by the provider's verifier, documented on its
 [verification page](providers/README.md). The gateway enforces only the
 verifier's result and channel binding.
 
+## OHTTP gateway
+
+The gateway serves [OHTTP E2EE](../spec/ohttp-e2ee.md) (E2EE version `3`)
+when [`enable_e2ee`](configuration-reference.md#static-fields) is on, the
+default. Otherwise both routes return `404`.
+
+| Method and path | Authentication | Response |
+| --- | --- | --- |
+| `GET /.well-known/ohttp-gateway` | Public | The gateway key configuration as `application/ohttp-keys`. The keyset lists the same key with `algo` `ohttp-mlkem768-x25519-hkdf-sha256-aes-256-gcm`. |
+| `POST /.well-known/ohttp-gateway` | The sealed request's own credential | A request sealed as `message/ohttp-chunked-req` gets `200` with `message/ohttp-chunked-res` and `Incremental: ?1`, streamed as the API produces it. A request sealed as `message/ohttp-req` gets `200` with `message/ohttp-res` once the response is complete. Any other content type gets `415`. |
+
+The sealed request is served by the API above, exactly as the same request in
+plaintext, except that every inference request is
+[TEE-only](configuration-reference.md#tee-only-hostnames) whatever its
+hostname. The sealed response carries the API's status, headers, including
+`X-Receipt-Id`, and body. Receipts hash the request and response bodies inside
+the seal.
+
+A request that does not decrypt gets a plain error: `400` with the
+`ohttp-key` problem type when it is sealed to another key, and `400` with no
+body otherwise. A request with an outer `Authorization` header also gets a
+plain `400`: the gateway does not serve relays that hold the API key. A sealed
+request over 32 MiB gets a plain `413`.
+
+Refusals after decryption are sealed:
+
+| Condition | Sealed response |
+| --- | --- |
+| The sealed `Date` is missing, unreadable, or more than 300 seconds from the gateway clock | `400` `application/problem+json` with the `date` problem type and the gateway's `Date` header |
+| The authority is not the outer `Host`, the scheme is not `https`, the target is the gateway itself, a header is `X-E2EE-*` or `X-Signing-Algo`, or the message is not Binary HTTP | `400 e2ee_invalid_request` |
+| The same sealed request was already accepted | `400 e2ee_replay_detected` |
+| In middleware mode, the control-plane [replay claim](control-plane-contract.md#post-replay) fails | `503 control plane unavailable` |
+
 ## Legacy compatibility endpoints
 
 | Method and path | Behavior |

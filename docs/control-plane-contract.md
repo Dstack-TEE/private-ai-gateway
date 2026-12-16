@@ -566,6 +566,34 @@ request and attempt identity used by your billing model.
 The gateway ignores a post-consult timeout or transport failure after logging
 it. A failed usage report does not change the already selected client response.
 
+## `POST /replay`
+
+The [OHTTP gateway](../spec/ohttp-e2ee.md) accepts every sealed request once.
+After a request decrypts and its sealed `Date` is within 300 seconds of the
+gateway clock, the gateway claims it before the API sees it:
+
+```json
+{ "replayId": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "expiresAt": 1700000300 }
+```
+
+| Field | Meaning |
+| --- | --- |
+| `replayId` | Lowercase SHA-256 hex of the OHTTP key identifier byte followed by the request's HPKE encapsulated key (`enc`). Each sealed request has its own. |
+| `expiresAt` | Unix seconds: the sealed `Date` plus 300. After this time the gateway refuses the request by its `Date` alone, so the record can be dropped. |
+
+Answer `200` when the id is new, and record it until `expiresAt`. Answer `409`
+when it is already recorded; the client receives a sealed
+`400 e2ee_replay_detected`. Checking and recording must be one atomic step
+across all gateway replicas.
+
+Any other status, a timeout, or a transport failure refuses the request with a
+sealed `503 control plane unavailable`, as a failed pre-consult does. The
+gateway sends each claim once and never retries it, because a repeated claim
+cannot be told apart from a replay.
+
+Each gateway replica also keeps its own record, and refuses a repeat it has
+already seen without calling the control plane.
+
 ## Catalog endpoints
 
 The gateway removes `/v1` from public catalog paths and relays the remaining
