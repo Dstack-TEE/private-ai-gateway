@@ -17,6 +17,7 @@ pub mod images;
 pub mod media;
 pub mod pricing;
 pub mod reasoning;
+pub mod relay;
 pub mod request_features;
 pub mod request_transform;
 pub mod rerank;
@@ -38,6 +39,7 @@ pub use cache_salt::CacheSaltKey;
 pub use completion::CompletionInput;
 pub use config::MiddlewareConfig;
 pub use control::{hash_api_key, ControlClient, ControlError, SeenRequest};
+pub use relay::Relay;
 pub use request_features::PrefixHashKey;
 
 use std::collections::BTreeMap;
