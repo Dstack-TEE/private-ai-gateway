@@ -44,8 +44,8 @@ export function LocalApiExamples(props: { token?: string; visible: boolean; onCl
   });
   return (
     <Sheet open title="Local API examples" onClose={props.onClose}>
-      <View class="min-h-0 flex-1 gap-4">
-        <Scroll horizontal class="flex-none">
+      <View class="gap-4">
+        <Scroll horizontal class="h-10">
           <Segmented<ExampleKind> label="Example" value={kind()} options={kinds()} onChange={(value) => tab.set(value)} />
         </Scroll>
         <Choice
@@ -55,7 +55,7 @@ export function LocalApiExamples(props: { token?: string; visible: boolean; onCl
           options={models().length ? models().map((entry) => ({ value: entry.id, label: entry.name || entry.id })) : [{ value: "", label: "No verified models" }]}
           onChange={(value) => selection.set(value)}
         />
-        <View class="flex-row items-center justify-between gap-2">
+        <View class="flex-row flex-wrap items-center justify-between gap-2">
           <Segmented<ExampleLanguage>
             label="Code language"
             value={language()}
@@ -69,9 +69,9 @@ export function LocalApiExamples(props: { token?: string; visible: boolean; onCl
             onPress={() => { const code = examples()?.copied; if (code) void copy(code, true); }}
           />
         </View>
-        <Scroll class="max-h-[360px] min-h-0 rounded-2xl border border-neutral-200 bg-neutral-100/50 dark:border-white/10 dark:bg-white/5">
+        <View class="rounded-2xl border border-neutral-200 bg-neutral-100/50 dark:border-white/10 dark:bg-white/5">
           <Text class="select-text p-4 font-mono text-xs leading-relaxed text-neutral-950 dark:text-neutral-50">{examples()?.shown ?? "Local API example unavailable."}</Text>
-        </Scroll>
+        </View>
         <If when={!props.token}>
           <Text class="text-sm text-red-700 dark:text-red-400">The Local API token is unavailable.</Text>
         </If>

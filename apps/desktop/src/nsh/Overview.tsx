@@ -4,10 +4,11 @@ import { api, capabilities, navigate, refresh, report, state } from "./session";
 import { Action, Card, Muted } from "./ui";
 import { agentsView, followAgents } from "./pages/agents";
 import { AccessNotice, AgentRow } from "./pages/agent-row";
-import { CardHeader, Divider, Empty, Icon, IconButton, OutlineButton, Stat, StateLabel, SURFACE, Toggle, TONE_TEXT, useCopy } from "./pages/kit";
+import { CardHeader, Divider, Empty, IconButton, OutlineButton, Stat, StateLabel, SURFACE, useCopy } from "./pages/kit";
 import { icons } from "./pages/icons";
 import { LocalApiExamples } from "./pages/local-api-examples";
-import { elapsed, formatMediaUsage, formatMoney, formatTokens } from "./pages/format";
+import { ProtectionStatus } from "./pages/protection";
+import { formatMediaUsage, formatMoney, formatTokens } from "./pages/format";
 import { receiptSheet, UsageRow } from "./pages/receipt";
 
 function activeProfile(current: AppState): ConfidentialProfile | undefined {
@@ -124,35 +125,7 @@ function StatusCard(): JSX.Element {
   const warning = () => protectedNow() ? state().checks.find((check) => check.status === "pass" && check.warning)?.warning : undefined;
   const backendDown = () => state().backendConnected === false;
   const appUpdated = () => state().appOutdated === true;
-  const verifying = () => protection().phase === "verifying" || protection().phase === "verifyingConfiguration";
-  const retrying = () => protection().phase === "verificationFailed" && state().reconnecting;
-  const pending = signal(false);
   const startingBackend = signal(false);
-  const now = signal(Date.now());
-  const timer = setInterval(() => now.set(Date.now()), 1_000);
-  cleanup(() => clearInterval(timer));
-  const sessionTime = () => {
-    const since = protectedNow() ? state().protectedSince : undefined;
-    return since === undefined ? undefined : elapsed(Math.max(0, Math.floor(now() / 1_000) - since));
-  };
-  const toggle = async () => {
-    const { action } = protection();
-    if (!action.enabled || pending() || protection().phase === "starting") return;
-    if (action.operation === "setUpProfile") {
-      navigate("settings", "profiles");
-      return;
-    }
-    pending.set(true);
-    try {
-      if (action.operation === "stop") await api.stop();
-      else await api.start(state().config);
-      await refresh();
-    } catch (error) {
-      report(error);
-    } finally {
-      pending.set(false);
-    }
-  };
   const startBackend = async () => {
     if (startingBackend()) return;
     startingBackend.set(true);
@@ -169,44 +142,13 @@ function StatusCard(): JSX.Element {
     const restart = api.relaunch;
     if (restart) void restart().catch(report);
   };
-  // Work under way spins; only an outcome shows a shield.
-  const statusIcon = () => protectedNow() ? icons.shieldCheck
-    : protection().phase === "reconnecting" ? icons.refreshCw
-    : verifying() ? icons.loaderCircle
-    : icons.shieldX;
-  const toneColor = () => ({ success: "#4d7c0f", warning: "#92400e", danger: "#b91c1c", neutral: undefined })[protection().tone];
-  // Protection needing a profile first has nothing to switch: the profile button sets one up.
-  const switchShown = () => !backendDown() && !(protection().action.operation === "setUpProfile" && protection().action.enabled);
   return (
     <View
       role="region"
       accessibilityLabel="Protection status"
       class={`min-h-36 flex-1 ${SURFACE} ${protectedNow() ? "ring-[#8BC34A] shadow-lime-500/10 dark:ring-[#A5D66D]" : ""}`}
     >
-      <View class="flex-row items-start justify-between gap-3">
-        <View class="min-w-0 flex-1 gap-1">
-          <View class="flex-row items-center gap-1.5">
-            <Icon source={statusIcon()} size={24} muted={protection().tone === "neutral"} color={toneColor()} />
-            <Text accessibilityLiveRegion="polite" class={`min-w-0 flex-1 text-2xl font-semibold ${TONE_TEXT[protection().tone]}`}>{protection().title}</Text>
-          </View>
-          <If when={retrying()}><Muted text="Retrying…" /></If>
-          <If when={verifying() && state().progress}><Muted text={`${state().progress ?? ""}…`} /></If>
-          <If when={sessionTime()}>
-            <Text class="font-mono text-xs text-neutral-500 dark:text-neutral-400" accessibilityLabel={`Session elapsed ${sessionTime() ?? ""}`}>{sessionTime()}</Text>
-          </If>
-        </View>
-        <If when={switchShown()}>
-          <View class="min-h-8 justify-center">
-            <Toggle
-              label="Protection"
-              checked={protection().action.operation === "stop"}
-              disabled={!protection().action.enabled || pending()}
-              busy={pending()}
-              onToggle={() => void toggle()}
-            />
-          </View>
-        </If>
-      </View>
+      <ProtectionStatus card />
       <If when={failedCheck()}>
         {(check) => (
           <View class="gap-0.5">

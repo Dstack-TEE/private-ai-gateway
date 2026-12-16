@@ -104,16 +104,16 @@ export function Usage(): JSX.Element {
   return (
     <View class="@container/usage w-full max-w-[920px] self-center gap-4">
       <View role="group" accessibilityLabel="Usage filters" class="flex-row flex-wrap items-end gap-2.5">
-        <View class="min-w-40 flex-1">
+        <View class="min-w-[150px] flex-[0.8]">
           <Choice label="Agent" value={agentFilter()} onChange={(value) => update({ agent: value })}
             options={[{ value: "", label: "All agents" }, ...agentOptions().map((entry) => ({ value: entry, label: agentName(entry) }))]} />
         </View>
-        <View class="min-w-52 flex-[1.25]">
+        <View class="min-w-[210px] flex-[1.25]">
           <Choice label="Model" value={modelFilter()} onChange={(value) => update({ model: value })}
             options={[{ value: "", label: "All models" }, ...modelOptions().map((entry) => ({ value: entry, label: entry }))]} />
         </View>
-        <View class="gap-1.5">
-          <Text class="text-xs font-medium text-neutral-700 dark:text-neutral-300">Time</Text>
+        <View class="gap-3">
+          <Text class="text-sm font-medium text-neutral-950 dark:text-neutral-50">Time</Text>
           <Popover open={calendarOpen()} align="end" offset={6}
             onOpenChange={({ open }) => {
               if (open) draft.set(customRange());

@@ -1,9 +1,7 @@
-import { isWeb, signOut } from "./session";
-import { Scroll, Text, View } from "nsh";
+import { View } from "nsh";
 import type { JSX } from "nsh";
-import { Dialog } from "nsh/base";
-import { Icon, icons } from "./settings/icons";
-import { capabilities, navigate, section, state } from "./session";
+import { Sheet } from "./pages/kit";
+import { capabilities, isWeb, navigate, section, signOut, state } from "./session";
 import { Action } from "./ui";
 import type { WebUiStatus } from "../shared/contracts";
 import { serviceHost } from "../renderer/lib/format";
@@ -69,7 +67,7 @@ export function Settings(): JSX.Element {
         <Link title="Web UI" description={webUiSummary(state().webUi)} onPress={() => navigate("settings", "web-ui")} />
       </If>
       <If when={isWeb}>
-        <Row title="This browser"><Action label="Sign Out" onPress={signOut} /></Row>
+        <Row title="This browser" description="Signing out ends this browser session. Sign in again with the web UI password."><Action label="Sign Out" onPress={signOut} /></Row>
       </If>
     </List>
 
@@ -87,32 +85,12 @@ export function Settings(): JSX.Element {
 function SettingsDialogFrame(props: { id: SettingsDialog }): JSX.Element {
   const close = () => navigate("settings");
   const title = () => SETTINGS_DIALOGS.find((entry) => entry.id === props.id)?.title ?? "Settings";
-  return <Dialog
-    open
-    presentation="formSheet"
-    accessibilityLabel={title()}
-    onOpenChange={({ open }) => { if (!open) close(); }}
-    class="w-full max-w-xl max-h-[85%] rounded-4xl bg-white shadow-md dark:bg-neutral-900"
-    backdropClass="bg-neutral-950/40"
-  >
-    <View class="flex-1 gap-4 p-6">
-      <View class="flex-row items-center justify-between gap-2">
-        <Text role="header" class="text-base font-medium text-neutral-950 dark:text-neutral-50">{title()}</Text>
-        <View role="button" focusable accessibilityLabel="Close" tooltip="Close" onPress={close} class="size-8 items-center justify-center rounded-full hover:bg-neutral-100 dark:hover:bg-white/10">
-          <Icon source={icons.x} />
-        </View>
-      </View>
-      <ConfirmHost />
-      <Scroll class="min-h-0 flex-1">
-        <If when={props.id === "profiles"}><Profiles /></If>
-        <If when={props.id === "local-api"}><LocalApi /></If>
-        <If when={props.id === "web-ui"}><WebUi /></If>
-        <If when={props.id === "notifications"}><Permissions /></If>
-        <If when={props.id === "privacy"}><Privacy /></If>
-      </Scroll>
-      <View class="flex-row justify-end">
-        <Action label="Done" onPress={close} />
-      </View>
-    </View>
-  </Dialog>;
+  return <Sheet open title={title()} onClose={close}>
+    <ConfirmHost />
+    <If when={props.id === "profiles"}><Profiles /></If>
+    <If when={props.id === "local-api"}><LocalApi /></If>
+    <If when={props.id === "web-ui"}><WebUi /></If>
+    <If when={props.id === "notifications"}><Permissions /></If>
+    <If when={props.id === "privacy"}><Privacy /></If>
+  </Sheet>;
 }

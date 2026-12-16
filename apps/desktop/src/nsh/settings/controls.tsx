@@ -1,5 +1,5 @@
 import { effect, signal, Text, untracked, View } from "nsh";
-import { Switch } from "nsh/base";
+import { Toggle as Switch } from "../pages/kit";
 import type { JSX } from "nsh";
 import { Icon, icons, type IconSource } from "./icons";
 import { Action } from "../ui";
@@ -103,7 +103,7 @@ export function Row(props: { title: string; description?: string; children?: JSX
       <Text class="text-sm font-medium text-neutral-950 dark:text-neutral-50">{props.title}</Text>
       <If when={Boolean(props.description)}><Text class="select-text text-sm text-neutral-500 dark:text-neutral-400">{props.description ?? ""}</Text></If>
     </View>
-    <View class="flex-row flex-wrap items-center justify-end gap-2">{props.children}</View>
+    <View class="max-w-full flex-row flex-wrap items-center justify-end gap-2">{props.children}</View>
   </View>;
 }
 
@@ -128,14 +128,7 @@ export function Link(props: { title: string; description?: string; external?: bo
 /** An on/off switch row. */
 export function Toggle(props: { title: string; description?: string; checked: boolean; disabled?: boolean; onToggle: () => void }): JSX.Element {
   return <Row title={props.title} description={props.description}>
-    <Switch
-      accessibilityLabel={props.title}
-      checked={props.checked}
-      disabled={props.disabled}
-      onChange={() => props.onToggle()}
-      trackClass="h-[18.4px] w-8 rounded-full bg-neutral-200 checked:bg-[#8BC34A] dark:bg-neutral-700 dark:checked:bg-[#8BC34A]"
-      thumbClass="size-4 rounded-full bg-white"
-    />
+    <Switch label={props.title} checked={props.checked} disabled={props.disabled} onToggle={props.onToggle} />
   </Row>;
 }
 
@@ -184,6 +177,6 @@ export function Notice(props: { text: string | undefined; tone?: "danger" | "war
 
 /** A value shown in monospace, selectable, wrapping anywhere. */
 export function Code(props: { text: string }): JSX.Element {
-  return <Text class="select-text rounded-md bg-neutral-100 px-2 py-1 font-mono text-xs text-neutral-800 dark:bg-neutral-800 dark:text-neutral-200">{props.text}</Text>;
+  return <Text class="max-w-full select-text rounded-md bg-neutral-100 px-2 py-1 font-mono text-xs text-neutral-800 dark:bg-neutral-800 dark:text-neutral-200">{props.text}</Text>;
 
 }

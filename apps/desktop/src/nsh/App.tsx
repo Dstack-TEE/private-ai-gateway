@@ -1,6 +1,6 @@
 import { cleanup, colorScheme, effect, Image, mount, Scroll, signal, Text, View, windowSize } from "nsh";
 import { Application, currentWindow, Tray, Window } from "nsh/desktop";
-import { Button, Switch } from "nsh/base";
+import { Button } from "nsh/base";
 import overview from "./icons/overview.svg";
 import agents from "./icons/agents.svg";
 import usage from "./icons/usage.svg";
@@ -12,6 +12,7 @@ import protectedIcon from "../../assets/tray/protected.png";
 import idleIcon from "../../assets/tray/unprotected.png";
 import { api, initialize, isWeb, navigate, notice, notify, page, pages, refresh, report, signIn, state, status, type Page } from "./session";
 import { Action, Card, Field, Muted } from "./ui";
+import { ProtectionStatus, protectionPending, toggleProtection } from "./pages/protection";
 import { Overview } from "./Overview";
 import { Models } from "./Models";
 import { Agents } from "./Agents";
@@ -91,37 +92,6 @@ function Navigation() {
   );
 }
 
-const pending = signal(false);
-async function toggle() {
-  if (pending()) return;
-  pending.set(true);
-  try {
-    const { operation } = state().protection.action;
-    if (operation === "setUpProfile") {
-      if (!isWeb) Window.get("main")?.focus();
-      navigate("settings", "profile-setup");
-      return;
-    }
-    if (operation === "stop") await api.stop();
-    else await api.start(state().config);
-    await refresh();
-  } catch (error) {
-    report(error);
-  } finally {
-    pending.set(false);
-  }
-}
-
-function ProtectionHeader() {
-  return (
-    <View class="flex-row items-center gap-2">
-      <Text class="text-xs font-semibold text-neutral-600 dark:text-neutral-400">{state().protection.title}</Text>
-      <Switch checked={state().protection.action.operation === "stop"} accessibilityLabel="Protection"
-        disabled={pending() || !state().protection.action.enabled} onChange={toggle} />
-    </View>
-  );
-}
-
 function Desktop() {
   const win = currentWindow();
   function show(target: Page) {
@@ -140,7 +110,10 @@ function Desktop() {
       onClick: () => win.focus(),
       menu: [
         { label: "Show Private AI Proxy", onSelect: () => win.focus() },
-        { label: protection.action.label, disabled: pending() || !protection.action.enabled, onSelect: toggle },
+        { label: protection.action.label, disabled: protectionPending() || !protection.action.enabled, onSelect: () => {
+          if (protection.action.operation === "setUpProfile") win.focus();
+          void toggleProtection();
+        } },
         { type: "separator" },
         ...pages.map((target) => ({ label: titles[target], onSelect: () => show(target) })),
         { type: "separator" },
@@ -160,7 +133,7 @@ function Workspace() {
       <View class="flex-1">
         <View class="h-14 flex-row items-center justify-between gap-2 px-3 pt-2 md:px-6">
           <Text class="text-xl font-semibold text-neutral-950 dark:text-white">{titles[page()]}</Text>
-          <If when={page() !== "overview"}><ProtectionHeader /></If>
+          <If when={page() !== "overview"}><ProtectionStatus /></If>
         </View>
         <Scroll class="flex-1">
           <View class="gap-4 px-3 py-4 md:px-6">

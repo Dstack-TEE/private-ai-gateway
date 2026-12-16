@@ -64,17 +64,15 @@ function ReceiptSheet(props: { listed: RequestActivity; onClose: () => void }): 
   const activity = () => record() ?? props.listed;
   return (
     <Sheet open title="Request receipt" description={formatTimestamp(activity().at * 1_000, true)} onClose={props.onClose}>
-      <Scroll class="max-h-[480px] min-h-0 flex-1">
-        <View class="gap-5 pb-2">
-          <If when={record.error()}>
-            <Text class="text-sm text-red-700 dark:text-red-400">Could not refresh this record. The list's copy is shown.</Text>
-          </If>
-          <Evidence activity={activity()} />
-          <If when={activity().receiptId}>
-            <SignedReceipt recordId={activity().id} />
-          </If>
-        </View>
-      </Scroll>
+      <View class="gap-5 pb-2">
+        <If when={record.error()}>
+          <Text class="text-sm text-red-700 dark:text-red-400">Could not refresh this record. The list's copy is shown.</Text>
+        </If>
+        <Evidence activity={activity()} />
+        <If when={activity().receiptId}>
+          <SignedReceipt recordId={activity().id} />
+        </If>
+      </View>
     </Sheet>
   );
 }

@@ -1,9 +1,10 @@
 // Small presentational pieces the four pages share, on NSH's primitives and
 // the app's `ui.tsx` controls: neutral surfaces and the green primary of the React renderer, and a
 // `dark:` variant for every color.
-import { cleanup, Clipboard, colorScheme, Image, signal, Text, View, type JSX } from "nsh";
+import { cleanup, Clipboard, colorScheme, Image, Scroll, signal, Text, View, type JSX } from "nsh";
 import { Dialog, Select } from "nsh/base";
 import type { Tone } from "../../shared/contracts";
+import { icons as settingsIcons } from "../settings/icons";
 import { report } from "../session";
 import { Action } from "../ui";
 import { icons, type IconSource } from "./icons";
@@ -57,8 +58,8 @@ export function Stat(props: { label: string; value: string; detail?: string }): 
 /** The centered note a list shows when it has nothing, with an optional way out. */
 export function Empty(props: { text: string; children?: JSX.Element }): JSX.Element {
   return (
-    <View class="items-center justify-center gap-3 px-4 py-10">
-      <Text class="text-center text-sm text-neutral-500 dark:text-neutral-400">{props.text}</Text>
+    <View class="items-center justify-center gap-3 px-4 py-6">
+      <Text class="text-center text-xs text-neutral-500 dark:text-neutral-400">{props.text}</Text>
       {props.children}
     </View>
   );
@@ -115,9 +116,9 @@ export function Segmented<T extends string>(props: { label: string; value: T; op
 }
 
 /** A labelled dropdown of choices (`nsh/base` `Select`). */
-export function Choice(props: { label: string; value: string; options: { value: string; label: string }[]; disabled?: boolean; chip?: boolean; onChange: (value: string) => void }): JSX.Element {
+export function Choice(props: { label: string; value: string; options: { value: string; label: string }[]; disabled?: boolean; onChange: (value: string) => void }): JSX.Element {
   return (
-    <View class={props.chip ? "gap-1.5" : "min-w-0 flex-1 gap-1.5"}>
+    <View class="min-w-0 flex-1 gap-3">
       <Text class="text-sm font-medium text-neutral-950 dark:text-neutral-50">{props.label}</Text>
       <Select
         accessibilityLabel={props.label}
@@ -128,17 +129,10 @@ export function Choice(props: { label: string; value: string; options: { value: 
         onChange={({ value }) => props.onChange(value ?? "")}
         offset={4}
         trigger={
-          <If when={props.chip} else={
-            <View class={`h-9 flex-row items-center gap-2 rounded-full border border-neutral-200 bg-neutral-100 px-3 hover:bg-neutral-200 dark:border-white/15 dark:bg-white/5 dark:hover:bg-white/10 ${props.disabled ? "opacity-50" : ""}`}>
-              <Text class="min-w-0 flex-1 truncate text-sm text-neutral-600 dark:text-neutral-300">{props.options.find((option) => option.value === props.value)?.label ?? props.value}</Text>
-              <Icon source={icons.chevronDown} muted />
-            </View>
-          }>
-            <View class="h-9 flex-row items-center gap-1.5 self-start rounded-full border border-neutral-200 bg-white px-3 shadow-xs hover:bg-neutral-100 dark:border-white/15 dark:bg-white/5 dark:hover:bg-white/10">
-              <Icon source={icons.calendarRange} />
-              <Text class="truncate text-sm text-neutral-950 dark:text-neutral-50">{props.options.find((option) => option.value === props.value)?.label ?? props.value}</Text>
-            </View>
-          </If>
+          <View class={`h-9 flex-row items-center gap-2 rounded-full border border-neutral-500 bg-neutral-100 px-3 hover:bg-neutral-200 dark:border-white/15 dark:bg-white/5 dark:hover:bg-white/10 ${props.disabled ? "opacity-50" : ""}`}>
+            <Text class="min-w-0 flex-1 truncate text-sm text-neutral-600 dark:text-neutral-300">{props.options.find((option) => option.value === props.value)?.label ?? props.value}</Text>
+            <Icon source={icons.chevronDown} muted />
+          </View>
         }
         popupClass="rounded-lg border border-neutral-200 bg-white shadow-lg dark:border-neutral-700 dark:bg-neutral-900"
         itemClass="px-3 py-1.5 text-sm text-neutral-900 hover:bg-neutral-100 dark:text-neutral-100 dark:hover:bg-neutral-800"
@@ -195,17 +189,20 @@ export function Sheet(props: { open: boolean; title: string; description?: strin
       presentation="formSheet"
       accessibilityLabel={props.title}
       onOpenChange={({ open }) => { if (!open) props.onClose(); }}
-      class="w-full max-w-xl max-h-[85%] rounded-4xl bg-white shadow-md dark:bg-neutral-900"
+      class="m-auto h-[85%] max-h-[700px] w-[94%] max-w-xl rounded-4xl bg-white shadow-md dark:bg-neutral-900"
       backdropClass="bg-neutral-950/40"
     >
-      <View class="flex-1 gap-4 p-5">
+      <View class="flex-1 gap-4 p-6">
         <View class="gap-1">
-          <Text role="header" class="text-lg font-semibold text-neutral-900 dark:text-neutral-50">{props.title}</Text>
+          <View class="flex-row items-center justify-between gap-2">
+            <Text role="header" class="min-w-0 flex-1 text-base font-medium text-neutral-900 dark:text-neutral-50">{props.title}</Text>
+            <IconButton ghost size="sm" label="Close" icon={settingsIcons.x} onPress={props.onClose} />
+          </View>
           <If when={props.description}>
             <Text class="text-sm text-neutral-500 dark:text-neutral-400">{props.description}</Text>
           </If>
         </View>
-        {props.children}
+        <Scroll class="min-h-0 flex-1">{props.children}</Scroll>
         <View class="flex-row justify-end">
           <Action label="Done" onPress={props.onClose} />
         </View>
