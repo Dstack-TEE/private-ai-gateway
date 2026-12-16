@@ -28,8 +28,10 @@ comparison:
 What ACI takes from this tier: the *shape* of the trust argument (attested
 keys + enforceable guarantees + transparency) is converging industry-wide,
 and each of these systems pairs attestation with a metadata-privacy layer
-(OHTTP, RFC 9458) and a software-transparency story. ACI scopes both out of
-the core protocol but is designed to compose with them (spec §11).
+(OHTTP, RFC 9458) and a software-transparency story. ACI's encrypted
+transport is itself standard OHTTP ([OHTTP E2EE](ohttp-e2ee.md)), so the same
+relays work in front of it; software transparency stays out of the core
+protocol and composes with it (spec §11).
 What none of this tier offers: an interface a third party can implement, or
 per-response evidence a client can retain and re-verify.
 
@@ -107,9 +109,9 @@ what was checked.
   transparency-log pattern Apple and Meta ship and Azure's ledger design.
 - **OHTTP (RFC 9458).** The standard answer to *who is asking* — every
   big-tech system pairs TEE attestation with relayed transport. ACI proves
-  *what is serving* and *what happened*; deployments needing client
-  unlinkability compose an OHTTP relay in front of an ACI service without
-  protocol changes (spec §11).
+  *what is serving* and *what happened*, and [OHTTP E2EE](ohttp-e2ee.md)
+  carries ACI requests over standard OHTTP to a post-quantum key in the
+  attested keyset, so any OHTTP relay in front hides the client's IP.
 - **NVIDIA attestation (NRAS, nvtrust).** ACI's
   `no_unattested_accelerators` claim asserts only when every accelerator
   attached to a TEE that sees the plaintext is attested. The strongest form
@@ -151,6 +153,7 @@ ACI's combination is not offered by any other published system: an
 OpenAI-compatible surface, one attested keyset from which every channel and
 signing key derives, per-request signed receipts, fail-closed verified
 aggregation with content-addressed audit records, and a spec that third
-parties can implement. Its deliberate scope cuts — metadata privacy to
-OHTTP, durable transparency to SCITT, build transparency to Sigstore —
-track exactly the standards the rest of the field is converging on.
+parties can implement. Its encrypted transport is standard Oblivious HTTP,
+and its deliberate scope cuts — durable transparency to SCITT, build
+transparency to Sigstore — track exactly the standards the rest of the field
+is converging on.

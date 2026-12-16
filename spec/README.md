@@ -8,7 +8,8 @@ attested keys, and verified aggregation.
 | Document | Contents |
 | --- | --- |
 | [aci.md](aci.md) | The specification (`aci/1`, draft) |
-| [e2ee-v2.md](e2ee-v2.md) | Supported E2EE v2 compatibility protocol and v3 transition policy |
+| [ohttp-e2ee.md](ohttp-e2ee.md) | OHTTP E2EE (E2EE v3): Oblivious HTTP for attested inference, the whole HTTP exchange sealed to a post-quantum attested key, with relay support (draft) |
+| [e2ee-v2.md](e2ee-v2.md) | Supported E2EE v2 compatibility protocol and its retirement policy |
 | [proxy-image-binding.md](proxy-image-binding.md) | `proxy_image_sha256` channel binding for a provider proxy co-deployed in an aggregator's attested workload |
 | [test-vectors.md](test-vectors.md) | Byte-exact ACI vectors for digests and signatures |
 | [e2ee-v2-test-vectors.md](e2ee-v2-test-vectors.md) | Byte-exact E2EE v2 AAD vectors |
@@ -28,6 +29,7 @@ By task:
 | Get the trust model and conformance rules | [aci.md](aci.md) §1 |
 | Implement identity and the workload keyset | [aci.md](aci.md) §3 |
 | Parse the attestation report and evidence | [aci.md](aci.md) §4 |
+| Use Oblivious HTTP (OHTTP): encrypt requests end to end, hide client IPs behind a relay, or forward as a relay | [ohttp-e2ee.md](ohttp-e2ee.md) |
 | Maintain an E2EE v2 client or service | [e2ee-v2.md](e2ee-v2.md), then [E2EE v2 test vectors](e2ee-v2-test-vectors.md) |
 | Produce or verify receipts | [aci.md](aci.md) §7 |
 | Build or audit an aggregator | [aci.md](aci.md) §1.2, §5.3, §7.5, §8 |

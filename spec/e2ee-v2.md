@@ -20,9 +20,9 @@ an intermediary: it can replace `X-Client-Pub-Key` with its own key and add
 messages encrypted to the service key. Clients use v2.1 whenever the attested
 keyset lists a v2.1 key.
 
-> **Warning:** E2EE v2 will be replaced by E2EE v3. The reference gateway
-> supports v2 through at least February 10, 2027. V2 clients should plan to
-> migrate once v3 is specified.
+> **Warning:** E2EE v2 will be replaced by [OHTTP E2EE](ohttp-e2ee.md)
+> (E2EE v3). The reference gateway supports v2 through at least February 10,
+> 2027. V2 clients should plan to migrate to v3.
 
 ## 1. Support and replacement policy
 
@@ -31,11 +31,11 @@ keyset lists a v2.1 key.
 | Current status | v2 and v2.1 are supported. New and updated clients use v2.1. |
 | Compatibility window | The reference gateway will support v2 and v2.1 through at least **February 10, 2027**, six months from this policy's publication on August 10, 2026. |
 | Evolution | V2 and v2.1 are frozen except for security, correctness, and interoperability fixes. New features will not expand their wire contracts. |
-| Planned successor | E2EE v3 is intended to replace v2. Its protocol and migration path will be specified separately. |
+| Successor | [OHTTP E2EE](ohttp-e2ee.md) (E2EE v3) replaces v2. |
 
 V2 clients can rely on the contract in this document during the compatibility
-window. A future retirement notice will identify the v3 replacement and the
-required migration steps.
+window. A retirement notice will give the end date and the migration steps
+to v3.
 
 V2 predates ACI's identity-free keyset design. It does not require, and MUST
 NOT be interpreted as requiring, a separate workload identity key or keyset

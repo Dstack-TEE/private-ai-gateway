@@ -86,8 +86,8 @@ These are gaps in the implementation. What ACI does not cover by design is in
 
 ### API, clients, and control plane
 
+- Serve [OHTTP E2EE](../spec/ohttp-e2ee.md) (E2EE v3): a standard Oblivious HTTP gateway with a post-quantum key, covering every endpoint including Responses, Messages, images, and audio, and working through OHTTP relays. Ship client SDKs for TypeScript, Python, Go, and Rust, then retire the legacy scheme, v2, and v2.1.
 - Optional receipt and session-policy checks in `pap curl`.
-- Define or reject an Anthropic Messages E2EE profile.
 - Responses API conformance tests, and live coverage for streaming, tools, structured output, multimodal input, context limits, and caching.
 - A production-grade reference control plane, contract tests for catalog routing, TEE-only filtering, candidate order, and failover, and documented control-plane authentication across trust boundaries.
 
