@@ -1,4 +1,4 @@
-import { cleanup, effect, signal, Text, untracked, View } from "nsh";
+import { cleanup, computed, effect, signal, Text, untracked, View } from "nsh";
 import type { JSX } from "nsh";
 import { Select } from "nsh/base";
 import { api, capabilities, isWeb, notify, refresh, section, state } from "../session";
@@ -35,12 +35,15 @@ type Editing = { profileId?: string; startAfterSave?: boolean } | null;
  * in, delete, import and export.
  */
 export function Profiles(): JSX.Element {
-  // A tray request for profile setup opens the editor directly.
-  const initial = section();
-  const active = activeProfile(state());
-  const editing = signal<Editing>(initial === "profile-setup"
-    ? active && !profileIsAvailable(active, state()) ? { profileId: active.id } : { startAfterSave: state().profiles.length === 0 }
-    : null);
+  const editing = signal<Editing>(null);
+  // A tray request for profile setup opens the editor directly, whenever it arrives.
+  effect(() => {
+    if (section() !== "profile-setup") return;
+    untracked(() => {
+      const active = activeProfile(state());
+      editing.set(active && !profileIsAvailable(active, state()) ? { profileId: active.id } : { startAfterSave: state().profiles.length === 0 });
+    });
+  });
   // Deleting the profile, in its editor or elsewhere, closes the editor.
   effect(() => {
     const open = editing();
@@ -212,14 +215,41 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
   const authorized = () => account.details()?.auth.kind === "oauth" ? account.details() : undefined;
   const redpillLogin = () => draft().provider === "redpill" && Boolean(authorized());
   const chosenFunding = () => funding() ?? savedAuth()?.funding ?? (balance()?.usedPercent != null ? "subscription" : "credits");
-  const workspaces = () => account.details()?.workspaces ?? [];
-  const chosenWorkspace = () => workspaceId() ?? (workspaces().length === 1 ? workspaces()[0]?.id : undefined);
+  /** The saved account's workspaces, to choose another one, which needs a new sign-in. */
+  const savedDetails = signal<AccountLoginDetails | undefined>(undefined);
+  const savedDetailsError = signal<string | undefined>(undefined);
+  if (original && savedAuth() && original.credentialSaved && initialProvider.workspaces) {
+    void api.getAccountDetails(original.id).then((next) => savedDetails.set(next), (error: unknown) => savedDetailsError.set(failure("Could not load account workspaces.", error)));
+  }
+  const savedWorkspaceId = () => savedAuth()?.scope?.workspaceId ?? undefined;
+  const workspaces = () => account.details()?.workspaces ?? (savedCredentialApplies() ? savedDetails()?.workspaces : undefined) ?? [];
+  const chosenWorkspace = () => workspaceId() ?? (authorized()
+    ? workspaces().length === 1 ? workspaces()[0]?.id : undefined
+    : savedWorkspaceId());
   const needsWorkspace = () => Boolean(authorized() && provider().workspaces && workspaces().length && chosenWorkspace() === undefined);
 
   // The balance of the saved account, or of a new sign-in.
   const loadBalance = (target: { kind: "login"; id: string } | { kind: "profile"; profileId: string }) =>
     api.getAccountBalance(target).then((next) => { balance.set(next); return next; }, () => { balance.set(null); return null; });
-  if (savedAuth() && original?.credentialSaved) void loadBalance({ kind: "profile", profileId: original.id });
+  /** Whose balance shows: a new sign-in's, or the saved account's; keyed so other edits keep it. */
+  const balanceTarget = computed(() => {
+    const login = account.login();
+    if (authorized() && login) return `login:${login.id}`;
+    return savedAuth() && savedCredentialApplies() && original ? `profile:${original.id}` : undefined;
+  });
+  // Read now and every minute while shown, as the original account tools do.
+  effect(() => {
+    const key = balanceTarget();
+    if (!key) return;
+    const [kind, id] = [key.slice(0, key.indexOf(":")), key.slice(key.indexOf(":") + 1)];
+    const target = kind === "login" ? { kind: "login" as const, id } : { kind: "profile" as const, profileId: id };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = () => {
+      void loadBalance(target).finally(() => { timer = setTimeout(poll, 60_000); });
+    };
+    untracked(poll);
+    return () => { if (timer !== undefined) clearTimeout(timer); timer = undefined; };
+  });
 
   const chooseProvider = async (next: ServiceProvider) => {
     await account.cancel();
@@ -254,14 +284,29 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
     account.consume();
   })());
 
-  const signIn = () => ops.run(async () => {
-    if (running() && !await confirm({ title: "Sign in and restart protection?", message: "Signing in to this account restarts protection. In-flight requests may be interrupted.", confirmLabel: "Continue" })) return;
-    workspaceId.set(undefined);
+  /**
+   * Signs in, then saves unless a workspace or billing method is left to
+   * choose. With `workspace`, the saved account moves to that workspace,
+   * keeping its billing method.
+   */
+  const signInFlow = async (workspace?: number): Promise<void> => {
+    if (running() && !await confirm(workspace === undefined
+      ? { title: "Sign in and restart protection?", message: "Signing in to this account restarts protection. In-flight requests may be interrupted.", confirmLabel: "Continue" }
+      : { title: "Save and restart protection?", message: "Saving this active profile restarts protection. In-flight requests may be interrupted.", confirmLabel: "Save and Restart" })) return;
+    if (workspace === undefined) workspaceId.set(undefined);
     funding.set(undefined);
     overflow.set(undefined);
     const signedIn = await account.authorize(draft());
     if (!signedIn) return;
     const offered = signedIn.details.workspaces;
+    if (workspace !== undefined) {
+      if (!offered.some((item) => item.id === workspace)) {
+        workspaceId.set(undefined);
+        throw new AuthoredError("The selected workspace is no longer available. Choose a workspace and save again.");
+      }
+      await saveLogin(signedIn.login);
+      return;
+    }
     // Ask when there is a workspace or a billing method to choose; otherwise save.
     if (provider().workspaces && offered.length > 1) return;
     if (draft().provider === "redpill") {
@@ -269,13 +314,20 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
       if (next?.usedPercent != null) return;
     }
     await saveLogin(signedIn.login);
-  });
+  };
+  const signIn = () => ops.run(() => signInFlow());
 
   const save = () => ops.run(async () => {
     const login = account.login();
     if (authorized() && login && method() === "account") {
       if (needsWorkspace()) throw new AuthoredError("Choose a workspace.");
       await saveLogin(login);
+      return;
+    }
+    // Another workspace of the saved account needs a new sign-in.
+    const workspace = workspaceId();
+    if (method() === "account" && provider().workspaces && savedCredentialApplies() && workspace !== undefined && workspace !== savedWorkspaceId()) {
+      await signInFlow(workspace);
       return;
     }
     if (running() && original?.id === state().activeProfileId && !await confirm({ title: "Save and restart protection?", message: "Saving this active profile restarts protection. In-flight requests may be interrupted.", confirmLabel: "Save and Restart" })) return;
@@ -386,7 +438,7 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
             <Action label="Switch" disabled={working() || frozen()} onPress={() => void signIn()} />
           </Row>
         </List>
-        <If when={authorized() && provider().workspaces && workspaces().length > 0}>
+        <If when={provider().workspaces && workspaces().length > 0}>
           <View class="gap-1.5">
             <Text class="text-sm font-medium text-slate-900 dark:text-slate-100">Workspace</Text>
             <Select
@@ -399,8 +451,11 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
             />
           </View>
         </If>
-        <If when={!authorized() && savedAuth()?.scope?.workspace}>
-          {(workspace) => <Muted text={`Workspace · ${workspace()}. Sign in again to choose another.`} />}
+        <If when={!authorized() && workspaces().length === 0 ? savedAuth()?.scope?.workspace : undefined}>
+          {(workspace) => <Muted text={`Workspace · ${workspace()}`} />}
+        </If>
+        <If when={!authorized() ? savedDetailsError() : undefined}>
+          {(error) => <Notice text={error()} />}
         </If>
         <If when={redpillLogin()}>
           <Row title="Billing method">

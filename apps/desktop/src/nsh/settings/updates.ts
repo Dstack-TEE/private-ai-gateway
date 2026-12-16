@@ -7,8 +7,10 @@ import { activityLabel, offersRestart, type UpdateActivity } from "../../rendere
 
 const CHECK_INTERVAL = 6 * 60 * 60_000;
 
-/** The App Store owns updates of its build; every other build checks. */
-export const checks = capabilities.nativeUpdates || capabilities.channel === "web";
+/** The App Store owns updates of its build; every other build checks. Read once the backend has loaded. */
+export function checks(): boolean {
+  return capabilities.nativeUpdates || capabilities.channel === "web";
+}
 
 /**
  * The app's update state, shared by Settings and the menu bar's Check for
@@ -24,11 +26,15 @@ export const updates = {
 };
 
 let checking: Promise<void> | undefined;
+/** Whether `startUpdates` is in effect; a check that ends after it stopped schedules no other. */
+let running = false;
 let failures = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
 
 function schedule(): void {
   if (timer !== undefined) clearTimeout(timer);
+  timer = undefined;
+  if (!running) return;
   // A failed check runs again after 1 minute, backing off up to the interval.
   const delay = failures ? Math.min(60_000 * 2 ** (failures - 1), CHECK_INTERVAL) : CHECK_INTERVAL;
   timer = setTimeout(() => void checkForUpdates(), delay);
@@ -36,16 +42,20 @@ function schedule(): void {
 
 /** Checks now, joining a check under way; a channel change or installation defers it. */
 export function checkForUpdates(): Promise<void> {
-  if (!checks) return Promise.resolve();
+  if (!running || !checks()) return Promise.resolve();
   const activity = updates.activity();
   if (activity === "changing" || activity === "restarting") return Promise.resolve();
   checking ??= (async () => {
     updates.activity.set("checking");
     try {
-      updates.info.set(await api.prepareUpdate(trackDownload((percent) => updates.downloaded.set(percent))));
+      const info = await api.prepareUpdate(trackDownload((percent) => updates.downloaded.set(percent)));
+      // A check that ends after the session ended leaves the next session's state alone.
+      if (!running) return;
+      updates.info.set(info);
       updates.checkError.set(undefined);
       failures = 0;
     } catch (error) {
+      if (!running) return;
       updates.checkError.set(errorMessage(error));
       failures += 1;
     } finally {
@@ -58,18 +68,31 @@ export function checkForUpdates(): Promise<void> {
   return checking;
 }
 
-let started = false;
 /**
- * Reads the installed version and starts the periodic check once; the app
- * calls this at launch so a tray app prepares updates while hidden. Settings
- * calls it too, which is harmless.
+ * Reads the installed version, follows the menu bar's Check for Updates and
+ * checks now and periodically, so a tray app prepares updates while hidden.
+ * The app calls it once the backend has loaded and calls the cleanup it
+ * returns when the session ends; a second call while running only returns
+ * a no-op cleanup.
  */
-export function startUpdates(): void {
-  if (started) return;
-  started = true;
-  void api.getAppVersion().then((version) => updates.installedVersion.set(version), () => undefined);
-  api.onCheckForUpdates(() => void checkForUpdates());
+export function startUpdates(): () => void {
+  if (running) return () => undefined;
+  running = true;
+  failures = 0;
+  void api.getAppVersion().then((version) => { if (running) updates.installedVersion.set(version); }, () => undefined);
+  const unsubscribe = api.onCheckForUpdates(() => void checkForUpdates());
   void checkForUpdates();
+  return () => {
+    if (!running) return;
+    running = false;
+    unsubscribe();
+    if (timer !== undefined) clearTimeout(timer);
+    timer = undefined;
+    // The next session starts from a fresh check.
+    updates.info.set(undefined);
+    updates.installedVersion.set(undefined);
+    updates.checkError.set(undefined);
+  };
 }
 
 export function ready(): boolean {
@@ -84,7 +107,7 @@ export function restartable(): boolean {
 export function statusLabel(): string {
   const info = updates.info();
   const error = updates.checkError();
-  return activityLabel(updates.activity(), updates.downloaded()) ?? (!checks ? "Updates are provided by the App Store"
+  return activityLabel(updates.activity(), updates.downloaded()) ?? (!checks() ? "Updates are provided by the App Store"
     : error ? error
     : !info ? "Update status unavailable"
     : !info.enabled && !info.systemManaged ? "Automatic updates unavailable in this build"

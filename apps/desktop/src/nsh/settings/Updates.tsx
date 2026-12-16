@@ -7,12 +7,11 @@ import { BYLINE, type AboutLink, type CliRegistration } from "../../shared/contr
 /** The product name the desktop shell is packaged with (`src-tauri/tauri.conf.json`). */
 const PRODUCT_NAME = "Private AI Proxy";
 import { parentDirectory } from "../../renderer/lib/format";
-import { afterReset, changeChannel, checkForUpdates, checks, ready, restartable, restartToUpdate, startUpdates, statusLabel, updates } from "./updates";
+import { afterReset, changeChannel, checkForUpdates, checks, ready, restartable, restartToUpdate, statusLabel, updates } from "./updates";
 import { Choice, Code, confirm, failure, List, Notice, operation, Row, SectionTitle } from "./controls";
 
 /** The installed version, the update channel and Restart to Update. */
 export function Updates(): JSX.Element {
-  startUpdates();
   const ops = operation();
   const manual = () => {
     const info = updates.info();
@@ -38,7 +37,7 @@ export function Updates(): JSX.Element {
         <If when={restartable()}>
           <Action label="Restart to Update" kind="primary" disabled={ops.busy()} onPress={() => void restart()} />
         </If>
-        <If when={!ready() && checks}>
+        <If when={!ready() && checks()}>
           <Action label="Check for Updates" disabled={Boolean(updates.activity())} onPress={() => void checkForUpdates()} />
         </If>
       </Row>

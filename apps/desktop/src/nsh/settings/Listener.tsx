@@ -1,5 +1,6 @@
 import { signal, Text, View } from "nsh";
 import type { JSX } from "nsh";
+import { Select } from "nsh/base";
 import { api } from "../session";
 import { Field, Muted } from "../ui";
 import type { ListenAddress } from "../../shared/contracts";
@@ -25,26 +26,24 @@ export function ListenerFields<Draft extends ListenerDraft>(props: {
   const suggestions = () => [...new Set(["127.0.0.1", "::1", ...addresses().map((item) => item.address), "0.0.0.0", "::"])];
   const nameOf = (address: string) => address === "0.0.0.0" || address === "::" ? "All interfaces" : addresses().find((item) => item.address === address)?.name;
   return <View class="gap-3">
-    <View class="flex-row flex-wrap gap-3">
+    <View class="flex-row flex-wrap items-end gap-3">
       <View class="min-w-[12rem] flex-1">
         <Field label="Listen address" value={props.value.listenAddress} placeholder="127.0.0.1" onChange={(next) => update("listenAddress", next.trim())} />
       </View>
+      {/* Typed addresses stay free-form; the menu offers this device's interfaces, as the original combobox did. */}
+      <Select
+        accessibilityLabel="Choose listen address"
+        searchable
+        searchPlaceholder="Filter addresses"
+        empty={<Text class="p-2 text-sm text-slate-500 dark:text-slate-400">No matching address. You can enter an IP address.</Text>}
+        items={suggestions().map((address) => ({ value: address, title: nameOf(address) ? `${address} · ${nameOf(address)}` : address }))}
+        value={suggestions().includes(props.value.listenAddress) ? props.value.listenAddress : null}
+        onChange={({ value }) => { if (value) update("listenAddress", value); }}
+        trigger={<View class="rounded-lg border border-slate-300 px-3 py-2 dark:border-slate-600"><Text class="text-sm text-slate-700 dark:text-slate-200">Choose…</Text></View>}
+      />
       <View class="w-28">
         <Field label="Port" value={props.value.port} placeholder="4180" onChange={(next) => update("port", next)} />
       </View>
-    </View>
-    <View class="flex-row flex-wrap gap-1.5" accessibilityLabel="Suggested listen addresses">
-      <Each of={suggestions()}>
-        {(address) => <View
-          role="button"
-          focusable
-          accessibilityLabel={`Listen on ${address()}`}
-          onPress={() => update("listenAddress", address())}
-          class={`rounded-full border px-2.5 py-1 ${props.value.listenAddress === address() ? "border-indigo-500 bg-indigo-50 dark:bg-indigo-500/15" : "border-slate-300 dark:border-slate-600"}`}
-        >
-          <Text class="text-xs text-slate-700 dark:text-slate-200">{nameOf(address()) ? `${address()} · ${nameOf(address())}` : address()}</Text>
-        </View>}
-      </Each>
     </View>
     <If when={addressError()}><Muted text="Network interfaces unavailable. Enter an IP address manually." /></If>
     <If when={Boolean(kind()) && kind() !== "loopback"}>
