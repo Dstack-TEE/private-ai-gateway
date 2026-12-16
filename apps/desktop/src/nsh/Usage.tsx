@@ -4,10 +4,11 @@ import { cleanup, computed, effect, resource, signal, Text, untracked, View, typ
 import { DatePicker } from "nsh/base";
 import type { UsagePage, UsageQuery } from "../shared/contracts";
 import { api, isWeb, state } from "./session";
-import { Action, Card } from "./ui";
+import { Card } from "./ui";
 import { agentName, countOf, formatMediaUsage, formatMoney, formatTokens } from "./pages/format";
 import { agentsView, followAgents } from "./pages/agents";
-import { CardHeader, Choice, Divider, Empty, Segmented, Stat } from "./pages/kit";
+import { CardHeader, Choice, Divider, Empty, IconButton, OutlineButton, Segmented, Stat, SURFACE } from "./pages/kit";
+import { icons } from "./pages/icons";
 import { receiptSheet, UsageRow } from "./pages/receipt";
 import { UsageChart } from "./pages/usage-chart";
 import { DATE_PRESETS, USAGE_PAGE_SIZES, dayKey, usageDateBounds, usageDateLabel, type DatePreset, type UsageMetric } from "./pages/usage-data";
@@ -101,8 +102,8 @@ export function Usage(): JSX.Element {
           <Choice label="Model" value={modelFilter()} onChange={(value) => update({ model: value })}
             options={[{ value: "", label: "All models" }, ...modelOptions().map((entry) => ({ value: entry, label: entry }))]} />
         </View>
-        <View class="min-w-40 flex-1">
-          <Choice label="Time" value={range().preset} onChange={(value) => {
+        <View>
+          <Choice chip label="Time" value={range().preset} onChange={(value) => {
             if (value === "custom") update({ range: { preset: "custom", from: customRange()[0], to: customRange()[1] } });
             else if (value in DATE_PRESETS) update({ range: { preset: value as DatePreset } });
           }} options={[...Object.entries(DATE_PRESETS).map(([value, label]) => ({ value, label })), { value: "custom", label: "Custom range…" }]} />
@@ -138,7 +139,7 @@ export function Usage(): JSX.Element {
         <CardHeader title="Usage history" description={loading() && !page() ? "Loading" : page() ? `${countOf(page()?.summary.requests ?? 0, "record", "records")} · kept on this device` : page.error() ? "Could not load usage" : "Unavailable"} />
         <If when={(page()?.items.length ?? 0) > 0} else={
           <If when={filtered()} else={<Empty text={`No requests in the ${usageDateLabel(range()).toLowerCase()}. Requests appear here once your agents or tools use the Local API with protection on.`} />}>
-            <Empty text="No requests match these filters."><Action label="Clear Filters" onPress={clearFilters} /></Empty>
+            <Empty text="No requests match these filters."><OutlineButton label="Clear Filters" onPress={clearFilters} /></Empty>
           </If>
         }>
           <View>
@@ -158,9 +159,9 @@ export function Usage(): JSX.Element {
               options={USAGE_PAGE_SIZES.map((size) => ({ value: String(size), label: String(size) }))}
               onChange={(value) => { const size = USAGE_PAGE_SIZES.find((entry) => String(entry) === value); if (size) update({ rows: size }); }} />
           </View>
-          <Action label="Previous" disabled={loading() || cursors().length === 1} onPress={() => cursors.update((stack) => stack.slice(0, -1))} />
+          <IconButton label="Previous usage page" icon={icons.chevronLeft} disabled={loading() || cursors().length === 1} onPress={() => cursors.update((stack) => stack.slice(0, -1))} />
           <Text role="status" class="min-w-32 text-center text-sm text-neutral-500 dark:text-neutral-400">{position()}</Text>
-          <Action label="Next" disabled={loading() || !page()?.nextCursor} onPress={() => {
+          <IconButton label="Next usage page" icon={icons.chevronRight} disabled={loading() || !page()?.nextCursor} onPress={() => {
             const next = page()?.nextCursor;
             if (next) cursors.update((stack) => [...stack, next]);
           }} />
@@ -189,7 +190,7 @@ function UsageStats(props: { page?: UsagePage }): JSX.Element {
     <View class="flex-row flex-wrap gap-4">
       <Each of={stats()} key={(stat) => stat.label}>
         {(stat) => (
-          <View class="min-w-40 flex-1 rounded-xl border border-neutral-200 bg-white p-4 dark:border-white/10 dark:bg-neutral-900">
+          <View class={`min-w-40 flex-1 ${SURFACE}`}>
             <Stat label={stat().label} value={stat().value} detail={stat().detail} />
           </View>
         )}

@@ -2,9 +2,10 @@ import { signal, Text, View, type JSX } from "nsh";
 import { Input } from "nsh/base";
 import type { ModelKind, ModelSummary } from "../shared/contracts";
 import { api, state } from "./session";
-import { Action, Card } from "./ui";
+import { Card } from "./ui";
 import { countOf, formatCalendarDate } from "./pages/format";
-import { Badge, CardHeader, Detail, Divider, Empty, Segmented, Sheet, StateLabel, TextButton, useCopy, Value } from "./pages/kit";
+import { Badge, CardHeader, Detail, Divider, Empty, Icon, IconButton, OutlineButton, Segmented, Sheet, StateLabel, useCopy, Value } from "./pages/kit";
+import { icons } from "./pages/icons";
 import { catalogLabel, displayName, hasContextWindow, hasOutputTokens, MODEL_KINDS, modelColumns, modelLifecycle, modelMatches, modelPrices, type ModelColumn } from "./pages/models";
 
 type Filter = ModelKind | "all";
@@ -41,19 +42,22 @@ export function Models(): JSX.Element {
                 onChange={(value) => selected.set(value)}
               />
             </If>
+            <View class="h-9 w-60 flex-row items-center gap-2 rounded-full border border-neutral-200 bg-neutral-100 px-3 @max-[640px]/models:w-full dark:border-white/15 dark:bg-white/5">
+              <Icon source={icons.search} muted />
             <Input
-              value={search()}
-              placeholder="Search by name or id"
-              accessibilityLabel="Search models"
-              autoCorrect={false}
-              autoCapitalize="none"
-              onChange={({ value }) => search.set(value)}
-              class="h-9 w-60 rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-900 focus:border-[#8BC34A] @max-[640px]/models:w-full dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100"
-            />
+                value={search()}
+                placeholder="Search by name or id"
+                accessibilityLabel="Search models"
+                autoCorrect={false}
+                autoCapitalize="none"
+                onChange={({ value }) => search.set(value)}
+                class="h-9 min-w-0 flex-1 bg-transparent text-sm text-neutral-950 dark:text-neutral-50"
+              />
+            </View>
           </View>
         </If>
         <If when={models().length > 0} else={<Empty text="No verified catalog yet. Models appear here once protection verifies the service." />}>
-          <If when={shown().length > 0} else={<Empty text="No models match this search."><Action label="Clear Search" onPress={() => search.set("")} /></Empty>}>
+          <If when={shown().length > 0} else={<Empty text="No models match this search."><OutlineButton label="Clear Search" onPress={() => search.set("")} /></Empty>}>
             <View class="gap-5">
               <Each of={sections()} key={(section) => section.kind.value}>
                 {(section) => (
@@ -134,7 +138,7 @@ function ModelRow(props: { model: ModelSummary; columns: ModelColumn[]; copied: 
         </View>
         <View class="flex-row items-center gap-1">
           <Text class="select-text min-w-0 shrink truncate font-mono text-xs text-neutral-500 dark:text-neutral-400">{props.model.id}</Text>
-          <TextButton label={props.copied ? "Copied" : "Copy"} accessibilityLabel={`Copy ${props.model.id}`} onPress={props.onCopy} />
+          <IconButton ghost size="xs" label={`Copy ${props.model.id}`} icon={props.copied ? icons.check : icons.copy} onPress={props.onCopy} />
         </View>
       </View>
       <Each of={props.columns} key={(column) => column.label}>
@@ -163,7 +167,7 @@ function ModelSheet(props: { model: ModelSummary; copied: boolean; onCopy: () =>
         <Detail term="Id">
           <View class="flex-row items-center gap-1">
             <Value mono text={m().id} />
-            <TextButton label={props.copied ? "Copied" : "Copy"} accessibilityLabel="Copy model id" onPress={props.onCopy} />
+            <IconButton ghost size="xs" label="Copy model id" icon={props.copied ? icons.check : icons.copy} onPress={props.onCopy} />
           </View>
         </Detail>
         <If when={lifecycle()}>

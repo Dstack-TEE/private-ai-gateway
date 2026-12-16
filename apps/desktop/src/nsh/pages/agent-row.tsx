@@ -7,11 +7,10 @@ import openCodeIcon from "@lobehub/icons-static-svg/icons/opencode.svg";
 import openClawIcon from "@lobehub/icons-static-svg/icons/openclaw-color.svg";
 import piIcon from "@lobehub/icons-static-svg/icons/pi.svg";
 import ohMyPiIcon from "../../renderer/assets/oh-my-pi.svg";
-import { Switch } from "nsh/base";
 import type { AgentStatus } from "../../shared/contracts";
-import { Action } from "../ui";
+import { icons } from "./icons";
 import { agentsView, openWebsite, presence, requestAccess, setConnection } from "./agents";
-import { StateLabel } from "./kit";
+import { Icon, OutlineButton, StateLabel, Toggle } from "./kit";
 
 // The React renderer's marks: the same local files, shipped as imported assets.
 const AGENT_ICONS: Record<string, typeof codexIcon> = {
@@ -66,21 +65,18 @@ export function AgentRow(props: { agent: AgentStatus; disabled: boolean; detecti
         </If>
       </View>
       <If when={note() && props.agent.repairAction && !props.disabled}>
-        <Action
+        <OutlineButton
           label={props.agent.repairAction === "reconnect" ? "Reconnect" : "Disconnect"}
           onPress={() => void setConnection(props.agent, props.agent.repairAction === "reconnect")}
         />
       </If>
-      <If when={props.agent.installed || props.detectionLabel} else={<Action label="Website" onPress={() => void openWebsite(props.agent)} />}>
-        <Switch
+      <If when={props.agent.installed || props.detectionLabel} else={<OutlineButton label="Website" trailingIcon={icons.externalLink} onPress={() => void openWebsite(props.agent)} />}>
+        <Toggle
+          label={`${props.agent.name} connection`}
           checked={on()}
           disabled={locked()}
-          accessibilityLabel={`${props.agent.name} connection`}
-          onChange={({ checked }) => { if (!locked()) void setConnection(props.agent, checked); }}
-          class="h-6 w-10 rounded-full"
-          trackClass="h-6 w-10 rounded-full bg-neutral-300 dark:bg-neutral-700"
-          checkedStyle={{ backgroundColor: "#8BC34A" }}
-          thumbClass="m-0.5 size-5 rounded-full bg-white shadow"
+          busy={change() !== undefined}
+          onToggle={(checked) => { if (!locked()) void setConnection(props.agent, checked); }}
         />
       </If>
     </View>
@@ -92,12 +88,14 @@ export function AccessNotice(): JSX.Element {
   const again = () => agentsView.access() === "reauthorizationRequired";
   return (
     <If when={agentsView.access() !== "authorized"}>
-      <View role="status" class="flex-row flex-wrap items-center justify-between gap-3 rounded-xl border border-neutral-200 bg-neutral-50 px-3.5 py-2.5 dark:border-neutral-800 dark:bg-neutral-800/40">
+      <View role="status" class="flex-row flex-wrap items-center justify-between gap-3 rounded-xl border border-neutral-200 bg-neutral-100/35 px-3.5 py-2.5 dark:border-white/10 dark:bg-white/5">
+        <Icon source={icons.folderLock} muted />
         <Text class="min-w-0 flex-1 text-xs text-neutral-600 dark:text-neutral-300">
           <Text class="font-medium text-neutral-900 dark:text-neutral-100">Home access required. </Text>
           Allow it to detect installed agents and manage the connections you choose. Workspace files are not read.
         </Text>
-        <Action
+        <OutlineButton
+          icon={agentsView.authorizing() ? icons.loaderCircle : undefined}
           label={agentsView.authorizing() ? "Waiting…" : again() ? "Re-enable" : "Enable"}
           disabled={!agentsView.access() || agentsView.authorizing()}
           onPress={() => void requestAccess()}

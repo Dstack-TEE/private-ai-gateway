@@ -1,11 +1,12 @@
 // Small presentational pieces the four pages share, on NSH's primitives and
 // the app's `ui.tsx` controls: neutral surfaces and the green primary of the React renderer, and a
 // `dark:` variant for every color.
-import { cleanup, Clipboard, signal, Text, View, type JSX } from "nsh";
+import { cleanup, Clipboard, colorScheme, Image, signal, Text, View, type JSX } from "nsh";
 import { Dialog, Select } from "nsh/base";
 import type { Tone } from "../../shared/contracts";
 import { report } from "../session";
 import { Action } from "../ui";
+import { icons, type IconSource } from "./icons";
 
 export const TONE_TEXT: Record<Tone, string> = {
   success: "text-lime-700 dark:text-[#A5D66D]",
@@ -31,11 +32,11 @@ export function StateLabel(props: { tone: Tone; text: string }): JSX.Element {
   );
 }
 
-/** An outlined tag beside a name: "TEE", "Uncensored". */
+/** The original outline `Badge` beside a name: "TEE", "Uncensored". */
 export function Badge(props: { text: string; tone?: Tone }): JSX.Element {
   return (
-    <View class="rounded-md border border-neutral-300 px-1.5 py-0.5 dark:border-neutral-700">
-      <Text class={`text-[11px] font-medium ${props.tone ? TONE_TEXT[props.tone] : "text-neutral-700 dark:text-neutral-300"}`}>{props.text}</Text>
+    <View class="h-5 flex-row items-center rounded-3xl border border-neutral-200 px-2 dark:border-white/10">
+      <Text class={`text-xs font-medium ${props.tone ? TONE_TEXT[props.tone] : "text-neutral-950 dark:text-neutral-50"}`}>{props.text}</Text>
     </View>
   );
 }
@@ -114,9 +115,9 @@ export function Segmented<T extends string>(props: { label: string; value: T; op
 }
 
 /** A labelled dropdown of choices (`nsh/base` `Select`). */
-export function Choice(props: { label: string; value: string; options: { value: string; label: string }[]; disabled?: boolean; onChange: (value: string) => void }): JSX.Element {
+export function Choice(props: { label: string; value: string; options: { value: string; label: string }[]; disabled?: boolean; chip?: boolean; onChange: (value: string) => void }): JSX.Element {
   return (
-    <View class="min-w-0 flex-1 gap-1.5">
+    <View class={props.chip ? "gap-1.5" : "min-w-0 flex-1 gap-1.5"}>
       <Text class="text-sm font-medium text-neutral-950 dark:text-neutral-50">{props.label}</Text>
       <Select
         accessibilityLabel={props.label}
@@ -127,10 +128,17 @@ export function Choice(props: { label: string; value: string; options: { value: 
         onChange={({ value }) => props.onChange(value ?? "")}
         offset={4}
         trigger={
-          <View class={`h-9 flex-row items-center gap-2 rounded-full border border-neutral-200 bg-neutral-100 px-3 hover:bg-neutral-200 dark:border-white/15 dark:bg-white/5 dark:hover:bg-white/10 ${props.disabled ? "opacity-50" : ""}`}>
-            <Text class="min-w-0 flex-1 truncate text-sm text-neutral-600 dark:text-neutral-300">{props.options.find((option) => option.value === props.value)?.label ?? props.value}</Text>
-            <Text class="text-xs text-neutral-500 dark:text-neutral-400">▾</Text>
-          </View>
+          <If when={props.chip} else={
+            <View class={`h-9 flex-row items-center gap-2 rounded-full border border-neutral-200 bg-neutral-100 px-3 hover:bg-neutral-200 dark:border-white/15 dark:bg-white/5 dark:hover:bg-white/10 ${props.disabled ? "opacity-50" : ""}`}>
+              <Text class="min-w-0 flex-1 truncate text-sm text-neutral-600 dark:text-neutral-300">{props.options.find((option) => option.value === props.value)?.label ?? props.value}</Text>
+              <Icon source={icons.chevronDown} muted />
+            </View>
+          }>
+            <View class="h-9 flex-row items-center gap-1.5 self-start rounded-full border border-neutral-200 bg-white px-3 shadow-xs hover:bg-neutral-100 dark:border-white/15 dark:bg-white/5 dark:hover:bg-white/10">
+              <Icon source={icons.calendarRange} />
+              <Text class="truncate text-sm text-neutral-950 dark:text-neutral-50">{props.options.find((option) => option.value === props.value)?.label ?? props.value}</Text>
+            </View>
+          </If>
         }
         popupClass="rounded-lg border border-neutral-200 bg-white shadow-lg dark:border-neutral-700 dark:bg-neutral-900"
         itemClass="px-3 py-1.5 text-sm text-neutral-900 hover:bg-neutral-100 dark:text-neutral-100 dark:hover:bg-neutral-800"
@@ -244,8 +252,10 @@ export function Section(props: { title: string; detail?: string; children?: JSX.
   );
 }
 
-/** A round outlined icon button, such as the Local API's settings and the token's eye. */
-export function IconButton(props: { label: string; glyph: string; disabled?: boolean; onPress: () => void }): JSX.Element {
+const ICON_BUTTON_SIZE = { default: "size-9", sm: "size-8", xs: "size-6" } as const;
+
+/** The original `IconButton`: a round outline (or ghost) button with a Lucide icon and its label as tooltip. */
+export function IconButton(props: { label: string; icon: IconSource; size?: keyof typeof ICON_BUTTON_SIZE; ghost?: boolean; disabled?: boolean; onPress: () => void }): JSX.Element {
   return (
     <View
       role="button"
@@ -253,9 +263,53 @@ export function IconButton(props: { label: string; glyph: string; disabled?: boo
       tooltip={props.label}
       accessibilityState={{ disabled: props.disabled }}
       onPress={() => { if (!props.disabled) props.onPress(); }}
-      class={`size-9 items-center justify-center rounded-full border border-neutral-200 bg-white hover:bg-neutral-100 dark:border-white/15 dark:bg-neutral-900 dark:hover:bg-neutral-800 ${props.disabled ? "opacity-50" : ""}`}
+      class={`${ICON_BUTTON_SIZE[props.size ?? "default"]} items-center justify-center rounded-full ${props.ghost ? "hover:bg-neutral-100 dark:hover:bg-white/10" : "border border-neutral-200 bg-white shadow-xs hover:bg-neutral-100 dark:border-white/15 dark:bg-white/5 dark:hover:bg-white/10"} ${props.disabled ? "opacity-50" : ""}`}
     >
-      <Text class="text-sm text-neutral-900 dark:text-neutral-100">{props.glyph}</Text>
+      <Icon source={props.icon} size={props.size === "xs" ? 12 : 16} />
     </View>
   );
 }
+
+/** A Lucide icon in the text color (`muted` for secondary text), following the appearance. */
+export function Icon(props: { source: IconSource; size?: number; muted?: boolean; color?: string }): JSX.Element {
+  const color = () => props.color ?? (colorScheme() === "dark" ? (props.muted ? "#a3a3a3" : "#fafafa") : (props.muted ? "#737373" : "#0a0a0a"));
+  return <Image src={props.source} accessibilityElementsHidden style={{ width: props.size ?? 16, height: props.size ?? 16, tintColor: color() }} />;
+}
+
+/** The original outline `Button` (size sm): a white pill with an optional leading or trailing icon. */
+export function OutlineButton(props: { label: string; accessibilityLabel?: string; icon?: IconSource; trailingIcon?: IconSource; disabled?: boolean; onPress: () => void }): JSX.Element {
+  return (
+    <View
+      role="button"
+      accessibilityLabel={props.accessibilityLabel ?? props.label}
+      accessibilityState={{ disabled: props.disabled }}
+      onPress={() => { if (!props.disabled) props.onPress(); }}
+      class={`h-8 min-w-0 flex-row items-center gap-1.5 self-start rounded-full border border-neutral-200 bg-white px-3 shadow-xs hover:bg-neutral-100 dark:border-white/15 dark:bg-white/5 dark:hover:bg-white/10 ${props.disabled ? "opacity-50" : ""}`}
+    >
+      <If when={props.icon}>{(icon) => <Icon source={icon()} />}</If>
+      <Text class="min-w-0 truncate text-sm font-medium text-neutral-950 dark:text-neutral-50">{props.label}</Text>
+      <If when={props.trailingIcon}>{(icon) => <Icon source={icon()} size={14} />}</If>
+    </View>
+  );
+}
+
+/**
+ * The original `Switch` (size default, 44×20): a primary track when on, a
+ * muted outline when off, and a pill thumb.
+ */
+export function Toggle(props: { label: string; checked: boolean; disabled?: boolean; busy?: boolean; onToggle: (checked: boolean) => void }): JSX.Element {
+  return (
+    <View
+      role="switch"
+      accessibilityLabel={props.label}
+      accessibilityState={{ checked: props.checked, disabled: props.disabled, busy: props.busy }}
+      onPress={() => { if (!props.disabled) props.onToggle(!props.checked); }}
+      class={`h-5 w-11 flex-row items-center rounded-full border-2 ${props.checked ? "justify-end border-[#8BC34A] bg-[#8BC34A] dark:border-[#A5D66D] dark:bg-[#A5D66D]" : "justify-start border-neutral-500 bg-neutral-200/90 dark:border-neutral-400 dark:bg-white/15"} ${props.disabled ? "opacity-50" : ""}`}
+    >
+      <View class={`h-4 w-6 rounded-full shadow-sm ${props.checked ? "bg-white dark:bg-neutral-900" : "bg-white dark:bg-neutral-50"}`} />
+    </View>
+  );
+}
+
+/** The original `Card` (size sm) surface for the pages' own cards: 26px corners, a soft shadow and a hairline ring. */
+export const SURFACE = "gap-4 rounded-[26px] bg-white p-4 shadow-md ring-1 ring-black/5 dark:bg-neutral-900 dark:ring-white/10";

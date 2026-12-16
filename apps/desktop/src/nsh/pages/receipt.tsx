@@ -4,7 +4,8 @@ import { resource, Scroll, signal, Text, View, type JSX } from "nsh";
 import type { RequestActivity } from "../../shared/contracts";
 import { api } from "../session";
 import { agentName, currency, formatAudioDuration, formatDay, formatMoney, formatTimestamp, hasMediaUsage, isStreamCancelled, outcomeOf, usageParts, usageTokens } from "./format";
-import { Detail, Sheet, StateLabel, TextButton, TONE_TEXT, useCopy, Value } from "./kit";
+import { Detail, IconButton, Sheet, StateLabel, TONE_TEXT, useCopy, Value } from "./kit";
+import { icons } from "./icons";
 
 /** One request: client, outcome, model, usage, cost and time. Pressing it opens the receipt. */
 export function UsageRow(props: { activity: RequestActivity; onOpen: () => void }): JSX.Element {
@@ -210,7 +211,7 @@ function SignedReceipt(props: { recordId: string }): JSX.Element {
                   <Text role="header" class="text-xs font-semibold text-neutral-900 dark:text-neutral-100">Signed receipt</Text>
                   <Text class="text-xs text-neutral-500 dark:text-neutral-400">Indented for reading; Copy gives the original document. It holds hashes and verification metadata, not request or response content.</Text>
                 </View>
-                <TextButton label={isCopied(document()) ? "Copied" : "Copy"} accessibilityLabel="Copy signed receipt" onPress={() => void copy(document())} />
+                <IconButton size="sm" label="Copy signed receipt" icon={isCopied(document()) ? icons.check : icons.copy} onPress={() => void copy(document())} />
               </View>
               <Scroll horizontal class="rounded-xl border border-neutral-200 bg-neutral-50 dark:border-neutral-800 dark:bg-neutral-950">
                 <Text class="select-text p-3 font-mono text-xs text-neutral-800 dark:text-neutral-200">{readableReceipt(document())}</Text>

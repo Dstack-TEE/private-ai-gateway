@@ -4,7 +4,8 @@ import { api, capabilities, navigate, refresh, report, state } from "./session";
 import { Action, Card, Muted } from "./ui";
 import { agentsView, followAgents } from "./pages/agents";
 import { AccessNotice, AgentRow } from "./pages/agent-row";
-import { CardHeader, Divider, Empty, IconButton, Stat, StateLabel, TONE_TEXT, useCopy } from "./pages/kit";
+import { CardHeader, Divider, Empty, Icon, IconButton, OutlineButton, Stat, StateLabel, SURFACE, Toggle, TONE_TEXT, useCopy } from "./pages/kit";
+import { icons } from "./pages/icons";
 import { elapsed, formatMediaUsage, formatMoney, formatTokens } from "./pages/format";
 import { receiptSheet, UsageRow } from "./pages/receipt";
 
@@ -49,8 +50,13 @@ export function Overview(): JSX.Element {
             <CardHeader
               title="Local API"
               description="Use private AI in your tools."
-              adornment={<StateLabel tone={protectedNow() && state().proxyUrl ? "success" : "neutral"} text={protectedNow() && state().proxyUrl ? "Available" : "Unavailable"} />}
-              action={<IconButton label="Local API settings" glyph="⚙" onPress={() => navigate("settings", "local-api")} />}
+              adornment={
+                <View class="flex-row items-center gap-2">
+                  <IconButton ghost size="xs" label="Local API examples" icon={icons.circleHelp} onPress={() => navigate("settings", "local-api")} />
+                  <StateLabel tone={protectedNow() && state().proxyUrl ? "success" : "neutral"} text={protectedNow() && state().proxyUrl ? "Available" : "Unavailable"} />
+                </View>
+              }
+              action={<IconButton label="Local API settings" icon={icons.settings} onPress={() => navigate("settings", "local-api")} />}
             />
             <LocalApiPanel />
           </Card>
@@ -153,31 +159,42 @@ function StatusCard(): JSX.Element {
     const restart = api.relaunch;
     if (restart) void restart().catch(report);
   };
-  const actionLabel = () => pending() ? (protection().action.operation === "stop" ? "Stopping…" : "Starting…") : protection().action.label;
+  // Work under way spins; only an outcome shows a shield.
+  const statusIcon = () => protectedNow() ? icons.shieldCheck
+    : protection().phase === "reconnecting" ? icons.refreshCw
+    : verifying() ? icons.loaderCircle
+    : icons.shieldX;
+  const toneColor = () => ({ success: "#4d7c0f", warning: "#92400e", danger: "#b91c1c", neutral: undefined })[protection().tone];
+  // Protection needing a profile first has nothing to switch: the profile button sets one up.
+  const switchShown = () => !backendDown() && !(protection().action.operation === "setUpProfile" && protection().action.enabled);
   return (
     <View
       role="region"
       accessibilityLabel="Protection status"
-      class={protectedNow()
-        ? "min-h-36 gap-4 rounded-xl border border-[#8BC34A] bg-white p-4 shadow-sm shadow-lime-500/10 dark:bg-neutral-900"
-        : "min-h-36 gap-4 rounded-xl border border-neutral-200 bg-white p-4 dark:border-white/10 dark:bg-neutral-900"}
+      class={`min-h-36 flex-1 ${SURFACE} ${protectedNow() ? "ring-[#8BC34A] shadow-lime-500/10 dark:ring-[#A5D66D]" : ""}`}
     >
       <View class="flex-row items-start justify-between gap-3">
         <View class="min-w-0 flex-1 gap-1">
-          <Text accessibilityLiveRegion="polite" class={`text-2xl font-semibold ${TONE_TEXT[protection().tone]}`}>{protection().title}</Text>
+          <View class="flex-row items-center gap-1.5">
+            <Icon source={statusIcon()} size={24} muted={protection().tone === "neutral"} color={toneColor()} />
+            <Text accessibilityLiveRegion="polite" class={`min-w-0 flex-1 text-2xl font-semibold ${TONE_TEXT[protection().tone]}`}>{protection().title}</Text>
+          </View>
           <If when={retrying()}><Muted text="Retrying…" /></If>
           <If when={verifying() && state().progress}><Muted text={`${state().progress ?? ""}…`} /></If>
           <If when={sessionTime()}>
             <Text class="font-mono text-xs text-neutral-500 dark:text-neutral-400" accessibilityLabel={`Session elapsed ${sessionTime() ?? ""}`}>{sessionTime()}</Text>
           </If>
         </View>
-        <If when={!backendDown() && protection().action.operation !== "setUpProfile"}>
-          <Action
-            label={actionLabel()}
-            kind={protection().action.operation === "stop" ? "normal" : "primary"}
-            disabled={!protection().action.enabled || pending()}
-            onPress={() => void toggle()}
-          />
+        <If when={switchShown()}>
+          <View class="min-h-8 justify-center">
+            <Toggle
+              label="Protection"
+              checked={protection().action.operation === "stop"}
+              disabled={!protection().action.enabled || pending()}
+              busy={pending()}
+              onToggle={() => void toggle()}
+            />
+          </View>
         </If>
       </View>
       <If when={failedCheck()}>
@@ -209,17 +226,25 @@ function StatusCard(): JSX.Element {
         <If when={appUpdated() && api.relaunch} else={
           <If when={backendDown()} else={
             <>
-              <Action label={profile()?.name ?? "Add Profile…"} onPress={() => navigate("settings", "profiles")} />
+              <View class="w-[140px] min-w-0">
+                <OutlineButton
+                  label={profile()?.name ?? "Add Profile…"}
+                  accessibilityLabel={profile() ? `Profiles: ${profile()?.name ?? ""}` : "Add Profile…"}
+                  icon={profile() ? undefined : icons.plus}
+                  trailingIcon={profile() ? icons.chevronDown : undefined}
+                  onPress={() => navigate("settings", "profiles")}
+                />
+              </View>
               <If when={balanceProfile()}>
                 {(shown) => <AccountBalanceValue profile={shown()} enabled={protectedNow()} />}
               </If>
-              <IconButton label="Privacy verification" glyph="ⓘ" onPress={() => navigate("settings", "privacy")} />
+              <IconButton size="sm" label="Privacy verification" icon={icons.info} onPress={() => navigate("settings", "privacy")} />
             </>
           }>
-            <Action label={startingBackend() ? "Starting…" : "Start Background Service"} disabled={startingBackend()} onPress={() => void startBackend()} />
+            <OutlineButton icon={icons.refreshCw} label={startingBackend() ? "Starting…" : "Start Background Service"} disabled={startingBackend()} onPress={() => void startBackend()} />
           </If>
         }>
-          <Action label="Restart App" onPress={relaunch} />
+          <OutlineButton icon={icons.rotateCw} label="Restart App" onPress={relaunch} />
         </If>
       </View>
     </View>
@@ -291,7 +316,7 @@ function LocalApiPanel(): JSX.Element {
         copied={isCopied(token())}
         onCopy={(value) => void copy(value, true)}
       >
-        <IconButton label={visible() ? "Hide Local API token" : "Show Local API token"} glyph={visible() ? "◌" : "◉"} disabled={!token()} onPress={() => visible.update((v) => !v)} />
+        <IconButton label={visible() ? "Hide Local API token" : "Show Local API token"} icon={visible() ? icons.eyeOff : icons.eye} disabled={!token()} onPress={() => visible.update((v) => !v)} />
       </CopyRow>
     </View>
   );
