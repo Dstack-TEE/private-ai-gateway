@@ -347,10 +347,10 @@ data: {"chunk":"<base64>","usage":{...},"final":true}
 
 For a buffered response, the events arrive together once the response is
 complete: the first carries the status, and the last carries the request's
-total usage. While a long buffered request runs, such as an image generation,
-the gateway sends an SSE comment line (`: keep-alive`) every 15 seconds so
-that idle timeouts do not close the connection. Relays and clients ignore
-comment lines.
+total usage. Whenever the stream has been silent for 15 seconds, including
+before its first event, the gateway sends an SSE comment line
+(`: keep-alive`) so that idle timeouts do not close the connection. Relays
+and clients ignore comment lines.
 
 The decoded `chunk` values, concatenated in order, are exactly the
 `message/ohttp-chunked-res` body of §4. The relay passes the events to its
@@ -469,7 +469,7 @@ its error shape:
 | --- | --- | --- |
 | `e2ee_invalid_request` | 400 | The sealed message is not a valid Binary HTTP request under §3.2. |
 | `e2ee_replay_detected` | 400 | The request was already accepted (§6). |
-| `e2ee_credential_conflict` | 400 | The request carries both an outer and a sealed credential, or an outer credential without both relay headers or on a non-chunked request (§5.1). |
+| `e2ee_credential_conflict` | 400 | The request carries both an outer and a sealed credential, or an outer credential without both relay headers (§5.1). |
 | `e2ee_relay_header_mismatch` | 400 | `E2EE-Model` or `E2EE-Path` differs from the sealed request (§5.1). |
 | `e2ee_endpoint_not_allowed` | 403 | A relay's API key was used for a path other than an inference endpoint (§3.3). |
 

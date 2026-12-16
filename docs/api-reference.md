@@ -611,12 +611,13 @@ A relay can pay for its users' requests with its own API key
 ([spec §5](../spec/ohttp-e2ee.md#5-relays-that-hold-the-api-key)). It sends
 the sealed request in the chunked form with its key as the outer
 `Authorization`, and names the request's model and path in `E2EE-Model` and
-`E2EE-Path`. The sealed request carries no `Authorization`. The gateway
-serves it with the relay's key as the request's credential: the relay's key
-is consulted and billed, and owns the receipt.
+`E2EE-Path`. The sealed request carries no `Authorization`. The relay's key
+becomes the request's credential: it owns the receipt and, in middleware
+mode, is consulted and billed. Without the middleware nothing is metered, and
+no event carries usage.
 
-After the `Date` and replay checks, the gateway checks the relay's request and
-refuses it, sealed, when:
+After the `Date` and replay checks, the gateway refuses a relay's request,
+sealed, when:
 
 | Condition | Sealed response |
 | --- | --- |
@@ -624,9 +625,8 @@ refuses it, sealed, when:
 | The sealed request is not a `POST` to `/v1/chat/completions`, `/v1/completions`, `/v1/responses`, `/v1/messages`, `/v1/systemone`, `/v1/embeddings`, `/v1/rerank`, `/v1/images/generations`, `/v1/images/edits`, `/v1/audio/speech`, or `/v1/audio/transcriptions`, or has a query string | `403 e2ee_endpoint_not_allowed` |
 | `E2EE-Path` is not the sealed path byte for byte, or `E2EE-Model` is not the sealed `model` (the JSON member, or the multipart form field), or the sealed request has no `model` | `400 e2ee_relay_header_mismatch` |
 
-The response is `text/event-stream`, with `Cache-Control: no-cache`. Each
-event is one JSON object for one sealed chunk; the decoded `chunk` values,
-concatenated, are the `message/ohttp-chunked-res` body:
+The response is `text/event-stream` with `Cache-Control: no-cache`, one event
+per sealed chunk:
 
 ```text
 data: {"chunk":"<base64: nonce + first chunk>","status":200,"request_id":"req_..."}
@@ -638,15 +638,15 @@ data: {"chunk":"<base64: final chunk>","usage":{...},"final":true}
 
 | Member | Meaning |
 | --- | --- |
-| `chunk` | One sealed chunk with its length prefix. The first event's chunk begins with the 32-byte response nonce. |
-| `status`, `request_id` | On the first event: the sealed response's status, and the request id the gateway logs and bills under. |
-| `usage` | On every event once known: the latest cumulative usage, in the endpoint's own `usage` format and priced with `cost`, as the client sees it. It is the usage the gateway reports to the control plane for billing; audio speech reports its billed `characters`. Without the middleware nothing is metered, so no event carries usage. |
-| `error` | `{"type", "code"}` once the request has failed. An error response gives its own error's `type` and `code`; the `date` problem gives its problem type. A failure inside a `200` response, such as a stream that breaks, gives the error type of the status the gateway records and the failure class as `code`, for example `{"type": "upstream_error", "code": "upstream_transport"}`; only the middleware records these. |
+| `chunk` | One sealed chunk with its length prefix; the first begins with the 32-byte response nonce. Concatenated, the decoded chunks are the `message/ohttp-chunked-res` body. |
+| `status`, `request_id` | First event only: the sealed response's status, and the request id the gateway logs and bills under. |
+| `usage` | Every event once known: the latest cumulative usage the client sees, in the endpoint's own `usage` format with `cost`. Audio speech reports its billed `characters`. |
+| `error` | `{"type", "code"}` once the request has failed. An error response gives its own error's `type` and `code`, and the `date` problem its problem type. In middleware mode, a failure inside a `200` response, such as a broken stream, gives the error type of the recorded status and the failure class as `code`, for example `{"type": "upstream_error", "code": "upstream_transport"}`. |
 | `final` | `true` on the event that carries the final chunk. |
 
-A buffered response's events arrive together once it is complete. While the
-gateway waits more than 15 seconds for the next event, it sends a
-`: keep-alive` comment line.
+A buffered response's events arrive together once it is complete. Whenever
+the stream has been silent for 15 seconds, the gateway sends a `: keep-alive`
+comment line.
 
 ## Legacy compatibility endpoints
 
