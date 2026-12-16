@@ -1,4 +1,6 @@
-import { Image, Text, View, type JSX } from "nsh";
+import { Image, signal, Text, View, type JSX } from "nsh";
+import { Button, Dialog } from "nsh/base";
+import { Action } from "../ui";
 import claudeCodeIcon from "@lobehub/icons-static-svg/icons/claudecode-color.svg";
 import codexIcon from "@lobehub/icons-static-svg/icons/codex-color.svg";
 import deepSeekIcon from "@lobehub/icons-static-svg/icons/deepseek-color.svg";
@@ -36,6 +38,45 @@ function AgentMark(props: { id: string; name: string }): JSX.Element {
   );
 }
 
+function AgentAttention(props: { agent: AgentStatus; message: string; disabled: boolean }) {
+  const open = signal(false);
+  const close = () => open.set(false);
+  const repair = () => props.disabled ? undefined : props.agent.repairAction;
+  const label = () => {
+    if (props.agent.authorized) return "Check model";
+    if (repair() === "reconnect") return "Reconnect required";
+    if (repair() === "disconnect") return "Finish disconnecting";
+    return "Check configuration";
+  };
+  const title = () => props.agent.name + ": " + label();
+  return (
+    <View>
+      <Button accessibilityLabel={title()} class="h-6 flex-row items-center gap-1.5 rounded-full border border-neutral-200 px-2 hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800" onPress={() => open.set(true)}>
+        <View class="size-1.5 rounded-full bg-amber-800 dark:bg-amber-400" />
+        <Text class="text-xs text-neutral-900 dark:text-neutral-100">{label()}</Text>
+      </Button>
+      <If when={open()}>
+        <Dialog open accessibilityLabel={title()} onOpenChange={({ open }) => { if (!open) close(); }}
+          class="m-auto w-[94%] max-w-md gap-4 rounded-4xl bg-white p-6 shadow-md dark:bg-neutral-900" backdropClass="bg-neutral-950/40">
+          <Text role="header" class="text-base font-medium text-neutral-900 dark:text-neutral-50">{title()}</Text>
+          <Text class="select-text text-sm text-neutral-600 dark:text-neutral-400">{props.message}</Text>
+          <View class="flex-row flex-wrap justify-end gap-2">
+            <Action label={repair() ? "Cancel" : "Done"} onPress={close} />
+            <If when={repair()}>
+              {(action) => <Action kind="primary" label={(action() === "reconnect" ? "Reconnect " : "Disconnect ") + props.agent.name}
+                onPress={() => {
+                  const connect = action() === "reconnect";
+                  close();
+                  void setConnection(props.agent, connect);
+                }} />}
+            </If>
+          </View>
+        </Dialog>
+      </If>
+    </View>
+  );
+}
+
 /**
  * One agent: its state and a switch that connects it, or a link to its
  * website while it is not installed. A row that needs attention offers the
@@ -55,21 +96,11 @@ export function AgentRow(props: { agent: AgentStatus; disabled: boolean; detecti
       <View class="min-w-0 flex-1 gap-1">
         <View class="flex-row flex-wrap items-center gap-x-2 gap-y-1">
           <Text class="text-sm font-medium text-neutral-900 dark:text-neutral-100">{props.agent.name}</Text>
-          <StateLabel tone={state().tone} text={state().label} />
+          <If when={note()} else={<StateLabel tone={state().tone} text={state().label} />}>
+            {(message) => <AgentAttention agent={props.agent} message={message()} disabled={props.disabled} />}
+          </If>
         </View>
-        <If when={note()}>
-          <Text class="select-text text-xs text-amber-800 dark:text-amber-400">{note()}</Text>
-        </If>
-        <If when={!props.compact && props.agent.installed && props.agent.configPath}>
-          <Text class="truncate font-mono text-[11px] text-neutral-400 dark:text-neutral-500">{props.agent.configPath}</Text>
-        </If>
       </View>
-      <If when={note() && props.agent.repairAction && !props.disabled}>
-        <OutlineButton
-          label={props.agent.repairAction === "reconnect" ? "Reconnect" : "Disconnect"}
-          onPress={() => void setConnection(props.agent, props.agent.repairAction === "reconnect")}
-        />
-      </If>
       <If when={props.agent.installed || props.detectionLabel} else={<OutlineButton label="Website" trailingIcon={icons.externalLink} onPress={() => void openWebsite(props.agent)} />}>
         <Toggle
           label={`${props.agent.name} connection`}
