@@ -6,20 +6,7 @@ import { exampleModels, localApiExample, type ExampleKind, type ExampleLanguage 
 import { api, state } from "../session";
 import { Choice, IconButton, Segmented, Sheet, useCopy } from "./kit";
 import { icons } from "./icons";
-import type { ListenConfig } from "../../shared/contracts";
-
-// From `renderer/lib/format.ts`, which NSH can't load whole: it builds an
-// `Intl.PluralRules`, which NSH's engine lacks.
-function maskClientKey(key: string): string {
-  if (!key) return "Unavailable";
-  return `${key.startsWith("sk-pap-") ? "sk-pap-" : ""}${"•".repeat(12)}`;
-}
-
-function localEndpoint(config: ListenConfig): string | undefined {
-  const host = config.clientHost?.trim() || config.listenAddress.trim();
-  if (!host || !Number.isInteger(config.port) || config.port < 1 || config.port > 65_535) return undefined;
-  return `http://${host.includes(":") && !host.startsWith("[") ? `[${host}]` : host}:${config.port}`;
-}
+import { localEndpoint, maskClientKey } from "../../renderer/lib/format";
 
 const KINDS: { value: ExampleKind; label: string }[] = [
   { value: "chat", label: "Chat" },

@@ -1,17 +1,15 @@
-import { UrlScheme } from "nsh";
-import { webAddress } from "./session";
-import { cleanup, computed, effect, resource, signal, Text, untracked, View, type JSX } from "nsh";
-import { DatePicker } from "nsh/base";
+import { cleanup, computed, effect, resource, signal, Text, untracked, UrlScheme, View, windowSize, type JSX } from "nsh";
+import { Calendar, Popover, type CalendarValue } from "nsh/base";
 import type { UsagePage, UsageQuery } from "../shared/contracts";
-import { api, isWeb, state } from "./session";
-import { Card } from "./ui";
+import { api, isWeb, state, webAddress } from "./session";
+import { Action, Card } from "./ui";
 import { agentName, countOf, formatMediaUsage, formatMoney, formatTokens } from "./pages/format";
 import { agentsView, followAgents } from "./pages/agents";
-import { CardHeader, Choice, Divider, Empty, IconButton, OutlineButton, Segmented, Stat, SURFACE } from "./pages/kit";
+import { CardHeader, Choice, Divider, Empty, Icon, IconButton, OutlineButton, Segmented, Stat, SURFACE } from "./pages/kit";
 import { icons } from "./pages/icons";
 import { receiptSheet, UsageRow } from "./pages/receipt";
 import { UsageChart } from "./pages/usage-chart";
-import { DATE_PRESETS, USAGE_PAGE_SIZES, dayKey, usageDateBounds, usageDateLabel, type DatePreset, type UsageMetric } from "./pages/usage-data";
+import { DATE_PRESETS, USAGE_PAGE_SIZES, dayKey, usageDateBounds, usageDateLabel, type UsageMetric } from "./pages/usage-data";
 import { DEFAULT_FILTERS, formatUsageSearch, parseUsageSearch, USAGE_PATH, type UsageFilters } from "./pages/usage-search";
 
 /** The filters the web UI's address names while it shows Usage; the defaults on the desktop. */
@@ -84,12 +82,24 @@ export function Usage(): JSX.Element {
     const first = pageIndex() * pageSize() + 1;
     return `Page ${cursors().length} · ${first.toLocaleString()}–${(first + current.items.length - 1).toLocaleString()} of ${current.summary.requests.toLocaleString()}`;
   };
-  const customRange = (): [string, string] => {
+  const calendarOpen = signal(false);
+  const draft = signal<CalendarValue>(null);
+  const applyRange = () => {
+    const dates = draft();
+    if (Array.isArray(dates) && dates[0] && dates[1]) {
+      update({ range: { preset: "custom", from: dates[0], to: dates[1] } });
+      calendarOpen.set(false);
+    }
+  };
+  const complete = () => {
+    const dates = draft();
+    return Array.isArray(dates) && Boolean(dates[0] && dates[1]);
+  };
+  const customRange = (): CalendarValue => {
     const current = range();
     if (current.preset === "custom") return [current.from, current.to];
     const { start, end } = usageDateBounds(current);
-    const today = dayKey(new Date());
-    return [start ? dayKey(start) : today, end ? dayKey(end) : today];
+    return start && end ? [dayKey(start), dayKey(end)] : null;
   };
   return (
     <View class="@container/usage w-full max-w-[920px] self-center gap-4">
@@ -102,26 +112,36 @@ export function Usage(): JSX.Element {
           <Choice label="Model" value={modelFilter()} onChange={(value) => update({ model: value })}
             options={[{ value: "", label: "All models" }, ...modelOptions().map((entry) => ({ value: entry, label: entry }))]} />
         </View>
-        <View>
-          <Choice chip label="Time" value={range().preset} onChange={(value) => {
-            if (value === "custom") update({ range: { preset: "custom", from: customRange()[0], to: customRange()[1] } });
-            else if (value in DATE_PRESETS) update({ range: { preset: value as DatePreset } });
-          }} options={[...Object.entries(DATE_PRESETS).map(([value, label]) => ({ value, label })), { value: "custom", label: "Custom range…" }]} />
+        <View class="gap-1.5">
+          <Text class="text-xs font-medium text-neutral-700 dark:text-neutral-300">Time</Text>
+          <Popover open={calendarOpen()} align="end" offset={6}
+            onOpenChange={({ open }) => {
+              if (open) draft.set(customRange());
+              calendarOpen.set(open);
+            }}
+            popupClass="rounded-2xl border border-neutral-200 bg-white p-3 shadow-lg dark:border-neutral-700 dark:bg-neutral-900"
+            trigger={<View class="h-9 flex-row items-center gap-2 rounded-full border border-neutral-200 px-3 dark:border-neutral-700" accessibilityLabel={"Date range: " + usageDateLabel(range())}>
+              <Icon source={icons.calendarRange} />
+              <Text class="text-sm text-neutral-900 dark:text-neutral-100">{usageDateLabel(range())}</Text>
+            </View>}>
+            <View class="gap-3">
+              <Choice label="Quick date range" value={range().preset} onChange={(value) => {
+                if (value === "24h" || value === "7d" || value === "30d" || value === "90d" || value === "all") {
+                  update({ range: { preset: value } });
+                  calendarOpen.set(false);
+                }
+              }} options={Object.entries(DATE_PRESETS).map(([value, label]) => ({ value, label }))} />
+              <Calendar range numberOfMonths={windowSize().width < 768 ? 1 : 2}
+                value={draft()} onChange={({ value }) => draft.set(value)}
+                disabledMatcher={{ before: "1970-01-01", after: dayKey(new Date()) }} />
+              <View class="flex-row items-center justify-between gap-2">
+                <Text class="text-xs text-neutral-500">{Intl.DateTimeFormat().resolvedOptions().timeZone}</Text>
+                <Action label="Cancel" onPress={() => calendarOpen.set(false)} />
+                <Action label="Apply" disabled={!complete()} kind="primary" onPress={applyRange} />
+              </View>
+            </View>
+          </Popover>
         </View>
-        <If when={range().preset === "custom"}>
-          <View class="min-w-56 flex-1 gap-1.5">
-            <Text class="text-xs font-medium text-neutral-700 dark:text-neutral-300">Dates</Text>
-            <DatePicker
-              range
-              value={customRange()}
-              accessibilityLabel={`Usage dates, ${usageDateLabel(range())}`}
-              onChange={({ value }) => {
-                if (Array.isArray(value) && value[0] && value[1]) update({ range: { preset: "custom", from: value[0], to: value[1] } });
-              }}
-              class="min-h-9 flex-row items-center rounded-lg border border-neutral-300 bg-white px-3 dark:border-neutral-700 dark:bg-neutral-900"
-            />
-          </View>
-        </If>
       </View>
       <UsageStats page={page()} />
       <Card>
