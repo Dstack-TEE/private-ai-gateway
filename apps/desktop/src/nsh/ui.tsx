@@ -2,9 +2,9 @@ import type { JSX } from "nsh/jsx-runtime";
 import { Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 
-export function Card(props: { title?: string; children?: JSX.Element }) {
+export function Card(props: { title?: string; stretch?: boolean; children?: JSX.Element }) {
   return (
-    <View class="gap-4 rounded-[26px] border border-neutral-200 bg-white p-4 shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
+    <View classList={{ "grow": props.stretch === true }} class="gap-4 rounded-[26px] border border-neutral-200 bg-white p-4 shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
       <If when={props.title}>
         <Text class="text-base font-semibold text-neutral-950 dark:text-white">{props.title}</Text>
       </If>

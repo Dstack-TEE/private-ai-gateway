@@ -44,7 +44,7 @@ export function Overview(): JSX.Element {
           </If>
         </View>
       </View>
-      <View class="flex-row items-start gap-4 @max-[600px]/overview:flex-col @max-[600px]/overview:items-stretch">
+      <View class="flex-row items-stretch gap-4 @max-[600px]/overview:flex-col">
         <View class="min-w-0 flex-1 gap-4">
           <Card>
             <CardHeader
@@ -62,19 +62,21 @@ export function Overview(): JSX.Element {
           </Card>
           <Card>
             <CardHeader title="Agents" description="Use private AI in your agents." action={<Action label="View All" onPress={() => navigate("agents")} />} />
+            <View class="min-h-[252px] justify-center">
             <If when={agentsView.access() === "authorized"} else={<AccessNotice />}>
               <If when={previewAgents().length > 0} else={<Empty text={agentsView.problem() ? "Agent detection unavailable" : agentsView.detecting() ? "Detecting agents…" : "No agents detected"} />}>
-                <View class="gap-2">
+                <View class="gap-3">
                   <Each of={previewAgents()} key={(agent) => agent.id}>
                     {(agent) => <AgentRow compact agent={agent()} detectionLabel={agentsView.detectionLabel()} disabled={agentsView.locked() || Boolean(agentsView.detectionLabel())} />}
                   </Each>
                 </View>
               </If>
             </If>
+            </View>
           </Card>
         </View>
         <View class="min-w-0 flex-1">
-          <Card>
+          <Card stretch>
             <CardHeader title="Recent usage" description="Latest requests in this session." action={<Action label="View All" onPress={() => navigate("usage")} />} />
             <If when={recent().length > 0} else={<Empty text={recentEmpty()} />}>
               <View>
@@ -307,7 +309,7 @@ function LocalApiPanel(): JSX.Element {
   const token = () => key() || undefined;
   const masked = (value: string) => `${value.startsWith("sk-pap-") ? "sk-pap-" : ""}${"•".repeat(12)}`;
   return (
-    <View class="gap-2">
+    <View class="gap-3">
       <CopyRow title="Endpoint" value={state().proxyUrl} shown={state().proxyUrl} copied={isCopied(state().proxyUrl)} onCopy={(value) => void copy(value)} />
       <CopyRow
         title="API token"
@@ -351,7 +353,7 @@ function GettingStarted(): JSX.Element {
     ["Connect an agent", "Route your coding agents or tools through the Local API."],
   ];
   return (
-    <Card title="Get started">
+    <Card stretch title="Get started">
       <View class="gap-2">
         <Each of={steps} key="index">
           {(step, index) => (
@@ -372,7 +374,7 @@ function GettingStarted(): JSX.Element {
 function SessionSummary(props: { active: boolean }): JSX.Element {
   const summary = () => state().sessionUsage;
   return (
-    <Card title="Current session">
+    <Card stretch title="Current session">
       <View role="group" accessibilityLabel="Usage in this session" class="flex-row items-stretch gap-3">
         <Stat label="Requests" value={props.active ? summary().requests.toLocaleString() : "—"} detail={props.active ? formatMediaUsage(summary()) || undefined : undefined} />
         <View class="w-px bg-neutral-200 dark:bg-neutral-800" />

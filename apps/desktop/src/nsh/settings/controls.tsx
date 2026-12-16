@@ -85,7 +85,7 @@ export function operation() {
 
 export function SectionTitle(props: { title: string; detail?: string }): JSX.Element {
   return <View class="mx-0.5 mb-2 mt-5 min-h-5 flex-row items-center gap-2 first:mt-0">
-    <Text class="text-sm font-semibold text-neutral-950 dark:text-neutral-50" role="heading">{props.title}</Text>
+    <Text class="text-sm font-semibold text-neutral-950 dark:text-neutral-50" role="header">{props.title}</Text>
     <If when={Boolean(props.detail)}><Text class="ml-auto text-xs text-neutral-500 dark:text-neutral-400">{props.detail ?? ""}</Text></If>
   </View>;
 }

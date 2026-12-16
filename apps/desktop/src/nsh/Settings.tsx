@@ -1,3 +1,4 @@
+import { isWeb, signOut } from "./session";
 import { Scroll, Text, View } from "nsh";
 import type { JSX } from "nsh";
 import { capabilities, navigate, section, state } from "./session";
@@ -6,7 +7,7 @@ import type { WebUiStatus } from "../shared/contracts";
 import { serviceHost } from "../renderer/lib/format";
 import { localAddressKind } from "../renderer/lib/local-api-config";
 import { activeProfile, profileIsAvailable } from "../renderer/lib/protection";
-import { ConfirmHost, Link, List, Notice, SectionTitle } from "./settings/controls";
+import { ConfirmHost, Link, List, Notice, Row, SectionTitle } from "./settings/controls";
 import { General } from "./settings/General";
 import { Profiles } from "./settings/Profiles";
 import { LocalApi } from "./settings/LocalApi";
@@ -64,6 +65,9 @@ export function Settings(): JSX.Element {
       <Link title="Local API" description="Listener and client access" onPress={() => navigate("settings", "local-api")} />
       <If when={capabilities.webUi}>
         <Link title="Web UI" description={webUiSummary(state().webUi)} onPress={() => navigate("settings", "web-ui")} />
+      </If>
+      <If when={isWeb}>
+        <Row title="This browser"><Action label="Sign Out" onPress={signOut} /></Row>
       </If>
     </List>
 

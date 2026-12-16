@@ -10,7 +10,7 @@ import lightIcon from "../renderer/brand/app-icon-light.png";
 import darkIcon from "../renderer/brand/app-icon-dark.png";
 import protectedIcon from "../../assets/tray/protected.png";
 import idleIcon from "../../assets/tray/unprotected.png";
-import { api, initialize, isWeb, navigate, notice, notify, page, pages, refresh, report, signIn, signOut, state, status, type Page } from "./session";
+import { api, initialize, isWeb, navigate, notice, notify, page, pages, refresh, report, signIn, state, status, type Page } from "./session";
 import { Action, Card, Field, Muted } from "./ui";
 import { Overview } from "./Overview";
 import { Models } from "./Models";
@@ -175,7 +175,6 @@ function Workspace() {
           <If when={page() === "usage"}><Usage /></If>
           <If when={page() === "models"}><Models /></If>
           <If when={page() === "settings"}><Settings /></If>
-            <If when={isWeb && page() === "settings"}><Action label="Sign Out" onPress={signOut} /></If>
           </View>
         </Scroll>
       </View>
