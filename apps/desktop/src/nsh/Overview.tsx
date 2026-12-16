@@ -6,6 +6,7 @@ import { agentsView, followAgents } from "./pages/agents";
 import { AccessNotice, AgentRow } from "./pages/agent-row";
 import { CardHeader, Divider, Empty, Icon, IconButton, OutlineButton, Stat, StateLabel, SURFACE, Toggle, TONE_TEXT, useCopy } from "./pages/kit";
 import { icons } from "./pages/icons";
+import { LocalApiExamples } from "./pages/local-api-examples";
 import { elapsed, formatMediaUsage, formatMoney, formatTokens } from "./pages/format";
 import { receiptSheet, UsageRow } from "./pages/receipt";
 
@@ -26,6 +27,10 @@ const CHECK_SUBJECTS: Record<string, string> = {
 export function Overview(): JSX.Element {
   followAgents();
   const receipt = receiptSheet();
+  const clientKey = resource(() => `${state().clientKeyRevision}:${state().clientKeyAvailable ?? ""}`, () => api.getClientKey());
+  cleanup(api.onClientKeyChange(() => clientKey.refetch()));
+  const tokenVisible = signal(false);
+  const examplesOpen = signal(false);
   const protectedNow = () => state().protection.phase === "protected";
   const backendDown = () => state().backendConnected === false;
   const sessionShown = () => protectedNow() || state().sessionActive || state().reconnecting;
@@ -52,13 +57,13 @@ export function Overview(): JSX.Element {
               description="Use private AI in your tools."
               adornment={
                 <View class="flex-row items-center gap-2">
-                  <IconButton ghost size="xs" label="Local API examples" icon={icons.circleHelp} onPress={() => navigate("settings", "local-api")} />
+                  <IconButton ghost size="xs" label="Local API examples" icon={icons.circleHelp} onPress={() => examplesOpen.set(true)} />
                   <StateLabel tone={protectedNow() && state().proxyUrl ? "success" : "neutral"} text={protectedNow() && state().proxyUrl ? "Available" : "Unavailable"} />
                 </View>
               }
               action={<IconButton label="Local API settings" icon={icons.settings} onPress={() => navigate("settings", "local-api")} />}
             />
-            <LocalApiPanel />
+            <LocalApiPanel visible={tokenVisible()} onToggle={() => tokenVisible.update((v) => !v)} token={clientKey() || undefined} />
           </Card>
           <Card>
             <CardHeader title="Agents" description="Use private AI in your agents." action={<Action label="View All" onPress={() => navigate("agents")} />} />
@@ -94,6 +99,9 @@ export function Overview(): JSX.Element {
         </View>
       </View>
       {receipt.view()}
+      <If when={examplesOpen()}>
+        <LocalApiExamples token={clientKey() || undefined} visible={tokenVisible()} onClose={() => examplesOpen.set(false)} />
+      </If>
     </View>
   );
 }
@@ -300,13 +308,10 @@ function AccountBalanceValue(props: { profile: ConfidentialProfile; enabled: boo
 }
 
 /** The Local API endpoint and token, each copied with a press; the token stays masked until shown. */
-function LocalApiPanel(): JSX.Element {
-  const visible = signal(false);
-  const key = resource(() => `${state().clientKeyRevision}:${state().clientKeyAvailable ?? ""}`, () => api.getClientKey());
-  const stop = api.onClientKeyChange(() => key.refetch());
-  cleanup(stop);
+function LocalApiPanel(props: { token?: string; visible: boolean; onToggle: () => void }): JSX.Element {
+  const visible = () => props.visible;
   const { copy, isCopied } = useCopy((text, secret) => api.copyText(text, secret));
-  const token = () => key() || undefined;
+  const token = () => props.token;
   const masked = (value: string) => `${value.startsWith("sk-pap-") ? "sk-pap-" : ""}${"•".repeat(12)}`;
   return (
     <View class="gap-3">
@@ -318,7 +323,7 @@ function LocalApiPanel(): JSX.Element {
         copied={isCopied(token())}
         onCopy={(value) => void copy(value, true)}
       >
-        <IconButton label={visible() ? "Hide Local API token" : "Show Local API token"} icon={visible() ? icons.eyeOff : icons.eye} disabled={!token()} onPress={() => visible.update((v) => !v)} />
+        <IconButton label={visible() ? "Hide Local API token" : "Show Local API token"} icon={visible() ? icons.eyeOff : icons.eye} disabled={!token()} onPress={props.onToggle} />
       </CopyRow>
     </View>
   );
