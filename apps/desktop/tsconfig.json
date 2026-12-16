@@ -15,6 +15,7 @@
     "types": ["node", "vite/client"],
     "noUnusedLocals": true
   },
+  "exclude": ["src/nsh"],
   "include": [
     "src/**/*.ts",
     "src/**/*.tsx",

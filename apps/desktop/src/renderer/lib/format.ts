@@ -13,11 +13,10 @@ export function localEndpoint(config: ListenConfig): string | undefined {
   return `http://${wrapped}:${config.port}`;
 }
 
-const pluralRules = new Intl.PluralRules("en");
 
 /** A count with its noun in the matching form: "1 record", "2,048 records". */
 export function countOf(count: number, one: string, other: string): string {
-  return `${count.toLocaleString()} ${pluralRules.select(count) === "one" ? one : other}`;
+  return `${count.toLocaleString()} ${Math.abs(count) === 1 ? one : other}`;
 }
 
 export function serviceHost(value: string): string {

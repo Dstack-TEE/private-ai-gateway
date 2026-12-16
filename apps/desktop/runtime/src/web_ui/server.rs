@@ -253,7 +253,7 @@ fn content_security_policy() -> HeaderValue {
     POLICY
         .get_or_init(|| {
             let images = desktop_core::account::IMAGE_SOURCES.join(" ");
-            HeaderValue::try_from(format!("default-src 'self'; img-src 'self' {images}; style-src 'self' 'unsafe-inline'; connect-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"))
+            HeaderValue::try_from(format!("default-src 'self'; img-src 'self' blob: data: {images}; style-src 'self' 'unsafe-inline'; connect-src 'self'; script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"))
                 .expect("the CSP is a valid header value")
         })
         .clone()
@@ -438,7 +438,7 @@ async fn asset(request: Request<Body>) -> Response {
     let Some(asset) = WebAssets::get(path) else {
         return status(ErrorCode::NotFound, "Web UI not found");
     };
-    // Vite fingerprints everything it emits under `assets/`, so those files
+    // The renderer fingerprints files under `assets/`, so those files
     // never change; the page and other files are revalidated. See "Cache
     // busting" in MDN's HTTP caching guide.
     let cache = if path.starts_with("assets/") {
@@ -924,7 +924,7 @@ mod tests {
                 .unwrap();
             assert_eq!(body, document, "{uri}");
         }
-        // Built assets: the page is revalidated, Vite's fingerprinted files never change.
+        // Built assets: the page is revalidated, fingerprinted files never change.
         if status == StatusCode::OK {
             let cache = |response: Response| response.headers()[header::CACHE_CONTROL].clone();
             assert_eq!(cache(get("/settings").await), "no-cache");
