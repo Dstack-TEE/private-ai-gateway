@@ -8,7 +8,10 @@ const { name } = (await import("../nsh.json", { with: { type: "json" } })).defau
 await mkdir(path.join(root, ".nsh"), { recursive: true });
 const staging = await mkdtemp(path.join(root, ".nsh/web-"));
 try {
-  execFileSync(process.env.NSH_BIN || "nsh", ["package", ".", "--target", "web", "--out", staging], {
+  // Generate the app declarations, including desktop-only modules, before the web target checks the shared entry.
+  const nsh = process.env.NSH_BIN || "nsh";
+  execFileSync(nsh, ["check", "."], { cwd: root, stdio: "inherit" });
+  execFileSync(nsh, ["package", ".", "--target", "web", "--out", staging], {
     cwd: root, stdio: "inherit",
   });
   const site = path.join(staging, name);
