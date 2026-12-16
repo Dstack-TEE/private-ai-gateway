@@ -91,7 +91,7 @@ configuration:
 
 | Field | Value |
 | --- | --- |
-| OHTTP key identifier | A one-byte field the format requires. The service keeps it fixed. It is separate from the keyset entry's `key_id`. |
+| OHTTP key identifier | A one-byte field the format requires. It changes only when the key does. It is separate from the keyset entry's `key_id`. |
 | KEM | `0x647a`, MLKEM768-X25519 (X-Wing: ML-KEM-768 + X25519) |
 | Public key | The 1216-byte X-Wing public key |
 | Symmetric algorithms | Exactly one pair: KDF `0x0001` (HKDF-SHA256), AEAD `0x0002` (AES-256-GCM) |
@@ -99,10 +99,14 @@ configuration:
 This is the only suite. There is nothing to negotiate, so there is nothing to
 downgrade.
 
-The service also serves this key configuration where standard OHTTP clients
-look for it: `GET /.well-known/ohttp-gateway` (RFC 9540 §6) returns a
-one-entry `application/ohttp-keys` list, which is the configuration behind a
+The service also serves its key configurations where standard OHTTP clients
+look for them: `GET /.well-known/ohttp-gateway` (RFC 9540 §6) returns an
+`application/ohttp-keys` list, in which each configuration sits behind a
 2-byte length (RFC 9458 §3.2).
+
+The keyset normally lists one gateway key. While the service changes keys, it
+lists both the current and the next, each with its own OHTTP key identifier,
+and accepts both. A client seals to any gateway key the keyset lists.
 
 All replicas of the service share one gateway key, released by an
 attestation-gated KMS to each attested replica under
