@@ -2,7 +2,7 @@ import { cleanup, colorScheme, Image, mount, Scroll, type JSX, signal, Text, Vie
 import { Application, currentWindow, Window } from "nsh/desktop";
 import lightIcon from "./assets/app-icon-light.png";
 import darkIcon from "./assets/app-icon-dark.png";
-import { api, initialize, isWeb, navigate, notice, notify, page, pages, refresh, report, retryConnection, signIn, state, status, titles } from "./session";
+import { api, backendUnavailable, initialize, isWeb, navigate, notice, notify, page, pages, refresh, report, retryConnection, signIn, state, status, titles } from "./session";
 import { Button, Card, Field, Icon, icons, Muted, PressTarget } from "./ui";
 import { ProtectionStatus } from "./pages/protection";
 import { DesktopMenus } from "./menus";
@@ -89,7 +89,7 @@ function PageContent(props: { children: JSX.Element }) {
   return (
     <Scroll class="flex-1">
       <View class="gap-4 px-3 py-4 md:px-5">
-        <If when={state().backendConnected === false}>
+        <If when={backendUnavailable()}>
           <Card title="Background service unavailable">
             <Muted text={state().error ?? "Reconnect to refresh the proxy status."} />
             <Button label="Reconnect" onPress={() => void api.startBackendService().then(refresh).catch(report)} />

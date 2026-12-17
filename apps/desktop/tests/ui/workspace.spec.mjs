@@ -1,6 +1,6 @@
 import { resolve, sep } from "node:path";
 import { expect, test } from "@playwright/test";
-import { LOADING_STATE } from "../../src/shared/contracts.generated.ts";
+import { LOADING_STATE, UNAVAILABLE_STATE } from "../../src/shared/contracts.generated.ts";
 
 async function serveApp(page, overrides = {}) {
   const site = resolve(import.meta.dirname, "../../runtime/web-dist");
@@ -31,6 +31,24 @@ async function serveApp(page, overrides = {}) {
     }
   });
 }
+
+test("service recovery actions appear on failure and stay hidden during startup", async ({ page }) => {
+  await serveApp(page, LOADING_STATE);
+  await page.goto("https://pap.test/settings");
+  await page.getByRole("button", { name: "Overview", exact: true }).click();
+  await expect(page.getByText(LOADING_STATE.protection.title, { exact: true })).toBeVisible();
+  const reconnect = page.getByRole("button", { name: "Reconnect", exact: true });
+  const start = page.getByRole("button", { name: "Start Background Service" });
+  await expect(reconnect).toHaveCount(0);
+  await expect(start).toHaveCount(0);
+  await expect(page.getByText("Detecting agents…", { exact: true })).toBeVisible();
+
+  await serveApp(page, UNAVAILABLE_STATE);
+  await page.goto("https://pap.test/settings");
+  await expect(reconnect).toBeVisible();
+  await page.getByRole("button", { name: "Overview", exact: true }).click();
+  await expect(start).toBeVisible();
+});
 
 test("changing pages resets scroll and keeps every model filter reachable on a phone", async ({ page }) => {
   const endpoints = {
