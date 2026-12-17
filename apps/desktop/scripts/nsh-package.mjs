@@ -71,6 +71,10 @@ try {
   }
   // NSH 0.10 strips punctuation from Unix executable names and keeps spaces on Windows.
   const executable = productName.replace(/[^a-zA-Z0-9]/g, "");
+  const runnerName = platform === "windows" ? productName + ".exe" : executable;
+  const runner = path.join(directory, mac ? "MacOS" : "", runnerName);
+  const binary = await stat(runner);
+  if (!binary.isFile() || !binary.size) throw new Error("Missing Native Shell executable");
   if (platform === "linux") {
     await packageLinux({
       directory, executable, identifier, version, env, updater: release.plugins?.updater,
@@ -80,7 +84,6 @@ try {
     // Keep Cargo's own build products separate from the prebuilt NSH runner.
     const output = path.join(staging, target || "", "release");
     await mkdir(output, { recursive: true });
-    const runner = mac ? path.join(directory, "MacOS", executable) : path.join(directory, `${productName}.exe`);
     await copyFile(runner, path.join(output, mac ? "private-ai-proxy-desktop" : "private-ai-proxy-desktop.exe"));
     const payload = path.join(output, "nsh");
     await rm(payload, { recursive: true, force: true });

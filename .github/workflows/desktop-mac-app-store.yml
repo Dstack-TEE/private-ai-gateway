@@ -71,7 +71,7 @@ jobs:
             ${{ env.CARGO_TARGET_DIR }}/*/.fingerprint
             ${{ env.CARGO_TARGET_DIR }}/*/deps
             ${{ env.CARGO_TARGET_DIR }}/*/build
-          key: pap-mas-verify-v3-${{ runner.os }}-${{ hashFiles('apps/desktop/package-lock.json', 'apps/desktop/Cargo.lock', 'apps/desktop/Cargo.toml', 'apps/desktop/src-tauri/Cargo.toml', 'apps/desktop/cli/Cargo.toml', 'apps/desktop/core/Cargo.toml', 'apps/desktop/agent-bridge/Cargo.toml', 'apps/desktop/runtime/Cargo.toml', 'crates/aci-protocol/Cargo.toml', 'crates/aci-verify/Cargo.toml') }}
+          key: pap-mas-verify-v3-${{ runner.os }}-${{ hashFiles('apps/desktop/package-lock.json', 'apps/desktop/Cargo.lock', 'apps/desktop/Cargo.toml', 'apps/desktop/src-tauri/Cargo.toml', 'apps/desktop/ext/pap-host/Cargo.toml', 'apps/desktop/ext/pap-host/Cargo.lock', 'apps/desktop/cli/Cargo.toml', 'apps/desktop/core/Cargo.toml', 'apps/desktop/agent-bridge/Cargo.toml', 'apps/desktop/runtime/Cargo.toml', 'crates/aci-protocol/Cargo.toml', 'crates/aci-verify/Cargo.toml') }}
           restore-keys: pap-mas-verify-v3-${{ runner.os }}-
       - run: xcodebuild -version
       - uses: ./.github/actions/desktop-node # zizmor: ignore[ self-repository ]
@@ -85,8 +85,8 @@ jobs:
         working-directory: apps/desktop
         run: |
           npm run build:sidecars:debug
-          cargo clippy --all-targets --manifest-path ext/pap-host/Cargo.toml -- -D warnings
-          cargo test --manifest-path ext/pap-host/Cargo.toml
+          cargo clippy --locked --all-targets --manifest-path ext/pap-host/Cargo.toml -- -D warnings
+          cargo test --locked --manifest-path ext/pap-host/Cargo.toml
           cargo test --locked --package private-ai-proxy-core --lib -- --ignored launchd_round_trip
       - name: Stage App Store sidecars
         working-directory: apps/desktop
@@ -101,8 +101,8 @@ jobs:
           cargo clippy --locked --all-targets --package private-ai-proxy-runtime --features mac-app-store -- -D warnings
           cargo test --locked --package private-ai-proxy-core --features mac-app-store
           cargo test --locked --package private-ai-proxy-runtime --features mac-app-store
-          cargo clippy --all-targets --manifest-path ext/pap-host/Cargo.toml --features mac-app-store -- -D warnings
-          cargo test --manifest-path ext/pap-host/Cargo.toml --features mac-app-store
+          cargo clippy --locked --all-targets --manifest-path ext/pap-host/Cargo.toml --features mac-app-store -- -D warnings
+          cargo test --locked --manifest-path ext/pap-host/Cargo.toml --features mac-app-store
 
   # A manual run's build number, 99999.<run number>, is above every release
   # build (100 + <Desktop release run number>), since ASC may compare a new
@@ -186,7 +186,7 @@ jobs:
             ${{ env.CARGO_TARGET_DIR }}/*/*/.fingerprint
             ${{ env.CARGO_TARGET_DIR }}/*/*/deps
             ${{ env.CARGO_TARGET_DIR }}/*/*/build
-          key: pap-mas-package-v3-${{ runner.os }}-${{ hashFiles('apps/desktop/package-lock.json', 'apps/desktop/Cargo.lock', 'apps/desktop/Cargo.toml', 'apps/desktop/src-tauri/Cargo.toml', 'apps/desktop/cli/Cargo.toml', 'apps/desktop/core/Cargo.toml', 'apps/desktop/agent-bridge/Cargo.toml', 'apps/desktop/runtime/Cargo.toml', 'crates/aci-protocol/Cargo.toml', 'crates/aci-verify/Cargo.toml') }}
+          key: pap-mas-package-v3-${{ runner.os }}-${{ hashFiles('apps/desktop/package-lock.json', 'apps/desktop/Cargo.lock', 'apps/desktop/Cargo.toml', 'apps/desktop/src-tauri/Cargo.toml', 'apps/desktop/ext/pap-host/Cargo.toml', 'apps/desktop/ext/pap-host/Cargo.lock', 'apps/desktop/cli/Cargo.toml', 'apps/desktop/core/Cargo.toml', 'apps/desktop/agent-bridge/Cargo.toml', 'apps/desktop/runtime/Cargo.toml', 'crates/aci-protocol/Cargo.toml', 'crates/aci-verify/Cargo.toml') }}
           restore-keys: pap-mas-package-v3-${{ runner.os }}-
       - name: Install build targets
         run: |

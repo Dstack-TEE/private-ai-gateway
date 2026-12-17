@@ -30,8 +30,7 @@ export function packagedUnit(src = userUnitSource) {
   return { src, dst: `/usr/lib/systemd/user/${userUnit}`, file_info: { mode: 0o644 } };
 }
 
-// Tauri names the desktop package after the product and describes it with the
-// bundle metadata; the CLI and Arch packages use the same values.
+// Use the same product and publisher metadata across installers.
 const tauri = JSON.parse(await readFile(path.join(appRoot, "src-tauri/tauri.conf.json"), "utf8"));
 const desktopName = tauri.productName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 const cliName = `${desktopName}-cli`;

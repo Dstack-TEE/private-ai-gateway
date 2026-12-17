@@ -29,6 +29,23 @@ test("standalone installers and the Tauri CLI bundle match the distribution mani
   assert.deepEqual(tauri.bundle.externalBin, binaries.map((name) => `binaries/${name}`));
 });
 
+test("installer metadata matches NSH and cannot build a substitute desktop executable", async () => {
+  const metadata = JSON.parse(execFileSync("cargo", ["metadata", "--locked", "--no-deps", "--format-version", "1"], {
+    cwd: new URL("..", import.meta.url), encoding: "utf8",
+  }));
+  const installer = metadata.packages.find((pkg) => pkg.name === "private-ai-proxy-desktop");
+  assert.ok(installer);
+  assert.deepEqual(installer.targets.map((target) => target.kind), [["lib"]]);
+  assert.deepEqual(installer.dependencies, []);
+  const app = JSON.parse(await read("../nsh.json"));
+  const config = JSON.parse(await read("../src-tauri/tauri.conf.json"));
+  assert.equal(app.version, installer.version);
+  assert.equal(app.version, config.version);
+  assert.equal(app.name, config.productName);
+  assert.equal(app.id, config.identifier);
+  assert.deepEqual(app.schemes, config.plugins["deep-link"].desktop.schemes);
+});
+
 const unixPlatform = { darwin: "macos", linux: "linux" }[process.platform];
 const supportedUnix = unixPlatform && ["arm64", "x64"].includes(process.arch);
 

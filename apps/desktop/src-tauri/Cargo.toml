@@ -1,61 +1,14 @@
 [package]
 name = "private-ai-proxy-desktop"
 version.workspace = true
-description = "Private AI Proxy desktop app: the Tauri shell for windows, tray, menus, notifications and updates"
+description = "Private AI Proxy desktop installer metadata"
 authors = ["Dstack-TEE"]
 license = "Apache-2.0"
 edition = "2021"
-rust-version = "1.98"
+publish = false
+autobins = false
 
-[features]
-default = []
-mac-app-store = ["desktop-core/mac-app-store"]
-
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
-
+# With no binary targets, tauri bundle looks for the package name in
+# CARGO_TARGET_DIR. Only nsh-package.mjs stages that executable.
 [lib]
-name = "private_ai_proxy_desktop_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
-
-[build-dependencies]
-tauri-build = { version = "2.8.0", features = [] }
-
-[dependencies]
-arboard = { version = "3", features = ["wayland-data-control"] }
-desktop-core = { package = "private-ai-proxy-core", path = "../core" }
-serde_json = { version = "1.0", features = ["preserve_order"] }
-rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
-serde = { version = "1", features = ["derive"] }
-tauri = { version = "2.13.0", features = ["image-png", "tray-icon"] }
-tauri-plugin-dialog = "2.9.0"
-tauri-plugin-opener = "2.7.3"
-tauri-plugin-single-instance = { version = "2.5.5", features = ["deep-link"] }
-tauri-plugin-deep-link = "2.6.3"
-# `configure_client` depends on the plugin's reqwest version; pin its minor.
-tauri-plugin-updater = "~2.14.1"
-tauri-plugin-window-state = "2.5.1"
-tauri-plugin-notification = "2.8.1"
-tempfile = "3"
-tokio = { version = "1", features = ["io-util", "process", "sync", "time"] }
-tracing = "0.1"
-
-[target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
-auto-launch = "0.6"
-
-[target.'cfg(target_os = "linux")'.dependencies]
-zbus = "6"
-
-[target.'cfg(target_os = "windows")'.dependencies]
-# Match Tauri's wry runtime for the WinRT and WebView2 types it exposes.
-windows = { version = "0.62", features = ["Foundation", "UI_Notifications", "UI_ViewManagement"] }
-webview2-com = "0.39"
-windows-registry = "0.101"
-
-[target.'cfg(target_os = "macos")'.dependencies]
-libc = "0.2"
-objc2 = "0.6"
-objc2-user-notifications = "0.3"
-objc2-foundation = { version = "0.3", features = ["NSAppleEventDescriptor", "NSAppleEventManager", "objc2-core-services"] }
-objc2-core-services = "0.3"
-objc2-service-management = "0.3"
-block2 = "0.6"
+path = "metadata.rs"

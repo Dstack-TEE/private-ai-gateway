@@ -128,7 +128,6 @@ test("MAS config disables updater packaging and external credential helpers", as
   assert.equal(config.plugins.updater, null);
   assert.equal(config.bundle.createUpdaterArtifacts, false);
   assert.deepEqual(config.bundle.targets, ["app"]);
-  assert.deepEqual(config.build.features, ["mac-app-store"]);
   assert(!MAC_APP_STORE_SIDECARS.includes("private-ai-proxy-helper"));
 });
 
