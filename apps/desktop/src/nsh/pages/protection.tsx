@@ -1,9 +1,7 @@
-import { cleanup, signal, Text, View } from "nsh";
+import { cleanup, signal, Text, token, View } from "nsh";
 import { api, navigate, refresh, report, state } from "../session";
-import { Action, Muted } from "../ui";
+import { Button, Icon, icons, Muted, Switch, TONE_TEXT } from "../ui";
 import { elapsed } from "./format";
-import { icons } from "./icons";
-import { Icon, Toggle, TONE_TEXT } from "./kit";
 
 export const protectionPending = signal(false);
 
@@ -31,7 +29,7 @@ function SessionTime(props: { since: number }) {
   const timer = setInterval(() => now.set(Date.now()), 1_000);
   cleanup(() => clearInterval(timer));
   const time = () => elapsed(Math.max(0, Math.floor(now() / 1_000) - props.since));
-  return <Text class="font-mono text-xs text-neutral-500 dark:text-neutral-400" accessibilityLabel={`Session elapsed ${time()}`}>{time()}</Text>;
+  return <Text class="font-mono text-xs text-muted-foreground" accessibilityLabel={`Session elapsed ${time()}`}>{time()}</Text>;
 }
 
 export function ProtectionStatus(props: { card?: boolean }) {
@@ -42,7 +40,7 @@ export function ProtectionStatus(props: { card?: boolean }) {
     : protection().phase === "reconnecting" ? icons.refreshCw
     : verifying() ? icons.loaderCircle
     : icons.shieldX;
-  const toneColor = () => ({ success: "#4d7c0f", warning: "#92400e", danger: "#b91c1c", neutral: undefined })[protection().tone];
+  const toneColor = () => ({ success: token("success"), warning: token("warning"), danger: token("destructive"), neutral: undefined })[protection().tone];
   const setup = () => protection().action.operation === "setUpProfile" && protection().action.enabled;
   return (
     <View class={props.card ? "flex-row items-start justify-between gap-3" : "min-w-0 flex-row items-center gap-2"}>
@@ -58,11 +56,11 @@ export function ProtectionStatus(props: { card?: boolean }) {
         </If>
       </View>
       <If when={!props.card && setup()}>
-        <Action label={protection().action.label} disabled={protectionPending()} onPress={toggleProtection} />
+        <Button label={protection().action.label} disabled={protectionPending()} onPress={toggleProtection} />
       </If>
       <If when={!setup() && (!props.card || state().backendConnected !== false)}>
         <View class="min-h-8 justify-center">
-          <Toggle label="Protection" checked={protection().action.operation === "stop"}
+          <Switch label="Protection" checked={protection().action.operation === "stop"}
             disabled={!protection().action.enabled || protectionPending()} busy={protectionPending()} onToggle={toggleProtection} />
         </View>
       </If>

@@ -1,6 +1,6 @@
 // Usage over time by model: stacked bars per day or month (`nsh/base/plot`),
 // the hovered period's figures over the plot, and a legend under it.
-import { computed, signal, Text, View, type JSX } from "nsh";
+import { computed, signal, Text, token, View, type JSX } from "nsh";
 import { Bar, Grid, Plot, PlotAxis } from "nsh/base/plot";
 import type { UsagePage } from "../../shared/contracts";
 import { formatCompact, formatCount, formatMoney } from "./format";
@@ -53,8 +53,8 @@ export function UsageChart(props: { page?: UsagePage; loading: boolean; metric: 
   };
   return (
     <View class="gap-3">
-      <If when={props.page} else={<View class="h-72 items-center justify-center"><Text class="text-sm text-neutral-500 dark:text-neutral-400">{props.loading ? "Loading usage…" : "Usage data unavailable."}</Text></View>}>
-        <If when={!empty()}><Text class="text-xs text-neutral-500 dark:text-neutral-400" style={{ fontVariant: ["tabular-nums"] }}>{summary()}</Text></If>
+      <If when={props.page} else={<View class="h-72 items-center justify-center"><Text class="text-sm text-muted-foreground">{props.loading ? "Loading usage…" : "Usage data unavailable."}</Text></View>}>
+        <If when={!empty()}><Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>{summary()}</Text></If>
         <Plot
           data={chart().rows}
           xScale={{ type: "band", paddingInner: 0.3, paddingOuter: 0.15, maxBandWidth: 48 }}
@@ -64,31 +64,31 @@ export function UsageChart(props: { page?: UsagePage; loading: boolean; metric: 
           onHoverChange={({ index }) => hover.set(index)}
           class="mb-5 ml-12 h-[250px]"
         >
-          <Grid y={empty() ? [0, 1] : ticks(top())} class="stroke-neutral-100 dark:stroke-neutral-800" />
+          <Grid y={empty() ? [0, 1] : ticks(top())} class="stroke-muted" />
           <Each of={chart().series} key={(entry) => entry.key}>
             {(entry) => (
               <Bar
                 value={(row: ChartRow) => Number(row[entry().key] ?? 0)}
                 stack="models"
                 inactiveOpacity={0.45}
-                style={{ fill: entry().color }}
+                style={{ fill: token(entry().color) }}
               />
             )}
           </Each>
-          <If when={!empty()}><PlotAxis placement="left" tickValues={ticks(top())} format={(value) => yLabel(value)} labelClass="w-12 pr-2 text-right text-xs text-neutral-500 dark:text-neutral-400" /></If>
-          <PlotAxis format={(_, index) => index % every() === 0 ? axisLabel(chart().rows[index]?.period ?? "", chart().monthly) : ""} labelClass="pt-2 text-xs text-neutral-500 dark:text-neutral-400" />
+          <If when={!empty()}><PlotAxis placement="left" tickValues={ticks(top())} format={(value) => yLabel(value)} labelClass="w-12 pr-2 text-right text-xs text-muted-foreground" /></If>
+          <PlotAxis format={(_, index) => index % every() === 0 ? axisLabel(chart().rows[index]?.period ?? "", chart().monthly) : ""} labelClass="pt-2 text-xs text-muted-foreground" />
         </Plot>
         <If when={empty()}>
-          <Text class="text-sm text-neutral-500 dark:text-neutral-400">No usage in this range.</Text>
+          <Text class="text-sm text-muted-foreground">No usage in this range.</Text>
         </If>
         <If when={chart().series.length > 0}><View class="max-h-24 flex-row flex-wrap gap-x-4 gap-y-1.5 overflow-hidden">
           <Each of={chart().series} key={(entry) => entry.key}>
             {(entry) => (
               <View class="max-w-full flex-row items-center gap-1.5">
-                <View class="size-2 rounded-full" style={{ backgroundColor: entry().color }} />
-                <Text class="truncate text-xs text-neutral-600 dark:text-neutral-300">{entry().label}</Text>
+                <View class="size-2 rounded-full" style={{ backgroundColor: token(entry().color) }} />
+                <Text class="truncate text-xs text-muted-foreground">{entry().label}</Text>
                 <If when={shown()}>
-                  <Text class="text-xs text-neutral-900 dark:text-neutral-100" style={{ fontVariant: ["tabular-nums"] }}>{formatUsageValue(props.metric, Number(shown()?.[entry().key] ?? 0))}</Text>
+                  <Text class="text-xs text-foreground" style={{ fontVariant: ["tabular-nums"] }}>{formatUsageValue(props.metric, Number(shown()?.[entry().key] ?? 0))}</Text>
                 </If>
               </View>
             )}

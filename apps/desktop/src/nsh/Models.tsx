@@ -1,11 +1,9 @@
 import { signal, Text, View, type JSX } from "nsh";
-import { Input } from "nsh/base";
+import { Button as BaseButton, Input } from "nsh/base";
 import type { ModelKind, ModelSummary } from "../shared/contracts";
 import { api, state } from "./session";
-import { Card } from "./ui";
+import { Badge, Button, Card, CardHeader, Detail, Divider, Empty, Icon, IconButton, icons, Segmented, Sheet, StateLabel, useCopy, Value } from "./ui";
 import { countOf, formatCalendarDate } from "./pages/format";
-import { Badge, CardHeader, Detail, Divider, Empty, Icon, IconButton, OutlineButton, Segmented, Sheet, StateLabel, useCopy, Value } from "./pages/kit";
-import { icons } from "./pages/icons";
 import { catalogLabel, displayName, hasContextWindow, hasOutputTokens, MODEL_KINDS, modelColumns, modelLifecycle, modelMatches, modelPrices, type ModelColumn } from "./pages/models";
 
 type Filter = ModelKind | "all";
@@ -42,7 +40,7 @@ export function Models(): JSX.Element {
                 onChange={(value) => selected.set(value)}
               />
             </If>
-            <View class="h-9 w-60 flex-row items-center gap-2 rounded-full border border-neutral-200 bg-neutral-100 px-3 @max-[640px]/models:w-full dark:border-white/15 dark:bg-white/5">
+            <View class="h-9 w-60 flex-row items-center gap-2 rounded-full border border-input bg-muted px-3 @max-[640px]/models:w-full">
               <Icon source={icons.search} muted />
             <Input
                 value={search()}
@@ -51,21 +49,21 @@ export function Models(): JSX.Element {
                 autoCorrect={false}
                 autoCapitalize="none"
                 onChange={({ value }) => search.set(value)}
-                class="h-9 min-w-0 flex-1 bg-transparent text-sm text-neutral-950 dark:text-neutral-50"
+                class="h-9 min-w-0 flex-1 bg-transparent text-sm text-foreground"
               />
             </View>
           </View>
         </If>
         <If when={models().length > 0} else={<Empty text="No verified catalog yet. Models appear here once protection verifies the service." />}>
-          <If when={shown().length > 0} else={<Empty text="No models match this search."><OutlineButton label="Clear Search" onPress={() => search.set("")} /></Empty>}>
+          <If when={shown().length > 0} else={<Empty text="No models match this search."><Button label="Clear Search" onPress={() => search.set("")} /></Empty>}>
             <View class="gap-5">
               <Each of={sections()} key={(section) => section.kind.value}>
                 {(section) => (
                   <View class="gap-1">
                     <If when={filter() === "all"}>
                       <View class="flex-row items-center gap-1.5 px-2 pb-1">
-                        <Text role="header" class="text-sm font-semibold text-neutral-900 dark:text-neutral-100">{section().kind.label}</Text>
-                        <Text class="text-sm text-neutral-500 dark:text-neutral-400">{section().models.length.toLocaleString()}</Text>
+                        <Text role="header" class="text-sm font-semibold text-foreground">{section().kind.label}</Text>
+                        <Text class="text-sm text-muted-foreground">{section().models.length.toLocaleString()}</Text>
                       </View>
                     </If>
                     <HeaderRow columns={section().columns} />
@@ -104,11 +102,11 @@ const SECONDARY = "@max-[640px]/models:hidden";
 function HeaderRow(props: { columns: ModelColumn[] }): JSX.Element {
   return (
     <View role="row" class="flex-row items-center px-2 py-1.5">
-      <Text role="columnheader" class="min-w-32 flex-1 text-xs font-medium text-neutral-500 dark:text-neutral-400">Model</Text>
+      <Text role="columnheader" class="min-w-32 flex-1 text-xs font-medium text-muted-foreground">Model</Text>
       <Each of={props.columns} key={(column) => column.label}>
         {(column) => (
           <View class={`${FIGURE} ${column().secondary ? SECONDARY : ""}`}>
-            <Text role="columnheader" class="text-right text-xs font-medium text-neutral-500 dark:text-neutral-400">{column().label}</Text>
+            <Text role="columnheader" class="text-right text-xs font-medium text-muted-foreground">{column().label}</Text>
           </View>
         )}
       </Each>
@@ -119,15 +117,14 @@ function HeaderRow(props: { columns: ModelColumn[] }): JSX.Element {
 function ModelRow(props: { model: ModelSummary; columns: ModelColumn[]; copied: boolean; onCopy: () => void; onOpen: () => void }): JSX.Element {
   const lifecycle = () => modelLifecycle(props.model);
   return (
-    <View
-      role="row"
+    <BaseButton
       accessibilityLabel={`${displayName(props.model)}. View details`}
       onPress={props.onOpen}
-      class="flex-row items-center rounded-lg px-2 py-2.5 hover:bg-neutral-50 active:bg-neutral-100 dark:hover:bg-neutral-800/60 dark:active:bg-neutral-800"
+      class="flex-row items-center rounded-lg px-2 py-2.5 hover:bg-accent/60 active:bg-accent"
     >
       <View class="min-w-32 flex-1 gap-1">
         <View class="flex-row flex-wrap items-center gap-x-1.5 gap-y-1">
-          <Text class="line-clamp-2 text-sm font-medium text-neutral-900 dark:text-neutral-100" tooltip={displayName(props.model)}>{displayName(props.model)}</Text>
+          <Text class="line-clamp-2 text-sm font-medium text-foreground" tooltip={displayName(props.model)}>{displayName(props.model)}</Text>
           <If when={props.model.isTee}><Badge text="TEE" /></If>
           <If when={props.model.uncensored}><Badge text="Uncensored" /></If>
           <If when={lifecycle()}>
@@ -137,20 +134,20 @@ function ModelRow(props: { model: ModelSummary; columns: ModelColumn[]; copied: 
           </If>
         </View>
         <View class="flex-row items-center gap-1">
-          <Text class="select-text min-w-0 shrink truncate font-mono text-xs text-neutral-500 dark:text-neutral-400">{props.model.id}</Text>
+          <Text class="select-text min-w-0 shrink truncate font-mono text-xs text-muted-foreground">{props.model.id}</Text>
           <IconButton ghost size="xs" label={`Copy ${props.model.id}`} icon={props.copied ? icons.check : icons.copy} onPress={props.onCopy} />
         </View>
       </View>
       <Each of={props.columns} key={(column) => column.label}>
         {(column) => (
           <View class={`${FIGURE} ${column().secondary ? SECONDARY : ""}`}>
-            <Text class={column().value(props.model) ? "text-right text-sm text-neutral-900 dark:text-neutral-100" : "text-right text-sm text-neutral-400 dark:text-neutral-500"} style={{ fontVariant: ["tabular-nums"] }}>
+            <Text class={column().value(props.model) ? "text-right text-sm text-foreground" : "text-right text-sm text-muted-foreground/60"} style={{ fontVariant: ["tabular-nums"] }}>
               {column().value(props.model) ?? "—"}
             </Text>
           </View>
         )}
       </Each>
-    </View>
+    </BaseButton>
   );
 }
 
@@ -163,7 +160,7 @@ function ModelSheet(props: { model: ModelSummary; copied: boolean; onCopy: () =>
   return (
     <Sheet open title={displayName(m())} description={[kind(), m().isTee && "TEE", m().uncensored && "Uncensored"].filter(Boolean).join(" · ")} onClose={props.onClose}>
       <View class="gap-4">
-        <If when={m().description}><Text class="select-text text-sm text-neutral-500 dark:text-neutral-400">{m().description}</Text></If>
+        <If when={m().description}><Text class="select-text text-sm text-muted-foreground">{m().description}</Text></If>
         <Detail term="Id">
           <View class="flex-row items-center gap-1">
             <Value mono text={m().id} />
@@ -184,8 +181,8 @@ function ModelSheet(props: { model: ModelSummary; copied: boolean; onCopy: () =>
               <Each of={modelPrices(m())} key={(price) => price.label}>
                 {(price) => (
                   <View class="flex-row justify-between gap-4">
-                    <Text class="text-sm text-neutral-500 dark:text-neutral-400">{price().label}</Text>
-                    <Text class="text-sm text-neutral-900 dark:text-neutral-100" style={{ fontVariant: ["tabular-nums"] }}>{price().value}</Text>
+                    <Text class="text-sm text-muted-foreground">{price().label}</Text>
+                    <Text class="text-sm text-foreground" style={{ fontVariant: ["tabular-nums"] }}>{price().value}</Text>
                   </View>
                 )}
               </Each>

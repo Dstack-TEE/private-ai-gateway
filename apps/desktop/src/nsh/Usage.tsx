@@ -2,11 +2,9 @@ import { cleanup, computed, effect, resource, signal, Text, untracked, UrlScheme
 import { Calendar, Popover, type CalendarValue } from "nsh/base";
 import type { UsagePage, UsageQuery } from "../shared/contracts";
 import { api, isWeb, state, webAddress } from "./session";
-import { Action, Card } from "./ui";
+import { Button, Card, CardHeader, Divider, Empty, Icon, IconButton, icons, Segmented, Select, Stat, SURFACE } from "./ui";
 import { agentName, countOf, formatMediaUsage, formatMoney, formatTokens } from "./pages/format";
 import { agentsView, followAgents } from "./pages/agents";
-import { CardHeader, Choice, Divider, Empty, Icon, IconButton, OutlineButton, Segmented, Stat, SURFACE } from "./pages/kit";
-import { icons } from "./pages/icons";
 import { receiptSheet, UsageRow } from "./pages/receipt";
 import { UsageChart } from "./pages/usage-chart";
 import { DATE_PRESETS, USAGE_PAGE_SIZES, dayKey, usageDateBounds, usageDateLabel, type UsageMetric } from "./pages/usage-data";
@@ -105,27 +103,27 @@ export function Usage(): JSX.Element {
     <View class="@container/usage w-full max-w-[920px] self-center gap-4">
       <View role="group" accessibilityLabel="Usage filters" class="flex-row flex-wrap items-end gap-2.5">
         <View class="min-w-[150px] flex-[0.8]">
-          <Choice label="Agent" value={agentFilter()} onChange={(value) => update({ agent: value })}
+          <Select label="Agent" value={agentFilter()} onChange={(value) => update({ agent: value })} searchable={agentOptions().length >= 8}
             options={[{ value: "", label: "All agents" }, ...agentOptions().map((entry) => ({ value: entry, label: agentName(entry) }))]} />
         </View>
         <View class="min-w-[210px] flex-[1.25]">
-          <Choice label="Model" value={modelFilter()} onChange={(value) => update({ model: value })}
+          <Select label="Model" value={modelFilter()} onChange={(value) => update({ model: value })} searchable={modelOptions().length >= 8}
             options={[{ value: "", label: "All models" }, ...modelOptions().map((entry) => ({ value: entry, label: entry }))]} />
         </View>
         <View class="gap-3">
-          <Text class="text-sm font-medium text-neutral-950 dark:text-neutral-50">Time</Text>
+          <Text class="text-sm font-medium text-foreground">Time</Text>
           <Popover open={calendarOpen()} align="end" offset={6}
             onOpenChange={({ open }) => {
               if (open) draft.set(customRange());
               calendarOpen.set(open);
             }}
-            popupClass="rounded-2xl border border-neutral-200 bg-white p-3 shadow-lg dark:border-neutral-700 dark:bg-neutral-900"
-            trigger={<View class="h-9 flex-row items-center gap-2 rounded-full border border-neutral-200 px-3 dark:border-neutral-700" accessibilityLabel={"Date range: " + usageDateLabel(range())}>
+            popupClass="rounded-2xl border border-border bg-card p-3 shadow-lg"
+            trigger={<View class="h-9 flex-row items-center gap-2 rounded-full border border-input px-3" accessibilityLabel={"Date range: " + usageDateLabel(range())}>
               <Icon source={icons.calendarRange} />
-              <Text class="text-sm text-neutral-900 dark:text-neutral-100">{usageDateLabel(range())}</Text>
+              <Text class="text-sm text-foreground">{usageDateLabel(range())}</Text>
             </View>}>
             <View class="gap-3">
-              <Choice label="Quick date range" value={range().preset} onChange={(value) => {
+              <Select label="Quick date range" value={range().preset} onChange={(value) => {
                 if (value === "24h" || value === "7d" || value === "30d" || value === "90d" || value === "all") {
                   update({ range: { preset: value } });
                   calendarOpen.set(false);
@@ -135,9 +133,9 @@ export function Usage(): JSX.Element {
                 value={draft()} onChange={({ value }) => draft.set(value)}
                 disabledMatcher={{ before: "1970-01-01", after: dayKey(new Date()) }} />
               <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-xs text-neutral-500">{Intl.DateTimeFormat().resolvedOptions().timeZone}</Text>
-                <Action label="Cancel" onPress={() => calendarOpen.set(false)} />
-                <Action label="Apply" disabled={!complete()} kind="primary" onPress={applyRange} />
+                <Text class="text-xs text-muted-foreground">{Intl.DateTimeFormat().resolvedOptions().timeZone}</Text>
+                <Button label="Cancel" onPress={() => calendarOpen.set(false)} />
+                <Button label="Apply" disabled={!complete()} variant="primary" onPress={applyRange} />
               </View>
             </View>
           </Popover>
@@ -159,7 +157,7 @@ export function Usage(): JSX.Element {
         <CardHeader title="Usage history" description={loading() && !page() ? "Loading" : page() ? `${countOf(page()?.summary.requests ?? 0, "record", "records")} · kept on this device` : page.error() ? "Could not load usage" : "Unavailable"} />
         <If when={(page()?.items.length ?? 0) > 0} else={
           <If when={filtered()} else={<Empty text={`No requests in the ${usageDateLabel(range()).toLowerCase()}. Requests appear here once your agents or tools use the Local API with protection on.`} />}>
-            <Empty text="No requests match these filters."><OutlineButton label="Clear Filters" onPress={clearFilters} /></Empty>
+            <Empty text="No requests match these filters."><Button label="Clear Filters" onPress={clearFilters} /></Empty>
           </If>
         }>
           <View>
@@ -175,12 +173,12 @@ export function Usage(): JSX.Element {
         </If>
         <View class="flex-row flex-wrap items-center justify-center gap-3 pt-1">
           <View class="w-36">
-            <Choice label="Rows per page" value={String(pageSize())} disabled={loading()}
+            <Select label="Rows per page" value={String(pageSize())} disabled={loading()}
               options={USAGE_PAGE_SIZES.map((size) => ({ value: String(size), label: String(size) }))}
               onChange={(value) => { const size = USAGE_PAGE_SIZES.find((entry) => String(entry) === value); if (size) update({ rows: size }); }} />
           </View>
           <IconButton label="Previous usage page" icon={icons.chevronLeft} disabled={loading() || cursors().length === 1} onPress={() => cursors.update((stack) => stack.slice(0, -1))} />
-          <Text role="status" class="min-w-32 text-center text-sm text-neutral-500 dark:text-neutral-400">{position()}</Text>
+          <Text role="status" class="min-w-32 text-center text-sm text-muted-foreground">{position()}</Text>
           <IconButton label="Next usage page" icon={icons.chevronRight} disabled={loading() || !page()?.nextCursor} onPress={() => {
             const next = page()?.nextCursor;
             if (next) cursors.update((stack) => [...stack, next]);

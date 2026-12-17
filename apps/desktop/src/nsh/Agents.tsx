@@ -1,8 +1,7 @@
 import { Text, View, type JSX } from "nsh";
-import { Action } from "./ui";
+import { Button, Divider, Empty, Section } from "./ui";
 import { agentsView, followAgents, stopService } from "./pages/agents";
 import { AccessNotice, AgentRow } from "./pages/agent-row";
-import { Divider, Empty, Section } from "./pages/kit";
 
 /** Every supported agent: the detected ones with their connection switch, the rest with their website. */
 export function Agents(): JSX.Element {
@@ -18,13 +17,13 @@ export function Agents(): JSX.Element {
     <View class="w-full max-w-[920px] self-center gap-5">
       <AccessNotice />
       <If when={agentsView.serviceStopOffered()}>
-        <View role="alert" class="flex-row flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 dark:border-amber-900 dark:bg-amber-950/40">
-          <Text class="min-w-0 flex-1 text-xs text-amber-900 dark:text-amber-200">
+        <View role="alert" class="flex-row flex-wrap items-center justify-between gap-3 rounded-xl border border-warning/30 bg-warning/10 px-3.5 py-2.5">
+          <Text class="min-w-0 flex-1 text-xs text-warning">
             Codex's background service still has the previous settings. Stopping it ends running Codex sessions; it starts again the next time you open Codex.
           </Text>
           <View class="flex-row gap-2">
-            <Action label="Later" onPress={() => agentsView.serviceStopOffered.set(false)} />
-            <Action label="Stop Codex Service" kind="danger" onPress={() => void stopService()} />
+            <Button label="Later" onPress={() => agentsView.serviceStopOffered.set(false)} />
+            <Button label="Stop Codex Service" variant="danger" onPress={() => void stopService()} />
           </View>
         </View>
       </If>
@@ -64,7 +63,7 @@ export function Agents(): JSX.Element {
         </Section>
       </If>
       <If when={listed()}>
-        <Text class="mx-0.5 text-xs leading-5 text-neutral-500 dark:text-neutral-400">Agents are detected by the configuration folder each one creates on first run, such as ~/.codex, however it was installed. Run a new agent once to list it here; an uninstalled agent stays listed while its folder remains.</Text>
+        <Text class="mx-0.5 text-xs leading-5 text-muted-foreground">Agents are detected by the configuration folder each one creates on first run, such as ~/.codex, however it was installed. Run a new agent once to list it here; an uninstalled agent stays listed while its folder remains.</Text>
       </If>
     </View>
   );

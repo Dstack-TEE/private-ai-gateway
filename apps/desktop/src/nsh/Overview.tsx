@@ -1,11 +1,10 @@
 import { cleanup, computed, resource, signal, Text, View, type JSX } from "nsh";
+import { Button as BaseButton } from "nsh/base";
 import type { AccountBalance, AppState, ConfidentialProfile } from "../shared/contracts";
 import { api, capabilities, navigate, refresh, report, state } from "./session";
-import { Action, Card, Muted } from "./ui";
+import { Button, Card, CardHeader, Divider, Empty, IconButton, icons, Muted, Stat, StateLabel, SURFACE, useCopy } from "./ui";
 import { agentsView, followAgents } from "./pages/agents";
 import { AccessNotice, AgentRow } from "./pages/agent-row";
-import { CardHeader, Divider, Empty, IconButton, OutlineButton, Stat, StateLabel, SURFACE, useCopy } from "./pages/kit";
-import { icons } from "./pages/icons";
 import { LocalApiExamples } from "./pages/local-api-examples";
 import { ProtectionStatus } from "./pages/protection";
 import { formatMediaUsage, formatMoney, formatTokens } from "./pages/format";
@@ -67,7 +66,7 @@ export function Overview(): JSX.Element {
             <LocalApiPanel visible={tokenVisible()} onToggle={() => tokenVisible.update((v) => !v)} token={clientKey() || undefined} />
           </Card>
           <Card>
-            <CardHeader title="Agents" description="Use private AI in your agents." action={<Action label="View All" onPress={() => navigate("agents")} />} />
+            <CardHeader title="Agents" description="Use private AI in your agents." action={<Button label="View All" onPress={() => navigate("agents")} />} />
             <View class="min-h-[252px] justify-center">
             <If when={agentsView.access() === "authorized"} else={<AccessNotice />}>
               <If when={previewAgents().length > 0} else={<Empty text={agentsView.problem() ? "Agent detection unavailable" : agentsView.detecting() ? "Detecting agents…" : "No agents detected"} />}>
@@ -83,7 +82,7 @@ export function Overview(): JSX.Element {
         </View>
         <View class="min-w-0 flex-1">
           <Card stretch>
-            <CardHeader title="Recent usage" description="Latest requests in this session." action={<Action label="View All" onPress={() => navigate("usage")} />} />
+            <CardHeader title="Recent usage" description="Latest requests in this session." action={<Button label="View All" onPress={() => navigate("usage")} />} />
             <If when={recent().length > 0} else={<Empty text={recentEmpty()} />}>
               <View>
                 <Each of={recent()} key={(item) => item.id}>
@@ -146,30 +145,30 @@ function StatusCard(): JSX.Element {
     <View
       role="region"
       accessibilityLabel="Protection status"
-      class={`min-h-36 flex-1 ${SURFACE} ${protectedNow() ? "ring-[#8BC34A] shadow-lime-500/10 dark:ring-[#A5D66D]" : ""}`}
+      class={`min-h-36 flex-1 ${SURFACE} ${protectedNow() ? "ring-primary shadow-primary/10" : ""}`}
     >
       <ProtectionStatus card />
       <If when={failedCheck()}>
         {(check) => (
           <View class="gap-0.5">
-            <Text class="text-xs font-medium text-neutral-900 dark:text-neutral-100">{`Check did not pass: ${CHECK_SUBJECTS[check().id] ?? check().title}`}</Text>
-            <Text class="select-text text-xs text-neutral-500 dark:text-neutral-400">{check().detail}</Text>
+            <Text class="text-xs font-medium text-foreground">{`Check did not pass: ${CHECK_SUBJECTS[check().id] ?? check().title}`}</Text>
+            <Text class="select-text text-xs text-muted-foreground">{check().detail}</Text>
           </View>
         )}
       </If>
       <If when={warning()}>
-        <Text class="text-xs text-amber-800 dark:text-amber-400">{`Warning: ${warning() ?? ""}`}</Text>
+        <Text class="text-xs text-warning">{`Warning: ${warning() ?? ""}`}</Text>
       </If>
       {/* The problem is the title; the cause and the way out follow it. */}
       <If when={backendDown() && state().error}>
         <If when={appUpdated()} else={
           <View class="gap-0.5">
-            <Text class="select-text text-xs text-neutral-500 dark:text-neutral-400">{`Details: ${state().error ?? ""}`}</Text>
+            <Text class="select-text text-xs text-muted-foreground">{`Details: ${state().error ?? ""}`}</Text>
             <Muted text="Start the background service to continue. If it keeps stopping, export diagnostics from Settings and report the problem." />
           </View>
         }>
           <View class="gap-0.5">
-            <Text class="text-xs font-medium text-neutral-900 dark:text-neutral-100">The app was updated.</Text>
+            <Text class="text-xs font-medium text-foreground">The app was updated.</Text>
             <Muted text="Restart the app to use the new version. The background service keeps running." />
           </View>
         </If>
@@ -179,7 +178,7 @@ function StatusCard(): JSX.Element {
           <If when={backendDown()} else={
             <>
               <View class="w-[140px] min-w-0">
-                <OutlineButton
+                <Button
                   label={profile()?.name ?? "Add Profile…"}
                   accessibilityLabel={profile() ? `Profiles: ${profile()?.name ?? ""}` : "Add Profile…"}
                   icon={profile() ? undefined : icons.plus}
@@ -193,10 +192,10 @@ function StatusCard(): JSX.Element {
               <IconButton size="sm" label="Privacy verification" icon={icons.info} onPress={() => navigate("settings", "privacy")} />
             </>
           }>
-            <OutlineButton icon={icons.refreshCw} label={startingBackend() ? "Starting…" : "Start Background Service"} disabled={startingBackend()} onPress={() => void startBackend()} />
+            <Button icon={icons.refreshCw} label={startingBackend() ? "Starting…" : "Start Background Service"} loading={startingBackend()} onPress={() => void startBackend()} />
           </If>
         }>
-          <OutlineButton icon={icons.rotateCw} label="Restart App" onPress={relaunch} />
+          <Button icon={icons.rotateCw} label="Restart App" onPress={relaunch} />
         </If>
       </View>
     </View>
@@ -233,7 +232,7 @@ function AccountBalanceValue(props: { profile: ConfidentialProfile; enabled: boo
       {(value) => (
         <If when={value().subscriptionInactive || funding() === "subscription" || value().balanceUsd == null} else={
           <View tooltip={value().grantedUsd != null && Number(value().grantedUsd) > 0 ? `${formatMoney(Number(value().grantedUsd))} promo credits` : undefined}>
-            <Action
+            <Button
               label={formatMoney(Number(value().balanceUsd))}
               disabled={!capabilities.accountPortalLinks || !value().canTopUp || !scopeSlug(value())}
               onPress={() => void openBilling(value())}
@@ -241,7 +240,7 @@ function AccountBalanceValue(props: { profile: ConfidentialProfile; enabled: boo
           </View>
         }>
           <If when={value().subscriptionInactive || value().usedPercent != null}>
-            <Text class="min-w-0 flex-1 text-xs text-neutral-600 dark:text-neutral-300">{weekly(value())}</Text>
+            <Text class="min-w-0 flex-1 text-xs text-muted-foreground">{weekly(value())}</Text>
           </If>
         </If>
       )}
@@ -273,17 +272,16 @@ function LocalApiPanel(props: { token?: string; visible: boolean; onToggle: () =
 
 function CopyRow(props: { title: string; value?: string; shown?: string; copied: boolean; onCopy: (value: string) => void; children?: JSX.Element }): JSX.Element {
   return (
-    <View class="min-h-14 flex-row items-center gap-2 rounded-2xl bg-neutral-100/70 px-3 py-2 dark:bg-white/5">
-      <View
-        role="button"
+    <View class="min-h-14 flex-row items-center gap-2 rounded-2xl bg-muted/70 px-3 py-2">
+      <BaseButton
         accessibilityLabel={props.value ? `Copy ${props.title}` : `${props.title} unavailable`}
-        accessibilityState={{ disabled: !props.value }}
+        disabled={!props.value}
         onPress={() => { if (props.value) props.onCopy(props.value); }}
-        class="min-w-0 flex-1 gap-0.5"
+        class="min-w-0 flex-1 gap-0.5 rounded-lg"
       >
-        <Text class="text-xs text-neutral-500 dark:text-neutral-400">{props.copied ? `${props.title} · Copied` : props.title}</Text>
-        <Text class="font-mono text-sm text-neutral-900 dark:text-neutral-100">{props.shown ?? "Unavailable"}</Text>
-      </View>
+        <Text class="text-xs text-muted-foreground">{props.copied ? `${props.title} · Copied` : props.title}</Text>
+        <Text class="font-mono text-sm text-foreground">{props.shown ?? "Unavailable"}</Text>
+      </BaseButton>
       {props.children}
     </View>
   );
@@ -305,9 +303,9 @@ function GettingStarted(): JSX.Element {
         <Each of={steps} key="index">
           {(step, index) => (
             <View class="flex-row gap-1.5">
-              <Text class="w-5 text-xs font-semibold text-neutral-500 dark:text-neutral-400">{`${index() + 1}.`}</Text>
-              <Text class="min-w-0 flex-1 text-xs text-neutral-500 dark:text-neutral-400">
-                <Text class="font-medium text-neutral-900 dark:text-neutral-100">{`${step()[0]}. `}</Text>
+              <Text class="w-5 text-xs font-semibold text-muted-foreground">{`${index() + 1}.`}</Text>
+              <Text class="min-w-0 flex-1 text-xs text-muted-foreground">
+                <Text class="font-medium text-foreground">{`${step()[0]}. `}</Text>
                 {step()[1]}
               </Text>
             </View>
@@ -324,9 +322,9 @@ function SessionSummary(props: { active: boolean }): JSX.Element {
     <Card stretch title="Current session">
       <View role="group" accessibilityLabel="Usage in this session" class="flex-row items-stretch gap-3">
         <Stat label="Requests" value={props.active ? summary().requests.toLocaleString() : "—"} detail={props.active ? formatMediaUsage(summary()) || undefined : undefined} />
-        <View class="w-px bg-neutral-200 dark:bg-neutral-800" />
+        <View class="w-px bg-border" />
         <Stat label="Tokens" value={props.active ? formatTokens(summary().inputTokens + summary().outputTokens) : "—"} />
-        <View class="w-px bg-neutral-200 dark:bg-neutral-800" />
+        <View class="w-px bg-border" />
         <Stat label="Cost" value={props.active ? formatMoney(summary().costUsd) : "—"} />
       </View>
     </Card>

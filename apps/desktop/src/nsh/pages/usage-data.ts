@@ -51,11 +51,12 @@ export function usageDateLabel(range: UsageRange): string {
 
 export type UsageMetric = "tokens" | "cost" | "requests";
 
-/** The React renderer's `--chart-1`…`--chart-10` (Tailwind 500s); unknown and other models take `--muted-foreground`. */
-const SERIES_COLORS = ["#3b82f6", "#10b981", "#f59e0b", "#8b5cf6", "#f43f5e", "#06b6d4", "#84cc16", "#f97316", "#ec4899", "#6366f1"];
-export const OTHER_COLOR = "#808080";
+/** The theme's `chart-1`…`chart-10` tokens; unknown and other models take `chart-other`. */
+const SERIES_COLORS = ["chart-1", "chart-2", "chart-3", "chart-4", "chart-5", "chart-6", "chart-7", "chart-8", "chart-9", "chart-10"] as const;
+export type ChartColor = (typeof SERIES_COLORS)[number] | "chart-other";
+const OTHER_COLOR: ChartColor = "chart-other";
 
-export interface ChartSeries { key: string; label: string; color: string }
+export interface ChartSeries { key: string; label: string; color: ChartColor }
 export type ChartRow = { period: string } & Record<string, number | string>;
 
 /**

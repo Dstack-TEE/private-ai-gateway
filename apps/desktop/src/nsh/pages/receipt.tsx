@@ -1,11 +1,11 @@
 // A usage record's row and its receipt: the evidence the verifier recorded and
 // the signed receipt document, as the React renderer's `UsageProofDialog`.
 import { resource, Scroll, signal, Text, View, type JSX } from "nsh";
+import { Button as BaseButton } from "nsh/base";
 import type { RequestActivity } from "../../shared/contracts";
 import { api } from "../session";
 import { agentName, currency, formatAudioDuration, formatDay, formatMoney, formatTimestamp, hasMediaUsage, isStreamCancelled, outcomeOf, usageParts, usageTokens } from "./format";
-import { Detail, IconButton, Sheet, StateLabel, TONE_TEXT, useCopy, Value } from "./kit";
-import { icons } from "./icons";
+import { Detail, IconButton, icons, Sheet, StateLabel, TONE_TEXT, useCopy, Value } from "../ui";
 
 /** One request: client, outcome, model, usage, cost and time. Pressing it opens the receipt. */
 export function UsageRow(props: { activity: RequestActivity; onOpen: () => void }): JSX.Element {
@@ -13,34 +13,33 @@ export function UsageRow(props: { activity: RequestActivity; onOpen: () => void 
   const usage = () => usageParts(props.activity)[0];
   const at = () => props.activity.at * 1_000;
   return (
-    <View
-      role="button"
+    <BaseButton
       accessibilityLabel={`${agentName(props.activity.agent)}, ${outcome().label}, ${props.activity.model ?? props.activity.path}. View receipt`}
       onPress={props.onOpen}
-      class="flex-row items-center gap-3 rounded-lg px-2 py-2.5 hover:bg-neutral-50 active:bg-neutral-100 dark:hover:bg-neutral-800/60 dark:active:bg-neutral-800"
+      class="flex-row items-center gap-3 rounded-lg px-2 py-2.5 hover:bg-accent/60 active:bg-accent"
     >
       <View class="min-w-0 flex-1 gap-0.5">
         <View class="flex-row flex-wrap items-center gap-x-2 gap-y-0.5">
-          <Text class="text-sm font-medium text-neutral-900 dark:text-neutral-100">{agentName(props.activity.agent)}</Text>
+          <Text class="text-sm font-medium text-foreground">{agentName(props.activity.agent)}</Text>
           <StateLabel tone={outcome().tone} text={outcome().label} />
         </View>
-        <Text class="truncate font-mono text-xs text-neutral-500 dark:text-neutral-400">{props.activity.model ?? props.activity.path}</Text>
+        <Text class="truncate font-mono text-xs text-muted-foreground">{props.activity.model ?? props.activity.path}</Text>
       </View>
       <Figure value={usage()?.value ?? "—"} unit={usage()?.unit ?? "tokens"} />
       <View class="max-sm:hidden"><Figure value={props.activity.costUsd === undefined ? "—" : formatMoney(props.activity.costUsd)} unit="cost" /></View>
       <View class="w-16 items-end">
-        <Text class="text-xs text-neutral-500 dark:text-neutral-400" style={{ fontVariant: ["tabular-nums"] }}>{formatDay(at())}</Text>
-        <Text class="text-xs text-neutral-500 dark:text-neutral-400" style={{ fontVariant: ["tabular-nums"] }}>{formatTimestamp(at())}</Text>
+        <Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>{formatDay(at())}</Text>
+        <Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>{formatTimestamp(at())}</Text>
       </View>
-    </View>
+    </BaseButton>
   );
 }
 
 function Figure(props: { value: string; unit: string }): JSX.Element {
   return (
     <View class="w-18 items-end">
-      <Text class="truncate text-sm font-medium text-neutral-900 dark:text-neutral-100" style={{ fontVariant: ["tabular-nums"] }}>{props.value}</Text>
-      <Text class="text-xs text-neutral-500 dark:text-neutral-400">{props.unit}</Text>
+      <Text class="truncate text-sm font-medium text-foreground" style={{ fontVariant: ["tabular-nums"] }}>{props.value}</Text>
+      <Text class="text-xs text-muted-foreground">{props.unit}</Text>
     </View>
   );
 }
@@ -66,7 +65,7 @@ function ReceiptSheet(props: { listed: RequestActivity; onClose: () => void }): 
     <Sheet open title="Request receipt" description={formatTimestamp(activity().at * 1_000, true)} onClose={props.onClose}>
       <View class="gap-5 pb-2">
         <If when={record.error()}>
-          <Text class="text-sm text-red-700 dark:text-red-400">Could not refresh this record. The list's copy is shown.</Text>
+          <Text class="text-sm text-destructive">Could not refresh this record. The list's copy is shown.</Text>
         </If>
         <Evidence activity={activity()} />
         <If when={activity().receiptId}>
@@ -121,9 +120,9 @@ function Evidence(props: { activity: RequestActivity }): JSX.Element {
   const detailIsPlain = () => a().leftDevice && [402, 403, 429].includes(a().status);
   return (
     <View class="gap-4">
-      <View class={`gap-1 rounded-xl border p-3 ${verdict(a()).tone === "success" ? "border-lime-200 bg-lime-50 dark:border-lime-900 dark:bg-lime-950/40" : verdict(a()).tone === "danger" ? "border-red-200 bg-red-50 dark:border-red-900 dark:bg-red-950/40" : "border-neutral-200 bg-neutral-50 dark:border-neutral-800 dark:bg-neutral-800/40"}`}>
+      <View class={`gap-1 rounded-xl border p-3 ${verdict(a()).tone === "success" ? "border-success/30 bg-success/10" : verdict(a()).tone === "danger" ? "border-destructive/30 bg-destructive/10" : "border-border bg-muted/40"}`}>
         <Text class={`text-sm font-semibold ${TONE_TEXT[verdict(a()).tone]}`}>{verdict(a()).title}</Text>
-        <Text class="select-text text-xs text-neutral-600 dark:text-neutral-300">{verdict(a()).detail}</Text>
+        <Text class="select-text text-xs text-muted-foreground">{verdict(a()).detail}</Text>
       </View>
       <View class="gap-3">
         <Detail term="Request"><Value text={`${agentName(a().agent)} · ${a().method} ${a().path}`} /></Detail>
@@ -131,7 +130,7 @@ function Evidence(props: { activity: RequestActivity }): JSX.Element {
         <Detail term="Outcome">
           <View class="flex-row items-center gap-2">
             <StateLabel tone={outcome().tone} text={outcome().label} />
-            <If when={failed()}><Text class="text-xs text-neutral-500 dark:text-neutral-400">{`HTTP ${a().status}`}</Text></If>
+            <If when={failed()}><Text class="text-xs text-muted-foreground">{`HTTP ${a().status}`}</Text></If>
           </View>
         </Detail>
         <Detail term="Network">
@@ -144,8 +143,8 @@ function Evidence(props: { activity: RequestActivity }): JSX.Element {
             <Each of={usageRows()} key="index">
               {(row) => (
                 <View class="flex-row justify-between gap-4">
-                  <Text class="text-sm text-neutral-500 dark:text-neutral-400">{row()[0]}</Text>
-                  <Text class="text-sm text-neutral-900 dark:text-neutral-100" style={{ fontVariant: ["tabular-nums"] }}>{row()[1]}</Text>
+                  <Text class="text-sm text-muted-foreground">{row()[0]}</Text>
+                  <Text class="text-sm text-foreground" style={{ fontVariant: ["tabular-nums"] }}>{row()[1]}</Text>
                 </View>
               )}
             </Each>
@@ -156,7 +155,7 @@ function Evidence(props: { activity: RequestActivity }): JSX.Element {
       </View>
       <If when={!isStreamCancelled(a()) && a().detail}>
         <If when={detailIsPlain()} else={<Note title="Verification details" text={a().detail} />}>
-          <Text class="select-text text-sm text-neutral-900 dark:text-neutral-100">{a().detail}</Text>
+          <Text class="select-text text-sm text-foreground">{a().detail}</Text>
         </If>
       </If>
       <If when={a().leftDevice}>
@@ -168,9 +167,9 @@ function Evidence(props: { activity: RequestActivity }): JSX.Element {
 
 function Note(props: { title: string; text: string }): JSX.Element {
   return (
-    <View class="gap-1.5 border-t border-neutral-200 pt-3 dark:border-neutral-800">
-      <Text role="header" class="text-xs font-semibold text-neutral-900 dark:text-neutral-100">{props.title}</Text>
-      <Text class="select-text text-xs text-neutral-500 dark:text-neutral-400">{props.text}</Text>
+    <View class="gap-1.5 border-t border-border pt-3">
+      <Text role="header" class="text-xs font-semibold text-foreground">{props.title}</Text>
+      <Text class="select-text text-xs text-muted-foreground">{props.text}</Text>
     </View>
   );
 }
@@ -199,20 +198,20 @@ function SignedReceipt(props: { recordId: string }): JSX.Element {
   const receipt = resource(() => props.recordId, (id) => api.getUsageReceipt(id));
   const { copy, isCopied } = useCopy((text, secret) => api.copyText(text, secret));
   return (
-    <View class="gap-2 border-t border-neutral-200 pt-3 dark:border-neutral-800">
-      <If when={!receipt.error()} else={<Text class="text-sm text-red-700 dark:text-red-400">Could not load the signed receipt.</Text>}>
-        <If when={receipt()} else={<Text class="text-xs text-neutral-500 dark:text-neutral-400">Loading the signed receipt…</Text>}>
+    <View class="gap-2 border-t border-border pt-3">
+      <If when={!receipt.error()} else={<Text class="text-sm text-destructive">Could not load the signed receipt.</Text>}>
+        <If when={receipt()} else={<Text class="text-xs text-muted-foreground">Loading the signed receipt…</Text>}>
           {(document) => (
             <View class="gap-2">
               <View class="flex-row items-start justify-between gap-3">
                 <View class="min-w-0 flex-1 gap-0.5">
-                  <Text role="header" class="text-xs font-semibold text-neutral-900 dark:text-neutral-100">Signed receipt</Text>
-                  <Text class="text-xs text-neutral-500 dark:text-neutral-400">Indented for reading; Copy gives the original document. It holds hashes and verification metadata, not request or response content.</Text>
+                  <Text role="header" class="text-xs font-semibold text-foreground">Signed receipt</Text>
+                  <Text class="text-xs text-muted-foreground">Indented for reading; Copy gives the original document. It holds hashes and verification metadata, not request or response content.</Text>
                 </View>
                 <IconButton size="sm" label="Copy signed receipt" icon={isCopied(document()) ? icons.check : icons.copy} onPress={() => void copy(document())} />
               </View>
-              <Scroll horizontal class="rounded-xl border border-neutral-200 bg-neutral-50 dark:border-neutral-800 dark:bg-neutral-950">
-                <Text class="select-text p-3 font-mono text-xs text-neutral-800 dark:text-neutral-200">{readableReceipt(document())}</Text>
+              <Scroll horizontal class="rounded-xl border border-border bg-muted/50">
+                <Text class="select-text p-3 font-mono text-xs text-foreground">{readableReceipt(document())}</Text>
               </Scroll>
             </View>
           )}

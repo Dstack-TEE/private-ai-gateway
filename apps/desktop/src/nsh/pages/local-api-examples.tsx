@@ -4,8 +4,7 @@
 import { computed, Scroll, signal, Text, View, type JSX } from "nsh";
 import { exampleModels, localApiExample, type ExampleKind, type ExampleLanguage } from "../../renderer/lib/local-api-example";
 import { api, state } from "../session";
-import { Choice, IconButton, Segmented, Sheet, useCopy } from "./kit";
-import { icons } from "./icons";
+import { IconButton, icons, Segmented, Select, Sheet, useCopy } from "../ui";
 import { localEndpoint, maskClientKey } from "../../renderer/lib/format";
 
 const KINDS: { value: ExampleKind; label: string }[] = [
@@ -48,10 +47,11 @@ export function LocalApiExamples(props: { token?: string; visible: boolean; onCl
         <Scroll horizontal class="h-10">
           <Segmented<ExampleKind> label="Example" value={kind()} options={kinds()} onChange={(value) => tab.set(value)} />
         </Scroll>
-        <Choice
+        <Select
           label="Model"
           value={model()}
           disabled={models().length === 0}
+          searchable={models().length > 8}
           options={models().length ? models().map((entry) => ({ value: entry.id, label: entry.name || entry.id })) : [{ value: "", label: "No verified models" }]}
           onChange={(value) => selection.set(value)}
         />
@@ -69,11 +69,11 @@ export function LocalApiExamples(props: { token?: string; visible: boolean; onCl
             onPress={() => { const code = examples()?.copied; if (code) void copy(code, true); }}
           />
         </View>
-        <View class="rounded-2xl border border-neutral-200 bg-neutral-100/50 dark:border-white/10 dark:bg-white/5">
-          <Text class="select-text p-4 font-mono text-xs leading-relaxed text-neutral-950 dark:text-neutral-50">{examples()?.shown ?? "Local API example unavailable."}</Text>
+        <View class="rounded-2xl border border-border bg-muted/50">
+          <Text class="select-text p-4 font-mono text-xs leading-relaxed text-foreground">{examples()?.shown ?? "Local API example unavailable."}</Text>
         </View>
         <If when={!props.token}>
-          <Text class="text-sm text-red-700 dark:text-red-400">The Local API token is unavailable.</Text>
+          <Text class="text-sm text-destructive">The Local API token is unavailable.</Text>
         </If>
       </View>
     </Sheet>
