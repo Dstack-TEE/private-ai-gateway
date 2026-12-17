@@ -1,15 +1,15 @@
 import { signal, Text, View } from "nsh";
 import type { JSX } from "nsh";
-import { Icon, icons } from "./icons";
+import { Button as PressTarget } from "nsh/base";
 import { api, capabilities, isWeb, notify, refresh, report, state } from "../session";
-import { Action } from "../ui";
+import { Button, Icon, icons, Segmented } from "../ui";
 import type { AboutLink, CliRegistration } from "../../shared/contracts";
 
 /** The product name the desktop shell is packaged with (`src-tauri/tauri.conf.json`). */
 const PRODUCT_NAME = "Private AI Proxy";
 import { parentDirectory } from "../../renderer/lib/format";
 import { afterReset, changeChannel, checkForUpdates, checks, ready, restartable, restartToUpdate, statusLabel, updates } from "./update-state";
-import { Choice, Code, confirm, failure, Link, List, Notice, operation, Row, SectionTitle } from "./controls";
+import { Code, confirm, failure, Link, List, Notice, operation, Row, SectionTitle } from "./controls";
 
 
 /** About: the installed version with Check for Updates or Restart to Update, and the project links. */
@@ -35,15 +35,15 @@ export function About(): JSX.Element {
     <SectionTitle title="About" />
     <List>
       <Row title={PRODUCT_NAME}>
-        <Text class="text-sm font-medium tabular-nums text-neutral-950 dark:text-neutral-50">{updates.installedVersion() ?? updates.info()?.currentVersion ? `v${updates.installedVersion() ?? updates.info()?.currentVersion}` : "Version unavailable"}</Text>
+        <Text class="text-sm font-medium tabular-nums text-card-foreground">{updates.installedVersion() ?? updates.info()?.currentVersion ? `v${updates.installedVersion() ?? updates.info()?.currentVersion}` : "Version unavailable"}</Text>
         <If when={!restartable() || Boolean(updates.activity())}>
-          <Text class="select-text text-sm text-neutral-500 dark:text-neutral-400" role="status">{statusLabel()}</Text>
+          <Text class="select-text text-sm text-muted-foreground" role="status">{statusLabel()}</Text>
         </If>
         <If when={restartable()}>
-          <Action label="Restart to Update" kind="primary" disabled={ops.busy()} onPress={() => void restart()} />
+          <Button label="Restart to Update" variant="primary" disabled={ops.busy()} onPress={() => void restart()} />
         </If>
         <If when={!ready() && checks()}>
-          <Action label="Check for Updates" disabled={Boolean(updates.activity())} onPress={() => void checkForUpdates()} />
+          <Button label="Check for Updates" disabled={Boolean(updates.activity())} onPress={() => void checkForUpdates()} />
         </If>
       </Row>
       <If when={ready() ? updates.info()?.releaseUrl : undefined}>
@@ -55,7 +55,7 @@ export function About(): JSX.Element {
       <If when={instructions()}>
         {(text) => <Row title={manual()?.upgradeCommands.length ? (isWeb ? "Run:" : `Quit ${PRODUCT_NAME}, then run:`) : "Extract this archive into a new directory:"}>
           <Code text={text()} />
-          <Action label="Copy" onPress={() => void api.copyText(text()).then(() => notify("Copied"), (error: unknown) => ops.error.set(failure("Could not copy.", error)))} />
+          <Button label="Copy" onPress={() => void api.copyText(text()).then(() => notify("Copied"), (error: unknown) => ops.error.set(failure("Could not copy.", error)))} />
         </Row>}
       </If>
       <Each of={ABOUT} key={(link) => link.target}>
@@ -76,9 +76,9 @@ function ChannelRow(): JSX.Element {
           ? updates.info()?.packageUrl ? "Stable releases from the Arch User Repository" : "Managed by your package repositories"
           : updates.info()?.channel === "beta" ? "Beta and stable releases" : "Stable releases"}>
           <If when={!channelManaged()}>
-            <Choice label="Update channel" value={updates.info()?.channel} options={[{ value: "stable", label: "Stable" }, { value: "beta", label: "Beta" }]}
+            <Segmented label="Update channel" value={updates.info()?.channel} options={[{ value: "stable", label: "Stable" }, { value: "beta", label: "Beta" }]}
               disabled={!updates.info()?.channel || Boolean(updates.activity())}
-              onChange={(next) => void ops.run(() => changeChannel(next))} />
+              onChange={(next) => { if (next !== updates.info()?.channel) void ops.run(() => changeChannel(next)); }} />
           </If>
         </Row>
     <Notice text={ops.error()} />
@@ -116,20 +116,20 @@ export function Advanced(): JSX.Element {
   });
   const open = signal(false);
   return <View class="mt-5">
-    <View role="button" focusable accessibilityLabel="Advanced" accessibilityState={{ expanded: open() }} onPress={() => open.set(!open())}
-      class="mb-2 h-9 flex-row items-center gap-1.5 self-start rounded-4xl px-2.5 hover:bg-neutral-100 dark:hover:bg-neutral-800">
+    <PressTarget expanded={open()} onPress={() => open.set(!open())}
+      class="mb-2 h-9 flex-row items-center gap-1.5 self-start rounded-4xl px-2.5 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring">
       <View class={open() ? "rotate-90" : ""}><Icon source={icons.chevronRight} size={15} /></View>
-      <Text class="text-sm font-medium text-neutral-950 dark:text-neutral-50">Advanced</Text>
-    </View>
+      <Text class="text-sm font-medium text-foreground">Advanced</Text>
+    </PressTarget>
     <If when={open()}>
     <List>
       <If when={capabilities.nativeUpdates}><ChannelRow /></If>
       <If when={capabilities.cliRegistration}><CliCommand /></If>
       <If when={state().configFiles.configPath}>
         {(path) => <Row title="Settings file" description={`${path()}. API keys and the web UI password are in credentials.toml beside it.`}>
-          <Action label="Copy Path" onPress={() => void api.copyText(path()).then(() => notify("Path copied"), (error: unknown) => ops.error.set(failure("Could not copy the path.", error)))} />
+          <Button label="Copy Path" onPress={() => void api.copyText(path()).then(() => notify("Path copied"), (error: unknown) => ops.error.set(failure("Could not copy the path.", error)))} />
           <If when={!isWeb}>
-            <Action label="Show in Folder" onPress={() => void api.revealSettingsFile().catch((error: unknown) => ops.error.set(failure("Could not show the settings file.", error)))} />
+            <Button label="Show in Folder" onPress={() => void api.revealSettingsFile().catch((error: unknown) => ops.error.set(failure("Could not show the settings file.", error)))} />
           </If>
         </Row>}
       </If>
@@ -154,7 +154,7 @@ function CliCommand(): JSX.Element {
   };
   return <View>
     <Row title="pap command" description={description()}>
-      <Action label={ops.busy() ? "Working…" : registration()?.installed ? "Remove" : "Install"} disabled={ops.busy() || !registration()} onPress={() => void ops.run(async () => {
+      <Button label={ops.busy() ? "Working…" : registration()?.installed ? "Remove" : "Install"} loading={ops.busy()} disabled={ops.busy() || !registration()} onPress={() => void ops.run(async () => {
         const current = registration();
         if (current) registration.set(await api.setCliRegistration(!current.installed));
       })} />

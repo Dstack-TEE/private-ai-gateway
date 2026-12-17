@@ -1,7 +1,7 @@
 import { signal, View } from "nsh";
 import type { JSX } from "nsh";
 import { api, isWeb, notify, refresh, state } from "../session";
-import { Action, Card, Field } from "../ui";
+import { Button, Card, Field } from "../ui";
 import { DEFAULT_WEB_UI_CONFIG, WEB_UI_PASSWORD_MIN_LENGTH, type WebUiConfig, type WebUiStatus } from "../../shared/contracts";
 import { AuthoredError } from "../../renderer/lib/error-message";
 import { listenerDraft, listenerPort, localAddressKind, type ListenerDraft } from "../../renderer/lib/local-api-config";
@@ -94,7 +94,7 @@ export function WebUi(): JSX.Element {
       <Row title="Status" description={summary(state().webUi)}>
         <If when={!isWeb && Boolean(state().webUi.url)}>
           <Code text={state().webUi.url ?? ""} />
-          <Action label="Open in Browser" onPress={() => void api.openWebUi().catch((error: unknown) => saving.error.set(failure("Could not open the web UI.", error)))} />
+          <Button label="Open in Browser" onPress={() => void api.openWebUi().catch((error: unknown) => saving.error.set(failure("Could not open the web UI.", error)))} />
         </If>
       </Row>
       <Toggle title="Web UI" description="Takes effect when you save." checked={draft().enabled} disabled={saving.busy()} onToggle={() => draft.set({ ...draft(), enabled: !draft().enabled })} />
@@ -107,9 +107,9 @@ export function WebUi(): JSX.Element {
         <Card title="Password">
           <Field label="Password" secret={!passwordShown()} value={password()} placeholder={savedPassword() === null ? "Hidden" : `At least ${WEB_UI_PASSWORD_MIN_LENGTH} characters`} onChange={(next) => passwordDraft.set(next)} />
           <View class="mt-2 flex-row flex-wrap justify-end gap-2">
-            <Action label={passwordShown() ? "Hide" : "Show"} disabled={!password()} onPress={() => passwordShown.set(!passwordShown())} />
-            <Action label="Copy" disabled={!password() || passwordOps.busy()} onPress={() => void copyPassword()} />
-            <Action label="Generate New Password" kind="danger" disabled={passwordOps.busy() || saving.busy()} onPress={() => void generate()} />
+            <Button label={passwordShown() ? "Hide" : "Show"} disabled={!password()} onPress={() => passwordShown.set(!passwordShown())} />
+            <Button label="Copy" disabled={!password() || passwordOps.busy()} onPress={() => void copyPassword()} />
+            <Button label="Generate New Password" variant="danger" disabled={passwordOps.busy() || saving.busy()} onPress={() => void generate()} />
           </View>
           <Notice text={passwordOps.error()} />
         </Card>
@@ -117,9 +117,9 @@ export function WebUi(): JSX.Element {
     </View>
     <Notice text={saving.error()} />
     <View class="mt-3 flex-row flex-wrap justify-end gap-2">
-      <Action label="Use Default" disabled={saving.busy()} onPress={() => draft.set({ ...listenerDraft(DEFAULT_WEB_UI_CONFIG), enabled: draft().enabled })} />
-      <Action label="Revert" disabled={saving.busy()} onPress={() => { draft.set(listenerDraft(webUiConfig(state().webUi))); passwordDraft.set(undefined); }} />
-      <Action label={saving.busy() ? "Saving…" : "Save"} kind="primary" disabled={saving.busy()} onPress={() => void save()} />
+      <Button label="Use Default" disabled={saving.busy()} onPress={() => draft.set({ ...listenerDraft(DEFAULT_WEB_UI_CONFIG), enabled: draft().enabled })} />
+      <Button label="Revert" disabled={saving.busy()} onPress={() => { draft.set(listenerDraft(webUiConfig(state().webUi))); passwordDraft.set(undefined); }} />
+      <Button label={saving.busy() ? "Saving…" : "Save"} variant="primary" loading={saving.busy()} disabled={saving.busy()} onPress={() => void save()} />
     </View>
   </View>;
 }

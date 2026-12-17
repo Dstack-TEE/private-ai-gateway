@@ -1,9 +1,9 @@
 import { cleanup, signal, View } from "nsh";
 import type { JSX } from "nsh";
-import { icons, type IconSource } from "./icons";
 import { api, capabilities, navigate, report } from "../session";
 import type { Appearance, LaunchPreference, LaunchPreferences } from "../../shared/contracts";
-import { Choice, confirm, Link, List, Notice, operation, Row, SectionTitle, Toggle } from "./controls";
+import { icons, Segmented, type IconSource } from "../ui";
+import { confirm, Link, List, Notice, operation, Row, SectionTitle, Toggle } from "./controls";
 
 /** Launch at login, background service and protect on launch. */
 export function General(): JSX.Element {
@@ -61,10 +61,12 @@ function AppearanceRow(): JSX.Element {
   cleanup(api.onAppearanceChange((next) => appearance.set(next)));
   return <View>
     <Row title="Appearance">
-      <Choice label="Appearance" value={appearance()} options={APPEARANCES} disabled={!appearance() || saving.busy()} onChange={(next) => void saving.run(async () => {
-        await api.setAppearance(next);
-        appearance.set(next);
-      })} />
+      <Segmented label="Appearance" value={appearance()} options={APPEARANCES} disabled={!appearance() || saving.busy()} onChange={(next) => {
+        if (next !== appearance()) void saving.run(async () => {
+          await api.setAppearance(next);
+          appearance.set(next);
+        });
+      }} />
     </Row>
     <Notice text={saving.error() && `Could not change the appearance. ${saving.error()}`} />
   </View>;

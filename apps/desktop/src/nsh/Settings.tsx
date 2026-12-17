@@ -1,8 +1,7 @@
 import { View } from "nsh";
 import type { JSX } from "nsh";
-import { Sheet } from "./pages/kit";
 import { capabilities, isWeb, navigate, section, signOut, state } from "./session";
-import { Action } from "./ui";
+import { Button, Sheet } from "./ui";
 import type { WebUiStatus } from "../shared/contracts";
 import { serviceHost } from "../renderer/lib/format";
 import { localAddressKind } from "../renderer/lib/local-api-config";
@@ -67,7 +66,7 @@ export function Settings(): JSX.Element {
         <Link title="Web UI" description={webUiSummary(state().webUi)} onPress={() => navigate("settings", "web-ui")} />
       </If>
       <If when={isWeb}>
-        <Row title="This browser" description="Signing out ends this browser session. Sign in again with the web UI password."><Action label="Sign Out" onPress={signOut} /></Row>
+        <Row title="This browser" description="Signing out ends this browser session. Sign in again with the web UI password."><Button label="Sign Out" onPress={signOut} /></Row>
       </If>
     </List>
 

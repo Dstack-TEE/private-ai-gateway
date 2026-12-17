@@ -1,7 +1,7 @@
 import { Text, View } from "nsh";
 import type { JSX } from "nsh";
 import { navigate, state } from "../session";
-import { Action, Card } from "../ui";
+import { Button, Card } from "../ui";
 import type { AppState, VerificationCheck } from "../../shared/contracts";
 import { checkTitle, detailWithoutWarning, hasLiveVerification } from "../../renderer/lib/protection";
 import { formatTimestamp, hardwareName, shorten, trustName } from "../../renderer/lib/format";
@@ -9,9 +9,9 @@ import { List, Notice, Row } from "./controls";
 
 const STATUS_LABEL: Record<VerificationCheck["status"], string> = { pass: "Pass", fail: "Fail", skip: "Skipped", info: "Note" };
 const STATUS_CLASS = {
-  success: "text-emerald-700 dark:text-emerald-300",
-  danger: "text-red-700 dark:text-red-300",
-  warning: "text-amber-700 dark:text-amber-300",
+  success: "text-success",
+  danger: "text-destructive",
+  warning: "text-warning",
 } as const;
 
 function checkTone(check: VerificationCheck): keyof typeof STATUS_CLASS {
@@ -77,9 +77,9 @@ export function Privacy(): JSX.Element {
         {(fact) => <Row title={`${fact().ok ? "✓" : "○"} ${fact().title}`} description={fact().detail} />}
       </Each>
     </List>
-    <Text class="mt-3 text-xs text-neutral-500 dark:text-neutral-400">{`${passed("id-5") ? "Key custody evidence passed." : "Key custody is not independently established by these checks."} Responses are forwarded immediately; receipts are audited afterward and cannot retract delivered content. This summary does not verify upstream inference or answer accuracy. This app does not check whether the gateway uses a production or development dstack OS image. Development images allow operator access. For OS assurance, use an independent dstack verifier.`}</Text>
+    <Text class="mt-3 text-xs text-muted-foreground">{`${passed("id-5") ? "Key custody evidence passed." : "Key custody is not independently established by these checks."} Responses are forwarded immediately; receipts are audited afterward and cannot retract delivered content. This summary does not verify upstream inference or answer accuracy. This app does not check whether the gateway uses a production or development dstack OS image. Development images allow operator access. For OS assurance, use an independent dstack verifier.`}</Text>
     <View class="mt-3 flex-row justify-end">
-      <Action label="Open Usage" onPress={() => navigate("usage")} />
+      <Button label="Open Usage" onPress={() => navigate("usage")} />
     </View>
     <If when={identity()}>
       {(current) => <View class="mt-4">

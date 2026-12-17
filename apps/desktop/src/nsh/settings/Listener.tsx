@@ -35,11 +35,13 @@ export function ListenerFields<Draft extends ListenerDraft>(props: {
         accessibilityLabel="Choose listen address"
         searchable
         searchPlaceholder="Filter addresses"
-        empty={<Text class="p-2 text-sm text-neutral-500 dark:text-neutral-400">No matching address. You can enter an IP address.</Text>}
+        empty={<Text class="p-2 text-sm text-muted-foreground">No matching address. You can enter an IP address.</Text>}
         items={suggestions().map((address) => ({ value: address, title: nameOf(address) ? `${address} · ${nameOf(address)}` : address }))}
         value={suggestions().includes(props.value.listenAddress) ? props.value.listenAddress : null}
         onChange={({ value }) => { if (value) update("listenAddress", value); }}
-        trigger={<View class="rounded-lg border border-neutral-300 px-3 py-2 dark:border-neutral-600"><Text class="text-sm text-neutral-700 dark:text-neutral-200">Choose…</Text></View>}
+        trigger={<View class="h-9 flex-row items-center rounded-full border border-input bg-muted px-3 hover:bg-accent"><Text class="text-sm text-foreground">Choose…</Text></View>}
+        popupClass="rounded-lg border border-border bg-card shadow-lg"
+        itemClass="px-3 py-1.5 text-sm text-card-foreground hover:bg-muted"
       />
       <View class="w-28">
         <Field label="Port" value={props.value.port} placeholder="4180" onChange={(next) => update("port", next)} />

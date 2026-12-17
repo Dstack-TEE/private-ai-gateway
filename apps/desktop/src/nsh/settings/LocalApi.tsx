@@ -1,7 +1,7 @@
 import { cleanup, signal, View } from "nsh";
 import type { JSX } from "nsh";
 import { api, notify, refresh, state } from "../session";
-import { Action, Card } from "../ui";
+import { Button, Card } from "../ui";
 import { DEFAULT_LOCAL_API_CONFIG } from "../../shared/contracts";
 import { maskClientKey } from "../../renderer/lib/format";
 import { listenerDraft, listenerPort, localAddressKind } from "../../renderer/lib/local-api-config";
@@ -61,13 +61,13 @@ export function LocalApi(): JSX.Element {
     <List>
       <Row title="Endpoint" description={state().endpointError ?? (state().proxyUrl ? undefined : "Not listening")}>
         <If when={Boolean(state().proxyUrl)}><Code text={state().proxyUrl ?? ""} /></If>
-        <Action label="Copy" disabled={!state().proxyUrl} onPress={() => copy("Local API endpoint", state().proxyUrl)} />
+        <Button label="Copy" disabled={!state().proxyUrl} onPress={() => copy("Local API endpoint", state().proxyUrl)} />
       </Row>
       <Row title="API token" description={clientKey() === "" ? "The Local API token is unavailable. Rotate it to restore access." : "Stays out of clipboard history where the platform allows."}>
         <If when={Boolean(clientKey())}><Code text={visible() ? clientKey() ?? "" : maskClientKey(clientKey() ?? "")} /></If>
-        <Action label={visible() ? "Hide" : "Show"} disabled={!clientKey()} onPress={() => visible.set(!visible())} />
-        <Action label="Copy" disabled={!clientKey()} onPress={() => copy("Local API token", clientKey(), true)} />
-        <Action label="Rotate" kind="danger" disabled={frozen() || keyOps.busy()} onPress={() => void rotate()} />
+        <Button label={visible() ? "Hide" : "Show"} disabled={!clientKey()} onPress={() => visible.set(!visible())} />
+        <Button label="Copy" disabled={!clientKey()} onPress={() => copy("Local API token", clientKey(), true)} />
+        <Button label="Rotate" variant="danger" disabled={frozen() || keyOps.busy()} onPress={() => void rotate()} />
       </Row>
     </List>
     <Notice text={keyOps.error()} />
@@ -77,9 +77,9 @@ export function LocalApi(): JSX.Element {
         <Notice text={saving.error()} />
         <Notice tone="neutral" text={frozen() ? "Settings are locked while protection verifies the service." : undefined} />
         <View class="mt-3 flex-row flex-wrap justify-end gap-2">
-          <Action label="Use Default" disabled={frozen() || saving.busy()} onPress={() => draft.set(listenerDraft(DEFAULT_LOCAL_API_CONFIG))} />
-          <Action label="Revert" disabled={saving.busy()} onPress={() => draft.set(listenerDraft(state().localApi))} />
-          <Action label={saving.busy() ? "Saving…" : "Save"} kind="primary" disabled={frozen() || saving.busy()} onPress={() => void save()} />
+          <Button label="Use Default" disabled={frozen() || saving.busy()} onPress={() => draft.set(listenerDraft(DEFAULT_LOCAL_API_CONFIG))} />
+          <Button label="Revert" disabled={saving.busy()} onPress={() => draft.set(listenerDraft(state().localApi))} />
+          <Button label={saving.busy() ? "Saving…" : "Save"} variant="primary" loading={saving.busy()} disabled={frozen() || saving.busy()} onPress={() => void save()} />
         </View>
       </Card>
     </View>

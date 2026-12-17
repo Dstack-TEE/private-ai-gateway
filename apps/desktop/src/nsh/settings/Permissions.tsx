@@ -1,7 +1,7 @@
 import { signal, View } from "nsh";
 import type { JSX } from "nsh";
 import { api, capabilities, refresh, report } from "../session";
-import { Action } from "../ui";
+import { Button } from "../ui";
 import type { AgentAccessStatus, NotificationConfiguration, NotificationPreferences } from "../../shared/contracts";
 import { failure, List, Notice, operation, Row, Toggle } from "./controls";
 
@@ -67,7 +67,7 @@ function Notifications(): JSX.Element {
     <Notice tone="warning" text={permissionNotice(config())} />
     <If when={Boolean(permissionNotice(config())) && config()?.permission !== "unsupported"}>
       <View class="mb-2 flex-row justify-end">
-        <Action label={config()?.permission === "notDetermined" ? "Allow Notifications" : "Open System Settings"} disabled={saving.busy()} onPress={() => void permissionAction()} />
+        <Button label={config()?.permission === "notDetermined" ? "Allow Notifications" : "Open System Settings"} disabled={saving.busy()} onPress={() => void permissionAction()} />
       </View>
     </If>
     <List>
@@ -91,7 +91,7 @@ function HomeAccess(): JSX.Element {
   return <List>
     <Row title="Home folder access" description={describe(status())}>
       <If when={status() !== undefined && status() !== "authorized"}>
-        <Action label={requesting.busy() ? "Waiting…" : status() === "reauthorizationRequired" ? "Re-enable" : "Enable"} kind="primary" disabled={requesting.busy()} onPress={() => void requesting.run(async () => {
+        <Button label={requesting.busy() ? "Waiting…" : status() === "reauthorizationRequired" ? "Re-enable" : "Enable"} variant="primary" loading={requesting.busy()} disabled={requesting.busy()} onPress={() => void requesting.run(async () => {
           status.set(await api.requestAgentAccess());
           await refresh();
         })} />
