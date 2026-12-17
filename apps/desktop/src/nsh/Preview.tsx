@@ -1,9 +1,17 @@
 import { colorScheme, mount, Scroll, setColorScheme, signal, Text, View } from "nsh";
+import type { ModelSummary } from "../shared/contracts";
+import { ModelTable } from "./pages/ModelTable";
+import { modelColumns } from "./pages/models";
 import { Window } from "nsh/desktop";
 import {
   Badge, Button, Card, CardHeader, Detail, Divider, Empty, Field, IconButton, icons, Label,
   Muted, Section, Segmented, Select, Sheet, StateLabel, Stat, Switch, Value,
 } from "./ui";
+
+const example: ModelSummary = {
+  id: "example/chat", name: "Example", kind: "chat", inputModalities: ["text"],
+  outputModalities: ["text"], capabilities: [], inputPricePerMillion: 1, outputPricePerMillion: 2,
+};
 
 // Separate NSH entry point. All interactions are local to this preview.
 function Preview() {
@@ -11,6 +19,8 @@ function Preview() {
   const provider = signal("redpill");
   const enabled = signal(true);
   const dialog = signal(false);
+  const copied = signal("");
+  const modelOpen = signal(false);
   const open = () => dialog.set(true);
   const reset = () => {
     name.set("Personal");
@@ -63,6 +73,16 @@ function Preview() {
           </View>
           <Stat label="Requests" value="1,024" detail="Current session" />
         </Card>
+        <View class="@container/models">
+          <Section title="Models">
+            <ModelTable label="Chat models" models={[example]} columns={modelColumns("chat", [example])}
+              isCopied={(id) => copied() === id} onCopy={copied.set} onOpen={() => modelOpen.set(true)} />
+          </Section>
+          <If when={copied()}><Muted text={"Selected for copy: " + copied()} /></If>
+          <If when={modelOpen()}>
+            <Sheet open title="Model details" onClose={() => modelOpen.set(false)}><Value mono text={example.id} /></Sheet>
+          </If>
+        </View>
         <Section title="Recent usage"><Empty text="No requests in this session yet." /></Section>
       </View>
       <If when={dialog()}>

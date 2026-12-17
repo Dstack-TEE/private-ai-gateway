@@ -1,11 +1,12 @@
 import { signal, Text, View, type JSX } from "nsh";
-import { Button as BaseButton, Input } from "nsh/base";
+import { Input } from "nsh/base";
 import type { ModelKind, ModelSummary } from "../shared/contracts";
 import { state } from "./session";
-import { Badge, Button, Card, CardHeader, Detail, Divider, Empty, Icon, IconButton, icons, Segmented, Sheet, StateLabel, Value } from "./ui";
+import { Button, Card, CardHeader, Detail, Empty, Icon, IconButton, icons, Segmented, Sheet, Value } from "./ui";
+import { ModelTable } from "./pages/ModelTable";
 import { useCopy } from "./pages/use-copy";
 import { countOf, formatCalendarDate } from "./pages/format";
-import { catalogLabel, displayName, hasContextWindow, hasOutputTokens, MODEL_KINDS, modelColumns, modelLifecycle, modelMatches, modelPrices, type ModelColumn } from "./pages/models";
+import { catalogLabel, displayName, hasContextWindow, hasOutputTokens, MODEL_KINDS, modelColumns, modelLifecycle, modelMatches, modelPrices } from "./pages/models";
 
 type Filter = ModelKind | "all";
 
@@ -67,21 +68,8 @@ export function Models(): JSX.Element {
                         <Text class="text-sm text-muted-foreground">{section().models.length.toLocaleString()}</Text>
                       </View>
                     </If>
-                    <HeaderRow columns={section().columns} />
-                    <Each of={section().models} key={(model) => model.id}>
-                      {(model) => (
-                        <View>
-                          <Divider />
-                          <ModelRow
-                            model={model()}
-                            columns={section().columns}
-                            copied={isCopied(model().id)}
-                            onCopy={() => void copy(model().id)}
-                            onOpen={() => details.set(model())}
-                          />
-                        </View>
-                      )}
-                    </Each>
+                    <ModelTable label={section().kind.label} models={section().models} columns={section().columns}
+                      isCopied={isCopied} onCopy={(id) => void copy(id)} onOpen={details.set} />
                   </View>
                 )}
               </Each>
@@ -93,62 +81,6 @@ export function Models(): JSX.Element {
         {(model) => <ModelSheet model={model()} copied={isCopied(model().id)} onCopy={() => void copy(model().id)} onClose={() => details.set(undefined)} />}
       </If>
     </View>
-  );
-}
-
-const FIGURE = "w-24 items-end px-2";
-// A narrow table keeps the model and its price columns.
-const SECONDARY = "@max-[640px]/models:hidden";
-
-function HeaderRow(props: { columns: ModelColumn[] }): JSX.Element {
-  return (
-    <View role="row" class="flex-row items-center px-2 py-1.5">
-      <Text role="columnheader" class="min-w-32 flex-1 text-xs font-medium text-muted-foreground">Model</Text>
-      <Each of={props.columns} key={(column) => column.label}>
-        {(column) => (
-          <View class={`${FIGURE} ${column().secondary ? SECONDARY : ""}`}>
-            <Text role="columnheader" class="text-right text-xs font-medium text-muted-foreground">{column().label}</Text>
-          </View>
-        )}
-      </Each>
-    </View>
-  );
-}
-
-function ModelRow(props: { model: ModelSummary; columns: ModelColumn[]; copied: boolean; onCopy: () => void; onOpen: () => void }): JSX.Element {
-  const lifecycle = () => modelLifecycle(props.model);
-  return (
-    <BaseButton
-      accessibilityLabel={`${displayName(props.model)}. View details`}
-      onPress={props.onOpen}
-      class="flex-row items-center rounded-lg px-2 py-2.5 hover:bg-accent/60 active:bg-accent"
-    >
-      <View class="min-w-32 flex-1 gap-1">
-        <View class="flex-row flex-wrap items-center gap-x-1.5 gap-y-1">
-          <Text class="line-clamp-2 text-sm font-medium text-foreground" tooltip={displayName(props.model)}>{displayName(props.model)}</Text>
-          <If when={props.model.isTee}><Badge text="TEE" /></If>
-          <If when={props.model.uncensored}><Badge text="Uncensored" /></If>
-          <If when={lifecycle()}>
-            {(state) => state().status === "deprecated"
-              ? <StateLabel tone="danger" text="Deprecated" />
-              : <View tooltip={`Will be deprecated on ${formatCalendarDate(state().date)}`}><StateLabel tone="warning" text="Deprecating" /></View>}
-          </If>
-        </View>
-        <View class="flex-row items-center gap-1">
-          <Text class="select-text min-w-0 shrink truncate font-mono text-xs text-muted-foreground">{props.model.id}</Text>
-          <IconButton ghost size="xs" label={`Copy ${props.model.id}`} icon={props.copied ? icons.check : icons.copy} onPress={props.onCopy} />
-        </View>
-      </View>
-      <Each of={props.columns} key={(column) => column.label}>
-        {(column) => (
-          <View class={`${FIGURE} ${column().secondary ? SECONDARY : ""}`}>
-            <Text class={column().value(props.model) ? "text-right text-sm text-foreground" : "text-right text-sm text-muted-foreground/60"} style={{ fontVariant: ["tabular-nums"] }}>
-              {column().value(props.model) ?? "—"}
-            </Text>
-          </View>
-        )}
-      </Each>
-    </BaseButton>
   );
 }
 

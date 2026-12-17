@@ -41,3 +41,14 @@ test("keyboard, form values and modal dismissal at narrow width", async ({ page 
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
 });
+
+test("model ID copy and details are independent keyboard actions", async ({ page }) => {
+  const table = page.getByRole("table", { name: "Chat models" });
+  await expect(table.getByRole("row")).toHaveCount(2);
+  const copy = table.getByRole("button", { name: "Copy example/chat" });
+  await copy.press("Enter");
+  await expect(page.getByText("Selected for copy: example/chat")).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await table.getByRole("button", { name: "Example. View details" }).press("Space");
+  await expect(page.getByRole("dialog", { name: "Model details" })).toBeVisible();
+});

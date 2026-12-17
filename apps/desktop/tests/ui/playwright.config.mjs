@@ -6,5 +6,5 @@ export default defineConfig({
   workers: 1,
   outputDir: "../../.nsh/ui-test-results",
   snapshotPathTemplate: "{testDir}/screenshots/{arg}{ext}",
-  use: { reducedMotion: "reduce", viewport: { width: 800, height: 880 } },
+  use: { reducedMotion: "reduce", viewport: { width: 800, height: 1024 } },
 });
