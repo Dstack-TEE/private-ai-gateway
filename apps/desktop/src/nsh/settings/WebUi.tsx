@@ -3,8 +3,8 @@ import type { JSX } from "nsh";
 import { api, isWeb, notify, refresh, state } from "../session";
 import { Button, Card, Field } from "../ui";
 import { DEFAULT_WEB_UI_CONFIG, WEB_UI_PASSWORD_MIN_LENGTH, type WebUiConfig, type WebUiStatus } from "../../shared/contracts";
-import { AuthoredError } from "../../renderer/lib/error-message";
-import { listenerDraft, listenerPort, localAddressKind, type ListenerDraft } from "../../renderer/lib/local-api-config";
+import { AuthoredError } from "../../shared/lib/error-message";
+import { listenerDraft, listenerPort, localAddressKind, type ListenerDraft } from "../../shared/lib/local-api-config";
 import { Code, confirm, failure, followSaved, List, Notice, operation, Row, Toggle } from "./controls";
 import { ListenerFields } from "./Listener";
 

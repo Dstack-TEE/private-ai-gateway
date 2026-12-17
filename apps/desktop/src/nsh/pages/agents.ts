@@ -1,24 +1,13 @@
-// The agents the backend detects, shared by Overview and Agents, as the React
-// renderer's `useAgents` and `useAgentConnection` keep them: read again when
-// the backend's agents revision, catalog or protection changes, or when the
-// backend says agents changed; Home access asked for only by the Enable action.
+// Overview and Agents share a live list. Only Enable requests access to Home.
 import { cleanup, effect, signal, untracked } from "nsh";
-import { AGENTS, type AgentAccessStatus, type AgentStatus } from "../../shared/contracts";
+import { agentIntegrationsLocked, completeAgentStatuses, readAgentIntegrations, supportedAgentStatuses } from "../../shared/lib/agent-integrations";
+import type { AgentAccessStatus, AgentStatus } from "../../shared/contracts";
 import { api, capabilities, notify, report, state } from "../session";
 
 /** The agent whose background service keeps the settings it started with. */
 export const SERVICE_AGENT = "codex";
 
-const unlisted = (): AgentStatus[] => AGENTS.map(({ id, name }) => ({ id, name, configPath: "", installed: false, connected: false, recorded: false, authorized: false }));
-
-/** Keep the supported catalog visible even when detection returns a partial list. */
-function complete(agents: AgentStatus[]): AgentStatus[] {
-  const detected = new Map(agents.map((agent) => [agent.id, agent]));
-  const supported = unlisted();
-  return [...supported.map((agent) => detected.get(agent.id) ?? agent), ...agents.filter((agent) => !supported.some((entry) => entry.id === agent.id))];
-}
-
-const agents = signal<AgentStatus[]>(unlisted());
+const agents = signal<AgentStatus[]>(supportedAgentStatuses());
 const access = signal<AgentAccessStatus | undefined>(undefined);
 const loaded = signal(false);
 const failed = signal(false);
@@ -36,7 +25,7 @@ let followers = 0;
 function reset(): void {
   generation++;
   epoch++;
-  agents.set(unlisted());
+  agents.set(supportedAgentStatuses());
   access.set(undefined);
   loaded.set(false);
   failed.set(false);
@@ -50,25 +39,13 @@ const requiresAuthorization = () => capabilities.sandboxHomeAccess;
 async function read(enable = false): Promise<void> {
   const run = ++generation;
   try {
-    const status: AgentAccessStatus = requiresAuthorization()
-      ? await (enable ? api.requestAgentAccess() : api.getAgentAccess())
-      : "authorized";
-    const list = status === "authorized" ? await api.listAgents() : unlisted();
+    const result = await readAgentIntegrations(api, requiresAuthorization(), enable);
     if (run !== generation) return;
-    access.set(status);
-    agents.set(complete(list));
+    access.set(result.accessStatus);
+    agents.set(completeAgentStatuses(result.agents));
     failed.set(false);
   } catch (error) {
     if (run !== generation) return;
-    // Permission can disappear between the check and the scan.
-    if (requiresAuthorization()) {
-      const current = await api.getAgentAccess().catch(() => undefined);
-      if (current && current !== "authorized") {
-        access.set(current);
-        agents.set(unlisted());
-        return;
-      }
-    }
     failed.set(true);
     if (enable) report(error);
   } finally {
@@ -115,7 +92,7 @@ export const agentsView = {
   /** No detection result has arrived yet, and none has failed. */
   detecting: () => !loaded() && !failed() && state().backendConnected !== false,
   problem: () => failed() || state().backendConnected === false,
-  locked: () => authorizing() || agentsView.access() !== "authorized" || state().backendConnected === false,
+  locked: () => agentIntegrationsLocked(agentsView.access(), authorizing()) || state().backendConnected === false,
 };
 
 /** The only action that requests Home access. */

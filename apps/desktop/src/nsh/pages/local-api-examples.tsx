@@ -2,11 +2,11 @@
 // on NSH's native Dialog: an example per kind the catalog serves, its model,
 // and JavaScript, Python or cURL code from the renderer's own generator.
 import { computed, Scroll, signal, Text, View, type JSX } from "nsh";
-import { exampleModels, localApiExample, type ExampleKind, type ExampleLanguage } from "../../renderer/lib/local-api-example";
+import { exampleModels, localApiExample, type ExampleKind, type ExampleLanguage } from "../../shared/lib/local-api-example";
 import { state } from "../session";
 import { IconButton, icons, Segmented, Select, Sheet } from "../ui";
 import { useCopy } from "./use-copy";
-import { localEndpoint, maskClientKey } from "../../renderer/lib/format";
+import { localEndpoint, maskClientKey } from "../../shared/lib/format";
 
 const KINDS: { value: ExampleKind; label: string }[] = [
   { value: "chat", label: "Chat" },

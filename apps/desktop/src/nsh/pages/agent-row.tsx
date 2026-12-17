@@ -8,7 +8,7 @@ import hermesIcon from "@lobehub/icons-static-svg/icons/hermesagent.svg";
 import openCodeIcon from "@lobehub/icons-static-svg/icons/opencode.svg";
 import openClawIcon from "@lobehub/icons-static-svg/icons/openclaw-color.svg";
 import piIcon from "@lobehub/icons-static-svg/icons/pi.svg";
-import ohMyPiIcon from "../../renderer/assets/oh-my-pi.svg";
+import ohMyPiIcon from "../assets/oh-my-pi.svg";
 import type { AgentStatus } from "../../shared/contracts";
 import { agentsView, openWebsite, presence, requestAccess, setConnection } from "./agents";
 

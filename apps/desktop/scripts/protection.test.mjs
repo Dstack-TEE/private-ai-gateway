@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { detailWithoutWarning } from "../src/renderer/lib/protection.ts";
+import { detailWithoutWarning } from "../src/shared/lib/protection.ts";
 
 const warning = "TCB status OutOfDate requires attention, advisories INTEL-SA-00837, INTEL-SA-01079";
 

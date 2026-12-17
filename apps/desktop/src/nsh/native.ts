@@ -1,6 +1,7 @@
+import { UrlScheme } from "nsh";
 import { Application, Window } from "nsh/desktop";
 let PapHost: typeof import("pap-host").PapHost;
-import { createDesktopApi, type Backend, type UiPlatform, type UiTransport } from "../renderer/backends/create-api";
+import { createDesktopApi, type Backend, type UiPlatform, type UiTransport } from "../shared/backends/create-api";
 import { UNAVAILABLE_STATE } from "../shared/contracts";
 import type { DownloadEvent, UiEvent, UiEventPayloads } from "../shared/contracts";
 
@@ -8,6 +9,8 @@ async function invoke<T>(method: string, params: object = {}): Promise<T> {
   const result = await PapHost.call(method, JSON.stringify(params));
   return JSON.parse(result);
 }
+
+const OAUTH_RETURN = "org.dstack.private-ai-proxy://oauth/return";
 
 type Message = { [E in UiEvent]: { event: E; payload: UiEventPayloads[E] } }[UiEvent];
 
@@ -49,11 +52,16 @@ export async function createBackend(): Promise<Backend> {
     else main?.minimize();
   }
   if (await invoke<boolean>("started_at_login")) await closeWindow();
+  // Returning from the browser sign-in brings the window back; other links only reach the host.
+  UrlScheme.on("open", ({ url }) => {
+    if (url === OAUTH_RETURN) Window.get("main")?.focus();
+  });
+  // A quit by the system or the Quit role gets the host's bounded cleanup (NSH allows it 200 ms).
+  Application.on("quit", () => void invoke("prepare_exit").catch(() => undefined));
   const subscribe = eventStream((event) => download?.(event));
   const transport: UiTransport = { call: (method, ...[params]) => invoke(method, params), subscribe };
   const platform: UiPlatform = {
     getAppVersion: () => invoke("get_app_version"),
-    showEditMenu: (editable) => invoke("show_edit_menu", { editable }),
     setUpdateChannel: (channel) => invoke("set_update_channel", { channel }),
     prepareUpdate: async (onDownload) => {
       download = onDownload;
@@ -67,15 +75,11 @@ export async function createBackend(): Promise<Backend> {
     getCliRegistration: () => invoke("get_cli_registration"),
     setCliRegistration: (installed) => invoke("set_cli_registration", { installed }),
     takeSupervisionNotice: () => invoke("take_supervision_notice"),
-    stopAllAndQuit: async () => {
-      await invoke("stop_all_and_quit");
-      Application.quit();
-    },
-    onNavigate: () => () => undefined,
-    onActionFailure: () => () => undefined,
-    onCheckForUpdates: (listener) => subscribe("pap://check-for-updates", listener),
+    // The host exits once the background service has stopped.
+    stopAllAndQuit: () => invoke("stop_all_and_quit"),
     closeWindow,
-    quit: async () => Application.quit(),
+    // The app's own Quit lets the host finish its full cleanup before it exits.
+    quit: () => invoke("quit_app"),
     relaunch: () => invoke("relaunch_app"),
     copyText: (text, secret = false) => invoke("copy_text", { text, secret }),
     selectProfileBackup: () => invoke("select_profile_backup"),
@@ -96,6 +100,5 @@ export async function createBackend(): Promise<Backend> {
     desktopApi: createDesktopApi(transport, platform),
     distributionCapabilities: JSON.parse(PapHost.distribution()),
     session: undefined,
-    windowFocus: undefined,
   };
 }

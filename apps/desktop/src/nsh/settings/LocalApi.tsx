@@ -3,8 +3,8 @@ import type { JSX } from "nsh";
 import { api, notify, refresh, state } from "../session";
 import { Button, Card } from "../ui";
 import { DEFAULT_LOCAL_API_CONFIG } from "../../shared/contracts";
-import { maskClientKey } from "../../renderer/lib/format";
-import { listenerDraft, listenerPort, localAddressKind } from "../../renderer/lib/local-api-config";
+import { maskClientKey } from "../../shared/lib/format";
+import { listenerDraft, listenerPort, localAddressKind } from "../../shared/lib/local-api-config";
 import { Code, confirm, failure, followSaved, List, Notice, operation, Row } from "./controls";
 import { ListenerFields } from "./Listener";
 

@@ -4,7 +4,7 @@ import { Select } from "nsh/base";
 import { api } from "../session";
 import { Field, Muted } from "../ui";
 import type { ListenAddress } from "../../shared/contracts";
-import { localAddressKind, type ListenerDraft } from "../../renderer/lib/local-api-config";
+import { localAddressKind, type ListenerDraft } from "../../shared/lib/local-api-config";
 import { Notice } from "./controls";
 
 /**

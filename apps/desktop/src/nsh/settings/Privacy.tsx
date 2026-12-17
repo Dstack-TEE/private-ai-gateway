@@ -3,8 +3,8 @@ import type { JSX } from "nsh";
 import { navigate, state } from "../session";
 import { Button, Card } from "../ui";
 import type { AppState, VerificationCheck } from "../../shared/contracts";
-import { checkTitle, detailWithoutWarning, hasLiveVerification } from "../../renderer/lib/protection";
-import { formatTimestamp, hardwareName, shorten, trustName } from "../../renderer/lib/format";
+import { checkTitle, detailWithoutWarning, hasLiveVerification } from "../../shared/lib/protection";
+import { formatTimestamp, hardwareName, shorten, trustName } from "../../shared/lib/format";
 import { List, Notice, Row } from "./controls";
 
 const STATUS_LABEL: Record<VerificationCheck["status"], string> = { pass: "Pass", fail: "Fail", skip: "Skipped", info: "Note" };

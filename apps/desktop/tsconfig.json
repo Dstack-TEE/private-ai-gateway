@@ -4,21 +4,13 @@
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "allowImportingTsExtensions": true,
-    "resolveJsonModule": true,
-    "jsx": "react-jsx",
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "noImplicitOverride": true,
     "noFallthroughCasesInSwitch": true,
     "skipLibCheck": true,
-    "paths": { "@/*": ["./src/renderer/*"], "#backend": ["./src/renderer/backends/tauri-api.ts"] },
-    "types": ["node", "vite/client"],
+    "types": ["node"],
     "noUnusedLocals": true
   },
-  "exclude": ["src/nsh"],
-  "include": [
-    "src/**/*.ts",
-    "src/**/*.tsx",
-    "vite.config.ts"
-  ]
+  "include": ["src/shared/**/*.ts"]
 }

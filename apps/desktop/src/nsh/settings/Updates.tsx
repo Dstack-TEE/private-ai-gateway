@@ -7,7 +7,7 @@ import type { AboutLink, CliRegistration } from "../../shared/contracts";
 
 /** The product name the desktop shell is packaged with (`src-tauri/tauri.conf.json`). */
 const PRODUCT_NAME = "Private AI Proxy";
-import { parentDirectory } from "../../renderer/lib/format";
+import { parentDirectory } from "../../shared/lib/format";
 import { afterReset, changeChannel, checkForUpdates, checks, ready, restartable, restartToUpdate, statusLabel, updates } from "./update-state";
 import { Code, confirm, failure, Link, List, Notice, operation, Row, SectionTitle } from "./controls";
 
@@ -95,14 +95,14 @@ export function Advanced(): JSX.Element {
   const ops = operation();
   const locked = () => state().status === "verifying";
   const resetSettings = () => ops.run(async () => {
-    const kept = new Intl.ListFormat("en").format([
+    const kept = [
       "Profiles", "credentials", "the Local API token", "usage history",
       ...capabilities.notifications ? ["system notification permission"] : [],
       ...capabilities.cliRegistration ? ["the pap command"] : [],
-    ]);
+    ];
     if (!await confirm({
       title: "Reset settings?",
-      message: `Protection stops, agents disconnect and their configurations are restored, and settings return to their defaults. ${kept} are unchanged.`,
+      message: `Protection stops, agents disconnect and their configurations are restored, and settings return to their defaults. ${kept.slice(0, -1).join(", ")}, and ${kept.at(-1)} are unchanged.`,
       confirmLabel: "Reset Settings",
       destructive: true,
     })) return;

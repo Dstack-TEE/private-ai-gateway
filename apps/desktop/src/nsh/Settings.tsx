@@ -3,10 +3,10 @@ import type { JSX } from "nsh";
 import { capabilities, isWeb, navigate, section, signOut, state } from "./session";
 import { Button, Sheet } from "./ui";
 import type { WebUiStatus } from "../shared/contracts";
-import { serviceHost } from "../renderer/lib/format";
-import { localAddressKind } from "../renderer/lib/local-api-config";
-import { activeProfile, profileIsAvailable } from "../renderer/lib/protection";
-import { ConfirmHost, Link, List, Notice, Row, SectionTitle } from "./settings/controls";
+import { serviceHost } from "../shared/lib/format";
+import { localAddressKind } from "../shared/lib/local-api-config";
+import { activeProfile, profileIsAvailable } from "../shared/lib/protection";
+import { Link, List, Notice, Row, SectionTitle } from "./settings/controls";
 import { General } from "./settings/General";
 import { Profiles } from "./settings/Profiles";
 import { LocalApi } from "./settings/LocalApi";
@@ -54,7 +54,6 @@ export function Settings(): JSX.Element {
   return <View class="mx-auto w-full max-w-230">
     <Notice text={state().configFiles.error && `Settings file not applied\n${state().configFiles.error}\nThe previous settings stay in effect until the file is fixed.`} />
     <Notice tone="warning" text={state().configFiles.warnings.length ? `Check your settings\n${state().configFiles.warnings.join("\n")}` : undefined} />
-    <If when={dialogOf(section()) === undefined}><ConfirmHost /></If>
 
     <General />
 
@@ -85,7 +84,6 @@ function SettingsDialogFrame(props: { id: SettingsDialog }): JSX.Element {
   const close = () => navigate("settings");
   const title = () => SETTINGS_DIALOGS.find((entry) => entry.id === props.id)?.title ?? "Settings";
   return <Sheet open title={title()} onClose={close}>
-    <ConfirmHost />
     <If when={props.id === "profiles"}><Profiles /></If>
     <If when={props.id === "local-api"}><LocalApi /></If>
     <If when={props.id === "web-ui"}><WebUi /></If>

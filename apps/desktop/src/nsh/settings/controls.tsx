@@ -1,40 +1,10 @@
 import { effect, signal, Text, untracked, View } from "nsh";
 import type { JSX } from "nsh";
 import { Button as PressTarget } from "nsh/base";
-import { Button, Icon, icons, Switch } from "../ui";
-import { errorMessage } from "../../renderer/lib/error-message";
+import { Icon, icons, Switch } from "../ui";
+import { errorMessage } from "../../shared/lib/error-message";
 
-/** A question the page asks before a destructive or disruptive change, answered inline. */
-export interface Confirmation {
-  title: string;
-  message: string;
-  confirmLabel: string;
-  destructive?: boolean;
-}
-
-const asking = signal<(Confirmation & { answer(confirmed: boolean): void }) | null>(null);
-
-/** Resolves whether the user confirmed; a new question declines the one still open. */
-export function confirm(question: Confirmation): Promise<boolean> {
-  asking()?.answer(false);
-  return new Promise((resolve) => {
-    asking.set({ ...question, answer: (confirmed) => { asking.set(null); resolve(confirmed); } });
-  });
-}
-
-/** Shows the open question at the top of Settings. */
-export function ConfirmHost(): JSX.Element {
-  return <If when={asking() !== null}>
-    <View class="mb-4 gap-2 rounded-xl border border-warning/40 bg-warning/10 p-4" role="alert">
-      <Text class="font-semibold text-foreground">{asking()?.title ?? ""}</Text>
-      <Text class="text-sm text-muted-foreground">{asking()?.message ?? ""}</Text>
-      <View class="flex-row flex-wrap justify-end gap-2">
-        <Button label="Cancel" onPress={() => asking()?.answer(false)} />
-        <Button label={asking()?.confirmLabel ?? "Continue"} variant={asking()?.destructive ? "danger" : "primary"} onPress={() => asking()?.answer(true)} />
-      </View>
-    </View>
-  </If>;
-}
+export { ask as confirm } from "../confirm";
 
 /** What a failure says to the user, after what could not be done. */
 export function failure(summary: string, error: unknown): string {

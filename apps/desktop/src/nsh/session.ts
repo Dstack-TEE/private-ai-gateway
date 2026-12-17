@@ -1,8 +1,10 @@
 import { UrlScheme, batch, platform, setColorScheme, signal } from "nsh";
 import { LOADING_STATE, type AppState, type DesktopApi, type DistributionCapabilities } from "../shared/contracts";
-import type { WebSession } from "../renderer/backends/create-api";
-import { errorMessage } from "../renderer/lib/error-message";
-import { unavailableState } from "../renderer/lib/protection";
+import type { WebSession } from "../shared/backends/create-api";
+import { errorMessage } from "../shared/lib/error-message";
+import { newerState, readState } from "../shared/lib/app-state";
+import { returnPath } from "../shared/lib/return-path";
+import { unavailableState } from "../shared/lib/protection";
 
 export const isWeb = platform.os === "web";
 export const pages = ["overview", "agents", "usage", "models", "settings"] as const;
@@ -31,9 +33,15 @@ export function webAddress() {
 }
 
 function readLocation() {
-  const route = webAddress().pathname.slice(1);
+  let address = webAddress();
+  if (address.pathname === "/sign-in") {
+    const target = returnPath(address.searchParams.get("redirect"), address.origin) ?? "/";
+    UrlScheme.setUrl(target, { history: "replace" });
+    address = new URL(target, address);
+  }
+  const route = address.pathname.slice(1);
   page.set(pages.find((candidate) => candidate === route) ?? "overview");
-  section.set(webAddress().searchParams.get("section") ?? "");
+  section.set(address.searchParams.get("section") ?? "");
 }
 
 export function navigate(next: Page, panel = "") {
@@ -50,17 +58,13 @@ export function navigate(next: Page, panel = "") {
 }
 
 function receive(next: AppState) {
-  const current = state();
-  if (next.backendConnected !== false && next.backendInstance === current.backendInstance && current.sequence > next.sequence) return;
-  state.set(next);
+  state.set(newerState(state(), next));
 }
 
 export async function refresh() {
-  const before = state();
   const started = generation;
-  const next = await api.getState();
+  const next = await readState(state, api);
   if (started !== generation) return;
-  if (state() !== before && state().backendInstance !== next.backendInstance) return;
   receive(next);
 }
 
@@ -83,14 +87,6 @@ async function connect() {
     api.onStateChange(receive),
     api.onAppearanceChange(setColorScheme),
     api.onSettingsReset(() => navigate("settings")),
-    api.onCheckForUpdates(() => navigate("settings", "updates")),
-    api.onActionFailure((failure) => notify(failure.title + " · " + failure.message)),
-    api.onNavigate((target) => {
-      if (target === "profiles" || target === "profile-setup") navigate("settings", target);
-      else if (target === "confirm-codex-service-stop") navigate("agents");
-      else if (target === "confirm-stop-all") navigate("settings", "about");
-      else navigate(target);
-    }),
   ];
   await Promise.all([
     refresh().catch((error) => {
@@ -123,7 +119,7 @@ export function initialize() {
     removeHistory = UrlScheme.on("change", readLocation);
   }
   async function load() {
-    const backend = isWeb ? await import("../renderer/backends/http-api") : await import("./native");
+    const backend = isWeb ? await import("../shared/backends/http-api") : await import("./native");
     if (disposed) return;
     const instance = await backend.createBackend();
     if (disposed) return;

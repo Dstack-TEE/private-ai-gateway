@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { returnPath } from "../src/renderer/lib/return-path.ts";
+import { returnPath } from "../src/shared/lib/return-path.ts";
 
 const origin = "http://127.0.0.1:4181";
 

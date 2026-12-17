@@ -1,9 +1,9 @@
 import { signal } from "nsh";
 import { api, capabilities } from "../session";
 import type { UpdateChannel, UpdateInfo } from "../../shared/contracts";
-import { errorMessage } from "../../renderer/lib/error-message";
-import { trackDownload } from "../../renderer/lib/download-progress";
-import { activityLabel, offersRestart, type UpdateActivity } from "../../renderer/lib/update-status";
+import { errorMessage } from "../../shared/lib/error-message";
+import { trackDownload } from "../../shared/lib/download-progress";
+import { activityLabel, offersRestart, type UpdateActivity } from "../../shared/lib/update-status";
 
 const CHECK_INTERVAL = 6 * 60 * 60_000;
 
@@ -80,12 +80,10 @@ export function startUpdates(): () => void {
   running = true;
   failures = 0;
   void api.getAppVersion().then((version) => { if (running) updates.installedVersion.set(version); }, () => undefined);
-  const unsubscribe = api.onCheckForUpdates(() => void checkForUpdates());
   void checkForUpdates();
   return () => {
     if (!running) return;
     running = false;
-    unsubscribe();
     if (timer !== undefined) clearTimeout(timer);
     timer = undefined;
     // The next session starts from a fresh check.

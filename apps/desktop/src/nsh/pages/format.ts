@@ -1,57 +1,7 @@
-// Formatting shared by the pages, as the React renderer's `lib/format.ts` and
-// `lib/usage-presentation.ts` write figures, so both UIs agree.
 import { AGENTS, type RequestActivity, type Tone } from "../../shared/contracts";
 
-const dayFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
-const utcDateFormat = new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" });
-const timeFormat = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
-const dateTimeFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-const compactFormat = new Intl.NumberFormat(undefined, { notation: "compact" });
-const countFormat = new Intl.NumberFormat();
-const currencyFormat = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 6 });
-const centsFormat = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" });
-const significantFormat = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", maximumSignificantDigits: 4 });
-
-/**
- * A count with its noun in the matching form: "1 record", "2,048 records".
- * English only, as the UI is; NSH's engine has no `Intl.PluralRules`.
- */
-export function countOf(count: number, one: string, other: string): string {
-  return `${count.toLocaleString()} ${count === 1 ? one : other}`;
-}
-
-/** A time of day, or with `date` the day and time, of a millisecond timestamp. */
-export function formatTimestamp(value: number, date = false): string {
-  return (date ? dateTimeFormat : timeFormat).format(value);
-}
-
-export function formatDay(value: number): string {
-  return dayFormat.format(value);
-}
-
-/** The calendar date a UTC-midnight millisecond timestamp names. */
-export function formatCalendarDate(value: number): string {
-  return utcDateFormat.format(value);
-}
-
-export function formatCompact(value: number): string {
-  return compactFormat.format(value);
-}
-
-export function formatCount(value: number): string {
-  return countFormat.format(value);
-}
-
-/** A price or one request's cost, exact to six decimals and at least two. */
-export function currency(value: number): string {
-  return currencyFormat.format(value);
-}
-
-/** A balance or a total: cents from $1 up, four significant digits below. */
-export function formatMoney(value: number): string {
-  const fraction = significantFormat.formatToParts(value).find((part) => part.type === "fraction")?.value ?? "";
-  return Math.abs(value) < 1 && fraction.length > 2 ? significantFormat.format(value) : centsFormat.format(value);
-}
+import { formatCompact } from "../../shared/lib/format";
+export { countOf, currency, formatCalendarDate, formatCompact, formatCount, formatDay, formatMoney, formatTimestamp } from "../../shared/lib/format";
 
 export function formatTokens(tokens: number): string {
   return formatCompact(tokens);

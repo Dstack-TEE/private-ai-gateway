@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { trackDownload } from "../src/renderer/lib/download-progress.ts";
+import { trackDownload } from "../src/shared/lib/download-progress.ts";
 
 const follow = (events) => {
   const reports = [];

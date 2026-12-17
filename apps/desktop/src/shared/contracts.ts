@@ -1,7 +1,6 @@
 // Backend DTOs and constants are generated from Rust; this file adds renderer-only shapes.
 import type {
   AboutLink,
-  ActionFailure,
   Appearance,
   ConfidentialProfileInput,
   AccountBalanceTarget,
@@ -12,7 +11,6 @@ import type {
   LaunchPreference,
   LaunchPreferences,
   ListenConfig,
-  NavigationTarget,
   NotificationPermissionStatus,
   NotificationPreferences,
   ProfileBackup,
@@ -33,7 +31,6 @@ type UiResult<M extends UiMethod> = Promise<UiResponses[M]>;
 
 export interface DesktopApi {
   startBackendService(): UiResult<"start_backend_service">;
-  showEditMenu(editable: boolean): Promise<void>;
   getAppearance(): UiResult<"get_appearance">;
   setAppearance(appearance: Appearance): UiResult<"set_appearance">;
   onAppearanceChange(listener: (appearance: Appearance) => void): () => void;
@@ -87,12 +84,6 @@ export interface DesktopApi {
   resetSettings(): UiResult<"reset_settings">;
   onSettingsReset(listener: () => void): () => void;
   onStateChange(listener: (state: AppState) => void): () => void;
-  /** A request from the tray or the menu bar; one made before the window listened comes first. Desktop only. */
-  onNavigate(listener: (target: NavigationTarget) => void): () => void;
-  /** A tray or menu action failed; one that failed before the window listened comes first. Desktop only. */
-  onActionFailure(listener: (failure: ActionFailure) => void): () => void;
-  /** The menu bar's Check for Updates…; desktop only. */
-  onCheckForUpdates(listener: () => void): () => void;
   onAgentsChange(listener: () => void): () => void;
   onClientKeyChange(listener: (available: boolean) => void): () => void;
   /** Open a documented, allowlisted project resource in the system browser. */

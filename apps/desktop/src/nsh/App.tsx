@@ -1,13 +1,13 @@
-import { cleanup, colorScheme, effect, Image, mount, Scroll, signal, Text, View, windowSize } from "nsh";
-import { Application, currentWindow, Tray, Window } from "nsh/desktop";
+import { cleanup, colorScheme, Image, mount, Scroll, signal, Text, View, windowSize } from "nsh";
+import { Application, currentWindow, Window } from "nsh/desktop";
 import { Button as NavigationButton } from "nsh/base";
-import lightIcon from "../renderer/brand/app-icon-light.png";
-import darkIcon from "../renderer/brand/app-icon-dark.png";
-import protectedIcon from "../../assets/tray/protected.png";
-import idleIcon from "../../assets/tray/unprotected.png";
-import { api, initialize, isWeb, navigate, notice, notify, page, pages, refresh, report, signIn, state, status, type Page } from "./session";
+import lightIcon from "./assets/app-icon-light.png";
+import darkIcon from "./assets/app-icon-dark.png";
+import { api, initialize, isWeb, navigate, notice, notify, page, pages, refresh, report, signIn, state, status } from "./session";
 import { Button, Card, Field, Icon, icons, Muted } from "./ui";
-import { ProtectionStatus, protectionPending, toggleProtection } from "./pages/protection";
+import { ProtectionStatus } from "./pages/protection";
+import { DesktopMenus } from "./menus";
+import { Confirmation } from "./confirm";
 import { Overview } from "./Overview";
 import { Models } from "./Models";
 import { Agents } from "./Agents";
@@ -87,41 +87,16 @@ function Navigation() {
   );
 }
 
-function Desktop() {
-  const win = currentWindow();
-  function show(target: Page) {
-    win.focus();
-    navigate(target);
-  }
-  cleanup(Application.on("reopen", () => win.focus()));
-  cleanup(win.on("closePress", () => {
-    void api.closeWindow?.().catch(report);
-  }));
-  effect(() => {
-    const protection = state().protection;
-    Tray.set({
-      icon: protection.phase === "protected" ? protectedIcon : idleIcon,
-      tooltip: "Private AI Proxy · " + protection.title,
-      onClick: () => win.focus(),
-      menu: [
-        { label: "Show Private AI Proxy", onSelect: () => win.focus() },
-        { label: protection.action.label, disabled: protectionPending() || !protection.action.enabled, onSelect: () => {
-          if (protection.action.operation === "setUpProfile") win.focus();
-          void toggleProtection();
-        } },
-        { type: "separator" },
-        ...pages.map((target) => ({ label: titles[target], onSelect: () => show(target) })),
-        { type: "separator" },
-        { role: "quit" },
-      ],
-    });
-  });
-  cleanup(() => Tray.set(null));
-}
-
 function Workspace() {
   cleanup(startUpdates());
-  if (!isWeb) Desktop();
+  if (!isWeb) {
+    const win = currentWindow();
+    cleanup(Application.on("reopen", () => win.focus()));
+    cleanup(win.on("closePress", () => {
+      void api.closeWindow?.().catch(report);
+    }));
+    DesktopMenus();
+  }
   return (
     <View class="flex-1 flex-row">
       <Navigation />
@@ -147,6 +122,7 @@ function Workspace() {
           </View>
         </Scroll>
       </View>
+      <Confirmation />
     </View>
   );
 }

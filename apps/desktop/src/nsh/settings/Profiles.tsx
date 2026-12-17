@@ -8,9 +8,9 @@ import {
   type AccountBalance, type AccountFunding, type AccountLoginDetails, type ConfidentialProfile,
   type ConfidentialProfileInput, type LoginPresentation, type ServiceProvider,
 } from "../../shared/contracts";
-import { AuthoredError } from "../../renderer/lib/error-message";
-import { countOf, formatMoney, serviceHost } from "../../renderer/lib/format";
-import { activeProfile, profileIsAvailable } from "../../renderer/lib/protection";
+import { AuthoredError } from "../../shared/lib/error-message";
+import { countOf, formatMoney, serviceHost } from "../../shared/lib/format";
+import { activeProfile, profileIsAvailable } from "../../shared/lib/protection";
 import { confirm, failure, List, Notice, operation, Row, Toggle } from "./controls";
 
 const PROVIDERS = Object.values(SERVICE_PROVIDERS).map((provider) => ({ value: provider.id, label: provider.label }));

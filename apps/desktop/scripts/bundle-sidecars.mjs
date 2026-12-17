@@ -83,14 +83,6 @@ for (const [name, packageName] of sidecars) {
       // Xcode 27's lipo accepts one architecture per -verify_arch, so compare -archs.
       const archs = execFileSync("xcrun", ["lipo", "-archs", staged], { encoding: "utf8" }).trim().split(/\s+/).sort().join(" ");
       if (archs !== "arm64 x86_64") throw new Error(`${name} is not a Universal macOS executable: ${archs}`);
-      // tauri-build also needs each thin binary during its two Cargo builds.
-      for (const [index, target] of targets.entries()) {
-        const filename = `${name}-${target}`;
-        const thin = path.join(scratch, filename);
-        await copyFile(sources[index], thin);
-        await chmod(thin, 0o755);
-        await rename(thin, path.join(destinationDir, filename));
-      }
     } else {
       await copyFile(sources[0], staged);
     }

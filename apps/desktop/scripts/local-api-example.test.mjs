@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { exampleModels, localApiExample } from "../src/renderer/lib/local-api-example.ts";
+import { exampleModels, localApiExample } from "../src/shared/lib/local-api-example.ts";
 
 // The arguments a POSIX shell passes to curl, read by running the example
 // with printf in its place and without the heredoc body, if any.

@@ -1,5 +1,5 @@
 // The Usage page's filters in the web UI's address, as the React web UI keeps
-// them (`validateUsageSearch` in `renderer/lib/usage-dates.ts` on TanStack
+// them (`validateUsageSearch` in `shared/lib/usage-dates.ts` on TanStack
 // Router's search): `/usage?agent=…&model=…&range=30d&rows=50`, or a custom
 // range as `from=yyyy-mm-dd&to=yyyy-mm-dd`. Defaults stay out of the address,
 // so a deep link of the old web UI opens the same view.
