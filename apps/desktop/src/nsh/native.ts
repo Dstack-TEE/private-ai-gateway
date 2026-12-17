@@ -53,11 +53,11 @@ export async function createBackend(): Promise<Backend> {
   }
   if (await invoke<boolean>("started_at_login")) await closeWindow();
   // Returning from the browser sign-in brings the window back; other links only reach the host.
-  UrlScheme.on("open", ({ url }) => {
+  const stopOpen = UrlScheme.on("open", ({ url }) => {
     if (url === OAUTH_RETURN) Window.get("main")?.focus();
   });
   // A quit by the system or the Quit role gets the host's bounded cleanup (NSH allows it 200 ms).
-  Application.on("quit", () => invoke<void>("prepare_exit").catch(() => undefined));
+  const stopQuit = Application.on("quit", () => invoke<void>("prepare_exit").catch(() => undefined));
   const subscribe = eventStream((event) => download?.(event));
   const transport: UiTransport = { call: (method, ...[params]) => invoke(method, params), subscribe };
   const platform: UiPlatform = {
@@ -100,5 +100,9 @@ export async function createBackend(): Promise<Backend> {
     desktopApi: createDesktopApi(transport, platform),
     distributionCapabilities: JSON.parse(PapHost.distribution()),
     session: undefined,
+    dispose() {
+      stopOpen();
+      stopQuit();
+    },
   };
 }

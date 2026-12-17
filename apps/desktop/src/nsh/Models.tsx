@@ -51,7 +51,7 @@ export function Models(): JSX.Element {
                 autoCorrect={false}
                 autoCapitalize="none"
                 onChange={({ value }) => search.set(value)}
-                class="h-9 min-w-0 flex-1 bg-transparent text-sm text-foreground"
+                class="h-9 min-w-0 flex-1 bg-transparent text-sm text-foreground focus-visible:ring-2 focus-visible:ring-ring"
               />
             </View>
           </View>

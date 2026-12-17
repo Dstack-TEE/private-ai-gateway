@@ -1,11 +1,10 @@
 // A usage record's row and its receipt: the evidence the verifier recorded and
 // the signed receipt document, as the React renderer's `UsageProofDialog`.
 import { resource, Scroll, signal, Text, View, type JSX } from "nsh";
-import { Button as BaseButton } from "nsh/base";
 import type { RequestActivity } from "../../shared/contracts";
 import { api } from "../session";
 import { agentName, currency, formatAudioDuration, formatDay, formatMoney, formatTimestamp, hasMediaUsage, isStreamCancelled, outcomeOf, usageParts, usageTokens } from "./format";
-import { Detail, IconButton, icons, Sheet, StateLabel, TONE_TEXT, Value } from "../ui";
+import { Detail, IconButton, icons, Sheet, StateLabel, TONE_TEXT, Value, PressTarget } from "../ui";
 import { useCopy } from "./use-copy";
 
 /** One request: client, outcome, model, usage, cost and time. Pressing it opens the receipt. */
@@ -14,7 +13,7 @@ export function UsageRow(props: { activity: RequestActivity; onOpen: () => void 
   const usage = () => usageParts(props.activity)[0];
   const at = () => props.activity.at * 1_000;
   return (
-    <BaseButton
+    <PressTarget
       accessibilityLabel={`${agentName(props.activity.agent)}, ${outcome().label}, ${props.activity.model ?? props.activity.path}. View receipt`}
       onPress={props.onOpen}
       class="flex-row items-center gap-3 rounded-lg px-2 py-2.5 hover:bg-accent/60 active:bg-accent"
@@ -32,7 +31,7 @@ export function UsageRow(props: { activity: RequestActivity; onOpen: () => void 
         <Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>{formatDay(at())}</Text>
         <Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>{formatTimestamp(at())}</Text>
       </View>
-    </BaseButton>
+    </PressTarget>
   );
 }
 

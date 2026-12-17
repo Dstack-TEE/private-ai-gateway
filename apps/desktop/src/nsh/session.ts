@@ -9,11 +9,18 @@ import { unavailableState } from "../shared/lib/protection";
 export const isWeb = platform.os === "web";
 export const pages = ["overview", "agents", "usage", "models", "settings"] as const;
 export type Page = typeof pages[number];
-export const page = signal<Page>("overview");
-export const section = signal("");
-export const state = signal<AppState>(LOADING_STATE);
-export const notice = signal("");
-export const status = signal<"loading" | "signIn" | "ready" | "failed">("loading");
+const currentPage = signal<Page>("overview");
+const currentSection = signal("");
+const appState = signal<AppState>(LOADING_STATE);
+const currentNotice = signal("");
+const connectionStatus = signal<"loading" | "signIn" | "ready" | "failed">("loading");
+export const page = () => currentPage();
+export const section = () => currentSection();
+export const notice = () => currentNotice();
+export const state = () => appState();
+export const status = () => connectionStatus();
+export const titles: Record<Page, string> = { overview: "Overview", agents: "Agents", usage: "Usage", models: "Models", settings: "Settings" };
+
 export let api: DesktopApi;
 export let capabilities: DistributionCapabilities;
 let session: WebSession | undefined;
@@ -21,7 +28,7 @@ let generation = 0;
 let removeListeners: (() => void)[] = [];
 
 export function notify(message: string) {
-  notice.set(message);
+  currentNotice.set(message);
 }
 
 export function report(error: unknown) {
@@ -40,8 +47,8 @@ function readLocation() {
     address = new URL(target, address);
   }
   const route = address.pathname.slice(1);
-  page.set(pages.find((candidate) => candidate === route) ?? "overview");
-  section.set(address.searchParams.get("section") ?? "");
+  currentPage.set(pages.find((candidate) => candidate === route) ?? "overview");
+  currentSection.set(address.searchParams.get("section") ?? "");
 }
 
 export function navigate(next: Page, panel = "") {
@@ -51,14 +58,14 @@ export function navigate(next: Page, panel = "") {
     UrlScheme.setUrl(path + query, { history: "push" });
   }
   batch(() => {
-    section.set(panel);
-    page.set(next);
-    notice.set("");
+    currentSection.set(panel);
+    currentPage.set(next);
+    currentNotice.set("");
   });
 }
 
 function receive(next: AppState) {
-  state.set(newerState(state(), next));
+  appState.set(newerState(state(), next));
 }
 
 export async function refresh() {
@@ -72,17 +79,18 @@ function disconnect() {
   generation++;
   for (const remove of removeListeners) remove();
   removeListeners = [];
-  state.set(LOADING_STATE);
+  appState.set(LOADING_STATE);
 }
 
 async function connect() {
   disconnect();
   const started = generation;
-  if (session && !await session.check()) {
-    status.set("signIn");
+  const authenticated = !session || await session.check();
+  if (generation !== started) return;
+  if (!authenticated) {
+    connectionStatus.set("signIn");
     return;
   }
-  if (generation !== started) return;
   removeListeners = [
     api.onStateChange(receive),
     api.onAppearanceChange(setColorScheme),
@@ -90,19 +98,21 @@ async function connect() {
   ];
   await Promise.all([
     refresh().catch((error) => {
-      if (generation === started && state() === LOADING_STATE) state.set(unavailableState(error));
+      if (generation === started && state() === LOADING_STATE) appState.set(unavailableState(error));
     }),
     api.getAppearance().then((value) => {
       if (generation === started) setColorScheme(value);
-    }).catch(report),
+    }).catch((error) => { if (generation === started) report(error); }),
   ]);
-  if (generation === started) status.set("ready");
+  if (generation === started) connectionStatus.set("ready");
 }
 
 export async function signIn(password: string) {
   if (!session) return;
+  const started = generation;
   await session.signIn(password);
-  notice.set("");
+  if (generation !== started) return;
+  currentNotice.set("");
   await connect();
 }
 
@@ -110,24 +120,35 @@ export function signOut() {
   void session?.signOut().catch(report);
 }
 
+export function retryConnection() {
+  notify("");
+  connectionStatus.set("loading");
+  return initialize();
+}
+
 export function initialize() {
   let end: (() => void) | undefined;
+  let releaseBackend: (() => void) | undefined;
   let disposed = false;
   let removeHistory: (() => void) | undefined;
-  if (isWeb) {
-    readLocation();
-    removeHistory = UrlScheme.on("change", readLocation);
-  }
   async function load() {
     const backend = isWeb ? await import("../shared/backends/http-api") : await import("./native");
     if (disposed) return;
+    if (isWeb) {
+      readLocation();
+      removeHistory = UrlScheme.on("change", readLocation);
+    }
     const instance = await backend.createBackend();
-    if (disposed) return;
+    if (disposed) {
+      instance.dispose?.();
+      return;
+    }
+    releaseBackend = instance.dispose;
     api = instance.desktopApi;
     capabilities = instance.distributionCapabilities;
     session = instance.session;
     end = session?.onEnded((message) => {
-      status.set("signIn");
+      connectionStatus.set("signIn");
       disconnect();
       notify(message);
     });
@@ -136,12 +157,13 @@ export function initialize() {
   void load().catch((error) => {
     if (disposed) return;
     report(error);
-    status.set("failed");
+    connectionStatus.set("failed");
   });
   return () => {
     disposed = true;
     removeHistory?.();
     end?.();
     disconnect();
+    releaseBackend?.();
   };
 }

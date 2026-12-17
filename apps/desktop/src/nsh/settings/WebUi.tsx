@@ -4,9 +4,9 @@ import { api, isWeb, notify, refresh, state } from "../session";
 import { Button, Card, Field } from "../ui";
 import { DEFAULT_WEB_UI_CONFIG, WEB_UI_PASSWORD_MIN_LENGTH, type WebUiConfig, type WebUiStatus } from "../../shared/contracts";
 import { AuthoredError } from "../../shared/lib/error-message";
-import { listenerDraft, listenerPort, localAddressKind, type ListenerDraft } from "../../shared/lib/local-api-config";
-import { Code, confirm, failure, followSaved, List, Notice, operation, Row, Toggle } from "./controls";
-import { ListenerFields } from "./Listener";
+import { listenerDraft, listenerPort, localAddressKind } from "../../shared/lib/local-api-config";
+import { Code, confirm, failure, List, Notice, operation, Row, Toggle } from "./controls";
+import { ListenerFields, listenerForm } from "./Listener";
 
 const WEB_UI_MIN_PORT = 1;
 
@@ -21,7 +21,7 @@ function sameConfig(left: WebUiConfig, right: WebUiConfig): boolean {
 }
 
 /** One scannable line for the listener, as the original Settings row. */
-function summary(status: WebUiStatus): string {
+export function webUiSummary(status: WebUiStatus): string {
   if (!status.enabled) return "Off";
   if (!status.url) return status.error ?? "Starting…";
   const network = localAddressKind(status.listenAddress) !== "loopback";
@@ -33,8 +33,7 @@ function summary(status: WebUiStatus): string {
  * desktop app and the CLI manage it.
  */
 export function WebUi(): JSX.Element {
-  const draft = signal<ListenerDraft<WebUiConfig>>(listenerDraft(webUiConfig(state().webUi)));
-  followSaved(() => webUiConfig(state().webUi), (saved) => draft.set(listenerDraft(saved)));
+  const draft = listenerForm(() => webUiConfig(state().webUi));
   /** The saved password; `null` while only an earlier version's hash is kept. */
   const savedPassword = signal<string | null | undefined>(undefined);
   /** What the user typed; `undefined` until they edit the password. */
@@ -91,7 +90,7 @@ export function WebUi(): JSX.Element {
 
   return <View>
     <List>
-      <Row title="Status" description={summary(state().webUi)}>
+      <Row title="Status" description={webUiSummary(state().webUi)}>
         <If when={!isWeb && Boolean(state().webUi.url)}>
           <Code text={state().webUi.url ?? ""} />
           <Button label="Open in Browser" onPress={() => void api.openWebUi().catch((error: unknown) => saving.error.set(failure("Could not open the web UI.", error)))} />

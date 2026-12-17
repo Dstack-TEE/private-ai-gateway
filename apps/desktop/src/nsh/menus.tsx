@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, effect, platform, signal, untracked } from "nsh";
+import { cleanup, colorScheme, computed, effect, platform, signal, untracked } from "nsh";
 import { currentWindow, Menu, Tray, type MenuItem } from "nsh/desktop";
 import protectedIcon from "../../assets/tray/protected.png";
 import idleIcon from "../../assets/tray/unprotected.png";
@@ -8,14 +8,13 @@ import protectedLinuxIcon from "../../assets/tray/protected-linux.png";
 import idleLinuxIcon from "../../assets/tray/unprotected-linux.png";
 import type { AgentStatus, NavigationTarget } from "../shared/contracts";
 import { errorMessage } from "../shared/lib/error-message";
-import { api, capabilities, navigate, notify, refresh, state, type Page } from "./session";
+import { api, capabilities, navigate, notify, refresh, state, titles, type Page } from "./session";
 import { ask } from "./confirm";
-import { agentsView, SERVICE_AGENT } from "./pages/agents";
+import { SERVICE_AGENT, setServiceStopOffer } from "./pages/agents";
 import { protectionPending, toggleProtection } from "./pages/protection";
 import { checkForUpdates, checks, ready, restartable, restartToUpdate, updates } from "./settings/update-state";
 
 const PRODUCT = "Private AI Proxy";
-const titles: Record<Page, string> = { overview: "Overview", agents: "Agents", usage: "Usage", models: "Models", settings: "Settings" };
 
 /** A tray or menu action that failed shows the window, which reports it. */
 function fail(title: string, error: unknown) {
@@ -51,7 +50,7 @@ async function confirmStopAll() {
 function request(target: NavigationTarget) {
   if (target === "confirm-stop-all") void confirmStopAll();
   else if (target === "confirm-codex-service-stop") {
-    agentsView.serviceStopOffered.set(true);
+    setServiceStopOffer(true);
     show("agents");
   } else if (target === "profiles" || target === "profile-setup") show("settings", target);
   else show(target);
@@ -65,10 +64,13 @@ function trayAgents() {
     const started = ++latest;
     api.listAgents().then((list) => { if (started === latest) agents.set(list); }, () => undefined);
   };
-  effect(() => {
+  const revision = computed(() => {
     const current = state();
-    void [current.backendInstance, current.agentsRevision];
-    if (current.backendConnected !== false) untracked(read);
+    if (current.backendConnected === false) return undefined;
+    return JSON.stringify([current.backendInstance, current.agentsRevision]);
+  });
+  effect(() => {
+    if (revision() !== undefined) untracked(read);
   });
   cleanup(api.onAgentsChange(read));
   return { agents, read };

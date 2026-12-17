@@ -1,8 +1,7 @@
 import { cleanup, computed, resource, signal, Text, View, type JSX } from "nsh";
-import { Button as BaseButton } from "nsh/base";
 import type { AccountBalance, AppState, ConfidentialProfile } from "../shared/contracts";
 import { api, capabilities, navigate, refresh, report, state } from "./session";
-import { Button, Card, CardHeader, Divider, Empty, IconButton, icons, Muted, Stat, StateLabel, SURFACE } from "./ui";
+import { Button, Card, CardHeader, Divider, Empty, IconButton, icons, Muted, Stat, StateLabel, SURFACE, PressTarget } from "./ui";
 import { useCopy } from "./pages/use-copy";
 import { agentsView, followAgents } from "./pages/agents";
 import { AccessNotice, AgentRow } from "./pages/agent-row";
@@ -274,7 +273,7 @@ function LocalApiPanel(props: { token?: string; visible: boolean; onToggle: () =
 function CopyRow(props: { title: string; value?: string; shown?: string; copied: boolean; onCopy: (value: string) => void; children?: JSX.Element }): JSX.Element {
   return (
     <View class="min-h-14 flex-row items-center gap-2 rounded-(--radius-group) bg-muted/70 px-3 py-2">
-      <BaseButton
+      <PressTarget
         accessibilityLabel={props.value ? `Copy ${props.title}` : `${props.title} unavailable`}
         disabled={!props.value}
         onPress={() => { if (props.value) props.onCopy(props.value); }}
@@ -282,7 +281,7 @@ function CopyRow(props: { title: string; value?: string; shown?: string; copied:
       >
         <Text class="text-xs text-muted-foreground">{props.copied ? `${props.title} · Copied` : props.title}</Text>
         <Text class="font-mono text-sm text-foreground">{props.shown ?? "Unavailable"}</Text>
-      </BaseButton>
+      </PressTarget>
       {props.children}
     </View>
   );

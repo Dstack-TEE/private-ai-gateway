@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, resource, signal, Text, untracked, UrlScheme, View, windowSize, type JSX } from "nsh";
+import { cleanup, computed, linkedSignal, resource, signal, Text, UrlScheme, View, windowSize, type JSX } from "nsh";
 import { Calendar, Popover, type CalendarValue } from "nsh/base";
 import type { UsagePage, UsageQuery } from "../shared/contracts";
 import { api, isWeb, state, webAddress } from "./session";
@@ -22,8 +22,6 @@ export function Usage(): JSX.Element {
   const current = signal<UsageFilters>(addressFilters());
   const metric = signal<UsageMetric>("tokens");
   const receipt = receiptSheet();
-  // Cursors are opaque positions in one filtered result, so the stack restarts when the filters change.
-  const cursors = signal<(string | undefined)[]>([undefined]);
   const agentFilter = () => current().agent;
   const modelFilter = () => current().model;
   const range = () => current().range;
@@ -49,9 +47,10 @@ export function Usage(): JSX.Element {
     return { agent: agentFilter() || undefined, model: modelFilter() || undefined, since, until, limit: pageSize() };
   });
   const filterKey = computed(() => JSON.stringify(filters()));
-  effect(() => {
+  // A cursor belongs to one filter set. A usage refresh keeps the current page.
+  const cursors = linkedSignal<(string | undefined)[]>(() => {
     filterKey();
-    untracked(() => cursors.set([undefined]));
+    return [undefined];
   });
   // A key that changes with the query and with stored usage, not with every state update.
   const queryKey = computed(() => JSON.stringify([filters(), cursors()[cursors().length - 1], state().usageRevision]));

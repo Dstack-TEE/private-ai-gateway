@@ -1,6 +1,6 @@
 import { Text, View, type JSX } from "nsh";
 import { Button, Divider, Empty, Section } from "./ui";
-import { agentsView, followAgents, stopService } from "./pages/agents";
+import { agentsView, followAgents, setServiceStopOffer, stopService } from "./pages/agents";
 import { AccessNotice, AgentRow } from "./pages/agent-row";
 
 /** Every supported agent: the detected ones with their connection switch, the rest with their website. */
@@ -22,7 +22,7 @@ export function Agents(): JSX.Element {
             Codex's background service still has the previous settings. Stopping it ends running Codex sessions; it starts again the next time you open Codex.
           </Text>
           <View class="flex-row gap-2">
-            <Button label="Later" onPress={() => agentsView.serviceStopOffered.set(false)} />
+            <Button label="Later" onPress={() => setServiceStopOffer(false)} />
             <Button label="Stop Codex Service" variant="danger" onPress={() => void stopService()} />
           </View>
         </View>

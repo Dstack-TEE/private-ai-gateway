@@ -2,15 +2,13 @@ import { View } from "nsh";
 import type { JSX } from "nsh";
 import { capabilities, isWeb, navigate, section, signOut, state } from "./session";
 import { Button, Sheet } from "./ui";
-import type { WebUiStatus } from "../shared/contracts";
 import { serviceHost } from "../shared/lib/format";
-import { localAddressKind } from "../shared/lib/local-api-config";
 import { activeProfile, profileIsAvailable } from "../shared/lib/protection";
 import { Link, List, Notice, Row, SectionTitle } from "./settings/controls";
 import { General } from "./settings/General";
 import { Profiles } from "./settings/Profiles";
 import { LocalApi } from "./settings/LocalApi";
-import { WebUi } from "./settings/WebUi";
+import { WebUi, webUiSummary } from "./settings/WebUi";
 import { Privacy } from "./settings/Privacy";
 import { Permissions } from "./settings/Permissions";
 import { About, Advanced } from "./settings/Updates";
@@ -32,14 +30,6 @@ export type SettingsDialog = (typeof SETTINGS_DIALOGS)[number]["id"];
 function dialogOf(value: string): SettingsDialog | undefined {
   if (value === "profile-setup") return "profiles";
   return SETTINGS_DIALOGS.find((entry) => entry.id === value)?.id;
-}
-
-/** One scannable line, as the original Web UI row. */
-function webUiSummary(status: WebUiStatus): string {
-  if (!status.enabled) return "Off";
-  if (!status.url) return status.error ?? "Starting…";
-  const network = localAddressKind(status.listenAddress) !== "loopback";
-  return `${status.listenAddress}:${status.port} · ${network ? "Network access over unencrypted HTTP" : "This device only"}`;
 }
 
 function profileSummary(): string {

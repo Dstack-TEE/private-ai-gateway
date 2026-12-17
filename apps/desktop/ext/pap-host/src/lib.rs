@@ -42,14 +42,18 @@ fn native(registry: &mut Registry) {
     registry.module::<PapHost>();
 }
 
+/// Native services available to the PAP desktop application.
 #[module]
 pub struct PapHost;
 
 #[module]
 impl PapHost {
+    /// Returns the capabilities of the installed distribution as JSON.
     pub fn distribution() -> String {
         json!(CAPABILITIES).to_string()
     }
+
+    /// Authorizes and dispatches a management command with JSON parameters.
     pub async fn call(method: String, params_json: String) -> Result<String, String> {
         let params: Value = serde_json::from_str(&params_json).map_err(|_| INVALID)?;
         if !params.is_object() {
@@ -59,6 +63,8 @@ impl PapHost {
         let value = dispatch(method, params).await?;
         Ok(value.to_string())
     }
+
+    /// Returns queued events for the desktop session as a JSON array.
     pub async fn drain_events() -> Result<String, String> {
         let background = desktop::main_window()
             .state()

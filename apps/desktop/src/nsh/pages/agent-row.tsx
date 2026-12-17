@@ -1,6 +1,6 @@
 import { Image, signal, Text, View, type JSX } from "nsh";
-import { Button as BaseButton, Dialog } from "nsh/base";
-import { Button, Icon, icons, StateLabel, Switch } from "../ui";
+import { Dialog } from "nsh/base";
+import { Button, Icon, icons, StateLabel, Switch, PressTarget } from "../ui";
 import claudeCodeIcon from "@lobehub/icons-static-svg/icons/claudecode-color.svg";
 import codexIcon from "@lobehub/icons-static-svg/icons/codex-color.svg";
 import deepSeekIcon from "@lobehub/icons-static-svg/icons/deepseek-color.svg";
@@ -49,10 +49,10 @@ function AgentAttention(props: { agent: AgentStatus; message: string; disabled: 
   const title = () => props.agent.name + ": " + label();
   return (
     <View>
-      <BaseButton accessibilityLabel={title()} class="h-6 flex-row items-center gap-1.5 rounded-full border border-border px-2 hover:bg-accent" onPress={() => open.set(true)}>
+      <PressTarget accessibilityLabel={title()} class="h-6 flex-row items-center gap-1.5 rounded-full border border-border px-2 hover:bg-accent" onPress={() => open.set(true)}>
         <View class="size-1.5 rounded-full bg-warning" />
         <Text class="text-xs text-foreground">{label()}</Text>
-      </BaseButton>
+      </PressTarget>
       <If when={open()}>
         <Dialog open accessibilityLabel={title()} onOpenChange={({ open }) => { if (!open) close(); }}
           class="m-auto w-[94%] max-w-md gap-4 rounded-(--radius-dialog) bg-card p-6 shadow-md" backdropClass="bg-black/40">

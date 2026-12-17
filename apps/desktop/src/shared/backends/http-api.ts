@@ -26,6 +26,7 @@ const endListeners = new Set<(notice: string) => void>();
 let events: EventSource | undefined;
 /** A session was confirmed and has not ended since, so its end is announced once. */
 let signedIn = false;
+let sessionId = 0;
 
 export function createBackend(): Backend {
   const transport: UiTransport = { call: rpc, subscribe };
@@ -125,6 +126,7 @@ async function check(): Promise<boolean> {
   // Signed-in requests are never throttled, so 429 also means there is no session.
   if (response.status === 401 || response.status === 429) return false;
   await read<WebBootstrap>(response);
+  sessionId++;
   signedIn = true;
   events ??= readEvents();
   return true;
@@ -137,14 +139,16 @@ async function signIn(password: string): Promise<void> {
 
 /** Ends this browser's session on the server. */
 async function signOut(): Promise<void> {
-  await answer(await send("/api/session", { method: "DELETE" }));
-  endSession(signedOut);
+  const started = sessionId;
+  await answer(await send("/api/session", { method: "DELETE" }), started);
+  if (started === sessionId) endSession(signedOut);
 }
 
 function endSession(notice: string): void {
   events?.close();
   events = undefined;
   if (!signedIn) return;
+  sessionId++;
   signedIn = false;
   for (const listener of endListeners) listener(notice);
 }
@@ -158,7 +162,8 @@ async function rpc<M extends UiMethod>(method: M, ...[params]: UiParams<M>): Pro
 
 /** Answers are `{"result": …}` in the shapes the generated contracts declare. */
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  return read(await send(path, init));
+  const started = sessionId;
+  return read(await send(path, init), started);
 }
 
 /** Requests carry the session cookie and are never cached. */
@@ -166,14 +171,14 @@ function send(path: string, init?: RequestInit): Promise<Response> {
   return fetch(path, { ...init, cache: "no-store", credentials: "same-origin" });
 }
 
-async function read<T>(response: Response): Promise<T> {
-  return (await answer(response)).json();
+async function read<T>(response: Response, started = sessionId): Promise<T> {
+  return (await answer(response, started)).json();
 }
 
 /** A failed answer is `{"error": {code, message}}` with the status of its code. */
-async function answer(response: Response): Promise<Response> {
+async function answer(response: Response, started: number): Promise<Response> {
   if (response.status === 401) {
-    endSession(sessionEnded);
+    if (started === sessionId) endSession(sessionEnded);
     throw new SessionEndedError(sessionEnded);
   }
   if (!response.ok) throw errorFrom(await response.json().catch(() => undefined));
@@ -203,6 +208,7 @@ function subscribe<E extends UiEvent>(event: E, listener: (payload: UiEventPaylo
 function readEvents(): EventSource {
   const source = new EventSource("/api/events");
   source.addEventListener("message", (message) => {
+    if (events !== source) return;
     let decoded: unknown;
     try {
       decoded = JSON.parse(message.data);

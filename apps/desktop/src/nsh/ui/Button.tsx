@@ -2,7 +2,7 @@
 // `nsh/base`'s `Button`, which owns the press, keys, focus, disabled and busy
 // states and the button role; the look is the theme's tokens.
 import { Text, token, View, type JSX } from "nsh";
-import { Button as BaseButton } from "nsh/base";
+import { Button as BaseButton, type ButtonProps } from "nsh/base";
 import { Icon } from "./Icon";
 import { icons, type IconSource } from "./icons";
 
@@ -10,6 +10,11 @@ export type ButtonVariant = "primary" | "danger" | "outline" | "link" | "ghost";
 export type ButtonSize = "xs" | "sm" | "md";
 
 const FOCUS = "focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30";
+
+/** For clickable rows whose content and layout are owned by the page. */
+export function PressTarget(props: ButtonProps) {
+  return <BaseButton {...props} class={`focus-visible:ring-2 focus-visible:ring-ring ${props.class ?? ""}`} />;
+}
 
 const VARIANT: Record<ButtonVariant, string> = {
   primary: "bg-primary hover:bg-primary-hover",

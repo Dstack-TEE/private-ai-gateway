@@ -20,7 +20,7 @@
     "dev": "npm run build:sidecars:debug && nsh run .",
     "dev:ui": "nsh dev Preview.tsx --target web --host 127.0.0.1",
     "build:ui": "nsh package Preview.tsx --target web --name preview --out .nsh/ui",
-    "test:ui": "npm run build:ui && playwright test --config tests/ui/playwright.config.mjs",
+    "test:ui": "npm run build:web && npm run build:ui && playwright test --config tests/ui/playwright.config.mjs",
     "dev:renderer": "nsh run . --target web",
     "dist": "node scripts/nsh-package.mjs",
     "dist:app-store": "node scripts/nsh-package.mjs --distribution mac-app-store",

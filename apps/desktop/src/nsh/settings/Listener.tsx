@@ -1,11 +1,17 @@
-import { signal, Text, View } from "nsh";
+import { computed, linkedSignal, resource, Text, View } from "nsh";
 import type { JSX } from "nsh";
 import { Select } from "nsh/base";
 import { api } from "../session";
 import { Field, Muted } from "../ui";
-import type { ListenAddress } from "../../shared/contracts";
-import { localAddressKind, type ListenerDraft } from "../../shared/lib/local-api-config";
+import type { ListenConfig } from "../../shared/contracts";
+import { listenerDraft, localAddressKind, type ListenerDraft } from "../../shared/lib/local-api-config";
 import { Notice } from "./controls";
+
+/** Keep edits until the saved listener itself changes, including changes from the CLI. */
+export function listenerForm<T extends ListenConfig>(saved: () => T) {
+  const config = computed(saved, { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
+  return linkedSignal(() => listenerDraft(config()));
+}
 
 /**
  * Listen address, port and client host shared by the Local API and the web
@@ -18,13 +24,11 @@ export function ListenerFields<Draft extends ListenerDraft>(props: {
   clientHostNote: string;
   onChange: (value: Draft) => void;
 }): JSX.Element {
-  const addresses = signal<ListenAddress[]>([]);
-  const addressError = signal(false);
-  void api.listListenAddresses().then((next) => addresses.set(next), () => addressError.set(true));
+  const addresses = resource(() => api.listListenAddresses());
   const update = <Key extends keyof Draft>(key: Key, next: Draft[Key]) => props.onChange({ ...props.value, [key]: next });
   const kind = () => localAddressKind(props.value.listenAddress);
-  const suggestions = () => [...new Set(["127.0.0.1", "::1", ...addresses().map((item) => item.address), "0.0.0.0", "::"])];
-  const nameOf = (address: string) => address === "0.0.0.0" || address === "::" ? "All interfaces" : addresses().find((item) => item.address === address)?.name;
+  const suggestions = () => [...new Set(["127.0.0.1", "::1", ...(addresses() ?? []).map((item) => item.address), "0.0.0.0", "::"])];
+  const nameOf = (address: string) => address === "0.0.0.0" || address === "::" ? "All interfaces" : addresses()?.find((item) => item.address === address)?.name;
   return <View class="gap-3">
     <View class="flex-row flex-wrap items-end gap-3">
       <View class="min-w-[12rem] flex-1">
@@ -47,7 +51,7 @@ export function ListenerFields<Draft extends ListenerDraft>(props: {
         <Field label="Port" value={props.value.port} placeholder="4180" onChange={(next) => update("port", next)} />
       </View>
     </View>
-    <If when={addressError()}><Muted text="Network interfaces unavailable. Enter an IP address manually." /></If>
+    <If when={Boolean(addresses.error())}><Muted text="Network interfaces unavailable. Enter an IP address manually." /></If>
     <If when={Boolean(kind()) && kind() !== "loopback"}>
       <Notice tone="warning" text={`Other devices can connect. Requests use unencrypted HTTP and ${props.access ?? "need the Local API token"}. Only use a trusted network, and never expose this port to the internet.`} />
     </If>

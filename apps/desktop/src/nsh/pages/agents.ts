@@ -1,5 +1,5 @@
 // Overview and Agents share a live list. Only Enable requests access to Home.
-import { cleanup, effect, signal, untracked } from "nsh";
+import { cleanup, computed, effect, signal, untracked } from "nsh";
 import { agentIntegrationsLocked, completeAgentStatuses, readAgentIntegrations, supportedAgentStatuses } from "../../shared/lib/agent-integrations";
 import type { AgentAccessStatus, AgentStatus } from "../../shared/contracts";
 import { api, capabilities, notify, report, state } from "../session";
@@ -67,23 +67,24 @@ export function followAgents(): void {
       if (followers === 0) reset();
     });
   });
-  effect(() => {
+  const revision = computed(() => {
     const current = state();
-    // What the list depends on: a new backend, its agents and catalog, protection.
-    void [current.backendInstance, current.agentsRevision, current.catalog?.revision, current.protection.phase === "protected"];
-    if (current.backendConnected === false) return;
-    untracked(() => void read());
+    if (current.backendConnected === false) return undefined;
+    return JSON.stringify([current.backendInstance, current.agentsRevision, current.catalog?.revision, current.protection.phase === "protected"]);
+  });
+  effect(() => {
+    if (revision() !== undefined) untracked(() => void read());
   });
   const stop = api.onAgentsChange(() => void read());
   cleanup(stop);
 }
 
 export const agentsView = {
-  agents,
+  agents: () => agents(),
   access: () => (requiresAuthorization() ? access() : "authorized") as AgentAccessStatus | undefined,
-  authorizing,
-  pending,
-  serviceStopOffered,
+  authorizing: () => authorizing(),
+  pending: () => pending(),
+  serviceStopOffered: () => serviceStopOffered(),
   /** Why the agents can't be listed yet: access is being checked, required or granted. */
   detectionLabel: (): string | undefined => {
     const status = agentsView.access();
@@ -95,14 +96,19 @@ export const agentsView = {
   locked: () => agentIntegrationsLocked(agentsView.access(), authorizing()) || state().backendConnected === false,
 };
 
+export function setServiceStopOffer(show: boolean) {
+  serviceStopOffered.set(show);
+}
+
 /** The only action that requests Home access. */
 export async function requestAccess(): Promise<void> {
   if (!requiresAuthorization() || authorizing()) return;
+  const started = epoch;
   authorizing.set(true);
   try {
     await read(true);
   } finally {
-    authorizing.set(false);
+    if (started === epoch) authorizing.set(false);
   }
 }
 

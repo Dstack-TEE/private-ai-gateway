@@ -1,7 +1,6 @@
-import { effect, signal, Text, untracked, View } from "nsh";
+import { signal, Text, View } from "nsh";
 import type { JSX } from "nsh";
-import { Button as PressTarget } from "nsh/base";
-import { Icon, icons, Switch } from "../ui";
+import { Icon, icons, Switch, PressTarget } from "../ui";
 import { errorMessage } from "../../shared/lib/error-message";
 
 export { ask as confirm } from "../confirm";
@@ -9,21 +8,6 @@ export { ask as confirm } from "../confirm";
 /** What a failure says to the user, after what could not be done. */
 export function failure(summary: string, error: unknown): string {
   return `${summary} ${errorMessage(error)}`;
-}
-
-/**
- * Calls `apply` with the saved value whenever it changes, ignoring state
- * updates that leave it the same, so a form keeps what the user is typing.
- */
-export function followSaved<Value>(saved: () => Value, apply: (value: Value) => void): void {
-  let last = JSON.stringify(untracked(saved));
-  effect(() => {
-    const value = saved();
-    const key = JSON.stringify(value);
-    if (key === last) return;
-    last = key;
-    untracked(() => apply(value));
-  });
 }
 
 /**

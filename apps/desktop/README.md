@@ -219,7 +219,7 @@ Run `npm run dev:ui` from `apps/desktop` to open the standalone component previe
 
 ## Verification
 
-Run the focused checks from `apps/desktop`:
+Run the focused checks from `apps/desktop`. CI runs `nsh test .` for the Rust host and colocated NSH tests, including delayed update responses and sheet interactions.
 
 ```bash
 nsh check .
@@ -238,7 +238,7 @@ committed file is stale.
 
 The Rust suites cover protocol verification, local proxy behavior, lifecycle,
 configuration transactions, recovery, usage, and native command boundaries.
-Run `npm run test:ui` with the Chromium build for the locked Playwright version. The tests package the preview, compare both appearance screenshots, and exercise keyboard selection, form controls and dialog dismissal at phone width. The desktop workflow uses the pinned Playwright Noble image to keep fonts and browser versions reproducible. For intentional changes, run `npm run build:ui` first. In the workflow’s Playwright image, mount `apps/desktop` as the working directory and run `node_modules/.bin/playwright test --config tests/ui/playwright.config.mjs --update-snapshots`. Inspect the changes in `tests/ui/screenshots` before committing. The WebKit sign-in check runs against the packaged application under its Content Security Policy.
+Run `npm run test:ui` with the Chromium build for the locked Playwright version. The tests package the web app and preview, verify sign-in cancellation, compare both appearance screenshots, and exercise keyboard selection, form controls and dialog dismissal at phone width. The desktop workflow uses the pinned Playwright Noble image to keep fonts and browser versions reproducible. For intentional changes, run `npm run build:web` and `npm run build:ui` first. In the workflow’s Playwright image, mount `apps/desktop` as the working directory and run `node_modules/.bin/playwright test --config tests/ui/playwright.config.mjs --update-snapshots`. Inspect the changes in `tests/ui/screenshots` before committing. The WebKit sign-in check runs against the packaged application under its Content Security Policy.
 
 ## Profiles And Credentials
 

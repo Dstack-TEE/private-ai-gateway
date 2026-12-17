@@ -1,11 +1,10 @@
-import { cleanup, computed, effect, signal, Text, untracked, View } from "nsh";
+import { cleanup, computed, effect, linkedSignal, resource, signal, Text, untracked, View } from "nsh";
 import type { JSX } from "nsh";
-import { Button as PressTarget } from "nsh/base";
 import { api, capabilities, isWeb, notify, refresh, section, state } from "../session";
-import { Button, Card, Field, Muted, Segmented, Select } from "../ui";
+import { Button, Card, Field, Muted, Segmented, Select, PressTarget } from "../ui";
 import {
   DEFAULT_SERVICE_PROVIDER, SERVICE_PROVIDERS,
-  type AccountBalance, type AccountFunding, type AccountLoginDetails, type ConfidentialProfile,
+  type AccountBalanceTarget, type AccountFunding, type AccountLoginDetails, type ConfidentialProfile,
   type ConfidentialProfileInput, type LoginPresentation, type ServiceProvider,
 } from "../../shared/contracts";
 import { AuthoredError } from "../../shared/lib/error-message";
@@ -35,19 +34,16 @@ type Editing = { profileId?: string; startAfterSave?: boolean } | null;
  * in, delete, import and export.
  */
 export function Profiles(): JSX.Element {
-  const editing = signal<Editing>(null);
-  // A tray request for profile setup opens the editor directly, whenever it arrives.
-  effect(() => {
-    if (section() !== "profile-setup") return;
-    untracked(() => {
-      const active = activeProfile(state());
-      editing.set(active && !profileIsAvailable(active, state()) ? { profileId: active.id } : { startAfterSave: state().profiles.length === 0 });
-    });
+  const editing = linkedSignal<Editing>(() => {
+    if (section() !== "profile-setup") return null;
+    const current = untracked(state);
+    const active = activeProfile(current);
+    return active && !profileIsAvailable(active, current) ? { profileId: active.id } : { startAfterSave: !current.profiles.length };
   });
-  // Deleting the profile, in its editor or elsewhere, closes the editor.
-  effect(() => {
+  const editor = computed(() => {
     const open = editing();
-    if (open?.profileId && !state().profiles.some((profile) => profile.id === open.profileId)) untracked(() => editing.set(null));
+    if (open?.profileId && !state().profiles.some((profile) => profile.id === open.profileId)) return null;
+    return open;
   });
   const ops = operation();
   const message = signal<string | undefined>(undefined);
@@ -83,7 +79,7 @@ export function Profiles(): JSX.Element {
 
   return <View>
     <Text class="mb-3 text-sm text-foreground">Choose the provider used when protection starts.</Text>
-    <If when={editing()} else={<View>
+    <If when={editor()} else={<View>
       <If when={!profileIsAvailable(activeProfile(state()), state())}>
         <Notice tone="warning" text={activeProfile(state()) ? `${connectionRequirement(activeProfile(state()) ?? { provider: DEFAULT_SERVICE_PROVIDER })} for “${activeProfile(state())?.name ?? ""}” to start protection.` : "Add a profile to start protection."} />
       </If>
@@ -92,7 +88,7 @@ export function Profiles(): JSX.Element {
           <Each of={state().profiles} key={(profile) => profile.id}>
             {(profile) => <View class={`flex-row flex-wrap items-center gap-3 border-b border-border px-4 py-3 last:border-b-0 ${profile().id === state().activeProfileId ? "bg-muted" : ""}`}>
               <PressTarget
-                class="min-w-48 flex-1 gap-0.5 rounded-md focus-visible:ring-2 focus-visible:ring-ring"
+                class="min-w-48 flex-1 gap-0.5 rounded-md"
                 accessibilityLabel={`Use ${profile().name}`}
                 selected={profile().id === state().activeProfileId}
                 disabled={busy()}
@@ -134,8 +130,13 @@ function accountLogin(onError: (error: unknown) => void) {
   const login = signal<LoginPresentation | undefined>(undefined);
   const details = signal<AccountLoginDetails | undefined>(undefined);
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let generation = 0;
+  let disposed = false;
+  let firstBalance: ReturnType<typeof api.getAccountBalance> | undefined;
   let waiting: ((value: AccountLoginDetails | null) => void) | undefined;
   const stop = () => {
+    generation++;
+    firstBalance = undefined;
     if (timer !== undefined) clearTimeout(timer);
     timer = undefined;
     waiting?.(null);
@@ -148,31 +149,51 @@ function accountLogin(onError: (error: unknown) => void) {
     details.set(undefined);
     if (current) await api.cancelAccountLogin(current.id);
   };
-  cleanup(() => { void discard().catch(() => undefined); });
+  cleanup(() => {
+    disposed = true;
+    void discard().catch(() => undefined);
+  });
   return {
     login,
     details,
+    initialBalance(id: string) {
+      if (login()?.id !== id) return null;
+      return firstBalance ??= api.getAccountBalance({ kind: "login", id }).catch(() => null);
+    },
     /** Resolves with the account once signed in, or `null` when cancelled. */
     async authorize(profile: ConfidentialProfileInput): Promise<{ login: LoginPresentation; details: AccountLoginDetails } | null> {
-      await discard();
+      if (disposed) return null;
+      const previous = discard();
+      const attempt = generation;
+      await previous;
+      if (attempt !== generation) return null;
       const started = await api.beginAccountLogin(profile);
+      if (attempt !== generation) {
+        await api.cancelAccountLogin(started.id);
+        return null;
+      }
       login.set(started);
       const result = await new Promise<AccountLoginDetails | null>((resolve, reject) => {
         waiting = resolve;
         const poll = () => {
           timer = setTimeout(() => {
             api.pollAccountLogin(started.id).then((next) => {
-              if (login()?.id !== started.id) return;
+              if (attempt !== generation) return;
               if (next) { waiting = undefined; resolve(next); } else poll();
-            }, (error: unknown) => { waiting = undefined; reject(error); });
+            }, (error: unknown) => {
+              if (attempt !== generation) return;
+              waiting = undefined;
+              reject(error);
+            });
           }, 1_000);
         };
         poll();
       }).catch(async (error: unknown) => {
+        if (attempt !== generation) return null;
         await discard().catch(() => undefined);
         throw error;
       });
-      if (!result) return null;
+      if (!result || attempt !== generation) return null;
       details.set(result);
       return { login: started, details: result };
     },
@@ -196,7 +217,6 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
   const workspaceId = signal<number | undefined>(undefined);
   const funding = signal<AccountFunding | undefined>(undefined);
   const overflow = signal<boolean | undefined>(undefined);
-  const balance = signal<AccountBalance | null | undefined>(undefined);
   const ops = operation();
   const account = accountLogin((error) => ops.error.set(failure("Could not cancel the sign-in.", error)));
 
@@ -227,27 +247,24 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
     : savedWorkspaceId());
   const needsWorkspace = () => Boolean(authorized() && provider().workspaces && workspaces().length && chosenWorkspace() === undefined);
 
-  // The balance of the saved account, or of a new sign-in.
-  const loadBalance = (target: { kind: "login"; id: string } | { kind: "profile"; profileId: string }) =>
-    api.getAccountBalance(target).then((next) => { balance.set(next); return next; }, () => { balance.set(null); return null; });
-  /** Whose balance shows: a new sign-in's, or the saved account's; keyed so other edits keep it. */
-  const balanceTarget = computed(() => {
+  // The login flow and the summary share the first balance request for a new account.
+  const balanceTarget = computed((): AccountBalanceTarget | undefined => {
     const login = account.login();
-    if (authorized() && login) return `login:${login.id}`;
-    return savedAuth() && savedCredentialApplies() && original ? `profile:${original.id}` : undefined;
+    if (authorized() && login) return { kind: "login", id: login.id };
+    if (savedAuth() && savedCredentialApplies() && original) return { kind: "profile", profileId: original.id };
+    return undefined;
+  }, { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
+  const balances = resource(balanceTarget, async (target, { refetching }) => {
+    const result = target.kind === "login" && !refetching
+      ? await account.initialBalance(target.id)
+      : await api.getAccountBalance(target);
+    return { target, result };
   });
-  // Read now and every minute while shown, as the original account tools do.
+  const balance = () => balances()?.target === balanceTarget() ? balances()?.result : undefined;
   effect(() => {
-    const key = balanceTarget();
-    if (!key) return;
-    const [kind, id] = [key.slice(0, key.indexOf(":")), key.slice(key.indexOf(":") + 1)];
-    const target = kind === "login" ? { kind: "login" as const, id } : { kind: "profile" as const, profileId: id };
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const poll = () => {
-      void loadBalance(target).finally(() => { timer = setTimeout(poll, 60_000); });
-    };
-    untracked(poll);
-    return () => { if (timer !== undefined) clearTimeout(timer); timer = undefined; };
+    if (!balanceTarget() || balances.loading()) return;
+    const timer = setTimeout(balances.refetch, 60_000);
+    return () => clearTimeout(timer);
   });
 
   const chooseProvider = async (next: ServiceProvider) => {
@@ -266,7 +283,6 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
     workspaceId.set(undefined);
     funding.set(undefined);
     overflow.set(undefined);
-    balance.set(undefined);
   };
 
   const finish = async (saved: Promise<unknown>) => {
@@ -296,7 +312,7 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
     funding.set(undefined);
     overflow.set(undefined);
     const signedIn = await account.authorize(draft());
-    if (!signedIn) return;
+    if (!signedIn || account.login()?.id !== signedIn.login.id) return;
     const offered = signedIn.details.workspaces;
     if (workspace !== undefined) {
       if (!offered.some((item) => item.id === workspace)) {
@@ -309,8 +325,8 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
     // Ask when there is a workspace or a billing method to choose; otherwise save.
     if (provider().workspaces && offered.length > 1) return;
     if (draft().provider === "redpill") {
-      const next = await loadBalance({ kind: "login", id: signedIn.login.id });
-      if (next?.usedPercent != null) return;
+      const next = await account.initialBalance(signedIn.login.id);
+      if (account.login()?.id !== signedIn.login.id || next?.usedPercent != null) return;
     }
     await saveLogin(signedIn.login);
   };

@@ -1,10 +1,9 @@
 import { cleanup, colorScheme, Image, mount, Scroll, signal, Text, View, windowSize } from "nsh";
 import { Application, currentWindow, Window } from "nsh/desktop";
-import { Button as NavigationButton } from "nsh/base";
 import lightIcon from "./assets/app-icon-light.png";
 import darkIcon from "./assets/app-icon-dark.png";
-import { api, initialize, isWeb, navigate, notice, notify, page, pages, refresh, report, signIn, state, status } from "./session";
-import { Button, Card, Field, Icon, icons, Muted } from "./ui";
+import { api, initialize, isWeb, navigate, notice, notify, page, pages, refresh, report, retryConnection, signIn, state, status, titles } from "./session";
+import { Button, Card, Field, Icon, icons, Muted, PressTarget } from "./ui";
 import { ProtectionStatus } from "./pages/protection";
 import { DesktopMenus } from "./menus";
 import { cancelConfirmations } from "./confirm";
@@ -12,10 +11,9 @@ import { Overview } from "./Overview";
 import { Models } from "./Models";
 import { Agents } from "./Agents";
 import { Usage } from "./Usage";
-import { startUpdates } from "./settings/update-state";
+import { checks, startUpdates } from "./settings/update-state";
 import { Settings } from "./Settings";
 
-const titles = { overview: "Overview", agents: "Agents", usage: "Usage", models: "Models", settings: "Settings" };
 const compact = () => windowSize().width <= 620;
 const sidebarWidth = () => {
   const width = windowSize().width;
@@ -76,19 +74,19 @@ function Navigation() {
     <View style={{ width: sidebarWidth() }} class="gap-0.5 border-r border-sidebar-border bg-sidebar px-2 pt-3">
       <View class="mb-3 mx-1.5"><Brand /></View>
       <Each of={pages}>{(item) => (
-        <NavigationButton onPress={() => navigate(item())} selected={page() === item()} accessibilityLabel={titles[item()]}
-          class="h-(--height-nav) flex-row items-center gap-2.5 rounded-(--radius-nav) px-2.5 hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring"
+        <PressTarget onPress={() => navigate(item())} selected={page() === item()} accessibilityLabel={titles[item()]}
+          class="h-(--height-nav) flex-row items-center gap-2.5 rounded-(--radius-nav) px-2.5 hover:bg-sidebar-accent"
           classList={{ "bg-sidebar-accent": page() === item(), "justify-center": compact() }}>
           <Icon source={navigationIcons[item()]} />
           <If when={!compact()}><Text class="text-sm text-foreground" classList={{ "font-semibold": page() === item() }}>{titles[item()]}</Text></If>
-        </NavigationButton>
+        </PressTarget>
       )}</Each>
     </View>
   );
 }
 
 function Workspace() {
-  cleanup(startUpdates());
+  cleanup(startUpdates(api, checks()));
   cleanup(cancelConfirmations);
   if (!isWeb) {
     const win = currentWindow();
@@ -143,9 +141,7 @@ function App() {
   cleanup(() => dispose());
   const retry = () => {
     dispose();
-    notify("");
-    status.set("loading");
-    dispose = initialize();
+    dispose = retryConnection();
   };
   return (
     <View class="flex-1 bg-background">

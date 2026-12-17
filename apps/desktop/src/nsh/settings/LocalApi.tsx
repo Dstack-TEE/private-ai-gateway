@@ -5,8 +5,8 @@ import { Button, Card } from "../ui";
 import { DEFAULT_LOCAL_API_CONFIG } from "../../shared/contracts";
 import { maskClientKey } from "../../shared/lib/format";
 import { listenerDraft, listenerPort, localAddressKind } from "../../shared/lib/local-api-config";
-import { Code, confirm, failure, followSaved, List, Notice, operation, Row } from "./controls";
-import { ListenerFields } from "./Listener";
+import { Code, confirm, failure, List, Notice, operation, Row } from "./controls";
+import { ListenerFields, listenerForm } from "./Listener";
 
 const LOCAL_API_MIN_PORT = 1024;
 
@@ -20,10 +20,7 @@ export function LocalApi(): JSX.Element {
   void loadKey();
   cleanup(api.onClientKeyChange((available) => { if (available) void loadKey(); else clientKey.set(""); }));
 
-  const draft = signal(listenerDraft(state().localApi));
-  // A change saved elsewhere (CLI, settings file, reset) replaces the form;
-  // other state updates keep what the user is typing.
-  followSaved(() => state().localApi, (saved) => draft.set(listenerDraft(saved)));
+  const draft = listenerForm(() => state().localApi);
   const saving = operation();
   const frozen = () => state().status === "verifying";
 

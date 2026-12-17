@@ -38,7 +38,7 @@ export interface Backend {
   distributionCapabilities: DistributionCapabilities;
   /** Only the web UI has one. */
   session: WebSession | undefined;
-
+  dispose?(): void;
 }
 
 export function createDesktopApi(transport: UiTransport, { presentAccountLogin, ...platform }: UiPlatform): DesktopApi {

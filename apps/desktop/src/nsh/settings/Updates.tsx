@@ -1,8 +1,8 @@
 import { signal, Text, View } from "nsh";
 import type { JSX } from "nsh";
-import { Button as PressTarget, Collapsible } from "nsh/base";
+import { Collapsible } from "nsh/base";
 import { api, capabilities, isWeb, notify, refresh, report, state } from "../session";
-import { Button, Icon, icons, Segmented } from "../ui";
+import { Button, Icon, icons, Segmented, PressTarget } from "../ui";
 import type { AboutLink, CliRegistration } from "../../shared/contracts";
 
 /** The product name the desktop shell is packaged with (`src-tauri/tauri.conf.json`). */
@@ -133,7 +133,7 @@ export function Advanced(): JSX.Element {
       </List>
     }>
       <PressTarget expanded={open()} onPress={() => open.set(!open())}
-        class="mb-2 h-9 flex-row items-center gap-1.5 self-start rounded-4xl px-2.5 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring">
+        class="mb-2 h-9 flex-row items-center gap-1.5 self-start rounded-4xl px-2.5 hover:bg-muted">
         <View class={open() ? "rotate-90" : ""}><Icon source={icons.chevronRight} size={15} /></View>
         <Text class="text-sm font-medium text-foreground">Advanced</Text>
       </PressTarget>

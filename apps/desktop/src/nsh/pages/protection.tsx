@@ -3,7 +3,8 @@ import { api, navigate, refresh, report, state } from "../session";
 import { Button, Icon, icons, Muted, Switch, TONE_TEXT } from "../ui";
 import { elapsed } from "./format";
 
-export const protectionPending = signal(false);
+const pending = signal(false);
+export const protectionPending = () => pending();
 
 export async function toggleProtection() {
   const { action } = state().protection;
@@ -12,7 +13,7 @@ export async function toggleProtection() {
     navigate("settings", "profile-setup");
     return;
   }
-  protectionPending.set(true);
+  pending.set(true);
   try {
     if (action.operation === "stop") await api.stop();
     else await api.start(state().config);
@@ -20,7 +21,7 @@ export async function toggleProtection() {
   } catch (error) {
     report(error);
   } finally {
-    protectionPending.set(false);
+    pending.set(false);
   }
 }
 
