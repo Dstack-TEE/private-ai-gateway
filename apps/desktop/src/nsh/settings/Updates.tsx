@@ -1,6 +1,6 @@
 import { signal, Text, View } from "nsh";
 import type { JSX } from "nsh";
-import { Button as PressTarget } from "nsh/base";
+import { Button as PressTarget, Collapsible } from "nsh/base";
 import { api, capabilities, isWeb, notify, refresh, report, state } from "../session";
 import { Button, Icon, icons, Segmented } from "../ui";
 import type { AboutLink, CliRegistration } from "../../shared/contracts";
@@ -116,27 +116,28 @@ export function Advanced(): JSX.Element {
   });
   const open = signal(false);
   return <View class="mt-5">
-    <PressTarget expanded={open()} onPress={() => open.set(!open())}
-      class="mb-2 h-9 flex-row items-center gap-1.5 self-start rounded-4xl px-2.5 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring">
-      <View class={open() ? "rotate-90" : ""}><Icon source={icons.chevronRight} size={15} /></View>
-      <Text class="text-sm font-medium text-foreground">Advanced</Text>
-    </PressTarget>
-    <If when={open()}>
-    <List>
-      <If when={capabilities.nativeUpdates}><ChannelRow /></If>
-      <If when={capabilities.cliRegistration}><CliCommand /></If>
-      <If when={state().configFiles.configPath}>
-        {(path) => <Row title="Settings file" description={`${path()}. API keys and the web UI password are in credentials.toml beside it.`}>
-          <Button label="Copy Path" onPress={() => void api.copyText(path()).then(() => notify("Path copied"), (error: unknown) => ops.error.set(failure("Could not copy the path.", error)))} />
-          <If when={!isWeb}>
-            <Button label="Show in Folder" onPress={() => void api.revealSettingsFile().catch((error: unknown) => ops.error.set(failure("Could not show the settings file.", error)))} />
-          </If>
-        </Row>}
-      </If>
-      <Link action title={ops.busy() ? "Exporting diagnostics" : "Export diagnostics"} disabled={ops.busy()} onPress={() => void ops.run(() => api.saveDiagnosticsExport())} />
-      <Link action title="Reset settings" disabled={locked() || ops.busy()} onPress={() => void resetSettings()} />
-    </List>
-    </If>
+    <Collapsible open={open()} content={
+      <List>
+        <If when={capabilities.nativeUpdates}><ChannelRow /></If>
+        <If when={capabilities.cliRegistration}><CliCommand /></If>
+        <If when={state().configFiles.configPath}>
+          {(path) => <Row title="Settings file" description={`${path()}. API keys and the web UI password are in credentials.toml beside it.`}>
+            <Button label="Copy Path" onPress={() => void api.copyText(path()).then(() => notify("Path copied"), (error: unknown) => ops.error.set(failure("Could not copy the path.", error)))} />
+            <If when={!isWeb}>
+              <Button label="Show in Folder" onPress={() => void api.revealSettingsFile().catch((error: unknown) => ops.error.set(failure("Could not show the settings file.", error)))} />
+            </If>
+          </Row>}
+        </If>
+        <Link action title={ops.busy() ? "Exporting diagnostics" : "Export diagnostics"} disabled={ops.busy()} onPress={() => void ops.run(() => api.saveDiagnosticsExport())} />
+        <Link action title="Reset settings" disabled={locked() || ops.busy()} onPress={() => void resetSettings()} />
+      </List>
+    }>
+      <PressTarget expanded={open()} onPress={() => open.set(!open())}
+        class="mb-2 h-9 flex-row items-center gap-1.5 self-start rounded-4xl px-2.5 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring">
+        <View class={open() ? "rotate-90" : ""}><Icon source={icons.chevronRight} size={15} /></View>
+        <Text class="text-sm font-medium text-foreground">Advanced</Text>
+      </PressTarget>
+    </Collapsible>
     <Notice text={ops.error()} />
   </View>;
 }

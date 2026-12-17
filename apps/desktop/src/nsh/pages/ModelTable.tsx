@@ -1,5 +1,5 @@
 import { Text, View, type JSX } from "nsh";
-import { Button as BaseButton } from "nsh/base";
+import { Button as BaseButton, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "nsh/base";
 import type { ModelSummary } from "../../shared/contracts";
 import { Badge, IconButton, icons, StateLabel } from "../ui";
 import { formatCalendarDate } from "./format";
@@ -16,15 +16,17 @@ interface ModelTableProps {
 
 export function ModelTable(props: ModelTableProps) {
   return (
-    <View role="table" accessibilityLabel={props.label}>
-      <HeaderRow columns={props.columns} />
-      <Each of={props.models} key={(model) => model.id}>
-        {(model) => (
-          <ModelRow model={model()} columns={props.columns} copied={props.isCopied(model().id)}
-            onCopy={() => props.onCopy(model().id)} onOpen={() => props.onOpen(model())} />
-        )}
-      </Each>
-    </View>
+    <Table accessibilityLabel={props.label}>
+      <TableHeader><HeaderRow columns={props.columns} /></TableHeader>
+      <TableBody>
+        <Each of={props.models} key={(model) => model.id}>
+          {(model) => (
+            <ModelRow model={model()} columns={props.columns} copied={props.isCopied(model().id)}
+              onCopy={() => props.onCopy(model().id)} onOpen={() => props.onOpen(model())} />
+          )}
+        </Each>
+      </TableBody>
+    </Table>
   );
 }
 
@@ -34,22 +36,24 @@ const SECONDARY = "@max-[640px]/models:hidden";
 
 function HeaderRow(props: { columns: ModelColumn[] }): JSX.Element {
   return (
-    <View role="row" class="flex-row items-center px-2 py-1.5">
-      <Text role="columnheader" class="min-w-0 flex-1 text-xs font-medium text-muted-foreground">Model</Text>
+    <TableRow class="items-center px-2 py-1.5">
+      <TableHead class="min-w-0 flex-1"><Text class="text-xs font-medium text-muted-foreground">Model</Text></TableHead>
       <Each of={props.columns} key={(column) => column.label}>
         {(column) => (
-          <Text role="columnheader" class={`w-24 px-2 text-right text-xs font-medium text-muted-foreground ${column().secondary ? SECONDARY : ""}`}>{column().label}</Text>
+          <TableHead class={`w-24 px-2 ${column().secondary ? SECONDARY : ""}`}>
+            <Text class="text-right text-xs font-medium text-muted-foreground">{column().label}</Text>
+          </TableHead>
         )}
       </Each>
-    </View>
+    </TableRow>
   );
 }
 
 function ModelRow(props: { model: ModelSummary; columns: ModelColumn[]; copied: boolean; onCopy: () => void; onOpen: () => void }): JSX.Element {
   const lifecycle = () => modelLifecycle(props.model);
   return (
-    <View role="row" class="flex-row items-center rounded-lg border-t border-border px-2 py-2.5 hover:bg-accent/60">
-      <View role="cell" class="min-w-0 flex-1 flex-row items-center gap-1">
+    <TableRow class="items-center rounded-lg border-t border-border px-2 py-2.5 hover:bg-accent/60">
+      <TableCell class="min-w-0 flex-1 flex-row items-center gap-1">
         <BaseButton
           accessibilityLabel={`${displayName(props.model)}. View details`}
           onPress={props.onOpen}
@@ -68,16 +72,16 @@ function ModelRow(props: { model: ModelSummary; columns: ModelColumn[]; copied: 
           <Text class="truncate font-mono text-xs text-muted-foreground">{props.model.id}</Text>
         </BaseButton>
         <IconButton ghost size="xs" label={`Copy ${props.model.id}`} icon={props.copied ? icons.check : icons.copy} onPress={props.onCopy} />
-      </View>
+      </TableCell>
       <Each of={props.columns} key={(column) => column.label}>
         {(column) => (
-          <View role="cell" class={`${FIGURE} ${column().secondary ? SECONDARY : ""}`}>
+          <TableCell class={`${FIGURE} ${column().secondary ? SECONDARY : ""}`}>
             <Text class={column().value(props.model) ? "text-right text-sm text-foreground" : "text-right text-sm text-muted-foreground/60"} style={{ fontVariant: ["tabular-nums"] }}>
               {column().value(props.model) ?? "—"}
             </Text>
-          </View>
+          </TableCell>
         )}
       </Each>
-    </View>
+    </TableRow>
   );
 }
