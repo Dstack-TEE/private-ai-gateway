@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, Image, mount, Scroll, signal, Text, View, windowSize } from "nsh";
+import { cleanup, colorScheme, Image, mount, Scroll, type JSX, signal, Text, View, windowSize } from "nsh";
 import { Application, currentWindow, Window } from "nsh/desktop";
 import lightIcon from "./assets/app-icon-light.png";
 import darkIcon from "./assets/app-icon-dark.png";
@@ -85,6 +85,22 @@ function Navigation() {
   );
 }
 
+function PageContent(props: { children: JSX.Element }) {
+  return (
+    <Scroll class="flex-1">
+      <View class="gap-4 px-3 py-4 md:px-5">
+        <If when={state().backendConnected === false}>
+          <Card title="Background service unavailable">
+            <Muted text={state().error ?? "Reconnect to refresh the proxy status."} />
+            <Button label="Reconnect" onPress={() => void api.startBackendService().then(refresh).catch(report)} />
+          </Card>
+        </If>
+        {props.children}
+      </View>
+    </Scroll>
+  );
+}
+
 function Workspace() {
   cleanup(startUpdates(api, checks()));
   cleanup(cancelConfirmations);
@@ -105,21 +121,11 @@ function Workspace() {
           <If when={page() !== "overview"}><ProtectionStatus /></If>
         </View>
         <Banner />
-        <Scroll class="flex-1">
-          <View class="gap-4 px-3 py-4 md:px-5">
-          <If when={state().backendConnected === false}>
-            <Card title="Background service unavailable">
-              <Muted text={state().error ?? "Reconnect to refresh the proxy status."} />
-              <Button label="Reconnect" onPress={() => void api.startBackendService().then(refresh).catch(report)} />
-            </Card>
-          </If>
-          <If when={page() === "overview"}><Overview /></If>
-          <If when={page() === "agents"}><Agents /></If>
-          <If when={page() === "usage"}><Usage /></If>
-          <If when={page() === "models"}><Models /></If>
-          <If when={page() === "settings"}><Settings /></If>
-          </View>
-        </Scroll>
+        <If when={page() === "overview"}><PageContent><Overview /></PageContent></If>
+        <If when={page() === "agents"}><PageContent><Agents /></PageContent></If>
+        <If when={page() === "usage"}><PageContent><Usage /></PageContent></If>
+        <If when={page() === "models"}><PageContent><Models /></PageContent></If>
+        <If when={page() === "settings"}><PageContent><Settings /></PageContent></If>
       </View>
     </View>
   );

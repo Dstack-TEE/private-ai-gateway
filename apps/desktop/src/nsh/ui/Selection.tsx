@@ -19,7 +19,7 @@ interface SelectionProps<T extends string> {
 
 export function Segmented<T extends string>(props: SelectionProps<T>): JSX.Element {
   return (
-    <RadioGroup accessibilityLabel={props.label} class="flex-row flex-wrap self-start rounded-(--radius-control) bg-selection p-0.5">
+    <RadioGroup accessibilityLabel={props.label} class="max-w-full flex-row flex-wrap self-start rounded-(--radius-control) bg-selection p-0.5">
       <Each of={props.options} key={(option) => option.value}>
         {(option) => (
           <Radio

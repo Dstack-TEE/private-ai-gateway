@@ -2,19 +2,13 @@ import { resolve, sep } from "node:path";
 import { expect, test } from "@playwright/test";
 import { LOADING_STATE } from "../../src/shared/contracts.generated.ts";
 
-test("closing the editor cancels delayed login and balance work", async ({ page }) => {
+async function serveApp(page, overrides = {}) {
   const site = resolve(import.meta.dirname, "../../runtime/web-dist");
-  const login = Promise.withResolvers();
-  const balance = Promise.withResolvers();
-  const cancelled = [];
-  let starts = 0;
-  let polls = 0;
-  let reads = 0;
-  let saves = 0;
   const state = {
     ...LOADING_STATE, backendConnected: true,
     protection: { ...LOADING_STATE.protection, phase: "stopped", title: "Not protected",
       action: { ...LOADING_STATE.protection.action, enabled: true } },
+    ...overrides,
   };
   await page.route("https://pap.test/**", async (route) => {
     const { pathname } = new URL(route.request().url());
@@ -31,6 +25,44 @@ test("closing the editor cancels delayed login and balance work", async ({ page 
       case "get_appearance": return reply("system");
       case "get_launch_preferences": return reply({});
       case "get_update_notice": return reply({ installation: "manual", currentVersion: "0.15.0", version: null, commands: [] });
+      default: return route.fallback();
+    }
+  });
+}
+
+test("changing pages resets scroll and keeps every model filter reachable on a phone", async ({ page }) => {
+  const models = ["chat", "image", "embeddings", "speech", "transcription", "rerank", "decisions"].map((kind) => ({
+    id: "example/" + kind, name: kind, kind, inputModalities: ["text"], outputModalities: ["text"], capabilities: [],
+  }));
+  await serveApp(page, { catalog: { revision: "one", fetchedAt: 1, models, removed: [] } });
+  await page.setViewportSize({ width: 390, height: 650 });
+  await page.goto("https://pap.test/settings");
+  const general = page.getByText("General", { exact: true });
+  await expect(general).toBeInViewport();
+  await page.mouse.move(240, 360);
+  await page.mouse.wheel(0, 1200);
+  await expect(general).not.toBeInViewport();
+  await page.getByRole("button", { name: "Models", exact: true }).click();
+  await expect(page.getByText("Catalog", { exact: true })).toBeInViewport();
+  const rerank = page.getByRole("radio", { name: "Rerank", exact: true });
+  await expect(rerank).toBeInViewport({ ratio: 1 });
+  await rerank.click();
+  await expect(page.getByRole("table")).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Copy example/rerank" })).toBeVisible();
+});
+
+test("closing the editor cancels delayed login and balance work", async ({ page }) => {
+  const login = Promise.withResolvers();
+  const balance = Promise.withResolvers();
+  const cancelled = [];
+  let starts = 0;
+  let polls = 0;
+  let reads = 0;
+  let saves = 0;
+  await page.route("https://pap.test/api/rpc/*", async (route) => {
+    const method = new URL(route.request().url()).pathname.split("/").at(-1);
+    const reply = (result) => route.fulfill({ json: { result } });
+    switch (method) {
       case "begin_account_login": {
         const id = ++starts;
         if (id === 1) await login.promise;
@@ -53,6 +85,7 @@ test("closing the editor cancels delayed login and balance work", async ({ page 
     }
   });
 
+  await serveApp(page);
   const button = (name) => page.getByRole("button", { name, exact: true });
   await page.goto("https://pap.test/settings?section=profile-setup");
   await button("Sign In to RedPill").click();
