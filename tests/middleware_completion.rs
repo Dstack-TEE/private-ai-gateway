@@ -1049,6 +1049,52 @@ async fn cache_salt_failover_uses_each_selected_providers_partition() {
 }
 
 #[tokio::test]
+async fn streaming_fallback_hoists_developer_only_for_the_opted_in_route() {
+    let (control_url, posts) = spawn_control_capturing(
+        200,
+        json!({
+            "allow": true, "userId": 7, "organizationId": 11, "workspaceId": 13,
+            "candidates": [
+                {"routeId": "first:gpt-test", "format": "openai"},
+                {"routeId": "second:gpt-test", "format": "openai", "hoistSystemMessages": true}
+            ]
+        }),
+    )
+    .await;
+    let (service, requests) = cache_salt_service(
+        &[
+            ("first:gpt-test", None, 429),
+            ("second:gpt-test", None, 200),
+        ],
+        None,
+        true,
+        ProviderFormat::Openai,
+    );
+    let mut input = chat_input();
+    input.stream = true;
+    input.params["stream"] = json!(true);
+    input.params["messages"] = json!([
+        {"role": "developer", "content": "Use short answers."},
+        {"role": "user", "content": "hi"}
+    ]);
+    input.received_body = serde_json::to_vec(&input.params).unwrap().into();
+    let mut expected = input.params["messages"].clone();
+
+    let response = middleware(control_url)
+        .handle_completion(&service, input)
+        .await;
+    assert_eq!(response.status(), 200);
+    let (_, body) = raw_body(response).await;
+    assert_eq!(sse_events(&body)[0]["choices"][0]["delta"]["content"], "hi");
+    assert_post_sequence(&posts, &[429, 200]).await;
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].body["messages"], expected);
+    expected[0]["role"] = json!("system");
+    assert_eq!(requests[1].body["messages"], expected);
+}
+
+#[tokio::test]
 async fn cache_salt_direct_http_topology_preserves_caller_fields() {
     use axum::{body::Body, http::Request};
     use private_ai_gateway::http::build_router;
