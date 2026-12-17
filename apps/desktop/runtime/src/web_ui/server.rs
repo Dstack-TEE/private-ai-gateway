@@ -890,6 +890,16 @@ mod tests {
             )
         };
         let root = get("/").await;
+        let sources = root.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .find_map(|part| part.trim().strip_prefix("img-src "))
+            .expect("an img-src directive");
+        let expected = ["'self'", "blob:", "data:"]
+            .into_iter()
+            .chain(desktop_core::account::IMAGE_SOURCES);
+        assert!(sources.split_whitespace().eq(expected));
         let (status, content_type) = (
             root.status(),
             root.headers().get(header::CONTENT_TYPE).cloned(),
