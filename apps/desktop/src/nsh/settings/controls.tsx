@@ -92,12 +92,12 @@ export function SectionTitle(props: { title: string; detail?: string }): JSX.Ele
 
 /** A card of rows divided by separators, as the original `SettingsList`. */
 export function List(props: { children?: JSX.Element }): JSX.Element {
-  return <View class="w-full overflow-hidden rounded-2xl border border-border bg-card">{props.children}</View>;
+  return <View class="w-full overflow-hidden rounded-(--radius-group) border border-border bg-card">{props.children}</View>;
 }
 
 /** A row of a `List`: title and description, controls at the end (`SettingsItem`). */
 export function Row(props: { title: string; description?: string; children?: JSX.Element }): JSX.Element {
-  return <View class="min-h-13 flex-row flex-wrap items-center gap-3.5 border-b border-border px-4 py-2.5 last:border-b-0">
+  return <View class="min-h-(--height-row) flex-row flex-wrap items-center gap-3.5 border-b border-border px-4 py-2.5 last:border-b-0">
     <View class="min-w-40 flex-1 gap-1">
       <Text class="text-sm font-medium text-card-foreground">{props.title}</Text>
       <If when={Boolean(props.description)}><Text class="select-text text-sm text-muted-foreground">{props.description ?? ""}</Text></If>
@@ -113,7 +113,7 @@ export function Link(props: { title: string; description?: string; external?: bo
     accessibilityLabel={props.title}
     disabled={props.disabled}
     onPress={() => props.onPress()}
-    class="min-h-13 flex-row items-center gap-3.5 border-b border-border px-4 py-2.5 last:border-b-0 hover:bg-muted focus-visible:bg-muted disabled:opacity-50"
+    class="min-h-(--height-row) flex-row items-center gap-3.5 border-b border-border px-4 py-2.5 last:border-b-0 hover:bg-muted focus-visible:bg-muted disabled:opacity-50"
   >
     <View class="min-w-0 flex-1 gap-1">
       <Text class="text-sm font-medium text-card-foreground">{props.title}</Text>

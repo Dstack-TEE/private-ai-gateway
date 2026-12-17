@@ -39,7 +39,7 @@ export function ListenerFields<Draft extends ListenerDraft>(props: {
         items={suggestions().map((address) => ({ value: address, title: nameOf(address) ? `${address} · ${nameOf(address)}` : address }))}
         value={suggestions().includes(props.value.listenAddress) ? props.value.listenAddress : null}
         onChange={({ value }) => { if (value) update("listenAddress", value); }}
-        trigger={<View class="h-9 flex-row items-center rounded-full border border-input bg-muted px-3 hover:bg-accent"><Text class="text-sm text-foreground">Choose…</Text></View>}
+        trigger={<View class="h-9 flex-row items-center rounded-(--radius-control) border border-input bg-muted px-3 hover:bg-accent"><Text class="text-sm text-foreground">Choose…</Text></View>}
         popupClass="rounded-lg border border-border bg-card shadow-lg"
         itemClass="px-3 py-1.5 text-sm text-card-foreground hover:bg-muted"
       />

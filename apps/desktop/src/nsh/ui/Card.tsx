@@ -46,7 +46,7 @@ export function Section(props: { title: string; detail?: string; children?: JSX.
         <Text role="header" class="text-sm font-semibold text-foreground">{props.title}</Text>
         <If when={props.detail}><Text class="text-xs text-muted-foreground">{props.detail}</Text></If>
       </View>
-      <View class="overflow-hidden rounded-2xl border border-border bg-card">{props.children}</View>
+      <View class="overflow-hidden rounded-(--radius-group) border border-border bg-card">{props.children}</View>
     </View>
   );
 }

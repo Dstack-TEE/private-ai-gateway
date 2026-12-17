@@ -273,7 +273,7 @@ function LocalApiPanel(props: { token?: string; visible: boolean; onToggle: () =
 
 function CopyRow(props: { title: string; value?: string; shown?: string; copied: boolean; onCopy: (value: string) => void; children?: JSX.Element }): JSX.Element {
   return (
-    <View class="min-h-14 flex-row items-center gap-2 rounded-2xl bg-muted/70 px-3 py-2">
+    <View class="min-h-14 flex-row items-center gap-2 rounded-(--radius-group) bg-muted/70 px-3 py-2">
       <BaseButton
         accessibilityLabel={props.value ? `Copy ${props.title}` : `${props.title} unavailable`}
         disabled={!props.value}

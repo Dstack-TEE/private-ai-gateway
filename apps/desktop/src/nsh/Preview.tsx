@@ -2,6 +2,7 @@ import { colorScheme, mount, Scroll, setColorScheme, signal, Text, View } from "
 import type { ModelSummary } from "../shared/contracts";
 import { ModelTable } from "./pages/ModelTable";
 import { modelColumns } from "./pages/models";
+import { applyPlatformTheme, currentPlatform, type AppearancePlatform } from "./ui/platform-theme";
 import { Window } from "nsh/desktop";
 import {
   Badge, Button, Card, CardHeader, Detail, Divider, Empty, Field, IconButton, icons, Label,
@@ -15,6 +16,8 @@ const example: ModelSummary = {
 
 // Separate NSH entry point. All interactions are local to this preview.
 function Preview() {
+  const target = signal<AppearancePlatform>(currentPlatform);
+  applyPlatformTheme(currentPlatform);
   const name = signal("Personal");
   const provider = signal("redpill");
   const enabled = signal(true);
@@ -37,6 +40,13 @@ function Preview() {
             { value: "dark", label: "Dark", icon: icons.moon },
           ]} />
         </View>
+        <Segmented<AppearancePlatform> label="Platform" value={target()} options={[
+          { value: "web", label: "Web" }, { value: "macos", label: "macOS" },
+          { value: "windows", label: "Windows" }, { value: "linux", label: "Linux" },
+        ]} onChange={(next) => {
+          applyPlatformTheme(next);
+          target.set(next);
+        }} />
         <Card>
           <CardHeader title="Actions" action={<IconButton label="Open settings" icon={icons.settings} onPress={open} />} />
           <View class="flex-row flex-wrap items-center gap-2">

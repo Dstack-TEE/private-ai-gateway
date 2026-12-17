@@ -2,6 +2,7 @@
   "extends": "./.nsh/tsconfig.json",
   "compilerOptions": {
     "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
     "lib": ["ES2023", "ESNext.Disposable", "DOM", "DOM.Iterable"],
     "noUnusedLocals": true
   },

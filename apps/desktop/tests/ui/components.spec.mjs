@@ -13,14 +13,18 @@ test.beforeEach(async ({ page }) => {
   await expect(page.getByRole("heading", { name: "PAP components" })).toBeVisible();
 });
 
-for (const theme of ["Light", "Dark"]) {
-  test(`components in ${theme} mode`, async ({ page }) => {
-    const option = page.getByRole("radio", { name: theme });
-    await option.click();
-    await expect(option).toBeChecked();
-    await page.mouse.move(0, 0);
-    await expect(page).toHaveScreenshot(`components-${theme.toLowerCase()}.png`);
-  });
+for (const platform of ["Web", "macOS", "Windows", "Linux"]) {
+  for (const theme of ["Light", "Dark"]) {
+    test(`${platform} components in ${theme} mode`, async ({ page }) => {
+      for (const name of [platform, theme]) {
+        const option = page.getByRole("radio", { name, exact: true });
+        await option.click();
+        await expect(option).toBeChecked();
+      }
+      await page.mouse.move(0, 0);
+      await expect(page).toHaveScreenshot(`${platform}-${theme}.png`.toLowerCase());
+    });
+  }
 }
 
 test("keyboard, form values and modal dismissal at narrow width", async ({ page }) => {

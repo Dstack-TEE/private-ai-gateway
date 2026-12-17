@@ -55,7 +55,7 @@ function AgentAttention(props: { agent: AgentStatus; message: string; disabled: 
       </BaseButton>
       <If when={open()}>
         <Dialog open accessibilityLabel={title()} onOpenChange={({ open }) => { if (!open) close(); }}
-          class="m-auto w-[94%] max-w-md gap-4 rounded-4xl bg-card p-6 shadow-md" backdropClass="bg-black/40">
+          class="m-auto w-[94%] max-w-md gap-4 rounded-(--radius-dialog) bg-card p-6 shadow-md" backdropClass="bg-black/40">
           <Text role="header" class="text-base font-medium text-foreground">{title()}</Text>
           <Text class="select-text text-sm text-muted-foreground">{props.message}</Text>
           <View class="flex-row flex-wrap justify-end gap-2">

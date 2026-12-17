@@ -11,7 +11,7 @@ export function Sheet(props: { open: boolean; title: string; description?: strin
       presentation="formSheet"
       accessibilityLabel={props.title}
       onOpenChange={({ open }) => { if (!open) props.onClose(); }}
-      class="m-auto h-[85%] max-h-[700px] w-[94%] max-w-xl rounded-4xl bg-card shadow-md"
+      class="m-auto h-[85%] max-h-[700px] w-[94%] max-w-xl rounded-(--radius-dialog) bg-card shadow-md"
       backdropClass="bg-neutral-950/40"
     >
       <View class="flex-1 gap-4 p-6">

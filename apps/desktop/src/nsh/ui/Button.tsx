@@ -14,7 +14,7 @@ const FOCUS = "focus-visible:border-ring focus-visible:ring-3 focus-visible:ring
 const VARIANT: Record<ButtonVariant, string> = {
   primary: "bg-primary hover:bg-primary-hover",
   danger: "bg-destructive/10 hover:bg-destructive/20 dark:bg-destructive/20 dark:hover:bg-destructive/30",
-  outline: "border-border bg-background hover:bg-muted dark:bg-transparent dark:hover:bg-input/30",
+  outline: "border-border bg-control hover:bg-control-hover shadow-xs",
   link: "",
   ghost: "hover:bg-muted dark:hover:bg-muted/50",
 };
@@ -31,7 +31,7 @@ const ICON_COLOR = { primary: "primary-foreground", danger: "destructive", outli
 
 const SIZE: Record<ButtonSize, string> = {
   xs: "h-6 gap-1 px-2.5",
-  sm: "h-8 gap-1 px-3",
+  sm: "h-(--height-button) gap-1 px-3",
   md: "h-9 gap-1.5 px-3",
 };
 
@@ -61,7 +61,7 @@ export function Button(props: {
       disabled={props.disabled || props.loading}
       busy={props.loading}
       onPress={() => props.onPress()}
-      class={`group min-w-0 shrink-0 flex-row items-center justify-center rounded-full border border-transparent disabled:opacity-50 ${FOCUS} ${SIZE[size()]} ${VARIANT[variant()]}`}
+      class={`group min-w-0 shrink-0 flex-row items-center justify-center rounded-(--radius-control) border border-transparent disabled:opacity-50 ${FOCUS} ${SIZE[size()]} ${VARIANT[variant()]}`}
     >
       <If when={props.loading} else={<If when={props.icon}>{(icon) => <Icon source={icon()} size={iconSize()} color={iconColor()} />}</If>}>
         <View class="animate-spin motion-reduce:animate-none">

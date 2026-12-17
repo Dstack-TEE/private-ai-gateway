@@ -70,7 +70,7 @@ export function LocalApiExamples(props: { token?: string; visible: boolean; onCl
             onPress={() => { const code = examples()?.copied; if (code) void copy(code, true); }}
           />
         </View>
-        <View class="rounded-2xl border border-border bg-muted/50">
+        <View class="rounded-(--radius-group) border border-border bg-muted/50">
           <Text class="select-text p-4 font-mono text-xs leading-relaxed text-foreground">{examples()?.shown ?? "Local API example unavailable."}</Text>
         </View>
         <If when={!props.token}>

@@ -214,9 +214,9 @@ to embed the site. See [Web UI](docs/cli.md#web-ui) for sign-in and
 
 ## Native Shell components
 
-Screens import shared controls from `src/nsh/ui`. The controls use `nsh/base` for keyboard, focus and accessibility behavior. Reuse the icon registry in `ui/icons.ts` and semantic tokens in `src/nsh/theme.json`. The theme extends NSH's neutral palette for both appearances. Keep API calls in the screens and their domain helpers.
+Screens import shared controls from `src/nsh/ui`. The controls use `nsh/base` for keyboard, focus and accessibility behavior. Reuse the icon registry in `ui/icons.ts` and semantic tokens in `src/nsh/theme.json`. The manifest supplies the Web theme. On desktop, `ui/platform-theme.ts` applies the platform's color, typography and control dimensions for both appearances. The app shell uses a unified toolbar on macOS, a navigation marker on Windows and grouped lists with GNOME proportions on Linux. Keep API calls in the screens and their domain helpers.
 
-Run `npm run dev:ui` from `apps/desktop` to open the standalone component preview. The root `Preview.tsx` entry loads the same manifest and theme as the application. Its examples use local state and work independently of the service. Add examples for new controls and states in `src/nsh/Preview.tsx`.
+Run `npm run dev:ui` from `apps/desktop` to open the standalone component preview. The root `Preview.tsx` entry loads the same manifest and theme as the application. Use the platform and appearance selectors to compare all eight combinations. The preview renders the shared components in Chromium during CI. Verify window materials and title bars in the desktop application. The examples use local state and work independently of the service. Add examples for new controls and states in `src/nsh/Preview.tsx`.
 
 ## Verification
 
@@ -239,7 +239,7 @@ committed file is stale.
 
 The Rust suites cover protocol verification, local proxy behavior, lifecycle,
 configuration transactions, recovery, usage, and native command boundaries.
-Run `npm run test:ui` with the Chromium build for the locked Playwright version. The tests package the preview, compare light and dark screenshots, and exercise keyboard selection, form controls and dialog dismissal at phone width. The desktop workflow uses the pinned Playwright Noble image to keep fonts and browser versions reproducible. For intentional changes, run `npm run test:ui -- --update-snapshots` in that environment and inspect both screenshots in `tests/ui/screenshots` before committing. The WebKit sign-in check runs against the packaged application under its Content Security Policy.
+Run `npm run test:ui` with the Chromium build for the locked Playwright version. The tests package the preview, compare eight platform and appearance screenshots, and exercise keyboard selection, form controls and dialog dismissal at phone width. The desktop workflow uses the pinned Playwright Noble image to keep fonts and browser versions reproducible. For intentional changes, run `npm run build:ui` first. In the workflow’s Playwright image, mount `apps/desktop` as the working directory and run `node_modules/.bin/playwright test --config tests/ui/playwright.config.mjs --update-snapshots`. Inspect the changes in `tests/ui/screenshots` before committing. The WebKit sign-in check runs against the packaged application under its Content Security Policy.
 
 ## Profiles And Credentials
 

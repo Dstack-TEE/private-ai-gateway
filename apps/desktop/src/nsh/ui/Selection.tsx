@@ -19,7 +19,7 @@ interface SelectionProps<T extends string> {
 
 export function Segmented<T extends string>(props: SelectionProps<T>): JSX.Element {
   return (
-    <RadioGroup accessibilityLabel={props.label} class="flex-row flex-wrap self-start rounded-full bg-muted p-1">
+    <RadioGroup accessibilityLabel={props.label} class="flex-row flex-wrap self-start rounded-(--radius-control) bg-selection p-0.5">
       <Each of={props.options} key={(option) => option.value}>
         {(option) => (
           <Radio
@@ -30,7 +30,7 @@ export function Segmented<T extends string>(props: SelectionProps<T>): JSX.Eleme
             onChange={() => {
               if (props.value !== option().value) props.onChange(option().value);
             }}
-            class="min-h-7 justify-center rounded-full px-3 hover:bg-border checked:bg-background checked:shadow-sm focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+            class="min-h-7 justify-center rounded-(--radius-control) px-3 hover:bg-border checked:bg-selection-thumb checked:shadow-sm focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
           >
             <If when={option().icon} else={
               <Text class="text-sm text-muted-foreground" classList={{ "text-foreground": props.value === option().value }}>{option().label}</Text>
@@ -63,7 +63,7 @@ export function Select(props: SelectProps): JSX.Element {
         onChange={({ value }) => props.onChange(value ?? "")}
         offset={4}
         trigger={
-          <View class="h-9 flex-row items-center gap-2 rounded-full border border-input bg-muted px-3 hover:bg-border" classList={{ "opacity-50": !!props.disabled }}>
+          <View class="h-(--height-input) flex-row items-center gap-2 rounded-(--radius-control) border border-input bg-muted px-3 hover:bg-border" classList={{ "opacity-50": !!props.disabled }}>
             <Text class="min-w-0 flex-1 truncate text-sm text-foreground">{selected()?.label ?? props.placeholder ?? props.value ?? ""}</Text>
             <Icon source={icons.chevronDown} muted />
           </View>

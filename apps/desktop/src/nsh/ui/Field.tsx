@@ -17,7 +17,7 @@ export function Field(props: FieldProps) {
     <View class="gap-2">
       <Label text={props.label} />
       <Input
-        class="w-full rounded-full border border-input bg-muted px-3 py-2 text-sm text-foreground focus:border-ring focus:ring-2 focus:ring-ring/30"
+        class="w-full rounded-(--radius-control) border border-input bg-card px-3 h-(--height-input) text-sm text-foreground focus:border-ring focus:ring-2 focus:ring-ring/30"
         accessibilityLabel={props.label}
         placeholder={props.placeholder}
         value={props.value}

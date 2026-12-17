@@ -117,8 +117,8 @@ export function Usage(): JSX.Element {
               if (open) draft.set(customRange());
               calendarOpen.set(open);
             }}
-            popupClass="rounded-2xl border border-border bg-card p-3 shadow-lg"
-            trigger={<View class="h-9 flex-row items-center gap-2 rounded-full border border-input px-3" accessibilityLabel={"Date range: " + usageDateLabel(range())}>
+            popupClass="rounded-(--radius-group) border border-border bg-card p-3 shadow-lg"
+            trigger={<View class="h-(--height-input) flex-row items-center gap-2 rounded-(--radius-control) border border-input px-3" accessibilityLabel={"Date range: " + usageDateLabel(range())}>
               <Icon source={icons.calendarRange} />
               <Text class="text-sm text-foreground">{usageDateLabel(range())}</Text>
             </View>}>

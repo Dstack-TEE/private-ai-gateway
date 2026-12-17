@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, effect, Image, mount, Scroll, signal, Text, View, windowSize } from "nsh";
+import { cleanup, colorScheme, effect, Image, mount, Scroll, signal, Text, token, View, windowSize } from "nsh";
 import { Application, currentWindow, Tray, Window } from "nsh/desktop";
 import { Button as NavigationButton } from "nsh/base";
 import lightIcon from "../renderer/brand/app-icon-light.png";
@@ -7,6 +7,7 @@ import protectedIcon from "../../assets/tray/protected.png";
 import idleIcon from "../../assets/tray/unprotected.png";
 import { api, initialize, isWeb, navigate, notice, notify, page, pages, refresh, report, signIn, state, status, type Page } from "./session";
 import { Button, Card, Field, Icon, icons, Muted } from "./ui";
+import { applyPlatformTheme, currentPlatform } from "./ui/platform-theme";
 import { ProtectionStatus, protectionPending, toggleProtection } from "./pages/protection";
 import { Overview } from "./Overview";
 import { Models } from "./Models";
@@ -16,12 +17,16 @@ import { startUpdates } from "./settings/update-state";
 import { Settings } from "./Settings";
 
 const titles = { overview: "Overview", agents: "Agents", usage: "Usage", models: "Models", settings: "Settings" };
+const mac = currentPlatform === "macos";
+const windows = currentPlatform === "windows";
+const linux = currentPlatform === "linux";
+const toolbarHeight = 48;
 const compact = () => windowSize().width <= 620;
 const sidebarWidth = () => {
   const width = windowSize().width;
   if (width <= 440) return 56;
   if (width <= 620) return 68;
-  return width <= 780 ? 154 : 196;
+  return width <= 780 ? 164 : 200;
 };
 
 const navigationIcons = { overview: icons.layoutGrid, agents: icons.bot, usage: icons.chartNoAxesColumn, models: icons.boxes, settings: icons.settings };
@@ -29,7 +34,7 @@ const navigationIcons = { overview: icons.layoutGrid, agents: icons.bot, usage: 
 function Brand() {
   return (
     <View class="h-[38px] flex-row items-center gap-2" classList={{ "justify-center": compact() }}>
-      <Image src={colorScheme() === "dark" ? darkIcon : lightIcon} class="h-9 w-9" />
+      <Image src={colorScheme() === "dark" ? darkIcon : lightIcon} class="size-8" />
       <If when={!compact()}>
         <View class="flex-1 gap-0.5">
           <Text class="text-sm font-semibold text-foreground">Private AI Proxy</Text>
@@ -73,14 +78,16 @@ function Login() {
 
 function Navigation() {
   return (
-    <View style={{ width: sidebarWidth() }} class="gap-0.5 border-r border-sidebar-border bg-sidebar px-2 py-3">
-      <View class="mb-5 mx-1.5"><Brand /></View>
+    <View style={{ width: sidebarWidth() }} class="gap-0.5 border-r border-sidebar-border px-2" classList={{ "bg-sidebar pt-3": !mac && !windows, "bg-sidebar/30": mac, "bg-sidebar/60 pt-3": windows }}>
+      <If when={mac}><View desktop={{ windowDrag: true }} style={{ height: toolbarHeight }} /></If>
+      <View class="mb-3 mx-1.5"><Brand /></View>
       <Each of={pages}>{(item) => (
         <NavigationButton onPress={() => navigate(item())} selected={page() === item()} accessibilityLabel={titles[item()]}
-          class="h-9 flex-row items-center gap-2 rounded-(--radius-nav) px-3 hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring"
+          class="h-(--height-nav) flex-row items-center gap-2.5 rounded-(--radius-nav) px-2.5 hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring"
           classList={{ "bg-sidebar-accent": page() === item(), "justify-center": compact() }}>
-          <Icon source={navigationIcons[item()]} />
-          <If when={!compact()}><Text class="text-sm text-foreground">{titles[item()]}</Text></If>
+          <If when={windows && page() === item()}><View class="absolute left-0 h-4 w-[3px] rounded-full bg-primary" /></If>
+          <Icon source={navigationIcons[item()]} color={token("sidebar-icon")} />
+          <If when={!compact()}><Text class="text-sm text-foreground" classList={{ "font-semibold": page() === item() }}>{titles[item()]}</Text></If>
         </NavigationButton>
       )}</Each>
     </View>
@@ -89,6 +96,11 @@ function Navigation() {
 
 function Desktop() {
   const win = currentWindow();
+  if (mac) {
+    win.set({ titleBar: { style: "hidden", height: toolbarHeight }, backdrop: "sidebar" });
+  } else if (windows) {
+    win.set({ backdrop: "window" });
+  }
   function show(target: Page) {
     win.focus();
     navigate(target);
@@ -125,13 +137,14 @@ function Workspace() {
   return (
     <View class="flex-1 flex-row">
       <Navigation />
-      <View class="flex-1">
-        <View class="h-14 flex-row items-center justify-between gap-2 px-3 pt-2 md:px-6">
-          <Text class="text-(length:--text-title) font-semibold text-foreground">{titles[page()]}</Text>
+      <View class="flex-1 bg-background">
+        <View desktop={{ windowDrag: mac }} style={{ height: toolbarHeight }} class="flex-row items-center justify-between gap-2 border-b border-border px-3 md:px-5">
+          <Text class="text-(length:--text-title) font-semibold text-foreground" classList={{ "flex-1 text-center": linux && page() === "overview" }}>{titles[page()]}</Text>
           <If when={page() !== "overview"}><ProtectionStatus /></If>
         </View>
+        <Banner />
         <Scroll class="flex-1">
-          <View class="gap-4 px-3 py-4 md:px-6">
+          <View class="gap-4 px-3 py-4 md:px-5">
           <If when={state().backendConnected === false}>
             <Card title="Background service unavailable">
               <Muted text={state().error ?? "Reconnect to refresh the proxy status."} />
@@ -150,7 +163,19 @@ function Workspace() {
   );
 }
 
+function Banner() {
+  return (
+    <If when={notice()}>
+      <View class="flex-row items-center gap-2 bg-sidebar px-4 py-2">
+        <View class="flex-1"><Muted text={notice()} /></View>
+        <Button label="Dismiss" onPress={() => notify("")} />
+      </View>
+    </If>
+  );
+}
+
 function App() {
+  applyPlatformTheme(currentPlatform);
   let dispose = initialize();
   cleanup(() => dispose());
   const retry = () => {
@@ -160,13 +185,8 @@ function App() {
     dispose = initialize();
   };
   return (
-    <View class="flex-1 bg-background">
-      <If when={notice()}>
-        <View class="flex-row items-center gap-2 bg-sidebar px-4 py-2">
-          <View class="flex-1"><Muted text={notice()} /></View>
-          <Button label="Dismiss" onPress={() => notify("")} />
-        </View>
-      </If>
+    <View class="flex-1" classList={{ "bg-background": (!mac && !windows) || status() !== "ready" }}>
+      <If when={status() !== "ready"}><Banner /></If>
       <If when={status() === "loading"}><View class="m-auto"><Brand /></View></If>
       <If when={status() === "failed"}><Button label="Try again" onPress={retry} /></If>
       <If when={status() === "signIn"}><Login /></If>
