@@ -10,7 +10,7 @@ export const SERVICE_AGENT = "codex";
 const agents = signal<AgentStatus[]>(supportedAgentStatuses());
 const access = signal<AgentAccessStatus | undefined>(undefined);
 const loaded = signal(false);
-const failed = signal(false);
+const failures = signal(0);
 const authorizing = signal(false);
 /** Connection changes under way, by agent: what each asks for. */
 const pending = signal<Record<string, boolean>>({});
@@ -28,7 +28,7 @@ function reset(): void {
   agents.set(supportedAgentStatuses());
   access.set(undefined);
   loaded.set(false);
-  failed.set(false);
+  failures.set(0);
   authorizing.set(false);
   pending.set({});
   serviceStopOffered.set(false);
@@ -43,10 +43,10 @@ async function read(enable = false): Promise<void> {
     if (run !== generation) return;
     access.set(result.accessStatus);
     agents.set(completeAgentStatuses(result.agents));
-    failed.set(false);
+    failures.set(0);
   } catch (error) {
     if (run !== generation) return;
-    failed.set(true);
+    failures.update((count) => count + 1);
     if (enable) report(error);
   } finally {
     if (run === generation) loaded.set(true);
@@ -75,8 +75,14 @@ export function followAgents(): void {
   effect(() => {
     if (revision() !== undefined) untracked(() => void read());
   });
-  const stop = api.onAgentsChange(() => void read());
-  cleanup(stop);
+  effect(() => {
+    const attempts = failures();
+    if (!attempts || revision() === undefined) return;
+    const delay = Math.min(1000 * 2 ** (attempts - 1), 30_000);
+    const timer = setTimeout(() => void read(), delay);
+    return () => clearTimeout(timer);
+  });
+  cleanup(api.onAgentsChange(() => void read()));
 }
 
 export const agentsView = {
@@ -91,8 +97,8 @@ export const agentsView = {
     return status === "authorized" ? undefined : authorizing() ? "Waiting for access" : status ? "Access required" : "Checking access";
   },
   /** No detection result has arrived yet, and none has failed. */
-  detecting: () => !loaded() && !failed() && state().backendConnected !== false,
-  problem: () => failed() || state().backendConnected === false,
+  detecting: () => !loaded() && !failures() && state().backendConnected !== false,
+  problem: () => failures() > 0 || state().backendConnected === false,
   locked: () => agentIntegrationsLocked(agentsView.access(), authorizing()) || state().backendConnected === false,
 };
 

@@ -1,6 +1,6 @@
 import { expect, test } from "nsh/test";
 import type { UpdateInfo } from "../../shared/contracts";
-import { checkForUpdates, startUpdates, updates } from "./update-state";
+import { checkForUpdates, restartToUpdate, startUpdates, updates } from "./update-state";
 
 function pendingCheck() {
   let finish: (info: UpdateInfo) => void = () => { throw new Error("Missing resolver"); };
@@ -36,6 +36,23 @@ test("a late update response cannot finish a new workspace's check", async () =>
     next.finish("0.17.0");
     await current;
     expect(updates.info()?.version).toBe("0.17.0");
+  } finally {
+    close();
+  }
+});
+
+test("restart waits for a concurrent check and installs only the confirmed version", async () => {
+  const pending = pendingCheck();
+  const installed: string[] = [];
+  const close = startUpdates({
+    ...pending.api,
+    restartToUpdate: async (version) => { installed.push(version); },
+  }, true);
+  try {
+    const restarting = restartToUpdate("0.16.0");
+    pending.finish("0.16.0");
+    await restarting;
+    expect(installed).toEqual(["0.16.0"]);
   } finally {
     close();
   }

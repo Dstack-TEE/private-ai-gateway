@@ -1,7 +1,7 @@
 import { batch, signal } from "nsh";
 import { capabilities } from "../session";
 import type { DesktopApi, UpdateChannel, UpdateInfo } from "../../shared/contracts";
-import { errorMessage } from "../../shared/lib/error-message";
+import { AuthoredError, errorMessage } from "../../shared/lib/error-message";
 import { trackDownload } from "../../shared/lib/download-progress";
 import { activityLabel, offersRestart, type UpdateActivity } from "../../shared/lib/update-status";
 
@@ -125,7 +125,12 @@ export function statusLabel(): string {
 /** Installs the prepared release the user confirmed; the shell refuses a replaced one. */
 export async function restartToUpdate(version: string): Promise<void> {
   const session = active;
-  if (!session || session.checking || store.activity()) return;
+  if (!session) return;
+  if (session.checking) await session.checking;
+  if (active !== session || store.activity() === "restarting") return;
+  if (!restartable() || store.info()?.version !== version) {
+    throw new AuthoredError("The available update changed. Check for updates again.");
+  }
   store.activity.set("restarting");
   try {
     await session.api.restartToUpdate(version);

@@ -8,7 +8,7 @@ import protectedLinuxIcon from "../../assets/tray/protected-linux.png";
 import idleLinuxIcon from "../../assets/tray/unprotected-linux.png";
 import type { AgentStatus, NavigationTarget } from "../shared/contracts";
 import { errorMessage } from "../shared/lib/error-message";
-import { api, capabilities, navigate, notify, refresh, state, titles, type Page } from "./session";
+import { api, capabilities, navigate, notify, refresh, section, state, titles, type Page } from "./session";
 import { ask } from "./confirm";
 import { SERVICE_AGENT, setServiceStopOffer } from "./pages/agents";
 import { protectionPending, toggleProtection } from "./pages/protection";
@@ -26,9 +26,11 @@ function run(title: string, action: () => Promise<unknown>) {
   void action().catch((error: unknown) => fail(title, error));
 }
 
-function show(target: Page, section = "") {
+function show(target: Page, panel = "") {
   currentWindow().focus();
-  navigate(target, section);
+  // Manage Profiles also targets the open setup sheet. Keep its unsaved draft.
+  if (target === "settings" && panel === "profiles" && section() === "profile-setup") return;
+  navigate(target, panel);
 }
 
 // A repeated request while one asks joins it: one answer settles it.
