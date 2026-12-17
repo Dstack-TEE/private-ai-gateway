@@ -5,7 +5,8 @@ import { Button as BaseButton } from "nsh/base";
 import type { RequestActivity } from "../../shared/contracts";
 import { api } from "../session";
 import { agentName, currency, formatAudioDuration, formatDay, formatMoney, formatTimestamp, hasMediaUsage, isStreamCancelled, outcomeOf, usageParts, usageTokens } from "./format";
-import { Detail, IconButton, icons, Sheet, StateLabel, TONE_TEXT, useCopy, Value } from "../ui";
+import { Detail, IconButton, icons, Sheet, StateLabel, TONE_TEXT, Value } from "../ui";
+import { useCopy } from "./use-copy";
 
 /** One request: client, outcome, model, usage, cost and time. Pressing it opens the receipt. */
 export function UsageRow(props: { activity: RequestActivity; onOpen: () => void }): JSX.Element {
@@ -196,7 +197,7 @@ export function readableReceipt(receipt: string): string {
 /** The receipt document the audit checked. Copy takes it as the service returned it, ready for `pap audit --receipt`. */
 function SignedReceipt(props: { recordId: string }): JSX.Element {
   const receipt = resource(() => props.recordId, (id) => api.getUsageReceipt(id));
-  const { copy, isCopied } = useCopy((text, secret) => api.copyText(text, secret));
+  const { copy, isCopied } = useCopy();
   return (
     <View class="gap-2 border-t border-border pt-3">
       <If when={!receipt.error()} else={<Text class="text-sm text-destructive">Could not load the signed receipt.</Text>}>

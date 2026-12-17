@@ -3,8 +3,9 @@
 // and JavaScript, Python or cURL code from the renderer's own generator.
 import { computed, Scroll, signal, Text, View, type JSX } from "nsh";
 import { exampleModels, localApiExample, type ExampleKind, type ExampleLanguage } from "../../renderer/lib/local-api-example";
-import { api, state } from "../session";
-import { IconButton, icons, Segmented, Select, Sheet, useCopy } from "../ui";
+import { state } from "../session";
+import { IconButton, icons, Segmented, Select, Sheet } from "../ui";
+import { useCopy } from "./use-copy";
 import { localEndpoint, maskClientKey } from "../../renderer/lib/format";
 
 const KINDS: { value: ExampleKind; label: string }[] = [
@@ -22,7 +23,7 @@ export function LocalApiExamples(props: { token?: string; visible: boolean; onCl
   const tab = signal<ExampleKind>("chat");
   const language = signal<ExampleLanguage>("javascript");
   const selection = signal("");
-  const { copy, isCopied } = useCopy((text, secret) => api.copyText(text, secret));
+  const { copy, isCopied } = useCopy();
   const catalog = () => state().catalog?.models ?? [];
   // Chat is always offered; the other kinds only when the catalog has a model for them.
   const kinds = () => KINDS.filter((entry) => entry.value === "chat" || exampleModels(entry.value, catalog()).length > 0);

@@ -61,7 +61,7 @@ export function Button(props: {
       disabled={props.disabled || props.loading}
       busy={props.loading}
       onPress={() => props.onPress()}
-      class={`group min-w-0 shrink-0 flex-row items-center justify-center self-start rounded-full border border-transparent disabled:opacity-50 ${FOCUS} ${SIZE[size()]} ${VARIANT[variant()]}`}
+      class={`group min-w-0 shrink-0 flex-row items-center justify-center rounded-full border border-transparent disabled:opacity-50 ${FOCUS} ${SIZE[size()]} ${VARIANT[variant()]}`}
     >
       <If when={props.loading} else={<If when={props.icon}>{(icon) => <Icon source={icon()} size={iconSize()} color={iconColor()} />}</If>}>
         <View class="animate-spin motion-reduce:animate-none">

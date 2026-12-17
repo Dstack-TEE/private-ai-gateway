@@ -367,7 +367,7 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
     <View class="gap-3">
       <View class="gap-1.5">
         <Text class="text-sm font-medium text-foreground">Provider</Text>
-        <Segmented label="Provider" value={draft().provider} options={PROVIDERS} disabled={frozen() || working()} onChange={(next) => { if (next !== draft().provider) void chooseProvider(next); }} />
+        <Segmented label="Provider" value={draft().provider} options={PROVIDERS} disabled={frozen() || working()} onChange={(next) => { void chooseProvider(next); }} />
       </View>
       <Field label="Profile name" value={draft().name} onChange={(name) => draft.set({ ...draft(), name })} />
       <If when={!provider().presetUrl}>
@@ -376,7 +376,7 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
       </If>
       <If when={provider().accountLogin}>
         <Segmented label="Authentication method" value={method()} options={[{ value: "account", label: "Account" }, { value: "apiKey", label: "API key" }]} disabled={frozen() || working()}
-          onChange={(next) => { if (next !== method()) void account.cancel().then(() => method.set(next)); }} />
+          onChange={(next) => { void account.cancel().then(() => method.set(next)); }} />
       </If>
       <If when={method() === "account" && provider().accountLogin} else={<View class="gap-1.5">
         <Field label={provider().keyLabel} secret value={apiKey()} placeholder={savedCredentialApplies() ? "Leave blank to keep the saved key" : `Paste your ${provider().keyLabel}`} onChange={(next) => apiKey.set(next)} />

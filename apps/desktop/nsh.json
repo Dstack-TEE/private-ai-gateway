@@ -3,6 +3,7 @@
   "id": "org.dstack.private-ai-proxy",
   "version": "0.15.0",
   "entry": "src/nsh/App.tsx",
+  "theme": "src/nsh/theme.json",
   "icon": "src-tauri/icons/icon.png",
   "schemes": ["org.dstack.private-ai-proxy"],
   "dependencies": {

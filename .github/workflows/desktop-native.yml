@@ -94,6 +94,13 @@ jobs:
           npm run check
           npm run build:web
           npm run test:release
+      - name: Check Native Shell components in Chromium
+        working-directory: apps/desktop
+        run: |
+          npm run build:ui
+          docker run --rm --volume "$GITHUB_WORKSPACE/apps/desktop:/app:ro" --workdir /app \
+            mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe \
+            node_modules/.bin/playwright test --config tests/ui/playwright.config.mjs --output /tmp/ui-results
       - name: Check Native Shell web sign-in in WebKit
         run: |
           docker run --rm --volume "$GITHUB_WORKSPACE/apps/desktop:/app:ro" --workdir /app \

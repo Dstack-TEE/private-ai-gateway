@@ -11,10 +11,10 @@ export function Switch(props: { label: string; checked: boolean; disabled?: bool
     <BaseSwitch
       accessibilityLabel={props.label}
       checked={props.checked}
-      disabled={props.disabled}
+      disabled={props.disabled || props.busy}
       onChange={({ checked }) => props.onToggle(checked)}
-      class="self-start rounded-full disabled:opacity-50"
-      trackClass="h-5 w-11 flex-row items-center rounded-full border-2 border-muted-foreground bg-input/90 checked:border-primary checked:bg-primary focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30"
+      class="rounded-full disabled:opacity-50"
+      trackClass="h-5 w-11 flex-row items-center rounded-full border-2 border-muted-foreground bg-border/90 checked:border-primary checked:bg-primary focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30"
       thumbClass="h-4 w-6 rounded-full bg-background shadow-sm transition-transform checked:translate-x-4 dark:bg-foreground dark:checked:bg-primary-foreground"
     />
   );

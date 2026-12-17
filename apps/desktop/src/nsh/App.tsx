@@ -1,17 +1,12 @@
 import { cleanup, colorScheme, effect, Image, mount, Scroll, signal, Text, View, windowSize } from "nsh";
 import { Application, currentWindow, Tray, Window } from "nsh/desktop";
-import { Button } from "nsh/base";
-import overview from "./icons/overview.svg";
-import agents from "./icons/agents.svg";
-import usage from "./icons/usage.svg";
-import models from "./icons/models.svg";
-import settings from "./icons/settings.svg";
+import { Button as NavigationButton } from "nsh/base";
 import lightIcon from "../renderer/brand/app-icon-light.png";
 import darkIcon from "../renderer/brand/app-icon-dark.png";
 import protectedIcon from "../../assets/tray/protected.png";
 import idleIcon from "../../assets/tray/unprotected.png";
 import { api, initialize, isWeb, navigate, notice, notify, page, pages, refresh, report, signIn, state, status, type Page } from "./session";
-import { Action, Card, Field, Muted } from "./ui";
+import { Button, Card, Field, Icon, icons, Muted } from "./ui";
 import { ProtectionStatus, protectionPending, toggleProtection } from "./pages/protection";
 import { Overview } from "./Overview";
 import { Models } from "./Models";
@@ -29,7 +24,7 @@ const sidebarWidth = () => {
   return width <= 780 ? 154 : 196;
 };
 
-const icons = { overview, agents, usage, models, settings };
+const navigationIcons = { overview: icons.layoutGrid, agents: icons.bot, usage: icons.chartNoAxesColumn, models: icons.boxes, settings: icons.settings };
 
 function Brand() {
   return (
@@ -37,8 +32,8 @@ function Brand() {
       <Image src={colorScheme() === "dark" ? darkIcon : lightIcon} class="h-9 w-9" />
       <If when={!compact()}>
         <View class="flex-1 gap-0.5">
-          <Text class="text-sm font-semibold text-neutral-950 dark:text-white">Private AI Proxy</Text>
-          <Text class="text-xs text-neutral-600 dark:text-neutral-400">by dstack TEE</Text>
+          <Text class="text-sm font-semibold text-foreground">Private AI Proxy</Text>
+          <Text class="text-xs text-muted-foreground">by dstack TEE</Text>
         </View>
       </If>
     </View>
@@ -62,15 +57,15 @@ function Login() {
   }
   return (
     <View class="flex-1 items-center justify-center px-5">
-      <View class="w-full max-w-sm gap-7 rounded-[26px] border border-neutral-200 bg-white p-6 shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
+      <View class="w-full max-w-sm gap-7 rounded-(--radius-card) border border-border bg-card p-6 shadow-sm">
         <View class="gap-3">
           <Image src={colorScheme() === "dark" ? darkIcon : lightIcon} class="size-10" />
-          <Text class="text-lg font-medium text-neutral-950 dark:text-white">Sign in to Private AI Proxy</Text>
+          <Text class="text-lg font-medium text-foreground">Sign in to Private AI Proxy</Text>
           <Muted text="Enter the web UI password." />
         </View>
         <Field autoFocus label="Password" value={password()} onChange={password.set} onSubmit={submit} secret />
-        <Action label={busy() ? "Signing in…" : "Sign In"} kind="primary" onPress={submit} disabled={busy() || !password()} />
-        <Text class="text-sm text-neutral-600 dark:text-neutral-400">Find the password in the desktop app under Settings › Web UI, or run <Text class="font-mono text-xs">pap web-ui password show</Text>.</Text>
+        <Button label={busy() ? "Signing in…" : "Sign In"} variant="primary" loading={busy()} onPress={submit} disabled={busy() || !password()} />
+        <Text class="text-sm text-muted-foreground">Find the password in the desktop app under Settings › Web UI, or run <Text class="font-mono text-xs">pap web-ui password show</Text>.</Text>
       </View>
     </View>
   );
@@ -78,15 +73,15 @@ function Login() {
 
 function Navigation() {
   return (
-    <View style={{ width: sidebarWidth() }} class="gap-0.5 border-r border-neutral-200 bg-neutral-50 px-2 py-3 dark:border-neutral-800 dark:bg-neutral-900">
+    <View style={{ width: sidebarWidth() }} class="gap-0.5 border-r border-sidebar-border bg-sidebar px-2 py-3">
       <View class="mb-5 mx-1.5"><Brand /></View>
       <Each of={pages}>{(item) => (
-        <Button onPress={() => navigate(item())} selected={page() === item()} accessibilityLabel={titles[item()]}
-          class="h-9 flex-row items-center gap-2 rounded-[14px] px-3 hover:bg-neutral-100 dark:hover:bg-neutral-800"
-          classList={{ "bg-neutral-100 dark:bg-neutral-800": page() === item(), "justify-center": compact() }}>
-          <Image src={icons[item()]} style={{ width: 16, height: 16, tintColor: colorScheme() === "dark" ? "#fafafa" : "#171717" }} />
-          <If when={!compact()}><Text class="text-sm text-neutral-950 dark:text-neutral-50">{titles[item()]}</Text></If>
-        </Button>
+        <NavigationButton onPress={() => navigate(item())} selected={page() === item()} accessibilityLabel={titles[item()]}
+          class="h-9 flex-row items-center gap-2 rounded-(--radius-nav) px-3 hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring"
+          classList={{ "bg-sidebar-accent": page() === item(), "justify-center": compact() }}>
+          <Icon source={navigationIcons[item()]} />
+          <If when={!compact()}><Text class="text-sm text-foreground">{titles[item()]}</Text></If>
+        </NavigationButton>
       )}</Each>
     </View>
   );
@@ -132,7 +127,7 @@ function Workspace() {
       <Navigation />
       <View class="flex-1">
         <View class="h-14 flex-row items-center justify-between gap-2 px-3 pt-2 md:px-6">
-          <Text class="text-xl font-semibold text-neutral-950 dark:text-white">{titles[page()]}</Text>
+          <Text class="text-(length:--text-title) font-semibold text-foreground">{titles[page()]}</Text>
           <If when={page() !== "overview"}><ProtectionStatus /></If>
         </View>
         <Scroll class="flex-1">
@@ -140,7 +135,7 @@ function Workspace() {
           <If when={state().backendConnected === false}>
             <Card title="Background service unavailable">
               <Muted text={state().error ?? "Reconnect to refresh the proxy status."} />
-              <Action label="Reconnect" onPress={() => void api.startBackendService().then(refresh).catch(report)} />
+              <Button label="Reconnect" onPress={() => void api.startBackendService().then(refresh).catch(report)} />
             </Card>
           </If>
           <If when={page() === "overview"}><Overview /></If>
@@ -165,15 +160,15 @@ function App() {
     dispose = initialize();
   };
   return (
-    <View class="flex-1 bg-white dark:bg-neutral-950">
+    <View class="flex-1 bg-background">
       <If when={notice()}>
-        <View class="flex-row items-center gap-2 bg-neutral-50 px-4 py-2 dark:bg-neutral-900">
+        <View class="flex-row items-center gap-2 bg-sidebar px-4 py-2">
           <View class="flex-1"><Muted text={notice()} /></View>
-          <Action label="Dismiss" onPress={() => notify("")} />
+          <Button label="Dismiss" onPress={() => notify("")} />
         </View>
       </If>
       <If when={status() === "loading"}><View class="m-auto"><Brand /></View></If>
-      <If when={status() === "failed"}><Action label="Try again" onPress={retry} /></If>
+      <If when={status() === "failed"}><Button label="Try again" onPress={retry} /></If>
       <If when={status() === "signIn"}><Login /></If>
       <If when={status() === "ready"}><Workspace /></If>
     </View>

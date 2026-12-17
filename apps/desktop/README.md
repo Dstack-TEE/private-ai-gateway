@@ -212,6 +212,12 @@ same-origin API and event stream. Run `npm run build:web` before building the se
 to embed the site. See [Web UI](docs/cli.md#web-ui) for sign-in and
 [packaging](packaging/nsh/README.md) for release prerequisites.
 
+## Native Shell components
+
+Screens import shared controls from `src/nsh/ui`. The controls use `nsh/base` for keyboard, focus and accessibility behavior. Reuse the icon registry in `ui/icons.ts` and semantic tokens in `src/nsh/theme.json`. The theme extends NSH's neutral palette for both appearances. Keep API calls in the screens and their domain helpers.
+
+Run `npm run dev:ui` from `apps/desktop` to open the standalone component preview. The root `Preview.tsx` entry loads the same manifest and theme as the application. Its examples use local state and work independently of the service. Add examples for new controls and states in `src/nsh/Preview.tsx`.
+
 ## Verification
 
 Run the focused checks from `apps/desktop`:
@@ -233,8 +239,7 @@ committed file is stale.
 
 The Rust suites cover protocol verification, local proxy behavior, lifecycle,
 configuration transactions, recovery, usage, and native command boundaries.
-Renderer correctness is checked by TypeScript and exercised through the real
-Tauri application; there is no in-page mock API or Playwright screenshot suite.
+Run `npm run test:ui` with the Chromium build for the locked Playwright version. The tests package the preview, compare light and dark screenshots, and exercise keyboard selection, form controls and dialog dismissal at phone width. The desktop workflow uses the pinned Playwright Noble image to keep fonts and browser versions reproducible. For intentional changes, run `npm run test:ui -- --update-snapshots` in that environment and inspect both screenshots in `tests/ui/screenshots` before committing. The WebKit sign-in check runs against the packaged application under its Content Security Policy.
 
 ## Profiles And Credentials
 

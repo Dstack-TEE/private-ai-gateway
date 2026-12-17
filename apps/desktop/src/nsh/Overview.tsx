@@ -2,7 +2,8 @@ import { cleanup, computed, resource, signal, Text, View, type JSX } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import type { AccountBalance, AppState, ConfidentialProfile } from "../shared/contracts";
 import { api, capabilities, navigate, refresh, report, state } from "./session";
-import { Button, Card, CardHeader, Divider, Empty, IconButton, icons, Muted, Stat, StateLabel, SURFACE, useCopy } from "./ui";
+import { Button, Card, CardHeader, Divider, Empty, IconButton, icons, Muted, Stat, StateLabel, SURFACE } from "./ui";
+import { useCopy } from "./pages/use-copy";
 import { agentsView, followAgents } from "./pages/agents";
 import { AccessNotice, AgentRow } from "./pages/agent-row";
 import { LocalApiExamples } from "./pages/local-api-examples";
@@ -251,7 +252,7 @@ function AccountBalanceValue(props: { profile: ConfidentialProfile; enabled: boo
 /** The Local API endpoint and token, each copied with a press; the token stays masked until shown. */
 function LocalApiPanel(props: { token?: string; visible: boolean; onToggle: () => void }): JSX.Element {
   const visible = () => props.visible;
-  const { copy, isCopied } = useCopy((text, secret) => api.copyText(text, secret));
+  const { copy, isCopied } = useCopy();
   const token = () => props.token;
   const masked = (value: string) => `${value.startsWith("sk-pap-") ? "sk-pap-" : ""}${"•".repeat(12)}`;
   return (

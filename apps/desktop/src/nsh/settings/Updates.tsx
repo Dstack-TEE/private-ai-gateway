@@ -78,7 +78,7 @@ function ChannelRow(): JSX.Element {
           <If when={!channelManaged()}>
             <Segmented label="Update channel" value={updates.info()?.channel} options={[{ value: "stable", label: "Stable" }, { value: "beta", label: "Beta" }]}
               disabled={!updates.info()?.channel || Boolean(updates.activity())}
-              onChange={(next) => { if (next !== updates.info()?.channel) void ops.run(() => changeChannel(next)); }} />
+              onChange={(next) => { void ops.run(() => changeChannel(next)); }} />
           </If>
         </Row>
     <Notice text={ops.error()} />

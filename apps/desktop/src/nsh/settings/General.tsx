@@ -62,7 +62,7 @@ function AppearanceRow(): JSX.Element {
   return <View>
     <Row title="Appearance">
       <Segmented label="Appearance" value={appearance()} options={APPEARANCES} disabled={!appearance() || saving.busy()} onChange={(next) => {
-        if (next !== appearance()) void saving.run(async () => {
+        void saving.run(async () => {
           await api.setAppearance(next);
           appearance.set(next);
         });

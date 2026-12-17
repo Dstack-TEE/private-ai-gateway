@@ -1,8 +1,9 @@
 import { signal, Text, View, type JSX } from "nsh";
 import { Button as BaseButton, Input } from "nsh/base";
 import type { ModelKind, ModelSummary } from "../shared/contracts";
-import { api, state } from "./session";
-import { Badge, Button, Card, CardHeader, Detail, Divider, Empty, Icon, IconButton, icons, Segmented, Sheet, StateLabel, useCopy, Value } from "./ui";
+import { state } from "./session";
+import { Badge, Button, Card, CardHeader, Detail, Divider, Empty, Icon, IconButton, icons, Segmented, Sheet, StateLabel, Value } from "./ui";
+import { useCopy } from "./pages/use-copy";
 import { countOf, formatCalendarDate } from "./pages/format";
 import { catalogLabel, displayName, hasContextWindow, hasOutputTokens, MODEL_KINDS, modelColumns, modelLifecycle, modelMatches, modelPrices, type ModelColumn } from "./pages/models";
 
@@ -13,7 +14,7 @@ export function Models(): JSX.Element {
   const selected = signal<Filter>("all");
   const search = signal("");
   const details = signal<ModelSummary | undefined>(undefined);
-  const { copy, isCopied } = useCopy((text, secret) => api.copyText(text, secret));
+  const { copy, isCopied } = useCopy();
   const models = () => state().catalog?.models ?? [];
   const kinds = () => MODEL_KINDS.filter((kind) => models().some((model) => model.kind === kind.value));
   const filter = (): Filter => kinds().some((kind) => kind.value === selected()) ? selected() : "all";
@@ -42,7 +43,7 @@ export function Models(): JSX.Element {
             </If>
             <View class="h-9 w-60 flex-row items-center gap-2 rounded-full border border-input bg-muted px-3 @max-[640px]/models:w-full">
               <Icon source={icons.search} muted />
-            <Input
+              <Input
                 value={search()}
                 placeholder="Search by name or id"
                 accessibilityLabel="Search models"
