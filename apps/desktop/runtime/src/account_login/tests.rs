@@ -594,10 +594,24 @@ fn workspace_and_balance_responses_are_validated() {
     );
 }
 
+fn phala_self(billing: Value) -> Value {
+    let mut data = json!({
+        "user": {"username": "alice"},
+        "workspace": {"name": "Research", "slug": "research-team"},
+        "credits": {"balance": "12.5", "granted_balance": "3"},
+    });
+    data.as_object_mut()
+        .unwrap()
+        .extend(billing.as_object().unwrap().clone());
+    data
+}
+
 /// A Phala device authorization mock whose token endpoint answers `errors`
-/// in order (`detail.error`, as Phala nests them), then issues a key.
+/// in order (`detail.error`, as Phala nests them), then issues a key whose
+/// `GET /api/v1/private_ai/self` answers `key_self`.
 async fn phala_mock(
     errors: &'static [&'static str],
+    key_self: Value,
 ) -> (
     String,
     Arc<std::sync::atomic::AtomicUsize>,
@@ -631,9 +645,9 @@ async fn phala_mock(
         .route("/api/v1/auth/device/token", tokens)
         .route(
             "/api/v1/private_ai/self",
-            get(|headers: HeaderMap| async move {
+            get(move |headers: HeaderMap| async move {
                 assert_eq!(headers["authorization"], "Bearer sk-test-credential");
-                Json(json!({"user":{"username":"alice"},"workspace":{"name":"Research","slug":"research-team"}}))
+                Json(key_self)
             }),
         );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -646,30 +660,173 @@ async fn phala_mock(
 
 #[tokio::test]
 async fn phala_polling_uses_the_device_authorization_contract() {
-    let (base, calls, _server) = phala_mock(&["authorization_pending"]).await;
+    let (base, calls, _server) =
+        phala_mock(&["authorization_pending"], phala_self(json!({}))).await;
     let credential = phala_at(client().unwrap(), "test-device".into(), 0, &base)
         .await
         .unwrap();
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
-    assert!(
-        matches!(credential.auth, ProfileAuth::OAuth { ref account_id, .. } if account_id == "alice")
+    // An older Phala server reports no billing method; none is assumed.
+    assert!(matches!(
+        credential.auth,
+        ProfileAuth::OAuth { ref account_id, funding: None, overflow_to_credits: None, .. }
+            if account_id == "alice"
+    ));
+}
+
+#[tokio::test]
+async fn phala_login_saves_the_billing_method_chosen_on_the_approval_page() {
+    for (billing, funding, overflow) in [
+        (
+            json!({"funding": "subscription", "overflow_to_credits": false, "plan_name": "Pro"}),
+            Some(AccountFunding::Subscription),
+            Some(false),
+        ),
+        (
+            json!({"funding": "subscription", "overflow_to_credits": true}),
+            Some(AccountFunding::Subscription),
+            Some(true),
+        ),
+        // Balance use applies only to a subscription key.
+        (
+            json!({"funding": "credits", "overflow_to_credits": true}),
+            Some(AccountFunding::Credits),
+            None,
+        ),
+        (json!({"funding": "free"}), None, None),
+    ] {
+        let (base, _, _server) = phala_mock(&[], phala_self(billing.clone())).await;
+        let credential = phala_at(client().unwrap(), "test-device".into(), 0, &base)
+            .await
+            .unwrap();
+        let ProfileAuth::OAuth {
+            funding: saved,
+            overflow_to_credits,
+            scope,
+            ..
+        } = credential.auth
+        else {
+            panic!("{billing}");
+        };
+        assert_eq!(
+            (saved, overflow_to_credits),
+            (funding, overflow),
+            "{billing}"
+        );
+        assert_eq!(
+            scope.unwrap().workspace_slug.as_deref(),
+            Some("research-team")
+        );
+    }
+}
+
+#[test]
+fn phala_balance_reports_the_key_plan_only_when_known() {
+    let parse = |billing: Value| {
+        parse_account_balance(
+            &ServiceProvider::Phala,
+            StatusCode::OK,
+            &phala_self(billing),
+        )
+        .unwrap()
+        .unwrap()
+    };
+    let legacy = parse(json!({}));
+    assert_eq!(legacy.balance_usd.as_deref(), Some("12.5"));
+    assert_eq!(legacy.granted_usd.as_deref(), Some("3"));
+    assert!(legacy.funding.is_none() && legacy.used_percent.is_none());
+    assert!(!legacy.subscription_inactive);
+
+    let active = parse(json!({
+        "funding": "subscription", "overflow_to_credits": false, "used_percent": 42,
+        "resets_at": "2026-12-21T00:00:00Z", "plan_name": "Pro", "subscription_inactive": false,
+    }));
+    assert_eq!(active.funding, Some(AccountFunding::Subscription));
+    assert_eq!(active.overflow_to_credits, Some(false));
+    assert_eq!(active.used_percent, Some(42));
+    assert_eq!(active.resets_at.as_deref(), Some("2026-12-21T00:00:00Z"));
+    assert_eq!(active.plan_name.as_deref(), Some("Pro"));
+    // The workspace balance stays visible for Balance use beyond the plan.
+    assert_eq!(active.balance_usd.as_deref(), Some("12.5"));
+
+    let inactive = parse(json!({
+        "funding": "subscription", "used_percent": 100, "resets_at": "2026-12-21T00:00:00Z",
+        "plan_name": "Pro", "subscription_inactive": true,
+    }));
+    assert!(inactive.subscription_inactive);
+    assert!(inactive.used_percent.is_none() && inactive.resets_at.is_none());
+
+    let limited = parse(json!({"funding": "subscription", "used_percent": 100}));
+    assert_eq!(limited.used_percent, Some(100));
+    assert!(!limited.subscription_inactive);
+
+    // Unknown or malformed values stay unknown rather than guessed.
+    let malformed = parse(json!({
+        "funding": "subscription", "overflow_to_credits": "yes", "used_percent": 101,
+        "resets_at": "2026-12-21T08:00:00+08:00", "plan_name": "", "subscription_inactive": "true",
+    }));
+    assert_eq!(malformed.funding, Some(AccountFunding::Subscription));
+    assert!(malformed.overflow_to_credits.is_none());
+    assert!(malformed.used_percent.is_none() && malformed.resets_at.is_none());
+    assert!(malformed.plan_name.is_none() && !malformed.subscription_inactive);
+
+    // A Balance key carries no plan details even if a server sends them.
+    let credits = parse(json!({
+        "funding": "credits", "used_percent": 10, "plan_name": "Pro", "subscription_inactive": true,
+    }));
+    assert_eq!(credits.funding, Some(AccountFunding::Credits));
+    assert!(credits.used_percent.is_none() && credits.plan_name.is_none());
+    assert!(!credits.subscription_inactive);
+}
+
+#[test]
+fn phala_errors_say_what_to_do_in_phala_cloud() {
+    let message = |status, data: Value| phala_error(status, &data).to_string();
+    assert_eq!(
+        message(StatusCode::BAD_REQUEST, json!({"detail": {"error": "access_denied"}})),
+        "Account: Phala Cloud did not approve this sign-in. Sign in again; to use a subscription, check your Private AI plan in Phala Cloud first."
     );
+    assert_eq!(
+        message(
+            StatusCode::BAD_REQUEST,
+            json!({"detail": {"error": "expired_token"}})
+        ),
+        "Account: Authorization expired; sign in again."
+    );
+    assert_eq!(
+        message(StatusCode::UNAUTHORIZED, json!({})),
+        "Account: Phala Cloud no longer accepts this key. Sign in again."
+    );
+    assert!(message(StatusCode::FORBIDDEN, json!({})).contains("Private AI is disabled"));
+    assert_eq!(
+        message(
+            StatusCode::BAD_REQUEST,
+            json!({"error_code": "ERR-05-001", "message": "internal text not shown"})
+        ),
+        "Account: Phala Cloud rejected the request (HTTP 400, ERR-05-001). Retry, or check Private AI in Phala Cloud."
+    );
+    for code in ["ERR-05-0011", "secret", "ERR-AB-001"] {
+        assert_eq!(
+            message(StatusCode::BAD_GATEWAY, json!({"error_code": code})),
+            "Account: Phala Cloud rejected the request (HTTP 502). Retry, or check Private AI in Phala Cloud."
+        );
+    }
 }
 
 // The paused clock skips the polling sleeps. Polling ends before the metadata
 // request and the client has no timeouts, so no timer can fire during I/O.
 #[tokio::test(start_paused = true)]
 async fn phala_slow_down_adds_five_seconds_to_later_polls() {
-    let (base, calls, _server) = phala_mock(&["slow_down", "access_denied"]).await;
+    let (base, calls, _server) =
+        phala_mock(&["slow_down", "access_denied"], phala_self(json!({}))).await;
     let started = Instant::now();
     let error = phala_at(Client::new(), "test-device".into(), 0, &base)
         .await
         .err()
         .unwrap();
-    assert_eq!(
-        error,
-        crate::Error::account("Account: Authorization was declined.")
-    );
+    assert!(error
+        .to_string()
+        .contains("Phala Cloud did not approve this sign-in"));
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     // RFC 8628 §3.5.
     assert!(started.elapsed() >= Duration::from_secs(5));

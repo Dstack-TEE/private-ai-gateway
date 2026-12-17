@@ -209,12 +209,19 @@ export function ProfileEditorDialog({ profile, startAfterSave = false, onClose, 
   const redpillLogin = draft.provider === "redpill" && Boolean(authorized);
   const checkingFunding = redpillLogin && balance.isPending;
   const savedFunding = profile?.auth.kind === "oauth" ? profile.auth.funding : undefined;
+  // Phala's approval page chooses the key's billing, which its account reports;
+  // the saved value describes the key until then.
+  const issuedAccount = authorized?.kind === "oauth" ? authorized : !authorized ? profile?.auth : undefined;
+  const issuedFunding = balance.data?.funding ?? (issuedAccount?.kind === "oauth" ? issuedAccount.funding : undefined);
   const funding = redpillLogin
     ? selectedFunding ?? savedFunding ?? (balance.data?.usedPercent != null ? "subscription" : undefined)
-    : !authorized ? savedFunding : undefined;
+    : draft.provider === "phala" ? issuedFunding : !authorized ? savedFunding : undefined;
   // Balance use applies only to Subscription billing and is off by default.
   const savedOverflow = profile?.auth.kind === "oauth" && savedFunding === "subscription" ? profile.auth.overflowToCredits : undefined;
-  const overflowToCredits = funding === "subscription" ? selectedOverflow ?? savedOverflow ?? false : undefined;
+  const issuedOverflow = balance.data?.funding ? balance.data.overflowToCredits ?? undefined
+    : issuedAccount?.kind === "oauth" ? issuedAccount.overflowToCredits : undefined;
+  const overflowToCredits = funding !== "subscription" ? undefined
+    : draft.provider === "phala" ? issuedOverflow : selectedOverflow ?? savedOverflow ?? false;
   const needsAccountLogin = provider.accountLogin && authMethod === "account"
     && !authorized && (!savedCredentialApplies || profile?.auth.kind !== "oauth");
 
@@ -398,7 +405,10 @@ export function ProfileEditorDialog({ profile, startAfterSave = false, onClose, 
                     <SwitchControl id="profile-balance-use" label="Use balance beyond the plan" aria-describedby="profile-balance-use-note"
                       checked={overflowToCredits ?? false} disabled={working || frozen} onToggle={() => setSelectedOverflow(!overflowToCredits)} />
                   </Field>}
-                  {!redpillLogin && funding && <p className="text-sm">Billing method · {funding === "subscription" ? `Subscription${overflowToCredits ? " · Balance use on" : ""}` : "Balance"}</p>}
+                  {!redpillLogin && funding && <div className="space-y-1 text-sm">
+                    <p>Billing method · {funding === "subscription" ? `Subscription${overflowToCredits ? " · Balance use on" : ""}` : "Balance"}</p>
+                    {draft.provider === "phala" && <p className="text-xs text-muted-foreground">Chosen when you approved this device in Phala Cloud. Sign in again to change it.</p>}
+                  </div>}
                 </> : <Button type="button" variant="default" size="lg" className="w-full" disabled={working || frozen || !draft.name.trim()} onClick={signIn}><ServiceLogo provider={draft.provider} className="size-4" />Sign In to {provider.label}</Button>}
               </FieldGroup>
             </TabsContent>

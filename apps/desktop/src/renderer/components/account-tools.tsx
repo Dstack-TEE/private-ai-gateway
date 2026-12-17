@@ -45,7 +45,8 @@ export function AccountBalanceValue(props: BalanceIdentity & { enabled: boolean;
   if (!balance) return null;
   // Beside the profile button, it takes the rest of the row and wraps there.
   if (balance.subscriptionInactive) return <WeeklyUsage balance={balance} className="min-w-0 flex-1" />;
-  if (props.funding === "subscription" || balance.balanceUsd == null) {
+  // The account's current report wins over the profile's saved billing method.
+  if ((balance.funding ?? props.funding) === "subscription" || balance.balanceUsd == null) {
     return balance.usedPercent != null ? <WeeklyUsage balance={balance} className="min-w-0 flex-1" /> : null;
   }
   return <BillingBalanceButton balance={balance} provider={props.provider} busy={isFetching || opening} disabled={opening}
@@ -66,11 +67,11 @@ export function AccountTools({ provider, balance, busy, funding, scope, images, 
         <ItemTitle className="line-clamp-none wrap-anywhere">{name}</ItemTitle>
       </ItemContent>
       <ItemActions>
-        {balance && funding !== "subscription" && <BillingBalanceButton balance={balance} provider={provider} busy={busy || opening} disabled={disabled || opening}
+        {balance && (balance.funding ?? funding) !== "subscription" && <BillingBalanceButton balance={balance} provider={provider} busy={busy || opening} disabled={disabled || opening}
           onOpen={(scopeSlug) => openPage(() => desktopApi.openTopUp(provider, scopeSlug))} />}
         <AccountActions disabled={disabled || opening} onManage={manage} onSignIn={onSignIn} />
       </ItemActions>
-      {balance?.usedPercent != null && <div className="col-start-2 col-span-2"><WeeklyUsage balance={balance} /></div>}
+      {balance && (balance.usedPercent != null || balance.subscriptionInactive) && <div className="col-start-2 col-span-2"><WeeklyUsage balance={balance} /></div>}
     </Item>
   </div>;
 }

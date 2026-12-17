@@ -268,6 +268,12 @@ impl PendingLogin {
             return Err("Sign in to the selected provider again.".into());
         }
         let authorization = self.resolve().await?.ok_or("Finish signing in first.")?;
+        if candidate.provider == ServiceProvider::Phala && funding.is_some() {
+            return Err(
+                "Choose the Phala billing method on the Phala Cloud approval page when signing in."
+                    .into(),
+            );
+        }
         if candidate.provider != ServiceProvider::Redpill && funding.is_some() {
             return Err("Billing method selection is only available for RedPill".into());
         }
@@ -345,7 +351,7 @@ pub(crate) async fn begin(mut profile: ConfidentialProfileInput) -> Result<Pendi
     let id = Uuid::new_v4().to_string();
     let (url, user_code, worker) = match profile.provider {
         ServiceProvider::Phala => {
-            let data = response(
+            let (status, data) = request_json(
                 client
                     .post(desktop_core::endpoint(
                         PHALA_API,
@@ -354,6 +360,9 @@ pub(crate) async fn begin(mut profile: ConfidentialProfileInput) -> Result<Pendi
                     .json(&json!({"client_id":"private-ai-proxy", "scope":"redpill:api-key"})),
             )
             .await?;
+            if !status.is_success() {
+                return Err(phala_error(status, &data));
+            }
             let device = string(&data, "device_code")?;
             let code = string(&data, "user_code")?;
             let url = data

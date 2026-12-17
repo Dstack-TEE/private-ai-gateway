@@ -54,6 +54,14 @@ pub(super) fn login(
                 .into(),
         );
     }
+    if provider == ServiceProvider::Phala
+        && (options.funding.is_some() || options.balance_use().is_some())
+    {
+        return Err(
+            "For Phala, choose the billing method and balance use on the Phala Cloud approval page."
+                .into(),
+        );
+    }
     if options.funding.is_some() && provider != ServiceProvider::Redpill {
         return Err("--funding is only available for RedPill.".into());
     }
@@ -98,6 +106,9 @@ pub(super) fn login(
         std::thread::sleep(Duration::from_millis(500));
     };
     let workspace_id = workspace(&details, options.workspace, global)?;
+    if provider == ServiceProvider::Phala {
+        show_phala_billing(client, &login.id, &details.auth);
+    }
     let funding = if provider == ServiceProvider::Redpill {
         choose_funding(
             client,
@@ -197,6 +208,59 @@ fn choose_funding(
         "" | "subscription" => Ok(Some(AccountFunding::Subscription)),
         "balance" => Ok(Some(AccountFunding::Credits)),
         _ => Err("Choose Subscription or Balance with --funding and retry login.".into()),
+    }
+}
+
+/// Phala's approval page chose the key's billing; the CLI only reports it.
+fn show_phala_billing(client: &Client, login_id: &str, auth: &ProfileAuth) {
+    let ProfileAuth::OAuth {
+        funding: Some(funding),
+        overflow_to_credits,
+        ..
+    } = auth
+    else {
+        return;
+    };
+    eprintln!(
+        "{} Sign in again to change it.",
+        billing_method_line(*funding, *overflow_to_credits)
+    );
+    if *funding != AccountFunding::Subscription {
+        return;
+    }
+    let Some(balance) = client
+        .call(rpc::GetAccountBalance {
+            target: AccountBalanceTarget::Login {
+                id: login_id.into(),
+            },
+        })
+        .ok()
+        .flatten()
+    else {
+        return;
+    };
+    if balance.subscription_inactive {
+        eprintln!(
+            "Subscription inactive. Renew it in Phala Cloud, or sign in again and choose Balance."
+        );
+    } else if let Some(used) = balance.used_percent {
+        eprintln!("{}", weekly_usage_line(balance.plan_name.as_deref(), used));
+        if let Some(reset) = balance.resets_at.as_deref() {
+            eprintln!("Resets at {}.", crate::safe(reset));
+        }
+    }
+}
+
+pub(super) fn billing_method_line(funding: AccountFunding, overflow: Option<bool>) -> String {
+    match (funding, overflow) {
+        (AccountFunding::Credits, _) => "Billing method · Balance.".into(),
+        (AccountFunding::Subscription, Some(true)) => {
+            "Billing method · Subscription · Balance use on.".into()
+        }
+        (AccountFunding::Subscription, Some(false)) => {
+            "Billing method · Subscription · Balance use off.".into()
+        }
+        (AccountFunding::Subscription, None) => "Billing method · Subscription.".into(),
     }
 }
 

@@ -49,29 +49,30 @@ pub(super) fn parse_account_balance(
         return Ok(None);
     }
     if !status.is_success() {
-        return Err(account_error(status, data));
+        return Err(match provider {
+            ServiceProvider::Phala => phala_error(status, data),
+            _ => account_error(status, data),
+        });
     }
     match provider {
         ServiceProvider::Phala => {
             let credits = data.get("credits").ok_or("Missing balance response")?;
+            let workspace = data.get("workspace").ok_or("Missing workspace")?;
+            let key = phala_key_billing(data);
             Ok(Some(AccountBalance {
                 balance_usd: Some(amount(credits, "balance")?),
                 can_top_up: true,
                 organization_id: None,
                 granted_usd: Some(amount(credits, "granted_balance")?),
-                used_percent: None,
-                resets_at: None,
-                plan_name: None,
-                subscription_inactive: false,
+                used_percent: key.used_percent,
+                resets_at: key.resets_at,
+                plan_name: key.plan_name,
+                subscription_inactive: key.subscription_inactive,
+                funding: key.funding,
+                overflow_to_credits: key.overflow_to_credits,
                 scope: AccountScope {
-                    workspace_slug: Some(string(
-                        data.get("workspace").ok_or("Missing workspace")?,
-                        "slug",
-                    )?),
-                    workspace: Some(string(
-                        data.get("workspace").ok_or("Missing workspace")?,
-                        "name",
-                    )?),
+                    workspace_slug: Some(string(workspace, "slug")?),
+                    workspace: Some(string(workspace, "name")?),
                     ..AccountScope::default()
                 },
             }))
@@ -96,6 +97,8 @@ pub(super) fn parse_account_balance(
                 .map(str::to_owned),
             plan_name: string(data, "plan_name").ok(),
             subscription_inactive: false,
+            funding: None,
+            overflow_to_credits: None,
             scope: AccountScope {
                 organization_id: Some(string(data, "organization_id")?),
                 organization_slug: Some(string(data, "organization_slug")?),
@@ -152,6 +155,52 @@ pub(crate) async fn key_usage(
     .map_err(|_| unavailable("request timed out"))?
 }
 
+/// The optional key billing fields of Phala's `GET /api/v1/private_ai/self`.
+/// Older Phala servers omit them all; a missing or malformed field stays
+/// unknown, so nothing is inferred from it.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct PhalaKeyBilling {
+    pub funding: Option<AccountFunding>,
+    pub overflow_to_credits: Option<bool>,
+    pub used_percent: Option<u8>,
+    pub resets_at: Option<String>,
+    pub plan_name: Option<String>,
+    pub subscription_inactive: bool,
+}
+
+pub(super) fn phala_key_billing(data: &Value) -> PhalaKeyBilling {
+    let funding = match data.get("funding").and_then(Value::as_str) {
+        Some("credits") => Some(AccountFunding::Credits),
+        Some("subscription") => Some(AccountFunding::Subscription),
+        _ => None,
+    };
+    // Plan details describe a subscription key only.
+    if funding != Some(AccountFunding::Subscription) {
+        return PhalaKeyBilling {
+            funding,
+            ..PhalaKeyBilling::default()
+        };
+    }
+    let subscription_inactive =
+        data.get("subscription_inactive").and_then(Value::as_bool) == Some(true);
+    PhalaKeyBilling {
+        funding,
+        overflow_to_credits: data.get("overflow_to_credits").and_then(Value::as_bool),
+        used_percent: (!subscription_inactive)
+            .then(|| data.get("used_percent").and_then(Value::as_u64))
+            .flatten()
+            .filter(|percent| *percent <= 100)
+            .map(|percent| percent as u8),
+        resets_at: (!subscription_inactive)
+            .then(|| data.get("resets_at").and_then(Value::as_str))
+            .flatten()
+            .and_then(desktop_core::account::subscription_reset_at)
+            .map(str::to_owned),
+        plan_name: string(data, "plan_name").ok(),
+        subscription_inactive,
+    }
+}
+
 pub(super) fn parse_key_usage(data: &Value) -> Option<AccountBalance> {
     let subscription_inactive = data["isValid"].as_bool() == Some(false)
         && data["status"].as_str() == Some("subscription_inactive");
@@ -181,5 +230,7 @@ pub(super) fn parse_key_usage(data: &Value) -> Option<AccountBalance> {
         resets_at,
         plan_name,
         subscription_inactive,
+        funding: None,
+        overflow_to_credits: None,
     })
 }

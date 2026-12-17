@@ -746,7 +746,9 @@ prompt) or `--key-stdin`. To restore an account credential, run
 `pap profiles login <id>`. For RedPill, `--funding subscription|balance` picks the
 billing method, and with Subscription `--balance-use` or `--no-balance-use` picks
 whether the key may bill the account balance beyond the plan (off by default; see
-[account login](account-login.md#device-code-and-cli)). Credentials use a hidden prompt
+[account login](account-login.md#device-code-and-cli)). Phala chooses both on its
+browser approval page, so the flags are refused for Phala; `pap profiles show <id>`
+reports the key's current `funding` and `overflowToCredits` when Phala Cloud does. Credentials use a hidden prompt
 or explicit `--key-stdin`. Never pass a credential as an argument. Changing an
 endpoint URL requires a credential for that destination, not implicit forwarding
 of the old one. Exported profiles do not contain credentials.

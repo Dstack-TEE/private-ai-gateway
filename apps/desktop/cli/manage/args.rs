@@ -278,7 +278,7 @@ pub struct AccountLoginOptions {
     /// Workspace ID; required if the organization has several workspaces.
     #[arg(long)]
     pub workspace: Option<i64>,
-    /// RedPill billing method. Defaults to the account's available subscription or balance.
+    /// RedPill billing method. Defaults to the account's available subscription or balance. For Phala, choose it on the Phala Cloud approval page.
     #[arg(long, value_enum)]
     pub funding: Option<FundingChoice>,
     /// With Subscription billing, bill the account balance for other models and use beyond the weekly limit.

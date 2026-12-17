@@ -6,7 +6,7 @@ Phala and RedPill, opening their official dashboard in the system browser;
 Phala keys are created under Private AI → API Keys. Account sign-in continues
 to use the existing official authorization flow. Provider buttons with their icons stay in the form
 content. Phala completes automatically after browser authorization, which already
-selects its workspace. RedPill displays a standard workspace selector and Save,
+selects its workspace and, for Private AI subscribers, the key's billing method. RedPill displays a standard workspace selector and Save,
 including when only one workspace is available. An active API subscription
 adds a billing method selector with Subscription selected by default. Failed persistence
 keeps the authorization available through Retry, without signing in again.
@@ -22,7 +22,8 @@ Polling honors pending, slowdown (five more seconds for every later request,
 RFC 8628 §3.5) and expiry. The endpoints take JSON bodies and nest errors under
 `detail`, as Phala's own CLI expects, so this polling is not the `oauth2`
 crate's form-encoded RFC 8628 client. Its returned token is an inference
-key. Account metadata must load successfully before the authorization is ready.
+key, used as issued. Account metadata must load successfully before the
+authorization is ready.
 
 RedPill uses public OAuth client `cGrHCOWG3S91oa0A` on `clerk.redpill.ai` with
 the device authorization grant (RFC 8628); there is no local callback listener.
@@ -119,6 +120,44 @@ subscription key counts toward the plan's key limit. Cancellation or failure
 preserves the saved profile. Deploy the API's managed-key account
 read support before releasing this editor change. Phala
 has no separate organization tier: its workspace (team) is selected in the browser.
+
+### Phala key billing
+
+Phala Cloud's device approval page chooses the workspace, the billing method
+(Subscription or Balance) and, for Subscription, whether to use the balance
+beyond the plan (off by default). Cloud rechecks the choice when it issues the
+key. The app never sends a billing choice to Phala, never converts a key and
+never starts a payment; `--funding` and `--balance-use` are refused for Phala.
+To change the billing method, sign in again: the new authorization issues a
+fresh key, and earlier keys keep their own billing.
+
+`GET https://cloud-api.phala.com/api/v1/private_ai/self` reports the key's
+billing with optional top-level fields, read on sign-in and on every balance
+refresh:
+
+| Field | Meaning |
+| --- | --- |
+| `funding` | `credits` or `subscription` |
+| `overflow_to_credits` | Whether a subscription key bills the balance beyond the plan |
+| `used_percent` | Weekly plan usage, an integer from 0 to 100 |
+| `resets_at` | Next weekly reset, ISO 8601 UTC |
+| `plan_name` | Plan name |
+| `subscription_inactive` | The subscription no longer covers requests |
+
+Older Phala servers omit them all, and Cloud omits any it does not know; the
+app then shows what it showed before (workspace balance and promotional
+credits) and assumes no billing method. An unknown `funding` value or a
+malformed field stays unknown. Plan fields count only for a subscription key.
+The current report takes precedence over the billing method saved with the
+profile, so a stale profile shows the key's actual billing. Phala's presentation
+reuses RedPill's: weekly usage and reset for Subscription, the balance button
+for Balance, and **Subscription inactive** when the plan has lapsed.
+
+Phala refusals name what to do in Phala Cloud. A declined approval, which Cloud
+also returns when it cannot issue the chosen key, asks the user to check the
+Private AI plan and sign in again; 401 means the key is no longer accepted and
+403 that Private AI is disabled for the workspace. Other refusals show only the
+HTTP status and Phala's `ERR-NN-NNN` support code, never response text.
 
 Balances load in the profile editor after authorization or when opening a saved
 account, and in Overview while protection is active. The display refreshes
