@@ -124,7 +124,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.cli_platform == 'macos' && 90 || 60 }}
+    timeout-minutes: ${{ matrix.cli_platform == 'linux' && 60 || 90 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
