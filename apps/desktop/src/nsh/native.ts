@@ -57,7 +57,7 @@ export async function createBackend(): Promise<Backend> {
     if (url === OAUTH_RETURN) Window.get("main")?.focus();
   });
   // A quit by the system or the Quit role gets the host's bounded cleanup (NSH allows it 200 ms).
-  Application.on("quit", () => void invoke("prepare_exit").catch(() => undefined));
+  Application.on("quit", () => invoke<void>("prepare_exit").catch(() => undefined));
   const subscribe = eventStream((event) => download?.(event));
   const transport: UiTransport = { call: (method, ...[params]) => invoke(method, params), subscribe };
   const platform: UiPlatform = {
