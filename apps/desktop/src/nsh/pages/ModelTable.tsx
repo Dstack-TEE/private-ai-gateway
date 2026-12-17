@@ -30,7 +30,7 @@ export function ModelTable(props: ModelTableProps) {
   );
 }
 
-const FIGURE = "w-24 items-end px-2";
+const FIGURE = "w-24 px-2 @max-[420px]/models:w-[72px] @max-[420px]/models:px-1";
 // A narrow table keeps the model and its price columns.
 const SECONDARY = "@max-[640px]/models:hidden";
 
@@ -40,7 +40,7 @@ function HeaderRow(props: { columns: ModelColumn[] }): JSX.Element {
       <TableHead class="min-w-0 flex-1"><Text class="text-xs font-medium text-muted-foreground">Model</Text></TableHead>
       <Each of={props.columns} key={(column) => column.label}>
         {(column) => (
-          <TableHead class={`w-24 px-2 ${column().secondary ? SECONDARY : ""}`}>
+          <TableHead class={`${FIGURE} ${column().secondary ? SECONDARY : ""}`}>
             <Text class="text-right text-xs font-medium text-muted-foreground">{column().label}</Text>
           </TableHead>
         )}
@@ -60,7 +60,7 @@ function ModelRow(props: { model: ModelSummary; columns: ModelColumn[]; copied: 
           class="min-w-0 flex-1 gap-1 rounded-md focus-visible:ring-2 focus-visible:ring-ring active:bg-accent"
         >
           <View class="flex-row flex-wrap items-center gap-x-1.5 gap-y-1">
-            <Text class="line-clamp-2 text-sm font-medium text-foreground" tooltip={displayName(props.model)}>{displayName(props.model)}</Text>
+            <Text class="min-w-0 max-w-full line-clamp-2 text-sm font-medium text-foreground" tooltip={displayName(props.model)}>{displayName(props.model)}</Text>
             <If when={props.model.isTee}><Badge text="TEE" /></If>
             <If when={props.model.uncensored}><Badge text="Uncensored" /></If>
             <If when={lifecycle()}>
@@ -75,7 +75,7 @@ function ModelRow(props: { model: ModelSummary; columns: ModelColumn[]; copied: 
       </TableCell>
       <Each of={props.columns} key={(column) => column.label}>
         {(column) => (
-          <TableCell class={`${FIGURE} ${column().secondary ? SECONDARY : ""}`}>
+          <TableCell class={`${FIGURE} items-end ${column().secondary ? SECONDARY : ""}`}>
             <Text class={column().value(props.model) ? "text-right text-sm text-foreground" : "text-right text-sm text-muted-foreground/60"} style={{ fontVariant: ["tabular-nums"] }}>
               {column().value(props.model) ?? "—"}
             </Text>
