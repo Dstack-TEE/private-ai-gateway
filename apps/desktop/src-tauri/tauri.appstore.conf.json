@@ -1,8 +1,5 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
-  "build": {
-    "features": ["mac-app-store"]
-  },
   "plugins": {
     "updater": null
   },

@@ -1,10 +1,6 @@
-// The renderer method list, the one source for `ui_api::Method`, the Tauri
-// command functions, their invoke handler and the Tauri app manifest
-// (`src-tauri/build.rs` includes this file). Each entry is `name => Variant`:
-// the name is the Tauri command and the web RPC path. `commands` are the
-// management commands of the same name; `host` methods are composed by a
-// `ui_api::Host`. Which methods a desktop window may call is granted in
-// `src-tauri/capabilities`.
+// Shared method names for the NSH bridge and web RPC paths. Each entry is
+// name => Variant. Commands dispatch directly to the management API, and
+// host methods are composed by a ui_api::Host.
 
 /// Invokes `$callback! { commands { name => Variant, … } host { … } }`.
 #[macro_export]

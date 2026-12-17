@@ -14,6 +14,11 @@
       "extra-files": [
         {
           "type": "json",
+          "path": "nsh.json",
+          "jsonpath": "$.version"
+        },
+        {
+          "type": "json",
           "path": "src-tauri/tauri.conf.json",
           "jsonpath": "$.version"
         },
@@ -46,6 +51,21 @@
           "type": "toml",
           "path": "Cargo.lock",
           "jsonpath": "$.package[?(@.name.value == 'private-ai-proxy-runtime')].version"
+        },
+        {
+          "type": "toml",
+          "path": "ext/pap-host/Cargo.toml",
+          "jsonpath": "$.package.version"
+        },
+        {
+          "type": "toml",
+          "path": "ext/pap-host/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value == 'pap-host')].version"
+        },
+        {
+          "type": "toml",
+          "path": "ext/pap-host/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value == 'private-ai-proxy-core')].version"
         }
       ]
     }

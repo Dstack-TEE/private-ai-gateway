@@ -20,6 +20,14 @@ runs:
         npm_prefix="$RUNNER_TEMP/desktop-npm"
         npm install --prefix "$npm_prefix" --ignore-scripts --no-audit --no-fund "$npm_package"
         printf '%s\n' "$npm_prefix/node_modules/.bin" >> "$GITHUB_PATH"
+    - uses: native-shell/setup-nsh@1c198b17b9d7af36855917cf8c1934652c70e54c # v1
+      if: inputs.ignore-scripts != 'true'
+      with:
+        version: v0.10.0
+    - name: Install Native Shell web runtime
+      if: inputs.ignore-scripts != 'true'
+      shell: bash
+      run: nsh component add web
     - name: Install desktop dependencies
       shell: bash
       working-directory: apps/desktop

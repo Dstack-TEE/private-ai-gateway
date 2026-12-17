@@ -6,10 +6,27 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { load } from "js-yaml";
-import { appStoreEntitlements, appStoreRuntimeEntitlements, embedProvisioningProfile, readProvisioningProfile, validateAppStoreManifest } from "./package-app-store.mjs";
+import { appStoreEntitlements, appStoreRuntimeEntitlements, embedProvisioningProfile, readProvisioningProfile, stageStoreProject, validateAppStoreManifest } from "./package-app-store.mjs";
 import { MAC_APP_STORE_SIDECARS } from "./distribution.mjs";
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+test("Store staging resolves the host and includes tray and application icons", async () => {
+  const scratch = await mkdtemp(path.join(os.tmpdir(), "pap-store-"));
+  try {
+    const manifest = { dependencies: { "pap-host": { path: "ext/pap-host" } } };
+    const project = await stageStoreProject(scratch, manifest);
+    const config = JSON.parse(await readFile(path.join(project, "nsh.json"), "utf8"));
+    const host = config.dependencies["pap-host"];
+    assert.equal(path.resolve(project, host.path), path.join(appRoot, "ext/pap-host"));
+    assert.deepEqual(host.features, ["mac-app-store"]);
+    for (const item of ["assets/tray/protected.png", "assets/tray/unprotected-dark.png", "src-tauri/icons/icon.png"]) {
+      assert.deepEqual(await readFile(path.join(project, item)), await readFile(path.join(appRoot, item)));
+    }
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
 
 test("reads a real plist Date without attempting to JSON-encode certificate Data", { skip: process.platform === "win32" }, async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "pap-profile-test-"));
@@ -87,7 +104,7 @@ const manifest = {
   CFBundleExecutable: "private-ai-proxy-desktop",
   CFBundleShortVersionString: "1.2.3",
   CFBundleVersion: "42.1",
-  LSMinimumSystemVersion: "13.0",
+  LSMinimumSystemVersion: "14.0",
   LSApplicationCategoryType: "public.app-category.developer-tools",
 };
 
@@ -98,7 +115,7 @@ test("package manifest requires a stable Universal-era app and valid build versi
     // TN2420's illegal build numbers, four components and more than 18 characters.
     { CFBundleVersion: "a1" }, { CFBundleVersion: "1.a" }, { CFBundleVersion: ".1" }, { CFBundleVersion: "1." },
     { CFBundleVersion: "1.10000.1.5" }, { CFBundleVersion: "1".repeat(19) },
-    { CFBundleShortVersionString: "1.2.3-beta.1" }, { LSMinimumSystemVersion: "12.0" },
+    { CFBundleShortVersionString: "1.2.3-beta.1" }, { LSMinimumSystemVersion: "13.0" },
     { CFBundleIdentifier: "com.invalid.desktop-app" }, { CFBundleExecutable: "../outside" },
   ]) assert.throws(() => validateAppStoreManifest({ ...manifest, ...patch }, identifier));
   for (const ExpirationDate of [undefined, "invalid", "2000-01-01"]) {
@@ -111,7 +128,6 @@ test("MAS config disables updater packaging and external credential helpers", as
   assert.equal(config.plugins.updater, null);
   assert.equal(config.bundle.createUpdaterArtifacts, false);
   assert.deepEqual(config.bundle.targets, ["app"]);
-  assert.deepEqual(config.build.features, ["mac-app-store"]);
   assert(!MAC_APP_STORE_SIDECARS.includes("private-ai-proxy-helper"));
 });
 

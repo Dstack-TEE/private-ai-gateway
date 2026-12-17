@@ -6,10 +6,10 @@ repositories. Install the desktop app from the [Mac App Store](https://apps.appl
 the Homebrew cask, GitHub Releases, or the signed APT, RPM, and pacman repositories.
 [The CLI reference](../apps/desktop/docs/cli.md) describes `pap` and its aliases.
 
-Private AI Proxy supports macOS 13 or later, Windows, and Linux on arm64 and
+The desktop app supports macOS 14 or later, Windows, and Linux on arm64 and
 x64. Linux CLI archives and CLI-only packages are static musl builds and run
 on glibc and musl distributions. Desktop Linux packages include the graphical
-app and require glibc 2.35 or newer.
+app and require glibc 2.39 or newer, GTK 4.14 or newer and WebKitGTK 6.0.
 
 Install commands default to the stable release. The update and uninstall
 instructions apply to 0.12.0 and later. If you are upgrading from 0.1 or an

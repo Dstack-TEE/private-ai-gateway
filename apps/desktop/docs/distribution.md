@@ -12,7 +12,7 @@ Gateway server. Build and submission instructions live in [Mac App Store](mac-ap
 | macOS Open at login | `SMAppService.mainAppService` | Same | Shared; explicit user action only |
 | Windows / Linux Open at login | App's tray startup. On by default once on Windows. | Not a MAS target | Platform difference |
 | Start background service at login | systemd user service on Linux, launchd user agent on macOS | Unavailable | Background service startup and crash recovery |
-| Minimum macOS | 13.0 | 13.0 | Shared SMAppService requirement |
+| Minimum macOS | 14.0 | 14.0 | Native Shell requirement |
 | Agent discovery, config projection, token issuance / revocation | Shared projector | Same | Shared |
 | Home filesystem access | Ordinary Home | NSOpenPanel selection and persistent security-scoped bookmark | Sandbox requirement |
 | Agent credentials | Bundled helper / native file reference | Authorized Home token files / native file reference | Sandbox parent boundary |
@@ -168,7 +168,7 @@ row covers local-file DNF upgrades. For a signed release tag, the Fedora 43
 row runs the 0.11.1 updater's `rpm -U` command without pre-importing the
 release key. Stock RPM must warn `NOKEY` and succeed. With signature
 enforcement enabled, RPM must reject the upgrade until the key is imported.
-The DMG rows cover a clean install, and Tauri's in-app download and signature
+The DMG rows cover a clean install, and the NSH host’s in-app download and signature
 checks remain manual.
 
 ### Release GitHub App
@@ -649,7 +649,7 @@ agent settings.
 
 | Installation | Update key or source | How it updates | Backend and restart |
 | --- | --- | --- | --- |
-| macOS DMG app | `darwin-<arch>` (`.app.tar.gz`) | In-app: the Tauri updater replaces the app bundle | The owned backend is stopped first. The relaunched app starts the new backend using the same LaunchAgent when enabled |
+| macOS DMG app | `darwin-<arch>` (`.app.tar.gz`) | In-app: the NSH updater replaces the app bundle | The owned backend is stopped first. The relaunched app starts the new backend using the same LaunchAgent when enabled |
 | Windows desktop via WinGet | WinGet or the signed NSIS updater | Upgrade with WinGet or in the desktop app | Close the desktop window for package manager upgrades. On supported installs, the setup restarts a running backend and resumes protection. A stopped backend stays stopped |
 | Windows CLI via WinGet | WinGet stable package | `pap update` prints the WinGet upgrade command | Existing processes must close before upgrading |
 | Windows NSIS (current user) | `windows-<arch>` (the updater falls back from `windows-<arch>-nsis`) | Run the signed setup manually, or update in-app with `/P /UPDATE /R` | In-place manual setup restarts a running backend on supported installs. In-app updates stop the owned backend first and relaunch the app to resume protection. If an in-app installer check fails before file replacement, it relaunches the installed app |
@@ -707,13 +707,11 @@ installs still use the selected feed and verified release package.
 
 Native package versions keep prereleases ordered before their stable release:
 DEB and RPM `x.y.z~beta.n` (RPM release `1`, no epoch) and Arch `x.y.zbeta.n`.
-Tauri writes the SemVer string verbatim, so the package job repackages the
-Tauri DEB payload as DEB, RPM and Arch packages with
-[nfpm](https://nfpm.goreleaser.com/), GoReleaser's packager. It uses the
-executable from Tauri's RPM in the RPM package so Tauri selects the right
-update format. Older desktop RPMs that shipped the DEB executable need a
+[nfpm](https://nfpm.goreleaser.com/) packages the Native Shell runner,
+its adjacent nsh/ resources and PAP sidecars in /usr/lib/org.dstack.private-ai-proxy,
+with command links in /usr/bin. Older desktop RPMs that shipped the DEB executable need a
 one-time [manual RPM upgrade](../../../docs/private-ai-proxy-install.md#verify-linux-packages).
-nfpm also builds the CLI packages (`scripts/package-linux.mjs`). It writes a
+nfpm also builds the CLI packages (scripts/package-linux.mjs). It writes a
 SemVer prerelease with a tilde, which sorts before the release in dpkg (Debian Policy 5.6.12) and
 rpm (Fedora versioning guidelines). Its archlinux packager drops the
 prerelease from `pkgver`, so Arch packages get the pacman form instead, which
@@ -727,7 +725,7 @@ restarts the active systemd user service. A backend outside that service
 keeps running its old build until it stops. Run `pap service restart` as
 the owning user to switch it to the new build. Package metadata (name,
 maintainer, homepage and the desktop description) comes from the brand
-configuration, as Tauri's does, and every entry carries the commit time (or
+configuration, and every entry carries the commit time (or
 `SOURCE_DATE_EPOCH`), so pacman's file checks match.
 
 Removing a package runs its uninstall cleanup, including when APT or DNF

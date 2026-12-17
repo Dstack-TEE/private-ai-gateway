@@ -115,7 +115,7 @@ jobs:
       PAP_BUILD_TARGET: ${{ matrix.target }}
       PAP_BINARIES: ${{ needs.prepare.outputs.binaries }}
       PAP_ALIASES: ${{ needs.prepare.outputs.aliases }}
-      PAP_BUNDLE_DIR: ${{ github.workspace }}/apps/desktop/target/${{ matrix.bundle_dir }}
+      PAP_BUNDLE_DIR: ${{ github.workspace }}/apps/desktop/target/nsh/direct/${{ matrix.bundle_dir }}
       PAP_RUST_CACHE_NAMESPACE: ${{ matrix.os }}
       TAURI_UPDATER_PUBLIC_KEY: ${{ inputs.channel && vars.TAURI_UPDATER_PUBLIC_KEY || '' }}
       TAURI_UPDATER_ENDPOINT: ${{ needs.prepare.outputs.updater_endpoint }}
@@ -124,7 +124,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.cli_platform == 'macos' && 90 || 60 }}
+    timeout-minutes: ${{ matrix.cli_platform == 'linux' && 60 || 90 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -144,9 +144,9 @@ jobs:
             ${{ env.CARGO_TARGET_DIR }}/*/*/.fingerprint
             ${{ env.CARGO_TARGET_DIR }}/*/*/deps
             ${{ env.CARGO_TARGET_DIR }}/*/*/build
-          key: pap-rust-v2-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ env.PAP_RUST_CACHE_NAMESPACE }}-${{ env.PAP_BUILD_TARGET || 'host' }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('apps/desktop/Cargo.lock', 'apps/desktop/Cargo.toml', 'apps/desktop/cli/Cargo.toml', 'apps/desktop/core/Cargo.toml', 'apps/desktop/agent-bridge/Cargo.toml', 'apps/desktop/runtime/Cargo.toml', 'apps/desktop/src-tauri/Cargo.toml', 'crates/aci-protocol/Cargo.toml', 'crates/aci-verify/Cargo.toml') }}
+          key: pap-rust-v2-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ env.PAP_RUST_CACHE_NAMESPACE }}-${{ env.PAP_BUILD_TARGET || 'host' }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('apps/desktop/Cargo.lock', 'apps/desktop/Cargo.toml', 'apps/desktop/cli/Cargo.toml', 'apps/desktop/core/Cargo.toml', 'apps/desktop/agent-bridge/Cargo.toml', 'apps/desktop/runtime/Cargo.toml', 'apps/desktop/src-tauri/Cargo.toml', 'apps/desktop/ext/pap-host/Cargo.toml', 'apps/desktop/ext/pap-host/Cargo.lock', 'crates/aci-protocol/Cargo.toml', 'crates/aci-verify/Cargo.toml') }}
           restore-keys: |
-            pap-rust-v2-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ env.PAP_RUST_CACHE_NAMESPACE }}-${{ env.PAP_BUILD_TARGET || 'host' }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('apps/desktop/Cargo.lock', 'apps/desktop/Cargo.toml', 'apps/desktop/cli/Cargo.toml', 'apps/desktop/core/Cargo.toml', 'apps/desktop/agent-bridge/Cargo.toml', 'apps/desktop/runtime/Cargo.toml', 'apps/desktop/src-tauri/Cargo.toml', 'crates/aci-protocol/Cargo.toml', 'crates/aci-verify/Cargo.toml') }}-partial-
+            pap-rust-v2-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ env.PAP_RUST_CACHE_NAMESPACE }}-${{ env.PAP_BUILD_TARGET || 'host' }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('apps/desktop/Cargo.lock', 'apps/desktop/Cargo.toml', 'apps/desktop/cli/Cargo.toml', 'apps/desktop/core/Cargo.toml', 'apps/desktop/agent-bridge/Cargo.toml', 'apps/desktop/runtime/Cargo.toml', 'apps/desktop/src-tauri/Cargo.toml', 'apps/desktop/ext/pap-host/Cargo.toml', 'apps/desktop/ext/pap-host/Cargo.lock', 'crates/aci-protocol/Cargo.toml', 'crates/aci-verify/Cargo.toml') }}-partial-
             pap-rust-v2-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ env.PAP_RUST_CACHE_NAMESPACE }}-${{ env.PAP_BUILD_TARGET || 'host' }}-${{ steps.rust.outputs.cachekey }}-
       - name: Install macOS target
         if: runner.os == 'macOS'
@@ -155,7 +155,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev dbus-x11 binutils libarchive-tools rpm xvfb x11-utils musl-tools cmake
+          sudo apt-get install -y --no-install-recommends libwebkitgtk-6.0-dev libgtk-4-dev librsvg2-dev dbus-x11 binutils libarchive-tools rpm xvfb x11-utils musl-tools cmake
       - name: Install nfpm
         if: runner.os == 'Linux'
         run: bash apps/desktop/scripts/install-nfpm.sh
@@ -265,13 +265,6 @@ jobs:
           APPLE_SIGNING_IDENTITY: '-'
         run: npm run dist -- --bundles ${{ matrix.bundles }}
 
-      - name: Build non-macOS package
-        if: runner.os != 'macOS'
-        shell: bash
-        working-directory: apps/desktop
-        env: *updater-signing
-        run: npm run dist -- --bundles ${{ matrix.bundles }}
-
       - name: Prepare Linux signing
         if: runner.os == 'Linux' && env.RELEASE_CHANNEL != ''
         shell: bash
@@ -279,14 +272,12 @@ jobs:
           LINUX_SIGNING_KEY: ${{ secrets.LINUX_SIGNING_KEY }}
         run: bash apps/desktop/scripts/prepare-linux-signing.sh apps/desktop/packaging/linux-signing-key.asc >> "$GITHUB_ENV"
 
-      # Tauri writes SemVer prereleases verbatim, which dpkg and rpm order after
-      # the stable release. nfpm uses Tauri's Linux payload and RPM-specific
-      # executable, then signs the RPM before the updater does.
-      - name: Package Linux desktop
-        if: runner.os == 'Linux'
+      - name: Build non-macOS package
+        if: runner.os != 'macOS'
+        shell: bash
         working-directory: apps/desktop
         env: *updater-signing
-        run: node scripts/package-linux.mjs "$PAP_BUNDLE_DIR" "$VERSION" '${{ matrix.cli_arch }}' release
+        run: npm run dist -- --bundles ${{ matrix.bundles }}
 
       - name: Verify Windows Authenticode signatures
         if: runner.os == 'Windows' && env.WINDOWS_CERTIFICATE_THUMBPRINT != ''
@@ -311,6 +302,7 @@ jobs:
           set -euo pipefail
           app_bundle="$(find "$PAP_BUNDLE_DIR/macos" -type d -name '*.app' -print -quit)"
           test -n "$app_bundle"
+          test -s "$app_bundle/Contents/Resources/nsh/bundle.nshc"
           architecture=arm64
           if [[ "$PAP_BUILD_TARGET" == x86_64-apple-darwin ]]; then architecture=x86_64; fi
           read -r -a binaries <<< "$PAP_BINARIES"
@@ -330,7 +322,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          baseline=2.35
+          baseline=2.39
           scratch="$(mktemp -d "$RUNNER_TEMP/glibc-baseline.XXXXXX")"
           trap 'rm -rf "$scratch"' EXIT
           dpkg-deb -x "release/private-ai-proxy-${VERSION}-linux-${{ matrix.cli_arch }}.deb" "$scratch"
@@ -564,7 +556,7 @@ jobs:
             cargo test --release --locked --package private-ai-proxy-core --lib
             cargo test --release --locked --package private-ai-proxy-runtime --lib
           fi
-          cargo test --release --locked --package private-ai-proxy-desktop --lib
+          cargo test --release --locked --manifest-path ext/pap-host/Cargo.toml --lib
 
       - name: Check installed Windows sidecars without UI
         if: runner.os == 'Windows'
@@ -618,7 +610,9 @@ jobs:
           config=$(mktemp --suffix=.json "$RUNNER_TEMP/pap-nsis-passive-upgrade.XXXXXX")
           trap 'rm -- "$config"' EXIT
           printf '{"version":"%s"}\n' "$passive_version" > "$config"
-          npm exec -- tauri bundle --bundles nsis --no-sign --no-binary-patching --config "$config"
+          export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/apps/desktop/target/nsh/direct"
+          npm exec -- tauri bundle --bundles nsis --no-sign --no-binary-patching \
+            --config target/nsh/direct/release/nsh.bundle.json --config "$config"
           installers=("$PAP_BUNDLE_DIR"/nsis/*_"$passive_version"_*-setup.exe)
           test "${#installers[@]}" -eq 1
           cp "${installers[0]}" "release/pap-nsis-passive-upgrade-$passive_version-${{ matrix.platform }}.exe"

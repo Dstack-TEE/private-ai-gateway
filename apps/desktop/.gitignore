@@ -1,7 +1,9 @@
+.nsh/
 /dist/
 /node_modules/
 /release/
 /target/
+/ext/*/target/
 /runtime/web-dist/
 /src-tauri/binaries/*
 /src-tauri/icons/Assets.car

@@ -1,4 +1,4 @@
-name: Desktop Tauri
+name: Desktop Native Shell
 
 on:
   # Desktop release (desktop-release.yml) calls this workflow for release tags.
@@ -52,7 +52,7 @@ jobs:
   verify:
     if: ${{ inputs.package_only != true }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -75,14 +75,14 @@ jobs:
             ${{ env.CARGO_TARGET_DIR }}/*/*/.fingerprint
             ${{ env.CARGO_TARGET_DIR }}/*/*/deps
             ${{ env.CARGO_TARGET_DIR }}/*/*/build
-          key: pap-rust-v2-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ env.PAP_RUST_CACHE_NAMESPACE }}-${{ env.PAP_BUILD_TARGET || 'host' }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('apps/desktop/Cargo.lock', 'apps/desktop/Cargo.toml', 'apps/desktop/cli/Cargo.toml', 'apps/desktop/core/Cargo.toml', 'apps/desktop/agent-bridge/Cargo.toml', 'apps/desktop/runtime/Cargo.toml', 'apps/desktop/src-tauri/Cargo.toml', 'crates/aci-protocol/Cargo.toml', 'crates/aci-verify/Cargo.toml') }}
+          key: pap-rust-v2-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ env.PAP_RUST_CACHE_NAMESPACE }}-${{ env.PAP_BUILD_TARGET || 'host' }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('apps/desktop/Cargo.lock', 'apps/desktop/Cargo.toml', 'apps/desktop/cli/Cargo.toml', 'apps/desktop/core/Cargo.toml', 'apps/desktop/agent-bridge/Cargo.toml', 'apps/desktop/runtime/Cargo.toml', 'apps/desktop/src-tauri/Cargo.toml', 'apps/desktop/ext/pap-host/Cargo.toml', 'apps/desktop/ext/pap-host/Cargo.lock', 'crates/aci-protocol/Cargo.toml', 'crates/aci-verify/Cargo.toml') }}
           restore-keys: |
-            pap-rust-v2-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ env.PAP_RUST_CACHE_NAMESPACE }}-${{ env.PAP_BUILD_TARGET || 'host' }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('apps/desktop/Cargo.lock', 'apps/desktop/Cargo.toml', 'apps/desktop/cli/Cargo.toml', 'apps/desktop/core/Cargo.toml', 'apps/desktop/agent-bridge/Cargo.toml', 'apps/desktop/runtime/Cargo.toml', 'apps/desktop/src-tauri/Cargo.toml', 'crates/aci-protocol/Cargo.toml', 'crates/aci-verify/Cargo.toml') }}-partial-
+            pap-rust-v2-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ env.PAP_RUST_CACHE_NAMESPACE }}-${{ env.PAP_BUILD_TARGET || 'host' }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('apps/desktop/Cargo.lock', 'apps/desktop/Cargo.toml', 'apps/desktop/cli/Cargo.toml', 'apps/desktop/core/Cargo.toml', 'apps/desktop/agent-bridge/Cargo.toml', 'apps/desktop/runtime/Cargo.toml', 'apps/desktop/src-tauri/Cargo.toml', 'apps/desktop/ext/pap-host/Cargo.toml', 'apps/desktop/ext/pap-host/Cargo.lock', 'crates/aci-protocol/Cargo.toml', 'crates/aci-verify/Cargo.toml') }}-partial-
             pap-rust-v2-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ env.PAP_RUST_CACHE_NAMESPACE }}-${{ env.PAP_BUILD_TARGET || 'host' }}-${{ steps.rust.outputs.cachekey }}-
       - name: Install Linux desktop dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev rpm libarchive-tools
+          sudo apt-get install -y --no-install-recommends libwebkitgtk-6.0-dev libgtk-4-dev librsvg2-dev rpm libarchive-tools
       # nfpm (GoReleaser's packager) builds every Linux package.
       - name: Install nfpm
         if: runner.os == 'Linux'
@@ -94,17 +94,23 @@ jobs:
           npm run check
           npm run build:web
           npm run test:release
-      # The macOS 13.0 minimum runs the renderer in Safari 16.0's WebKit, which
-      # rejects newer syntax (such as RegExp lookbehind) and leaves the window
-      # blank. Playwright 1.27 ships WebKit 16.0; the web build shares the
-      # desktop build's sources and target.
-      - name: Check the renderer in WebKit 16.0
+      - name: Test Native Shell behavior headlessly
+        working-directory: apps/desktop
+        run: nsh test . -j 2
+      - name: Check Native Shell components in Chromium
+        working-directory: apps/desktop
+        run: |
+          npm run build:ui
+          docker run --rm --volume "$GITHUB_WORKSPACE/apps/desktop:/app:ro" --workdir /app \
+            mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe \
+            node_modules/.bin/playwright test --config tests/ui/playwright.config.mjs --output /tmp/ui-results
+      - name: Check Native Shell web sign-in in WebKit
         run: |
           docker run --rm --volume "$GITHUB_WORKSPACE/apps/desktop:/app:ro" --workdir /app \
-            mcr.microsoft.com/playwright:v1.27.1-focal@sha256:76a5b662f8664eddebe89383e920af4fc3d4ac0b62f0ff94281dbc337d0a9dd6 \
-            bash -ec 'npm install --silent --no-save --prefix /tmp/pw playwright-core@1.27.1
+            mcr.microsoft.com/playwright:v1.56.1-noble@sha256:f1e7e01021efd65dd1a2c56064be399f3e4de00fd021ac561325f2bfbb2b837a \
+            bash -ec 'npm install --silent --no-save --prefix /tmp/pw playwright-core@1.56.1
               PLAYWRIGHT_CORE=/tmp/pw/node_modules/playwright-core/index.mjs node scripts/check-webkit-baseline.mjs runtime/web-dist'
-      - name: Stage Tauri sidecars
+      - name: Stage desktop sidecars
         working-directory: apps/desktop
         run: npm run build:sidecars:debug
       # Desktop Mac App Store (desktop-mac-app-store.yml) checks the
@@ -115,6 +121,9 @@ jobs:
           cargo fmt --all -- --check
           cargo clippy --locked --workspace --all-targets -- -D warnings
           cargo test --locked --workspace
+          cargo fmt --manifest-path ext/pap-host/Cargo.toml -- --check
+          cargo clippy --locked --all-targets --manifest-path ext/pap-host/Cargo.toml -- -D warnings
+          cargo test --locked --manifest-path ext/pap-host/Cargo.toml
       # CycloneDX SBOMs that the release job attests. They are generated on
       # every run so that a tool change fails here rather than on a release
       # tag. `--target all` covers every platform's dependencies.
@@ -131,7 +140,8 @@ jobs:
           printf '%s  %s\n' fb8dbee9f182173e062a64a387b21a0badc6fab8b2abf9294973f012972bf6d8 "$directory/$asset" | sha256sum -c -
           tar -xJf "$directory/$asset" -C "$directory" --strip-components=1 cargo-cyclonedx-x86_64-unknown-linux-gnu/cargo-cyclonedx
           PATH="$directory:$PATH" cargo cyclonedx --format json --spec-version 1.5 --target all
-          mv cli/private-ai-proxy.cdx.json src-tauri/private-ai-proxy-desktop.cdx.json "$RUNNER_TEMP/sbom/"
+          PATH="$directory:$PATH" cargo cyclonedx --manifest-path ext/pap-host/Cargo.toml --format json --spec-version 1.5 --target all
+          mv cli/private-ai-proxy.cdx.json ext/pap-host/pap-host.cdx.json "$RUNNER_TEMP/sbom/"
           npm sbom --omit dev --sbom-format cyclonedx --sbom-type application > "$RUNNER_TEMP/sbom/private-ai-proxy-renderer.cdx.json"
       - name: Upload SBOMs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -193,14 +203,12 @@ jobs:
       - name: Test OpenCode command lookup
         working-directory: apps/desktop
         run: cargo test --locked --package private-ai-proxy-agent-bridge --lib windows_opencode_resolves_npm_shim_and_native_executable -- --ignored --nocapture
-      # The CLI and the desktop shell have Windows-only code too. Checking the
-      # shell needs no staged sidecars: TAURI_CONFIG merges an empty
-      # externalBin, which only bundling uses.
-      - name: Lint the CLI and the desktop shell
+      - name: Check the Windows CLI and Native Shell host
         working-directory: apps/desktop
-        env:
-          TAURI_CONFIG: '{"bundle":{"externalBin":[]}}'
-        run: cargo clippy --locked --all-targets --package private-ai-proxy --package private-ai-proxy-desktop -- -D warnings
+        run: |
+          cargo clippy --locked --all-targets --package private-ai-proxy -- -D warnings
+          cargo clippy --locked --all-targets --manifest-path ext/pap-host/Cargo.toml -- -D warnings
+          cargo test --locked --manifest-path ext/pap-host/Cargo.toml
       - *save-rust-cache
 
   version:
@@ -327,7 +335,7 @@ jobs:
       # The verify job's SBOMs, attested to the packages they describe rather
       # than published as assets. Every package ships the CLI binaries (the
       # desktop packages as sidecars) and its service embeds the web UI
-      # renderer; the desktop packages also ship the desktop shell crate.
+      # renderer; the desktop packages also ship the Native Shell host extension.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: desktop-sbom
@@ -349,7 +357,7 @@ jobs:
           subject-path: |
             release/private-ai-proxy-[0-9]*
             !release/*.pkg.tar.zst.sig
-          sbom-path: sbom/private-ai-proxy-desktop.cdx.json
+          sbom-path: sbom/pap-host.cdx.json
       # release-please created the draft with the changelog as its notes.
       - name: Attach the assets to the draft release
         env:

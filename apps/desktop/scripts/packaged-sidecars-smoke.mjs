@@ -14,7 +14,7 @@ const binary = (name) => path.join(directory, `${name}${process.platform === "wi
 for (const name of binaries) {
   await access(binary(name), process.platform === "win32" ? constants.F_OK : constants.X_OK);
 }
-const home = await mkdtemp(path.join(os.tmpdir(), "tauri-sidecars-"));
+const home = await mkdtemp(path.join(os.tmpdir(), "pap-sidecars-"));
 const env = { ...process.env, PRIVATE_AI_PROXY_HOME: home, ACI_API_KEY: "", NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost" };
 const requests = [];
 // A deliberately unavailable loopback service: no quote verification can fetch

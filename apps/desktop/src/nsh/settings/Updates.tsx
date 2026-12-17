@@ -1,0 +1,166 @@
+import { signal, Text, View } from "nsh";
+import type { JSX } from "nsh";
+import { Collapsible } from "nsh/base";
+import { api, capabilities, isWeb, notify, refresh, report, state } from "../session";
+import { Button, Icon, icons, Segmented, PressTarget } from "../ui";
+import type { AboutLink, CliRegistration } from "../../shared/contracts";
+
+/** The product name the desktop shell is packaged with (`src-tauri/tauri.conf.json`). */
+const PRODUCT_NAME = "Private AI Proxy";
+import { parentDirectory } from "../../shared/lib/format";
+import { afterReset, changeChannel, checkForUpdates, checks, ready, restartable, restartToUpdate, statusLabel, updates } from "./update-state";
+import { Code, confirm, failure, Link, List, Notice, operation, Row, SectionTitle } from "./controls";
+
+
+/** About: the installed version with Check for Updates or Restart to Update, and the project links. */
+export function About(): JSX.Element {
+  const ops = operation();
+  const manual = () => {
+    const info = updates.info();
+    return !updates.activity() && !ready() && info?.version ? info : undefined;
+  };
+  const instructions = () => {
+    const info = manual();
+    if (!info || info.packageUrl) return undefined;
+    return info.upgradeCommands.length ? info.upgradeCommands.join("\n") : info.downloadUrl ?? undefined;
+  };
+  const restart = () => ops.run(async () => {
+    const version = updates.info()?.version;
+    if (!restartable() || !version) return;
+    if (!await confirm({ title: "Restart to update?", message: `Version ${version} is ready. Protection will pause during the restart and resume only after fresh verification. In-flight requests may be interrupted.`, confirmLabel: "Restart to Update" })) return;
+    await restartToUpdate(version);
+  });
+  const linkError = signal<string | undefined>(undefined);
+  return <View>
+    <SectionTitle title="About" />
+    <List>
+      <Row title={PRODUCT_NAME}>
+        <Text class="text-sm font-medium tabular-nums text-card-foreground">{updates.installedVersion() ?? updates.info()?.currentVersion ? `v${updates.installedVersion() ?? updates.info()?.currentVersion}` : "Version unavailable"}</Text>
+        <If when={!restartable() || Boolean(updates.activity())}>
+          <Text class="select-text text-sm text-muted-foreground" role="status">{statusLabel()}</Text>
+        </If>
+        <If when={restartable()}>
+          <Button label="Restart to Update" variant="primary" disabled={ops.busy()} onPress={() => void restart()} />
+        </If>
+        <If when={!ready() && checks()}>
+          <Button label="Check for Updates" disabled={Boolean(updates.activity())} onPress={() => void checkForUpdates()} />
+        </If>
+      </Row>
+      <If when={ready() ? updates.info()?.releaseUrl : undefined}>
+        {(url) => <Row title={`What’s new in ${updates.info()?.version ?? ""}`} description={url()} />}
+      </If>
+      <If when={manual()?.packageUrl}>
+        {(url) => <Row title="Update with your AUR helper" description={url()} />}
+      </If>
+      <If when={instructions()}>
+        {(text) => <Row title={manual()?.upgradeCommands.length ? (isWeb ? "Run:" : `Quit ${PRODUCT_NAME}, then run:`) : "Extract this archive into a new directory:"}>
+          <Code text={text()} />
+          <Button label="Copy" onPress={() => void api.copyText(text()).then(() => notify("Copied"), (error: unknown) => ops.error.set(failure("Could not copy.", error)))} />
+        </Row>}
+      </If>
+      <Each of={ABOUT} key={(link) => link.target}>
+        {(link) => <Link title={link().label} external onPress={() => void api.openAboutLink(link().target).catch((failed: unknown) => linkError.set(failure("Could not open the link.", failed)))} />}
+      </Each>
+    </List>
+    <Notice text={ops.error()} />
+    <Notice text={linkError()} />
+  </View>;
+}
+
+/** The update channel, unless a package manager owns it. */
+function ChannelRow(): JSX.Element {
+  const ops = operation();
+  const channelManaged = () => Boolean(updates.info()?.packageManagerChannel || updates.info()?.packageUrl);
+  return <View>
+        <Row title="Update channel" description={channelManaged()
+          ? updates.info()?.packageUrl ? "Stable releases from the Arch User Repository" : "Managed by your package repositories"
+          : updates.info()?.channel === "beta" ? "Beta and stable releases" : "Stable releases"}>
+          <If when={!channelManaged()}>
+            <Segmented label="Update channel" value={updates.info()?.channel} options={[{ value: "stable", label: "Stable" }, { value: "beta", label: "Beta" }]}
+              disabled={!updates.info()?.channel || Boolean(updates.activity())}
+              onChange={(next) => { void ops.run(() => changeChannel(next)); }} />
+          </If>
+        </Row>
+    <Notice text={ops.error()} />
+  </View>;
+}
+
+const ABOUT: ReadonlyArray<{ target: AboutLink; label: string }> = [
+  { target: "documentation", label: "Documentation" },
+  { target: "github", label: "GitHub" },
+];
+
+/** The pap command, the settings file, diagnostics and reset. */
+export function Advanced(): JSX.Element {
+  const ops = operation();
+  const locked = () => state().status === "verifying";
+  const resetSettings = () => ops.run(async () => {
+    const kept = [
+      "Profiles", "credentials", "the Local API token", "usage history",
+      ...capabilities.notifications ? ["system notification permission"] : [],
+      ...capabilities.cliRegistration ? ["the pap command"] : [],
+    ];
+    if (!await confirm({
+      title: "Reset settings?",
+      message: `Protection stops, agents disconnect and their configurations are restored, and settings return to their defaults. ${kept.slice(0, -1).join(", ")}, and ${kept.at(-1)} are unchanged.`,
+      confirmLabel: "Reset Settings",
+      destructive: true,
+    })) return;
+    try {
+      await api.resetSettings();
+    } finally {
+      afterReset();
+      await refresh();
+    }
+    notify("Settings reset");
+  });
+  const open = signal(false);
+  return <View class="mt-5">
+    <Collapsible open={open()} content={
+      <List>
+        <If when={capabilities.nativeUpdates}><ChannelRow /></If>
+        <If when={capabilities.cliRegistration}><CliCommand /></If>
+        <If when={state().configFiles.configPath}>
+          {(path) => <Row title="Settings file" description={`${path()}. API keys and the web UI password are in credentials.toml beside it.`}>
+            <Button label="Copy Path" onPress={() => void api.copyText(path()).then(() => notify("Path copied"), (error: unknown) => ops.error.set(failure("Could not copy the path.", error)))} />
+            <If when={!isWeb}>
+              <Button label="Show in Folder" onPress={() => void api.revealSettingsFile().catch((error: unknown) => ops.error.set(failure("Could not show the settings file.", error)))} />
+            </If>
+          </Row>}
+        </If>
+        <Link action title={ops.busy() ? "Exporting diagnostics" : "Export diagnostics"} disabled={ops.busy()} onPress={() => void ops.run(() => api.saveDiagnosticsExport())} />
+        <Link action title="Reset settings" disabled={locked() || ops.busy()} onPress={() => void resetSettings()} />
+      </List>
+    }>
+      <PressTarget expanded={open()} onPress={() => open.set(!open())}
+        class="mb-2 h-9 flex-row items-center gap-1.5 self-start rounded-4xl px-2.5 hover:bg-muted">
+        <View class={open() ? "rotate-90" : ""}><Icon source={icons.chevronRight} size={15} /></View>
+        <Text class="text-sm font-medium text-foreground">Advanced</Text>
+      </PressTarget>
+    </Collapsible>
+    <Notice text={ops.error()} />
+  </View>;
+}
+
+function CliCommand(): JSX.Element {
+  const registration = signal<CliRegistration | undefined>(undefined);
+  const ops = operation();
+  void api.getCliRegistration().then((next) => registration.set(next), report);
+  const description = () => {
+    const current = registration();
+    if (!current) return "Command registration is unavailable.";
+    const directory = parentDirectory(current.commandPath);
+    if (!current.installed) return `Default location: ${directory}`;
+    return current.onPath ? `Installed at ${directory}. This app can run pap; your terminal’s PATH may differ.` : `Installed at ${directory}. Add this directory to your terminal’s PATH.`;
+  };
+  return <View>
+    <Row title="pap command" description={description()}>
+      <Button label={ops.busy() ? "Working…" : registration()?.installed ? "Remove" : "Install"} loading={ops.busy()} disabled={ops.busy() || !registration()} onPress={() => void ops.run(async () => {
+        const current = registration();
+        if (current) registration.set(await api.setCliRegistration(!current.installed));
+      })} />
+    </Row>
+    <If when={registration()?.startupError}>{(error) => <Notice tone="warning" text={error()} />}</If>
+    <Notice text={ops.error()} />
+  </View>;
+}

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createDialogQueue } from "../src/renderer/lib/dialog-queue.ts";
+import { createDialogQueue } from "../src/shared/lib/dialog-queue.ts";
 
 function dialog() {
   const screen = { shown: [], open: false };
@@ -63,4 +63,15 @@ test("a close while a request is shown never replaces it", async () => {
   queue.answer(true);
   assert.equal(await second, true);
   assert.equal(queue.closed(), false);
+});
+
+test("ending a session declines all requests and unlocks the next session", async () => {
+  const { screen, queue } = dialog();
+  const pending = [queue.ask("Reset settings?"), queue.ask("Stop service?")];
+  queue.cancelAll();
+  assert.deepEqual(await Promise.all(pending), [false, false]);
+  assert.equal(screen.open, false);
+  const next = queue.ask("Delete profile?");
+  queue.answer(true);
+  assert.equal(await next, true);
 });

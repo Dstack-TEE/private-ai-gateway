@@ -1,7 +1,7 @@
 //! Release channel policy shared by the in-app updater and notify-only installs.
 //!
 //! The desktop DMG, NSIS, DEB, and RPM installs download and verify signed
-//! packages through the Tauri updater. Every other installation belongs to a
+//! packages through the NSH host. Every other installation belongs to a
 //! package manager or was installed by hand, so it only learns that a newer
 //! release exists and shows the exact steps that install it.
 
