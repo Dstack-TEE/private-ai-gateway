@@ -9,6 +9,7 @@ attested keys, and verified aggregation.
 | --- | --- |
 | [aci.md](aci.md) | The specification (`aci/1`, draft) |
 | [ohttp-e2ee.md](ohttp-e2ee.md) | OHTTP E2EE (E2EE v3): Oblivious HTTP for attested inference, the whole HTTP exchange sealed to a post-quantum attested key, with relay support (draft) |
+| [proofs/ohttp-e2ee/](proofs/ohttp-e2ee/README.md) | Tamarin model and proofs of OHTTP E2EE: each spec claim, its lemma, and the result |
 | [e2ee-v2.md](e2ee-v2.md) | Supported E2EE v2 compatibility protocol and its retirement policy |
 | [proxy-image-binding.md](proxy-image-binding.md) | `proxy_image_sha256` channel binding for a provider proxy co-deployed in an aggregator's attested workload |
 | [test-vectors.md](test-vectors.md) | Byte-exact ACI vectors for digests and signatures |
