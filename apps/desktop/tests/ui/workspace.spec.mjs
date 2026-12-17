@@ -22,6 +22,8 @@ async function serveApp(page, overrides = {}) {
     const reply = (result) => route.fulfill({ json: { result } });
     switch (method) {
       case "get_state": return reply(state);
+      case "list_agents": return reply([]);
+      case "get_client_key": return reply("");
       case "get_appearance": return reply("system");
       case "get_launch_preferences": return reply({});
       case "get_update_notice": return reply({ installation: "manual", currentVersion: "0.15.0", version: null, commands: [] });
@@ -31,7 +33,12 @@ async function serveApp(page, overrides = {}) {
 }
 
 test("changing pages resets scroll and keeps every model filter reachable on a phone", async ({ page }) => {
-  const models = ["chat", "image", "embeddings", "speech", "transcription", "rerank", "decisions"].map((kind) => ({
+  const endpoints = {
+    chat: "/v1/chat/completions", image: "/v1/images/generations", embeddings: "/v1/embeddings",
+    speech: "/v1/audio/speech", transcription: "/v1/audio/transcriptions", rerank: "/v1/rerank", decisions: "/v1/systemone",
+  };
+  const models = Object.entries(endpoints).map(([kind, path]) => ({
+    supportedEndpoints: [path],
     id: "example/" + kind, name: kind, kind, inputModalities: ["text"], outputModalities: ["text"], capabilities: [],
   }));
   await serveApp(page, { catalog: { revision: "one", fetchedAt: 1, models, removed: [] } });
@@ -49,6 +56,13 @@ test("changing pages resets scroll and keeps every model filter reachable on a p
   await rerank.click();
   await expect(page.getByRole("table")).toHaveCount(1);
   await expect(page.getByRole("button", { name: "Copy example/rerank" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Overview", exact: true }).click();
+  await page.getByRole("button", { name: "Local API examples" }).click();
+  const example = page.getByRole("dialog").getByRole("radio", { name: "Rerank", exact: true });
+  await expect(example).toBeInViewport({ ratio: 1 });
+  await example.click();
+  await expect(example).toBeChecked();
 });
 
 test("closing the editor cancels delayed login and balance work", async ({ page }) => {
