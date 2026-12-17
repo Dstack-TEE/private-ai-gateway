@@ -168,7 +168,7 @@ row covers local-file DNF upgrades. For a signed release tag, the Fedora 43
 row runs the 0.11.1 updater's `rpm -U` command without pre-importing the
 release key. Stock RPM must warn `NOKEY` and succeed. With signature
 enforcement enabled, RPM must reject the upgrade until the key is imported.
-The DMG rows cover a clean install, and Tauri's in-app download and signature
+The DMG rows cover a clean install, and the NSH host’s in-app download and signature
 checks remain manual.
 
 ### Release GitHub App
@@ -649,7 +649,7 @@ agent settings.
 
 | Installation | Update key or source | How it updates | Backend and restart |
 | --- | --- | --- | --- |
-| macOS DMG app | `darwin-<arch>` (`.app.tar.gz`) | In-app: the Tauri updater replaces the app bundle | The owned backend is stopped first. The relaunched app starts the new backend using the same LaunchAgent when enabled |
+| macOS DMG app | `darwin-<arch>` (`.app.tar.gz`) | In-app: the NSH updater replaces the app bundle | The owned backend is stopped first. The relaunched app starts the new backend using the same LaunchAgent when enabled |
 | Windows desktop via WinGet | WinGet or the signed NSIS updater | Upgrade with WinGet or in the desktop app | Close the desktop window for package manager upgrades. On supported installs, the setup restarts a running backend and resumes protection. A stopped backend stays stopped |
 | Windows CLI via WinGet | WinGet stable package | `pap update` prints the WinGet upgrade command | Existing processes must close before upgrading |
 | Windows NSIS (current user) | `windows-<arch>` (the updater falls back from `windows-<arch>-nsis`) | Run the signed setup manually, or update in-app with `/P /UPDATE /R` | In-place manual setup restarts a running backend on supported installs. In-app updates stop the owned backend first and relaunch the app to resume protection. If an in-app installer check fails before file replacement, it relaunches the installed app |

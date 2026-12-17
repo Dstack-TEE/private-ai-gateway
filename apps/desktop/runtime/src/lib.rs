@@ -3,7 +3,7 @@
 //! the optional web UI, and the management API (`desktop_core::protocol`) it
 //! serves on the local endpoint and the web UI listener.
 //!
-//! The Tauri shell owns window, menu, tray, clipboard, file-picker, and
+//! The NSH shell owns window, menu, tray, clipboard, file-picker, and
 //! autostart integration; clients reach this crate only through the API.
 
 pub mod account_login;

@@ -7,7 +7,7 @@ import { api, initialize, isWeb, navigate, notice, notify, page, pages, refresh,
 import { Button, Card, Field, Icon, icons, Muted } from "./ui";
 import { ProtectionStatus } from "./pages/protection";
 import { DesktopMenus } from "./menus";
-import { Confirmation } from "./confirm";
+import { cancelConfirmations } from "./confirm";
 import { Overview } from "./Overview";
 import { Models } from "./Models";
 import { Agents } from "./Agents";
@@ -89,6 +89,7 @@ function Navigation() {
 
 function Workspace() {
   cleanup(startUpdates());
+  cleanup(cancelConfirmations);
   if (!isWeb) {
     const win = currentWindow();
     cleanup(Application.on("reopen", () => win.focus()));
@@ -122,7 +123,6 @@ function Workspace() {
           </View>
         </Scroll>
       </View>
-      <Confirmation />
     </View>
   );
 }

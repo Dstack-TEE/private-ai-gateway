@@ -1,4 +1,4 @@
-//! Shared renderer-facing management API used by the Tauri and Web transports.
+//! Shared renderer-facing management API used by the NSH and Web transports.
 
 use std::{future::Future, sync::Arc, time::Duration};
 
@@ -52,7 +52,7 @@ macro_rules! methods {
     };
 }
 
-// The only renderer management allowlist (`ui_methods.rs`): Tauri command
+// The only renderer management allowlist (`ui_methods.rs`): native command
 // names, web RPC paths and the methods a web UI session may call. A method
 // either is the command of the same name or is composed by the `Host` from
 // commands and local data; a host method that shares a command's name takes
