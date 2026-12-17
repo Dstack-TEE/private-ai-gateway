@@ -63,9 +63,9 @@ for agent in claude-code codex dsh opencode pi oh-my-pi openclaw hermes; do
       dsh headless --help >/dev/null
       ;;
     opencode)
-      # OpenCode 2 has its own installer; both install the opencode command.
+      # The unversioned installer now targets OpenCode 2. Use the matching v1 release script.
       [[ "${PAP_E2E_OPENCODE_V2:-}" != 1 ]] || OPENCODE_VERSION="$OPENCODE_V2_VERSION"
-      installer=https://opencode.ai/install
+      installer="https://raw.githubusercontent.com/anomalyco/opencode/v${OPENCODE_VERSION}/install"
       [[ "$OPENCODE_VERSION" == 2.* ]] && installer=https://opencode.ai/v2/install
       from_script opencode "$installer" --version "$OPENCODE_VERSION" --no-modify-path
       pinned "$OPENCODE_VERSION" opencode --version
