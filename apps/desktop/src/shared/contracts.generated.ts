@@ -200,7 +200,15 @@ export type ConfidentialProfileInput = { id: string, name: string, provider: Ser
 export type AccountWorkspace = { id: number, name: string, isDefault: boolean, };
 export type AccountLoginDetails = { auth: ProfileAuth, workspaces: Array<AccountWorkspace>, };
 export type AccountFunding = "credits" | "subscription";
-export type AccountBalance = { balanceUsd: string | null, canTopUp: boolean, organizationId: string | null, grantedUsd: string | null, scope: AccountScope, usedPercent: number | null, resetsAt: string | null, planName: string | null, subscriptionInactive: boolean, };
+export type AccountBalance = { balanceUsd: string | null, canTopUp: boolean, organizationId: string | null, grantedUsd: string | null, scope: AccountScope, usedPercent: number | null, resetsAt: string | null, planName: string | null, subscriptionInactive: boolean,
+/**
+ * The key's billing method as the account reports it; `None` when unknown.
+ */
+funding: AccountFunding | null,
+/**
+ * Whether the subscription key bills the balance beyond the plan, when reported.
+ */
+overflowToCredits: boolean | null, };
 export type AccountBalanceTarget = { "kind": "login", id: string, } | { "kind": "profile", profileId: string, };
 export type LoginPresentation = { id: string, url: string, userCode: string | null, };
 export type StartConfig = { remoteUrl: string, };

@@ -590,18 +590,21 @@ fn profiles(client: &Client, global: &Global, command: &Profiles) -> Result<Valu
         Profiles::List => value(client.state()?.profiles),
         Profiles::Show { id } => {
             let profile = find(client.state()?.profiles, id)?;
-            let balance = (profile.provider == ServiceProvider::Redpill)
-                .then(|| {
-                    client
-                        .call(rpc::GetAccountBalance {
-                            target: AccountBalanceTarget::Profile {
-                                profile_id: profile.id.clone(),
-                            },
-                        })
-                        .ok()
-                        .flatten()
-                })
-                .flatten();
+            let balance = matches!(
+                profile.provider,
+                ServiceProvider::Redpill | ServiceProvider::Phala
+            )
+            .then(|| {
+                client
+                    .call(rpc::GetAccountBalance {
+                        target: AccountBalanceTarget::Profile {
+                            profile_id: profile.id.clone(),
+                        },
+                    })
+                    .ok()
+                    .flatten()
+            })
+            .flatten();
             profile_value(&profile, balance)
         }
         Profiles::Import { file } => {
@@ -772,6 +775,12 @@ fn profile_value(
             ("planName", balance.plan_name.map(Value::from)),
             ("usedPercent", balance.used_percent.map(Value::from)),
             ("resetsAt", balance.resets_at.map(Value::from)),
+            // The key's billing as the account reports it now.
+            ("funding", balance.funding.map(|funding| json!(funding))),
+            (
+                "overflowToCredits",
+                balance.overflow_to_credits.map(Value::from),
+            ),
         ] {
             if let Some(field) = field {
                 result[key] = field;
@@ -1645,6 +1654,8 @@ mod tests {
             resets_at: Some("2026-12-07T08:00:00.000Z".into()),
             plan_name: Some("Pro".into()),
             subscription_inactive: false,
+            funding: Some(AccountFunding::Subscription),
+            overflow_to_credits: Some(false),
         };
         let output = profile_value(&profile, Some(balance.clone())).unwrap();
         assert_eq!(output["planName"], "Pro");
@@ -1653,16 +1664,27 @@ mod tests {
         assert_eq!(output["balanceUsd"], "12.5");
         assert_eq!(output["grantedUsd"], "5");
         assert_eq!(output["subscriptionInactive"], false);
+        assert_eq!(output["funding"], "subscription");
+        assert_eq!(output["overflowToCredits"], false);
         let balance_only = AccountBalance {
             granted_usd: None,
             used_percent: None,
             resets_at: None,
             plan_name: None,
+            funding: None,
+            overflow_to_credits: None,
             ..balance
         };
         let output = profile_value(&profile, Some(balance_only)).unwrap();
         assert_eq!(output["balanceUsd"], "12.5");
-        for absent in ["grantedUsd", "planName", "usedPercent", "resetsAt"] {
+        for absent in [
+            "grantedUsd",
+            "planName",
+            "usedPercent",
+            "resetsAt",
+            "funding",
+            "overflowToCredits",
+        ] {
             assert!(output.get(absent).is_none(), "{absent}");
         }
         let unavailable = profile_value(&profile, None).unwrap();

@@ -332,6 +332,12 @@ pub struct AccountBalance {
     pub plan_name: Option<String>,
     #[serde(default)]
     pub subscription_inactive: bool,
+    /// The key's billing method as the account reports it; `None` when unknown.
+    #[serde(default)]
+    pub funding: Option<AccountFunding>,
+    /// Whether the subscription key bills the balance beyond the plan, when reported.
+    #[serde(default)]
+    pub overflow_to_credits: Option<bool>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
