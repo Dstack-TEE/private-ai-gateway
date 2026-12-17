@@ -43,3 +43,15 @@ fn record_notice(data: &Path, marker: &str) -> io::Result<bool> {
         Err(error) => Err(error),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn automatic_enrollment_notice_is_claimed_only_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("app-data");
+        let marker = "login-service-auto-enable-notice-shown";
+        assert!(super::record_notice(&data, marker).unwrap());
+        assert!(!super::record_notice(&data, marker).unwrap());
+    }
+}

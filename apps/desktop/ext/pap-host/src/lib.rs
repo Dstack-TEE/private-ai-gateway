@@ -68,7 +68,9 @@ impl PapHost {
         if background {
             for (title, body) in alerts {
                 let notification = nsh_core::notifications::Notification::new(title, title, body);
-                drop(show_notification(notification));
+                if !show_notification(notification).await {
+                    tracing::warn!(title, "Cannot submit desktop notification");
+                }
             }
         }
         let mut events = EVENTS.lock().map_err(|_| FAILED)?;
@@ -151,15 +153,40 @@ impl Host for Native {
     }
     async fn reset_settings(&self, backend: &impl Backend) -> Result<AppStateWire, CallError> {
         let mut pending = update::PENDING.lock().await;
-        *pending = None;
+        update::forget(&mut pending).await;
         let state = ui_api::call(backend, rpc::ResetSettings).await?;
         blocking(|| autostart::set_enabled(false)).await?;
         Ok(state)
     }
 }
 
+static HOST: tokio::sync::OnceCell<Native> = tokio::sync::OnceCell::const_new();
+
+async fn prepare_exit() {
+    clipboard::release();
+    #[cfg(feature = "mac-app-store")]
+    if let Some(host) = HOST.get() {
+        let client = host.0.clone();
+        let Ok(runtime) = runtime() else { return };
+        let stopped = runtime.spawn(async move {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                blocking(move || {
+                    if client.is_running()? {
+                        client.shutdown()?;
+                    }
+                    Ok(())
+                }),
+            )
+            .await
+        });
+        if !matches!(stopped.await, Ok(Ok(Ok(())))) {
+            tracing::warn!("Could not confirm App Store service shutdown");
+        }
+    }
+}
+
 async fn host() -> Native {
-    static HOST: tokio::sync::OnceCell<Native> = tokio::sync::OnceCell::const_new();
     HOST.get_or_init(|| async {
         #[cfg(windows)]
         if let Err(error) = blocking(autostart::enable_default).await {
@@ -190,26 +217,38 @@ async fn host() -> Native {
 async fn watch(host: Native) {
     let mut states = host.0.subscribe();
     let mut projection = StateEventProjection::new(&states.borrow());
-    let mut connected = false;
+    let mut instance = None;
     let mut observer = alerts::Observer::default();
     #[cfg(target_os = "macos")]
-    let mut registered = false;
+    let mut asked_permission = false;
     loop {
         let state = states.borrow_and_update().clone();
         let changed = projection.settings_changed(&state);
-        let online = state.backend_connected != Some(false);
-        if online && (!connected || changed) {
+        let connected = state.backend_instance.is_some() && state.backend_instance != instance;
+        instance.clone_from(&state.backend_instance);
+        if connected || changed {
             #[cfg(target_os = "macos")]
-            if CAPABILITIES.cli_registration && !registered {
+            if CAPABILITIES.cli_registration && connected {
                 cli::startup(&host.0).await;
-                registered = true;
             }
             if ui_api::refresh_preferences(&host.0, &host).await.is_err() {
                 tracing::warn!("Cannot refresh desktop preferences");
             }
         }
-        connected = online;
         if let Some(config) = PREFERENCES.lock().ok().and_then(|prefs| *prefs) {
+            #[cfg(target_os = "macos")]
+            if !asked_permission && state.session_active && config.enabled {
+                asked_permission = true;
+                tokio::spawn(async {
+                    if permission::query().await.permission
+                        == desktop_core::contracts::NotificationPermission::NotDetermined
+                    {
+                        if let Err(error) = permission::request().await {
+                            tracing::warn!("Cannot request notification permission: {error}");
+                        }
+                    }
+                });
+            }
             let background = BACKGROUND.load(std::sync::atomic::Ordering::Relaxed);
             if let Ok(mut alerts) = ALERTS.lock() {
                 for (title, body) in
@@ -314,9 +353,11 @@ async fn dispatch(name: String, params: Value) -> Result<Value, String> {
         "open_notification_settings" => open_notification_settings().await?,
         "started_at_login" => {
             #[cfg(any(windows, target_os = "linux"))]
-            let started = std::env::args_os().skip(1).any(|arg| arg == autostart::AUTOSTART_ARG);
-            #[cfg(not(any(windows, target_os = "linux")))]
-            let started = false;
+            let started = std::env::args_os()
+                .skip(1)
+                .any(|arg| arg == autostart::AUTOSTART_ARG);
+            #[cfg(target_os = "macos")]
+            let started = autostart::launched_at_login();
             return Ok(json!(started));
         }
         "tray_available" | "close_window" => {
@@ -333,12 +374,13 @@ async fn dispatch(name: String, params: Value) -> Result<Value, String> {
                 desktop::main_window().minimize();
             }
         }
+        "prepare_exit" => prepare_exit().await,
         "quit_app" => {
-            clipboard::release();
+            prepare_exit().await;
             desktop::quit();
         }
         "relaunch_app" => {
-            clipboard::release();
+            prepare_exit().await;
             desktop::restart();
         }
         "select_profile_backup" => {
@@ -372,7 +414,9 @@ async fn dispatch(name: String, params: Value) -> Result<Value, String> {
                 }
                 "begin_account_login" => {
                     if let Some(url) = value["url"].as_str() {
-                        let _ = browse(url).await;
+                        if browse(url).await.is_err() {
+                            tracing::warn!("Cannot open the sign-in page. Use Copy Sign-In Link.");
+                        }
                     }
                     return Ok(value);
                 }
@@ -383,6 +427,10 @@ async fn dispatch(name: String, params: Value) -> Result<Value, String> {
                 "stop_all_and_quit" => {
                     clipboard::release();
                     desktop::quit();
+                }
+                "prepare_update" => {
+                    update::notify_ready().await;
+                    return Ok(value);
                 }
                 "restart_to_update" => {
                     #[cfg(windows)]
@@ -455,7 +503,11 @@ async fn execute(name: &str, params: Value) -> Result<Value, CallError> {
                 return Ok(json!(notice.await.ok().flatten()));
             }
         }
-        "stop_all_and_quit" => blocking(move || client.shutdown()).await?,
+        "stop_all_and_quit" => {
+            blocking(move || client.shutdown()).await?;
+            #[cfg(any(windows, target_os = "macos"))]
+            update::install_at_quit(host.0).await;
+        }
         "export_profiles" => {
             return Ok(json!(
                 ui_api::call(&client, rpc::ExportProfilesContent).await?

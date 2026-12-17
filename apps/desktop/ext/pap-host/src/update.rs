@@ -1,3 +1,4 @@
+mod stage;
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use desktop_core::{
@@ -15,12 +16,12 @@ const CONFIG: &str = "The update configuration is invalid.";
 const INSTALL: &str = "Cannot install the verified update.";
 const KEY: Option<&str> = option_env!("TAURI_UPDATER_PUBLIC_KEY");
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 struct Manifest {
     version: String,
     platforms: std::collections::HashMap<String, Artifact>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 struct Artifact {
     url: String,
     signature: String,
@@ -32,10 +33,90 @@ pub(super) struct Pending {
     channel: UpdateChannel,
     target: String,
     signature: String,
-    file: Arc<tempfile::TempPath>,
+    notified: bool,
 }
 pub(super) static PENDING: tokio::sync::Mutex<Option<Pending>> =
     tokio::sync::Mutex::const_new(None);
+
+pub(super) async fn forget(pending: &mut Option<Pending>) {
+    *pending = None;
+    if blocking(|| stage::clear(&stage::dir()?).map_err(|_| INSTALL.into()))
+        .await
+        .is_err()
+    {
+        tracing::warn!("Cannot clear saved update");
+    }
+}
+
+fn restore(
+    dir: &std::path::Path,
+    channel: UpdateChannel,
+    target: &str,
+    key: &str,
+) -> Option<Pending> {
+    let saved = stage::release(dir)?;
+    let manifest: Manifest = serde_json::from_value(saved.release).ok()?;
+    let current = semver::Version::parse(BUILD_VERSION).ok()?;
+    let version = semver::Version::parse(&manifest.version).ok()?;
+    if saved.channel != channel || !updates::offers_update(&current, &version, channel) {
+        return None;
+    }
+    let signature = manifest.platforms.get(target)?.signature.clone();
+    verify(
+        &stage::package(dir).ok()?,
+        &signature,
+        key,
+        &manifest.version,
+    )
+    .ok()?;
+    Some(Pending {
+        version: manifest.version,
+        channel,
+        target: target.into(),
+        signature,
+        notified: saved.notified,
+    })
+}
+
+impl Pending {
+    fn install(&self, client: &Client, restart: bool) -> Result<(), String> {
+        if target().as_ref() != Some(&self.target)
+            || updates::installation().desktop_package_managed()
+        {
+            return Err("The installation changed. Check for updates again.".into());
+        }
+        let bytes = stage::package(&stage::dir()?).map_err(|_| VERIFY)?;
+        verify(&bytes, &self.signature, KEY.ok_or(CONFIG)?, &self.version)?;
+        client.install_update(|| install(&self.target, &bytes, restart))
+    }
+}
+
+// Linux packages require interactive authorization. Only attempt an unattended
+// install after Stop All and Quit has already stopped the service.
+#[cfg(any(windows, target_os = "macos"))]
+pub(super) async fn install_at_quit(client: Arc<Client>) {
+    let Ok(mut pending) = PENDING.try_lock() else {
+        return;
+    };
+    let Some(saved) = pending.clone() else { return };
+    let result = blocking(move || {
+        if client.is_running()? || updates::selected_channel(BUILD_VERSION) != saved.channel {
+            return Ok(false);
+        }
+        #[cfg(target_os = "macos")]
+        if !installation()?.can_install() {
+            return Ok(false);
+        }
+        saved.install(&client, false)?;
+        Ok(true)
+    })
+    .await;
+    match result {
+        Ok(true) => forget(&mut pending).await,
+        Ok(false) => {}
+        Err(error) => tracing::warn!("Cannot install update at quit: {error}"),
+    }
+}
 
 pub(super) async fn execute(
     client: Arc<Client>,
@@ -54,7 +135,7 @@ pub(super) async fn execute(
             },
         )
         .await?;
-        *pending = None;
+        forget(&mut pending).await;
         return Ok(json!(channel));
     }
     let channel = ui_api::call(&client, rpc::Settings)
@@ -68,7 +149,7 @@ pub(super) async fn execute(
             .as_ref()
             .is_some_and(|saved| saved.channel != channel)
     {
-        *pending = None;
+        forget(&mut pending).await;
     }
     if name == "restart_to_update" {
         let version: String = field(&params, "version")?;
@@ -77,16 +158,11 @@ pub(super) async fn execute(
             .filter(|saved| saved.version == version)
             .ok_or("Check for updates before restarting")?
             .clone();
-        blocking(move || {
-            if target().as_deref() != Some(&saved.target) {
-                return Err("The installation changed. Check for updates again.".into());
-            }
-            let bytes = std::fs::read(&*saved.file).map_err(|_| VERIFY)?;
-            verify(&bytes, &saved.signature, KEY.ok_or(CONFIG)?, &saved.version)?;
-            client.install_update(|| install(&saved.target, &bytes))
-        })
-        .await?;
-        *pending = None;
+        let result = blocking(move || saved.install(&client, true)).await;
+        if result.is_ok() || result.as_ref().err().map(String::as_str) == Some(VERIFY) {
+            forget(&mut pending).await;
+        }
+        result?;
         return Ok(Value::Null);
     }
     let mut info = UpdateInfo {
@@ -115,11 +191,24 @@ pub(super) async fn execute(
         info.enabled = true;
         let http = reqwest::Client::builder()
             .https_only(true)
-            .timeout(Duration::from_secs(300))
+            .connect_timeout(Duration::from_secs(30))
+            .read_timeout(Duration::from_secs(30))
             .build()
             .map_err(|_| DOWNLOAD)?;
         let url = updates::feed_url(feed, channel)?;
-        let manifest = manifest(&http, url.as_str()).await?;
+        if pending.is_none() {
+            let platform = target.clone();
+            *pending =
+                blocking(move || Ok(restore(&stage::dir()?, channel, &platform, key))).await?;
+        }
+        let manifest = match manifest(&http, url.as_str()).await {
+            Ok(manifest) => manifest,
+            Err(_) if pending.is_some() => {
+                tracing::warn!("Cannot refresh the update feed. Keeping the verified update.");
+                return ready(info, pending.as_ref().ok_or(VERIFY)?);
+            }
+            Err(error) => return Err(error.into()),
+        };
         let version = semver::Version::parse(&manifest.version).map_err(|_| VERIFY)?;
         let current = semver::Version::parse(BUILD_VERSION).map_err(|_| CONFIG)?;
         if updates::offers_update(&current, &version, channel) {
@@ -132,27 +221,82 @@ pub(super) async fn execute(
                     && saved.target == target
                     && saved.signature == artifact.signature
             }) {
-                let file = download(&http, artifact, &manifest.version, key).await?;
+                let release = stage::StagedRelease {
+                    channel,
+                    release: json!(manifest),
+                    notified: false,
+                };
+                download(&http, artifact, &manifest.version, key, release).await?;
                 *pending = Some(Pending {
                     version: manifest.version.clone(),
                     channel,
                     target,
                     signature: artifact.signature.clone(),
-                    file: Arc::new(file),
+                    notified: false,
                 });
             }
-            info.release_url = Some(updates::release_page(&manifest.version)?.into());
-            info.version = Some(manifest.version);
+            return ready(info, pending.as_ref().ok_or(VERIFY)?);
         } else {
-            *pending = None;
+            forget(&mut pending).await;
         }
     }
     Ok(json!(info))
 }
 
+fn ready(mut info: UpdateInfo, saved: &Pending) -> Result<Value, CallError> {
+    info.release_url = Some(updates::release_page(&saved.version)?.into());
+    info.version = Some(saved.version.clone());
+    Ok(json!(info))
+}
+
+pub(super) async fn notify_ready() {
+    if desktop::main_window()
+        .state()
+        .is_none_or(|window| window.focused)
+        || !PREFERENCES
+            .lock()
+            .is_ok_and(|prefs| prefs.is_some_and(|config| config.enabled))
+    {
+        return;
+    }
+    let Ok(mut pending) = PENDING.try_lock() else {
+        return;
+    };
+    let Some(saved) = pending.as_mut().filter(|saved| !saved.notified) else {
+        return;
+    };
+    let menu = if cfg!(target_os = "macos") {
+        "menu bar"
+    } else {
+        "tray"
+    };
+    let body = format!("Version {} is ready to install. Choose Restart to Update in the {menu} menu or in Settings.", saved.version);
+    let title = "Update ready";
+    if show_notification(nsh_core::notifications::Notification::new(
+        title, title, body,
+    ))
+    .await
+    {
+        saved.notified = true;
+        if let Ok(runtime) = runtime() {
+            if !matches!(
+                runtime
+                    .spawn_blocking(
+                        || stage::dir().is_ok_and(|dir| stage::mark_notified(&dir).is_ok())
+                    )
+                    .await,
+                Ok(true)
+            ) {
+                tracing::warn!("Cannot record update notification");
+            }
+        }
+    }
+}
+
 async fn manifest(http: &reqwest::Client, url: &str) -> Result<Manifest, String> {
     let mut response = http
         .get(url)
+        .timeout(Duration::from_secs(30))
         .send()
         .await
         .and_then(reqwest::Response::error_for_status)
@@ -195,7 +339,8 @@ async fn download(
     artifact: &Artifact,
     version: &str,
     key: &'static str,
-) -> Result<tempfile::TempPath, String> {
+    release: stage::StagedRelease,
+) -> Result<(), String> {
     use tokio::io::AsyncWriteExt;
     let mut response = http
         .get(&artifact.url)
@@ -235,14 +380,13 @@ async fn download(
     drop(output);
     let signature = artifact.signature.clone();
     let version = version.to_owned();
-    let path = blocking(move || {
+    blocking(move || {
         let bytes = std::fs::read(&path).map_err(|_| DOWNLOAD)?;
         verify(&bytes, &signature, key, &version)?;
-        Ok(path)
+        stage::save(&stage::dir()?, &release, &bytes).map_err(|_| DOWNLOAD.into())
     })
     .await?;
-    progress(DownloadEvent::Finished)?;
-    Ok(path)
+    progress(DownloadEvent::Finished)
 }
 fn progress(payload: updates::DownloadEvent) -> Result<(), String> {
     const DOWNLOAD_EVENT: &str = "pap://download";
@@ -297,7 +441,7 @@ fn target() -> Option<String> {
 }
 
 #[cfg(target_os = "linux")]
-fn install(target: &str, bytes: &[u8]) -> Result<(), String> {
+fn install(target: &str, bytes: &[u8], _restart: bool) -> Result<(), String> {
     fn elevated(program: &str, argument: &str, path: &std::path::Path) -> Result<(), String> {
         let status = std::process::Command::new("pkexec")
             .args([program, argument])
@@ -323,28 +467,35 @@ fn install(target: &str, bytes: &[u8]) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn install(_target: &str, bytes: &[u8]) -> Result<(), String> {
+fn install(_target: &str, bytes: &[u8], restart: bool) -> Result<(), String> {
     let dir = tempfile::tempdir().map_err(|_| INSTALL)?;
     let path = dir.path().join("update.exe");
     std::fs::write(&path, bytes).map_err(|_| INSTALL)?;
-    std::process::Command::new(path)
-        .args(["/P", "/UPDATE", "/R"])
-        .spawn()
-        .map_err(|_| INSTALL)?;
+    let mut installer = std::process::Command::new(path);
+    installer.args(["/P", "/UPDATE"]);
+    if restart {
+        installer.arg("/R");
+    }
+    installer.spawn().map_err(|_| INSTALL)?;
     // NSIS waits for this process to exit before replacing the app.
     let _ = dir.keep();
     Ok(())
 }
 
 #[cfg(target_os = "macos")]
-fn install(_target: &str, bytes: &[u8]) -> Result<(), String> {
+fn installation() -> Result<nsh_updater::install::Installation, String> {
     let exe = std::env::current_exe().map_err(|_| INSTALL)?;
     let root = exe
         .ancestors()
         .nth(3)
         .filter(|root| root.extension().is_some_and(|ext| ext == "app"))
         .ok_or(INSTALL)?;
-    let installation = nsh_updater::install::Installation::directory(root, &exe).ok_or(INSTALL)?;
+    nsh_updater::install::Installation::directory(root, &exe).ok_or_else(|| INSTALL.into())
+}
+
+#[cfg(target_os = "macos")]
+fn install(_target: &str, bytes: &[u8], _restart: bool) -> Result<(), String> {
+    let installation = installation()?;
     let mut archive = tempfile::NamedTempFile::new().map_err(|_| INSTALL)?;
     archive.write_all(bytes).map_err(|_| INSTALL)?;
     installation
@@ -356,6 +507,42 @@ fn install(_target: &str, bytes: &[u8]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn restored_update_requires_matching_platform_channel_and_verified_package() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("updates");
+        let keys = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+        let key = STANDARD.encode(keys.pk.to_box().unwrap().to_string());
+        let package = b"verified installer";
+        let signature = minisign::sign(
+            Some(&keys.pk),
+            &keys.sk,
+            &package[..],
+            Some("timestamp:123\tfile:update.deb\tversion:999.0.0"),
+            None,
+        )
+        .unwrap();
+        let release = stage::StagedRelease {
+            channel: UpdateChannel::Stable,
+            notified: true,
+            release: json!({
+                "version": "999.0.0",
+                "platforms": { "linux-x86_64-deb": {
+                    "signature": STANDARD.encode(signature.to_string()),
+                    "url": "https://example.org/update.deb"
+                }}
+            }),
+        };
+        stage::save(&dir, &release, package).unwrap();
+        let candidate = |channel, target| restore(&dir, channel, target, &key);
+        let target = "linux-x86_64-deb";
+        assert!(candidate(UpdateChannel::Stable, target).unwrap().notified);
+        assert!(candidate(UpdateChannel::Beta, target).is_none());
+        assert!(candidate(UpdateChannel::Stable, "windows-x86_64").is_none());
+        stage::save(&dir, &release, b"modified").unwrap();
+        assert!(candidate(UpdateChannel::Stable, target).is_none());
+    }
+
     #[test]
     fn only_verified_bytes_for_the_announced_release_are_accepted() {
         let keys = minisign::KeyPair::generate_unencrypted_keypair().unwrap();

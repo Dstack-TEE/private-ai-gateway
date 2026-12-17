@@ -31,7 +31,8 @@ auto-launch = "0.6"
 nsh-updater = "=0.10.0"
 objc2-service-management = "0.3"
 objc2-user-notifications = "0.3"
-objc2-foundation = "0.3"
+objc2-foundation = { version = "0.3", features = ["NSAppleEventDescriptor", "NSAppleEventManager", "objc2-core-services"] }
+objc2-core-services = "0.3"
 objc2 = "0.6"
 block2 = "0.6"
 

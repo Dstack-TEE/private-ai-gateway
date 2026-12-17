@@ -193,6 +193,8 @@ mod platform {
 }
 #[cfg(target_os = "macos")]
 mod platform {
+    use objc2_core_services::{kAEOpenApplication, keyAELaunchedAsLogInItem, keyAEPropData};
+    use objc2_foundation::NSAppleEventManager;
     use objc2_service_management::{SMAppService, SMAppServiceStatus};
     pub fn is_enabled() -> Result<bool, String> {
         match unsafe { SMAppService::mainAppService().status() } {
@@ -243,5 +245,15 @@ mod platform {
             })?;
         }
         Ok(())
+    }
+    pub fn launched_at_login() -> bool {
+        let manager = NSAppleEventManager::sharedAppleEventManager();
+        let Some(event) = manager.currentAppleEvent() else {
+            return false;
+        };
+        event.eventID() == kAEOpenApplication
+            && event
+                .paramDescriptorForKeyword(keyAEPropData)
+                .is_some_and(|descriptor| descriptor.enumCodeValue() == keyAELaunchedAsLogInItem)
     }
 }
