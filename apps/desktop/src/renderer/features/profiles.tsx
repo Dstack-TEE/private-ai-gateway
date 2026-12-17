@@ -3,7 +3,7 @@ import { skipToken, useIsMutating, useMutation, useQuery, useQueryClient } from 
 import { useAccountLogin } from "../lib/use-account-login";
 import { afterVerification, useSetAppState } from "../lib/use-app-state";
 import { AccountTools, useAccountBalance } from "../components/account-tools";
-import { accountBalanceQuery, balanceCacheKey } from "../lib/account-balance";
+import { accountBalanceQuery, balanceCacheKey, loginSaveBilling } from "../lib/account-balance";
 import { ToggleGroup, ToggleGroupItem } from "../components/ui/toggle-group";
 import { AuthoredError, errorMessage } from "../lib/error-message";
 import { useCopy } from "../hooks/use-copy";
@@ -300,8 +300,7 @@ export function ProfileEditorDialog({ profile, startAfterSave = false, onClose, 
       await saveLogin.mutateAsync({
         login: signedIn.login,
         workspace: workspace ?? (offered.length === 1 ? offered[0]?.id : undefined),
-        funding: draft.provider === "redpill" ? savedFunding : undefined,
-        overflowToCredits: draft.provider === "redpill" && savedFunding === "subscription" ? savedOverflow ?? false : undefined,
+        ...loginSaveBilling(draft.provider, savedFunding, savedOverflow),
       });
     },
     onMutate: () => setError(undefined),
@@ -330,7 +329,7 @@ export function ProfileEditorDialog({ profile, startAfterSave = false, onClose, 
   };
   const submit = () => {
     if (working || frozen || needsAccountLogin || needsWorkspace || checkingFunding) return;
-    if (authorized && login && authMethod === "account") saveLogin.mutate({ login, workspace: workspaceId, funding, overflowToCredits });
+    if (authorized && login && authMethod === "account") saveLogin.mutate({ login, workspace: workspaceId, ...loginSaveBilling(draft.provider, funding, overflowToCredits) });
     // Another workspace needs a new sign-in.
     else if (authMethod === "account" && provider.workspaces && workspaceId !== undefined && workspaceId !== savedScope?.workspaceId) {
       connect.mutate({ workspace: workspaceId, question: running && profile?.id === state.activeProfileId ? reconnectQuestion : undefined });

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { QueryCache, QueryClient } from "@tanstack/react-query";
-import { accountBalanceQuery } from "../src/renderer/lib/account-balance.ts";
+import { accountBalanceQuery, loginSaveBilling } from "../src/renderer/lib/account-balance.ts";
 
 test("key usage failures keep the last value and do not opt in to balance alerts", async (t) => {
   const alertTitles = [];
@@ -41,4 +41,15 @@ test("key usage failures keep the last value and do not opt in to balance alerts
   response = null;
   await client.fetchQuery(keyQuery);
   assert.equal(client.getQueryData(keyQuery.queryKey), null);
+});
+
+test("a sign-in save sends a billing choice only for RedPill", () => {
+  // Phala shows the billing its approval page chose; Save and Retry never send it back.
+  for (const funding of ["credits", "subscription", undefined]) {
+    assert.deepEqual(loginSaveBilling("phala", funding, true), { funding: undefined, overflowToCredits: undefined });
+  }
+  assert.deepEqual(loginSaveBilling("redpill", "subscription", undefined), { funding: "subscription", overflowToCredits: false });
+  assert.deepEqual(loginSaveBilling("redpill", "subscription", true), { funding: "subscription", overflowToCredits: true });
+  assert.deepEqual(loginSaveBilling("redpill", "credits", true), { funding: "credits", overflowToCredits: undefined });
+  assert.deepEqual(loginSaveBilling("redpill", undefined, undefined), { funding: undefined, overflowToCredits: undefined });
 });

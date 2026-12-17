@@ -540,6 +540,73 @@ async fn failed_authorization_is_terminal_and_repeatable() {
     pending.cancel().await.unwrap();
 }
 
+/// The desktop's automatic save can fail after the key is issued, for example
+/// while writing credentials; Retry must save the same key. Phala's approval
+/// page chose its billing, so neither attempt sends one.
+#[tokio::test]
+async fn phala_save_retry_reuses_the_issued_key_for_either_billing() {
+    for funding in ["credits", "subscription"] {
+        let (base, mints, _server) = phala_mock(&[], phala_self(json!({"funding": funding}))).await;
+        let profile = ConfidentialProfileInput {
+            id: "profile-test".into(),
+            name: "Phala".into(),
+            provider: ServiceProvider::Phala,
+            remote_url: "https://rapid.inference.phala.com".into(),
+        };
+        let presentation = LoginPresentation {
+            id: "login-test".into(),
+            url: "https://cloud.phala.com/cli/verify".into(),
+            user_code: None,
+        };
+        let mut pending = PendingLogin::new(
+            presentation,
+            profile.clone(),
+            tokio::spawn(async move {
+                phala_at(client()?, "test-device".into(), 0, &base)
+                    .await
+                    .map(Authorization::Inference)
+            }),
+        );
+        timeout(Duration::from_secs(5), async {
+            while pending.poll("login-test").await.unwrap().is_none() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        // The first, automatic save issues the key; persisting it then fails,
+        // so the login stays pending for Retry.
+        let first = pending
+            .credential("login-test", &profile, None, None, None)
+            .await
+            .unwrap();
+        let retried = pending
+            .credential("login-test", &profile, None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(retried.key, first.key, "{funding}");
+        assert_eq!(retried.auth, first.auth, "{funding}");
+        assert_eq!(
+            mints.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "{funding}"
+        );
+        // A Phala save carrying a billing choice is still refused.
+        let refused = pending
+            .credential(
+                "login-test",
+                &profile,
+                None,
+                Some(AccountFunding::Credits),
+                None,
+            )
+            .await
+            .err()
+            .unwrap();
+        assert!(refused.to_string().contains("Phala Cloud approval page"));
+    }
+}
+
 #[tokio::test]
 async fn redpill_requires_an_explicit_accessible_workspace() {
     let profile = ConfidentialProfileInput {

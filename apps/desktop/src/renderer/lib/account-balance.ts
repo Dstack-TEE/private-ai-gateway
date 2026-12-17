@@ -1,5 +1,5 @@
 import { queryOptions } from "@tanstack/react-query";
-import type { AccountBalanceTarget, DesktopApi, ServiceProvider } from "../../shared/contracts";
+import type { AccountBalanceTarget, AccountFunding, DesktopApi, ServiceProvider } from "../../shared/contracts";
 
 /** The account behind a profile's credential, or behind a sign-in. */
 export type BalanceIdentity = {
@@ -22,4 +22,15 @@ export function accountBalanceQuery(identity: BalanceIdentity, getAccountBalance
     retry: false,
     meta: identity.gatewayUrl === undefined ? { errorTitle: "Could not read the account balance" } : undefined,
   });
+}
+
+/**
+ * The billing choice a sign-in save sends. Only RedPill takes one; Phala's
+ * approval page already chose the key's billing, and the runtime refuses a
+ * Phala save that carries one, so its shown billing is never sent back.
+ */
+export function loginSaveBilling(provider: ServiceProvider, funding?: AccountFunding, overflowToCredits?: boolean) {
+  return provider === "redpill"
+    ? { funding, overflowToCredits: funding === "subscription" ? overflowToCredits ?? false : undefined }
+    : { funding: undefined, overflowToCredits: undefined };
 }
