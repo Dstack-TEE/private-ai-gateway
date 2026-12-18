@@ -14,7 +14,7 @@ import { OHTTP_KEY_ALGO } from '../src/ohttp.js';
 import type { OhttpAttestationOptions } from '../src/ohttp.js';
 import { concat } from '../src/ohttp/wire.js';
 
-export const SUITE = new CipherSuite(KEM_MLKEM768_X25519, KDF_HKDF_SHA256, AEAD_AES_256_GCM);
+const SUITE = new CipherSuite(KEM_MLKEM768_X25519, KDF_HKDF_SHA256, AEAD_AES_256_GCM);
 export const GATEWAY = 'https://api.example.com';
 const enc = new TextEncoder();
 
@@ -57,8 +57,8 @@ export class MockGateway {
   now: () => number = () => Date.now();
   /** Answers each decrypted API request. */
   handler: (inner: Inner) => Reply | Promise<Reply> = () => ({ body: ['{}'], headers: { 'content-type': 'application/json' } });
-  /** Plain refusal for the next POST, instead of decrypting it. */
-  refuse: { status: number; type?: string } | undefined;
+  /** Plain answer to the next POST, instead of decrypting it. */
+  refuse: Response | undefined;
   /** Every decrypted request, including attestation requests. */
   readonly seen: Inner[] = [];
 
@@ -84,19 +84,9 @@ export class MockGateway {
     const sealed = new Uint8Array(await request.arrayBuffer());
     const refuse = this.refuse;
     this.refuse = undefined;
-    if (refuse) {
-      return new Response(refuse.type ? JSON.stringify({ type: refuse.type }) : null, {
-        status: refuse.status,
-        headers: refuse.type ? { 'content-type': 'application/problem+json' } : {},
-      });
-    }
+    if (refuse) return refuse;
     const key = this.keys.find((k) => k.keyId === sealed[0]);
-    if (!key) {
-      return new Response(JSON.stringify({ type: 'https://iana.org/assignments/http-problem-types#ohttp-key' }), {
-        status: 400,
-        headers: { 'content-type': 'application/problem+json' },
-      });
-    }
+    if (!key) return keyProblem();
     const server = new ChunkedOHTTPServer([key]);
     const context = await server.createRequestContext(sealed);
     const parts: Uint8Array[] = [];
@@ -159,6 +149,14 @@ export class MockGateway {
       service_capabilities: { supported_e2ee_versions: ['3'] },
     } as AttestationReport;
   }
+}
+
+/** The plain `ohttp-key` problem (§4.3). */
+export function keyProblem(): Response {
+  return new Response(JSON.stringify({ type: 'https://iana.org/assignments/http-problem-types#ohttp-key' }), {
+    status: 400,
+    headers: { 'content-type': 'application/problem+json' },
+  });
 }
 
 export function deriveKey(seed: number, keyId: number): Promise<KeyConfigWithPrivate> {

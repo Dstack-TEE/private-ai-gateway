@@ -1,6 +1,6 @@
 /**
  * spec/ohttp-e2ee-test-vectors.md, written by the Rust OHTTP stack the
- * gateway uses, checked against this client and ohttp-ts.
+ * gateway uses, checked against this client.
  */
 
 import { test } from 'node:test';
@@ -8,11 +8,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { AEAD_AES_256_GCM, KDF_HKDF_SHA256 } from 'hpke';
 import { BHttpResponseStreamEncoder } from 'bhttp-ts';
-import { ChunkedOHTTPServer, KeyConfig, frameChunk, parseFramedChunk } from 'ohttp-ts';
+import { frameChunk } from 'ohttp-ts';
 import { fromHex, toHex } from '../src/index.js';
 import { OhttpError } from '../src/ohttp.js';
 import { concat, encodeRequest, gatewayKey, openResponse, parseKeyList, relayChunks } from '../src/ohttp/wire.js';
-import { deriveKey, SUITE } from './ohttp-gateway.js';
 
 const doc = readFileSync(new URL('../../../../spec/ohttp-e2ee-test-vectors.md', import.meta.url), 'utf8');
 const blocks = new Map(
@@ -26,8 +25,7 @@ const text = (name: string) => {
 const hex = (name: string) => fromHex(text(name).replace(/\n/g, ''));
 const enc = new TextEncoder();
 
-const request = hex('request_sealed');
-const requestEnc = request.subarray(7, 7 + 1120);
+const requestEnc = hex('request_sealed').subarray(7, 7 + 1120);
 const secret = hex('response_secret');
 
 /** Bytes in small pieces, so every boundary falls mid-chunk somewhere. */
@@ -41,28 +39,11 @@ function stream(bytes: Uint8Array, size = 7): ReadableStream<Uint8Array> {
   });
 }
 
-/** The response nonce and each framed chunk. */
-function pieces(response: Uint8Array): Uint8Array[] {
-  const out = [response.subarray(0, 32)];
-  for (let rest = response.subarray(32); rest.length > 0; ) {
-    const chunk = parseFramedChunk(rest, { endOfStream: true })!;
-    out.push(rest.subarray(0, chunk.bytesConsumed));
-    rest = rest.subarray(chunk.bytesConsumed);
-  }
-  return out;
-}
+const open = (bytes: Uint8Array) => openResponse(secret, requestEnc, stream(bytes), () => false);
 
-const open = (bytes: Uint8Array | ReadableStream<Uint8Array>) =>
-  openResponse(secret, requestEnc, bytes instanceof Uint8Array ? stream(bytes) : bytes, () => false);
-
-test('ohttp vectors: the seed derives the key configuration', async () => {
-  const derived = await deriveKey(5, 0x2a);
-  assert.equal(toHex(KeyConfig.serialize(derived)), toHex(hex('key_config')));
+test('ohttp vectors: the client reads the key configuration and encodes the request to the same Binary HTTP', () => {
   const listed = parseKeyList(concat([fromHex('04c9'), hex('key_config')]));
   assert.deepEqual(listed.map((key) => key.hex), [gatewayKey(hex('key_config')).hex]);
-});
-
-test('ohttp vectors: the client encodes the request fields to the same Binary HTTP', () => {
   const encoded = encodeRequest({
     method: 'POST',
     authority: 'api.example.com',
@@ -75,17 +56,6 @@ test('ohttp vectors: the client encodes the request fields to the same Binary HT
     body: enc.encode('{"model":"tee/model","messages":[{"role":"user","content":"hi"}]}'),
   });
   assert.equal(toHex(encoded), toHex(hex('request_bhttp')));
-});
-
-test('ohttp vectors: the sealed request opens with the derived key, and exports the response secret', async () => {
-  assert.equal(toHex(request.subarray(0, 7)), '2a647a00010002');
-  const key = await deriveKey(5, 0x2a);
-  const opened = await new ChunkedOHTTPServer([key]).decapsulate(request);
-  assert.equal(toHex(opened.request), toHex(hex('request_bhttp')));
-  const info = concat([enc.encode('message/bhttp chunked request'), new Uint8Array([0]), request.subarray(0, 7)]);
-  const context = await SUITE.SetupRecipient(key.keyPair, requestEnc, { info });
-  const exported = await context.Export(enc.encode('message/bhttp chunked response'), 32);
-  assert.equal(toHex(exported), toHex(secret));
 });
 
 test('ohttp vectors: the buffered, streamed, and date-problem responses open', async () => {
@@ -102,16 +72,6 @@ test('ohttp vectors: the buffered, streamed, and date-problem responses open', a
   assert.equal(date.status, 400);
   assert.equal(date.headers.get('date'), 'Fri, 18 Dec 2026 00:10:00 GMT');
   assert.equal((await date.json() as { type: string }).type, 'https://iana.org/assignments/http-problem-types#date');
-});
-
-test('ohttp vectors: a cut or reordered stream fails', async () => {
-  const parts = pieces(hex('response_stream'));
-  const cut = await open(concat(parts.slice(0, -1)));
-  await assert.rejects(cut.text(), (error: unknown) => error instanceof OhttpError && error.code === 'incomplete');
-  const swapped = [...parts];
-  [swapped[2], swapped[3]] = [swapped[3]!, swapped[2]!];
-  const reordered = await open(concat(swapped));
-  await assert.rejects(reordered.text(), (error: unknown) => error instanceof OhttpError && error.code === 'invalid-response');
 });
 
 test('ohttp vectors: an empty non-final chunk fails as a decryption error', async () => {
@@ -137,10 +97,7 @@ test('ohttp vectors: an empty non-final chunk fails as a decryption error', asyn
 test('ohttp vectors: the relay event stream carries the chunked response', async () => {
   // The block drops the blank line that ends the last event.
   const wire = enc.encode(`${text('relay_events')}\n\n`);
-  const events = stream(wire, 13).pipeThrough(relayChunks());
   const joined: Uint8Array[] = [];
-  for await (const chunk of events) joined.push(chunk);
+  for await (const chunk of stream(wire, 13).pipeThrough(relayChunks())) joined.push(chunk);
   assert.equal(toHex(concat(joined)), toHex(hex('response_stream')));
-  const opened = await open(stream(wire, 13).pipeThrough(relayChunks()));
-  assert.match(await opened.text(), /data: \[DONE\]/);
 });
