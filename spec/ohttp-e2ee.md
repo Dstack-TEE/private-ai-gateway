@@ -105,8 +105,9 @@ look for them: `GET /.well-known/ohttp-gateway` (RFC 9540 §6) returns an
 2-byte length (RFC 9458 §3.2).
 
 The keyset normally lists one gateway key. While the service changes keys, it
-lists both the current and the next, and accepts both. A client seals to any
-gateway key the keyset lists. Announcing the next key before the switch lets
+lists both the current and the next, and accepts both. It picks a next key
+whose OHTTP key identifier differs from the current key's. A client seals to
+any gateway key the keyset lists. Announcing the next key before the switch lets
 clients move to it without failed requests.
 
 All replicas of the service share one gateway key, released by an
@@ -269,8 +270,8 @@ are the standard RFC 9458 ones.
 | --- | --- |
 | The content type is not one of the two request media types (§3.1) | Plain `415` |
 | The sealed request is larger than the largest body any endpoint accepts, plus sealing overhead | Plain `413` |
-| The OHTTP key identifier or suite is not the current gateway key | Plain `400`, `application/problem+json`, type `https://iana.org/assignments/http-problem-types#ohttp-key` |
-| Any other request that does not decrypt | Plain `400` with no detail |
+| The body is shorter than the 7-byte OHTTP request header | Plain `400` with no detail |
+| The request does not decrypt under any gateway key the service accepts | Plain `400`, `application/problem+json`, type `https://iana.org/assignments/http-problem-types#ohttp-key` |
 | The sealed `Date` is outside the window | Sealed `400`, `application/problem+json`, type `https://iana.org/assignments/http-problem-types#date`, with the service's `Date` header |
 
 ## 5. Relays that hold the API key

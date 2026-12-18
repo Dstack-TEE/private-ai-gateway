@@ -721,41 +721,42 @@ async fn requests_that_do_not_open_get_plain_errors() {
     let h = harness();
     let inner = Inner::new("GET", "/v1/models").encode();
 
-    // Another key identifier: the ohttp-key problem.
-    let mut sealed = seal(&h.app, &inner).await.bytes;
-    sealed[0] ^= 1;
-    let response = post(&h.app, HOST, CHUNKED, sealed).await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(
-        response.headers()["content-type"],
-        "application/problem+json"
-    );
-    let problem: Value =
-        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
-    assert_eq!(
-        problem["type"],
-        "https://iana.org/assignments/http-problem-types#ohttp-key"
-    );
-
-    // Bytes that do not decrypt, in either form: a plain 400 with no detail.
+    // Another key identifier, or bytes that do not decrypt, in either form:
+    // the ohttp-key problem.
+    let mut other_key = seal(&h.app, &inner).await.bytes;
+    other_key[0] ^= 1;
     let mut tampered = seal(&h.app, &inner).await.bytes;
     let last = tampered.len() - 1;
     tampered[last] ^= 1;
     let mut garbage = tampered[..7].to_vec();
     garbage.extend_from_slice(&[0xab; 2000]);
     for (content_type, body) in [
+        (CHUNKED, other_key),
         (CHUNKED, tampered),
         (CHUNKED, garbage.clone()),
         (WHOLE, garbage),
-        (CHUNKED, b"short".to_vec()),
     ] {
         let response = post(&h.app, HOST, content_type, body).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        assert!(to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap()
-            .is_empty());
+        assert_eq!(
+            response.headers()["content-type"],
+            "application/problem+json"
+        );
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let problem: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            problem["type"],
+            "https://iana.org/assignments/http-problem-types#ohttp-key"
+        );
     }
+
+    // Too short to hold the OHTTP header: a plain 400 with no detail.
+    let response = post(&h.app, HOST, CHUNKED, b"short".to_vec()).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap()
+        .is_empty());
 
     let sealed = seal(&h.app, &inner).await.bytes;
     let response = post(&h.app, HOST, "application/octet-stream", sealed.clone()).await;

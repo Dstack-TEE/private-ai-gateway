@@ -591,12 +591,12 @@ hostname. The sealed response carries the API's status, headers, including
 `X-Receipt-Id`, and body. Receipts hash the request and response bodies inside
 the seal.
 
-A request that does not decrypt gets a plain error: `400` with the
-`ohttp-key` problem type when it is sealed to another key, and `400` with no
-body otherwise. A request with an outer `Authorization` header also gets a
-plain `400`: the gateway does not serve relays that hold the API key. A sealed
-request larger than the largest plaintext body limit plus sealing overhead,
-about 68 MiB, gets a plain `413`.
+A request that does not decrypt under the gateway key gets a plain `400` with
+the `ohttp-key` problem type; one shorter than the 7-byte OHTTP header gets a
+plain `400` with no body. A request with an outer `Authorization` header also
+gets a plain `400`: the gateway does not serve relays that hold the API key. A
+sealed request larger than the largest plaintext body limit plus sealing
+overhead, about 68 MiB, gets a plain `413`.
 
 Refusals after decryption are sealed, and each carries an `x-request-id`
 header:

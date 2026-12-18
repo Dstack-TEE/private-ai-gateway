@@ -204,7 +204,7 @@ async fn serve_chunked(
     // Returns only after the final chunk, which runs to the end of the body,
     // authenticates.
     if request.read_to_end(&mut plain).await.is_err() {
-        return StatusCode::BAD_REQUEST.into_response();
+        return ohttp_key_problem();
     }
     let sink = SharedBuf::default();
     let Ok(writer) = request.response(sink.clone()) else {
@@ -226,7 +226,7 @@ async fn serve_chunked(
 
 fn serve_whole(gateway: Arc<OhttpGateway>, host: Option<String>, sealed: Bytes) -> Response {
     let Ok((plain, sealer)) = gateway.server.decapsulate(&sealed) else {
-        return StatusCode::BAD_REQUEST.into_response();
+        return ohttp_key_problem();
     };
     let replay_id = replay_id(&gateway, &sealed);
     let response = async move { gateway.open(host.as_deref(), plain, replay_id).await };
