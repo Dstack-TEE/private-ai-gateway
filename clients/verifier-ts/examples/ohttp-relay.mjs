@@ -40,6 +40,7 @@ export function createRelay({ gateway, apiKey, users, models, upstream, onUsage 
       // Inference requests carry the relay headers; the relay pays for those
       // with its own key. Anything else, such as attestation, goes without one.
       if (model !== undefined || path !== undefined) {
+        if (model === undefined || path === undefined) return reply(res, 400);
         const user = users.get((req.headers.authorization ?? '').replace(/^Bearer /i, ''));
         if (user === undefined) return reply(res, 401);
         if (!models.has(model)) return reply(res, 403);

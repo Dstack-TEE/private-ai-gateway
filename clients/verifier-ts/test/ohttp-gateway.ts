@@ -11,6 +11,9 @@ import { computeKeysetDigest, computeReportData, toBase64, toHex, verifyReportBi
 import type { AttestationReport, WorkloadKeyset } from '../src/index.js';
 import { OHTTP_KEY_ALGO } from '../src/ohttp.js';
 import type { OhttpAttestationOptions } from '../src/ohttp.js';
+import { concat } from '../src/ohttp/wire.js';
+
+export { concat };
 
 export const SUITE = new CipherSuite(KEM_MLKEM768_X25519, KDF_HKDF_SHA256, AEAD_AES_256_GCM);
 export const GATEWAY = 'https://api.example.com';
@@ -33,8 +36,6 @@ export interface Reply {
   body?: Array<string | Uint8Array>;
   /** Leave out the final chunk. */
   cut?: boolean;
-  /** Swap the first two body chunks. */
-  swap?: boolean;
   /** Resolves before each body piece is sent. */
   gate?: () => Promise<void>;
 }
@@ -185,7 +186,6 @@ async function* sealPieces(
   plain.push(bhttp.encodeEnd());
   const chunks: Uint8Array[] = [];
   for (const part of plain) chunks.push(frameChunk(await context.sealChunk(part), false));
-  if (reply.swap) [chunks[1], chunks[2]] = [chunks[2] as Uint8Array, chunks[1] as Uint8Array];
   yield context.responseNonce;
   for (const [i, chunk] of chunks.entries()) {
     if (reply.gate && i > 1) await reply.gate();
@@ -224,14 +224,4 @@ function relayEvents(pieces: AsyncGenerator<Uint8Array>, status: number): Respon
     },
   });
   return new Response(stream, { headers: { 'content-type': 'text/event-stream' } });
-}
-
-export function concat(parts: readonly Uint8Array[]): Uint8Array {
-  const out = new Uint8Array(parts.reduce((n, part) => n + part.length, 0));
-  let offset = 0;
-  for (const part of parts) {
-    out.set(part, offset);
-    offset += part.length;
-  }
-  return out;
 }

@@ -36,13 +36,14 @@ export interface GatewayKey {
   readonly hex: string;
 }
 
+const inSuite = (config: Uint8Array) =>
+  config.length === CONFIG_LEN &&
+  KEM.every((b, i) => config[1 + i] === b) &&
+  SUITES.every((b, i) => config[CONFIG_LEN - SUITES.length + i] === b);
+
 /** Check that `config` is a key configuration in the one suite (§2.1). */
 export function gatewayKey(config: Uint8Array): GatewayKey {
-  const profile =
-    config.length === CONFIG_LEN &&
-    KEM.every((b, i) => config[1 + i] === b) &&
-    SUITES.every((b, i) => config[CONFIG_LEN - SUITES.length + i] === b);
-  if (!profile) {
+  if (!inSuite(config)) {
     throw new OhttpError('ohttp-key', 'the key configuration is not X-Wing with HKDF-SHA256 and AES-256-GCM (§2.1)');
   }
   return { config: config.slice(), hex: toHex(config) };
@@ -59,7 +60,7 @@ export function parseKeyList(list: Uint8Array): GatewayKey[] {
       throw new OhttpError('ohttp-key', 'malformed application/ohttp-keys list');
     }
     offset += 2 + length;
-    if (length === CONFIG_LEN && config[1] === KEM[0] && config[2] === KEM[1]) keys.push(gatewayKey(config));
+    if (inSuite(config)) keys.push(gatewayKey(config));
   }
   return keys;
 }
@@ -243,17 +244,20 @@ async function responseKeys(secret: Uint8Array, enc: Uint8Array, responseNonce: 
   };
 }
 
-/** Open the `counter`th chunk: its nonce is the base nonce XOR the counter (chunked OHTTP §6.2). */
+/**
+ * Open the `counter`th chunk: its nonce is the base nonce XOR the counter. An
+ * empty non-final chunk counts as a decryption error (chunked OHTTP §6, §6.2).
+ */
 async function openChunk(keys: ResponseKeys, counter: number, ciphertext: Uint8Array, final: boolean): Promise<Uint8Array> {
   const nonce = keys.nonce.slice();
   for (let i = nonce.length - 1, c = counter; c > 0; i--, c = Math.floor(c / 256)) {
     nonce[i] = (nonce[i] ?? 0) ^ (c & 0xff);
   }
-  try {
-    return await aead.Open(keys.key, nonce, final ? FINAL_AAD : NO_AAD, ciphertext);
-  } catch {
+  const plaintext = await aead.Open(keys.key, nonce, final ? FINAL_AAD : NO_AAD, ciphertext).catch(() => undefined);
+  if (plaintext === undefined || (!final && plaintext.length === 0)) {
     throw new OhttpError('invalid-response', 'a response chunk failed authentication');
   }
+  return plaintext;
 }
 
 /**

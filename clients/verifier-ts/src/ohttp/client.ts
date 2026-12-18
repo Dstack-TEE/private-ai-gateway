@@ -3,7 +3,7 @@
  * every request to the attested gateway key and opens the sealed response.
  */
 
-import { readAciJson } from '../attestation-http.js';
+import { DEFAULT_ARTIFACT_TIMEOUT_MS, readAciJson } from '../attestation-http.js';
 import { fromHex, toHex } from '../crypto.js';
 import { reportTranscript, type ReportTranscript } from '../transcript.js';
 import type { AttestationReport, WorkloadKeyset } from '../types.js';
@@ -130,8 +130,7 @@ export interface OhttpClient {
 /** Sends sealed requests to the gateway, directly or through the relay. */
 interface Channel {
   authority: string;
-  relay: OhttpRelayOptions | undefined;
-  fetchKeys(): Promise<GatewayKey[]>;
+  fetchKeys(signal: AbortSignal): Promise<GatewayKey[]>;
   post(sealed: SealedRequest, headers: Headers, init: RequestInit, hold: Hold): Promise<Response | 'ohttp-key'>;
 }
 
@@ -159,16 +158,22 @@ export class ConfirmedKey {
    * Seal the attestation request to `key` with no credential, verify the
    * report for its nonce, and accept the key only if the report lists it.
    */
-  static async confirm(channel: Channel, key: GatewayKey, options: OhttpAttestationOptions): Promise<ConfirmedKey> {
+  static async confirm(
+    channel: Channel,
+    key: GatewayKey,
+    options: OhttpAttestationOptions,
+    signal: AbortSignal,
+  ): Promise<ConfirmedKey> {
     const nonce = toHex(globalThis.crypto.getRandomValues(new Uint8Array(32)));
     const headers = new Headers({ 'content-type': CHUNKED_REQUEST, incremental: '?1' });
     const response = await send(
       channel,
       (date) => sealAttestationRequest(key, channel.authority, nonce, date),
       headers,
-      {},
+      { signal },
       () => true,
-      undefined,
+      // Not the client's clock: an answer under an unconfirmed key must not set it.
+      { offsetMs: 0 },
     );
     if (response === 'ohttp-key') throw new OhttpError('ohttp-key', 'the gateway refused the key it lists');
     if (response.status !== 200) {
@@ -218,10 +223,9 @@ export function createOhttpFetch(options: OhttpFetchOptions): OhttpClient {
   const cacheSalt = options.cacheSalt ?? toHex(globalThis.crypto.getRandomValues(new Uint8Array(16)));
   const channel: Channel = {
     authority: gateway.host,
-    relay,
-    async fetchKeys() {
-      const response = await baseFetch(target, { credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error' });
-      if (response.status !== 200 || mediaType(response) !== KEYS) {
+    async fetchKeys(signal) {
+      const response = await baseFetch(target, { signal, credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error' });
+      if (response.status !== 200 || mediaType(response.headers) !== KEYS) {
         void response.body?.cancel().catch(() => {});
         throw new OhttpError(relay ? 'relay' : 'ohttp-key', `the key configuration fetch failed: HTTP ${response.status}`);
       }
@@ -230,14 +234,16 @@ export function createOhttpFetch(options: OhttpFetchOptions): OhttpClient {
     post: (sealed, headers, init, hold) => post(baseFetch, target, relay, sealed, headers, init, hold),
   };
 
-  let offsetMs = 0;
+  const clock: Clock = { offsetMs: 0 };
   let current: Promise<ConfirmedKey> | undefined;
   const confirmNew = (): Promise<ConfirmedKey> => {
     const pending = (async () => {
-      const keys = options.keyConfig ? [gatewayKey(fromHex(options.keyConfig))] : await channel.fetchKeys();
+      // Shared by every waiting request, so bounded by its own timeout rather than one caller's signal.
+      const signal = AbortSignal.timeout(DEFAULT_ARTIFACT_TIMEOUT_MS);
+      const keys = options.keyConfig ? [gatewayKey(fromHex(options.keyConfig))] : await channel.fetchKeys(signal);
       const key = keys[0];
       if (!key) throw new OhttpError('ohttp-key', 'the gateway lists no X-Wing key configuration');
-      return ConfirmedKey.confirm(channel, key, options.attestation);
+      return ConfirmedKey.confirm(channel, key, options.attestation, signal);
     })();
     current = pending;
     pending.catch(() => {
@@ -265,7 +271,7 @@ export function createOhttpFetch(options: OhttpFetchOptions): OhttpClient {
     const prepared = await prepare(request, url, gateway.host, relay?.holdsApiKey === true, cacheSalt);
     const outerInit: RequestInit = { ...init, signal: request.signal };
     const hold: Hold = (status, headers) =>
-      options.holdUntilFinal === true || (status === 400 && mediaTypeOf(headers) === PROBLEM_JSON);
+      options.holdUntilFinal === true || (status === 400 && mediaType(headers) === PROBLEM_JSON);
     let key = await confirmed();
     for (let keyRetried = false; ; keyRetried = true) {
       const sealingKey = key;
@@ -279,10 +285,10 @@ export function createOhttpFetch(options: OhttpFetchOptions): OhttpClient {
         prepared.outer,
         outerInit,
         hold,
-        { get: () => offsetMs, set: (offset) => (offsetMs = offset) },
+        clock,
       );
       if (response !== 'ohttp-key') return response;
-      // The problem is unsealed, so anyone on the path can forge it to have a
+      // §7: the problem is unsealed, so anyone on the path can forge it to have a
       // held-back request run twice: resend only if the key is really gone.
       if (keyRetried) throw new OhttpError('ohttp-key', 'the gateway refused the request key twice');
       key = await reconfirm(key);
@@ -307,14 +313,13 @@ export function createOhttpFetch(options: OhttpFetchOptions): OhttpClient {
 
 /** Clock offset to the gateway, learned from its authenticated `date` problem. */
 interface Clock {
-  get(): number;
-  set(offsetMs: number): void;
+  offsetMs: number;
 }
 
 /**
  * Seal and post a request, applying the §7 date rule: re-seal once with the
  * gateway's `Date` only if it is more than 301 seconds ahead of the request's
- * own `Date` plus the time elapsed since sealing. Otherwise the request may
+ * own `Date` plus the time elapsed since sending it. Otherwise the request may
  * have run, or may still run, so it fails without a resend.
  */
 async function send(
@@ -323,19 +328,17 @@ async function send(
   headers: Headers,
   init: RequestInit,
   hold: Hold,
-  clock: Clock | undefined,
+  clock: Clock,
 ): Promise<Response | 'ohttp-key'> {
-  let offsetMs = clock?.get() ?? 0;
   for (let dateRetried = false; ; dateRetried = true) {
-    const sentMs = Math.floor((Date.now() + offsetMs) / 1000) * 1000;
-    const started = performance.now();
+    const sentMs = Math.floor((Date.now() + clock.offsetMs) / 1000) * 1000;
     const sealed = await seal(new Date(sentMs).toUTCString());
+    const started = performance.now();
     const response = await channel.post(sealed, headers, init, hold);
     if (response === 'ohttp-key' || !(await isDateProblem(response))) return response;
     const serverMs = Date.parse(response.headers.get('date') ?? '');
     if (Number.isNaN(serverMs)) throw new OhttpError('date', 'the date problem carries no readable Date');
-    offsetMs = serverMs - Date.now();
-    clock?.set(offsetMs);
+    clock.offsetMs = serverMs - Date.now();
     const clientMs = sentMs + (performance.now() - started);
     if (dateRetried || serverMs - clientMs <= CLOCK_BEHIND_MS) {
       throw new OhttpError('date', 'the gateway refused the request Date; the request may still run, so it was not resent');
@@ -344,12 +347,8 @@ async function send(
 }
 
 async function isDateProblem(response: Response): Promise<boolean> {
-  if (response.status !== 400 || mediaType(response) !== PROBLEM_JSON) return false;
-  try {
-    return (JSON.parse(await response.clone().text()) as { type?: unknown }).type === DATE_PROBLEM;
-  } catch {
-    return false;
-  }
+  if (response.status !== 400 || mediaType(response.headers) !== PROBLEM_JSON) return false;
+  return problemType(await response.clone().text()) === DATE_PROBLEM;
 }
 
 /** Post one sealed request and open its response; plain refusals (§4.3) throw. */
@@ -371,7 +370,7 @@ async function post(
     referrerPolicy: 'no-referrer',
     redirect: 'error',
   });
-  const type = mediaType(response);
+  const type = mediaType(response.headers);
   if (response.status === 200 && response.body !== null) {
     if (type === CHUNKED_RESPONSE) return openResponse(sealed.secret, sealed.enc, response.body, hold);
     if (type === EVENT_STREAM && relay?.holdsApiKey) {
@@ -416,7 +415,7 @@ async function prepare(
     if (request.method === 'POST' && url.search === '' && RELAY_PATHS.has(path)) {
       const fields = await modelOf(body, headers.get('content-type'));
       if (CACHE_SALT_PATHS.has(path) && fields.json && fields.json.cache_salt === undefined) {
-        body = withCacheSalt(body, fields.json, cacheSalt);
+        body = withCacheSalt(body, cacheSalt);
       }
       if (credential !== null) outer.set('authorization', credential);
       outer.set('e2ee-model', fields.model);
@@ -452,12 +451,13 @@ async function modelOf(
   return json ? { model, json } : { model };
 }
 
-/** Add `cache_salt` as the object's first member, leaving the other bytes as sent. */
-function withCacheSalt(body: Uint8Array, json: Record<string, unknown>, salt: string): Uint8Array {
-  const text = new TextDecoder().decode(body);
-  const open = text.indexOf('{') + 1;
-  const member = `"cache_salt":${JSON.stringify(salt)}${Object.keys(json).length > 0 ? ',' : ''}`;
-  return new TextEncoder().encode(text.slice(0, open) + member + text.slice(open));
+/**
+ * Add `cache_salt` as the first member of a JSON object that has a `model`,
+ * leaving every other byte as sent: only whitespace precedes its `{`.
+ */
+function withCacheSalt(body: Uint8Array, salt: string): Uint8Array {
+  const open = body.indexOf(0x7b) + 1;
+  return concat([body.subarray(0, open), new TextEncoder().encode(`"cache_salt":${JSON.stringify(salt)},`), body.subarray(open)]);
 }
 
 function problemType(text: string): unknown {
@@ -468,11 +468,7 @@ function problemType(text: string): unknown {
   }
 }
 
-function mediaType(response: Response): string {
-  return mediaTypeOf(response.headers);
-}
-
-function mediaTypeOf(headers: Headers): string {
+function mediaType(headers: Headers): string {
   return (headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
 }
 
