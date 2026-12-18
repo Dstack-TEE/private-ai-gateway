@@ -218,12 +218,12 @@ rule Client_Key_Problem:
     [ NeedsKey(U) ]
 
 // OE §2.2, §7: it fetches and confirms the key again for its later
-// requests; the keyset it gets lists only keys not yet retired. The
-// confirmation itself is Client_Confirm_Workload_Key; this rule marks the
+// requests, from a keyset that lists only keys not yet retired. Confirming
+// is Client_Confirm_Workload_Key, possible at any time; this rule marks the
 // re-confirmation that follows the problem.
 rule Client_Reconfirm_Key:
     [ NeedsKey(U), !Confirmed(U, cfg) ]
-  --[ ClientReconfirm(U, cfg) ]->
+  --[ KeyListed(cfg), ClientReconfirm(U, cfg) ]->
     [ ]
 
 #ifdef SUPERSEDED_KEY_RULE
@@ -240,9 +240,8 @@ rule Client_Resend_After_Key_Problem:
     in
     [ CanReseal(U, kind, cfg, req, ss, 'direct'), In('ohttp-key'),
       !Retired(cfg), !GatewayKey(cfg2, sk2), Fr(~r2) ]
-  --[ NotEq(cfg, cfg2), KeyListed(cfg2), ClientReconfirm(U, cfg2),
-      KeyResend(U, enc, enc2), RetryBody(body), RetryCred(cred),
-      ClientSealed(U, kind, cfg2, enc2, req2), ClientKem(U, cfg2, css(~r2)) ]->
+  --[ NotEq(cfg, cfg2), KeyListed(cfg2), KeyResend(U, enc, enc2),
+      RetryBody(body), RetryCred(cred), ClientSealed(U, kind, cfg2, enc2, req2) ]->
     [ Out(<<enc2, aenc(req2, hkey(css(~r2), kid2), 'req')>, 'direct'>) ]
 #endif
 
@@ -453,7 +452,7 @@ lemma prompt_origin [reuse, heuristic={prompt}]:
 // change), §9 No replay: with an honest shared record and no gateway key
 // revealed, the prompt of one client request reaches the API at most once,
 // with re-seals, key changes and real or forged ohttp-key problems.
-lemma prompt_runs_at_most_once [reuse, heuristic={combine}]:
+lemma prompt_runs_at_most_once [heuristic={combine}]:
   "(All e #a #b. SharedRecord(e) @ #a & SharedRecord(e) @ #b ==> #a = #b)
  & (All e d #a #b. ClockOff(e, d) @ #a & ClientDate(e, d) @ #b ==>
         Ex #x. Expired(d) @ #x & #x < #b)
@@ -465,22 +464,6 @@ lemma prompt_runs_at_most_once [reuse, heuristic={combine}]:
     & GatewayServes(r2, e2, c2, p2, p) @ #j ==> #i = #j)"
 
 /* OE §7 ohttp-key rule, §4.3, §2.1. */
-
-// A forged ohttp-key problem (one the gateway never sent) for a request
-// that ran does not make its prompt run again.
-lemma forged_key_problem_no_double_run [heuristic={combine}]:
-  "(All e #a #b. SharedRecord(e) @ #a & SharedRecord(e) @ #b ==> #a = #b)
- & (All e d #a #b. ClockOff(e, d) @ #a & ClientDate(e, d) @ #b ==>
-        Ex #x. Expired(d) @ #x & #x < #b)
- & not (Ex c #r. RevealGatewayKey(c) @ #r)
- ==>
-   (All U kind cfg e1 pa d c m p r1 r2 e2 c2 p2 #a #k #i #j.
-      ClientPrompt(U, p) @ #a
-    & ClientSealed(U, kind, cfg, e1, <pa, d, c, m, p>) @ #a
-    & ClientKeyProblem(U, e1, cfg) @ #k
-    & not (Ex #g. GatewayKeyProblem(e1) @ #g)
-    & GatewayServes(r1, e1, c, pa, p) @ #i
-    & GatewayServes(r2, e2, c2, p2, p) @ #j ==> #i = #j)"
 
 // Sanity, honest key change: a request sealed to the old key arrives after
 // the key is retired, gets a real ohttp-key problem and never runs; the
