@@ -74,7 +74,7 @@ test('ohttp: only a confirmed key seals an API request', () => {
   const inner = { method: 'GET', authority: 'a', path: '/', headers: new Headers(), body: new Uint8Array() };
   // Compile-time check: a look-alike object is not a ConfirmedKey.
   // @ts-expect-error
-  const seal = () => sealRequest({ key, keyset: {}, transcript: undefined, lists: () => true }, inner);
+  const seal = () => sealRequest({ key, keyset: {}, transcript: undefined }, inner);
   assert.equal(typeof seal, 'function');
 });
 

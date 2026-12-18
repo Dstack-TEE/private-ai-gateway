@@ -6,14 +6,13 @@
 import { AEAD_AES_256_GCM, CipherSuite, KDF_HKDF_SHA256 } from 'hpke';
 import { KEM_MLKEM768_X25519 } from '@panva/hpke-noble';
 import { BHttpResponseStreamEncoder, BHttpStreamDecoder } from 'bhttp-ts';
-import { ChunkedOHTTPServer, KeyConfig, frameChunk, parseFramedChunk, type KeyConfigWithPrivate } from 'ohttp-ts';
+import { ChunkedOHTTPServer, KeyConfig, frameChunk, parseFramedChunk } from 'ohttp-ts';
+import type { ChunkedServerResponseContext, KeyConfigWithPrivate } from 'ohttp-ts';
 import { computeKeysetDigest, computeReportData, toBase64, toHex, verifyReportBinding } from '../src/index.js';
 import type { AttestationReport, WorkloadKeyset } from '../src/index.js';
 import { OHTTP_KEY_ALGO } from '../src/ohttp.js';
 import type { OhttpAttestationOptions } from '../src/ohttp.js';
 import { concat } from '../src/ohttp/wire.js';
-
-export { concat };
 
 export const SUITE = new CipherSuite(KEM_MLKEM768_X25519, KDF_HKDF_SHA256, AEAD_AES_256_GCM);
 export const GATEWAY = 'https://api.example.com';
@@ -176,10 +175,7 @@ function decodeRequest(bhttp: Uint8Array, outer: Headers): Inner {
 }
 
 /** The response nonce, then one sealed chunk per piece, as the gateway sends them. */
-async function* sealPieces(
-  context: Awaited<ReturnType<Awaited<ReturnType<ChunkedOHTTPServer['createRequestContext']>>['createResponseContext']>>,
-  reply: Reply,
-): AsyncGenerator<Uint8Array> {
+async function* sealPieces(context: ChunkedServerResponseContext, reply: Reply): AsyncGenerator<Uint8Array> {
   const bhttp = new BHttpResponseStreamEncoder();
   const plain = [bhttp.encodePreamble(reply.status ?? 200, new Headers(reply.headers ?? {}))];
   for (const piece of reply.body ?? []) plain.push(bhttp.encodeContentChunk(typeof piece === 'string' ? enc.encode(piece) : piece));

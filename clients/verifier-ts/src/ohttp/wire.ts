@@ -143,39 +143,24 @@ export async function openResponse(
   const reader = body.getReader();
   const events = authenticatedEvents(reader, secret, enc);
   let head: BHttpEvent | undefined;
-  try {
-    do {
-      const next = await events.next();
-      if (next.done) throw new OhttpError('invalid-response', 'the sealed response has no status');
-      head = next.value;
-    } while (head.type === 'informational');
-  } catch (error) {
-    void reader.cancel(error).catch(() => {});
-    throw error;
-  }
+  do {
+    const next = await events.next();
+    if (next.done) throw new OhttpError('invalid-response', 'the sealed response has no status');
+    head = next.value;
+  } while (head.type === 'informational');
   if (head.type !== 'response-preamble') throw new OhttpError('invalid-response', 'the sealed message is not a response');
   const init = { status: head.status, headers: head.headers };
   if (NULL_BODY.has(head.status) || hold(head.status, head.headers)) {
     const content: Uint8Array[] = [];
-    try {
-      for await (const event of events) if (event.type === 'content') content.push(event.data);
-    } catch (error) {
-      void reader.cancel(error).catch(() => {});
-      throw error;
-    }
+    for await (const event of events) if (event.type === 'content') content.push(event.data);
     return new Response(NULL_BODY.has(head.status) ? null : concat(content), init);
   }
   const stream = new ReadableStream<Uint8Array>({
     async pull(controller) {
-      try {
-        for (;;) {
-          const next = await events.next();
-          if (next.done) return controller.close();
-          if (next.value.type === 'content') return controller.enqueue(next.value.data);
-        }
-      } catch (error) {
-        void reader.cancel(error).catch(() => {});
-        throw error;
+      for (;;) {
+        const next = await events.next();
+        if (next.done) return controller.close();
+        if (next.value.type === 'content') return controller.enqueue(next.value.data);
       }
     },
     async cancel(reason) {
@@ -185,44 +170,52 @@ export async function openResponse(
   return new Response(stream, init);
 }
 
-/** Binary HTTP events of the response, each released once its chunk authenticates. */
+/**
+ * Binary HTTP events of the response, each released once its chunk
+ * authenticates. On failure the body is cancelled.
+ */
 async function* authenticatedEvents(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   secret: Uint8Array,
   enc: Uint8Array,
 ): AsyncGenerator<BHttpEvent> {
-  let buffer: Uint8Array = new Uint8Array(0);
-  let ended = false;
-  const read = async () => {
-    const next = await reader.read();
-    if (next.done) ended = true;
-    else buffer = buffer.length === 0 ? next.value : concat([buffer, next.value]);
-  };
-  while (buffer.length < RESPONSE_NONCE_LEN && !ended) await read();
-  if (buffer.length < RESPONSE_NONCE_LEN) throw incomplete();
-  const keys = await responseKeys(secret, enc, buffer.subarray(0, RESPONSE_NONCE_LEN));
-  buffer = buffer.subarray(RESPONSE_NONCE_LEN);
-  const bhttp = new BHttpStreamDecoder();
-  for (let counter = 0; ; ) {
-    let chunk;
-    try {
-      chunk = parseFramedChunk(buffer, { endOfStream: ended });
-    } catch {
-      throw ended ? incomplete() : new OhttpError('invalid-response', 'malformed response chunk');
+  try {
+    let buffer: Uint8Array = new Uint8Array(0);
+    let ended = false;
+    const read = async () => {
+      const next = await reader.read();
+      if (next.done) ended = true;
+      else buffer = buffer.length === 0 ? next.value : concat([buffer, next.value]);
+    };
+    while (buffer.length < RESPONSE_NONCE_LEN && !ended) await read();
+    if (buffer.length < RESPONSE_NONCE_LEN) throw incomplete();
+    const keys = await responseKeys(secret, enc, buffer.subarray(0, RESPONSE_NONCE_LEN));
+    buffer = buffer.subarray(RESPONSE_NONCE_LEN);
+    const bhttp = new BHttpStreamDecoder();
+    for (let counter = 0; ; ) {
+      let chunk;
+      try {
+        chunk = parseFramedChunk(buffer, { endOfStream: ended });
+      } catch {
+        throw ended ? incomplete() : new OhttpError('invalid-response', 'malformed response chunk');
+      }
+      if (chunk === undefined) {
+        await read();
+        continue;
+      }
+      buffer = buffer.subarray(chunk.bytesConsumed);
+      const plaintext = await openChunk(keys, counter++, chunk.ciphertext, chunk.isFinal);
+      try {
+        yield* bhttp.push(plaintext);
+        if (chunk.isFinal) return yield* bhttp.end();
+      } catch (error) {
+        if (error instanceof OhttpError) throw error;
+        throw new OhttpError('invalid-response', 'the sealed response is not valid Binary HTTP');
+      }
     }
-    if (chunk === undefined) {
-      await read();
-      continue;
-    }
-    buffer = buffer.subarray(chunk.bytesConsumed);
-    const plaintext = await openChunk(keys, counter++, chunk.ciphertext, chunk.isFinal);
-    try {
-      yield* bhttp.push(plaintext);
-      if (chunk.isFinal) return yield* bhttp.end();
-    } catch (error) {
-      if (error instanceof OhttpError) throw error;
-      throw new OhttpError('invalid-response', 'the sealed response is not valid Binary HTTP');
-    }
+  } catch (error) {
+    void reader.cancel(error).catch(() => {});
+    throw error;
   }
 }
 

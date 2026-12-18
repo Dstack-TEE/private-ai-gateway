@@ -148,23 +148,8 @@ const ohttp = createOhttpFetch({
 const client = new OpenAI({ baseURL: 'https://api.example.com/v1', apiKey, fetch: ohttp.fetch });
 ```
 
-That runs in Node, Bun, and browser bundlers, which pick the browser build.
-A page without a bundler imports the bundle and calls `fetch` directly:
-
-```html
-<script type="module">
-  import { createOhttpFetch } from '/node_modules/@phala/aci-verifier/dist/aci-ohttp.min.js';
-  const ohttp = createOhttpFetch({
-    gateway: 'https://api.example.com',
-    attestation: { acceptedComposeHashes: ['<reviewed sha256(app_compose)>'] },
-  });
-  const response = await ohttp.fetch('https://api.example.com/v1/chat/completions', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
-    body: JSON.stringify({ model, messages: [{ role: 'user', content: 'Hello' }] }),
-  });
-</script>
-```
+It runs in Node, Bun, and browser bundlers. A page without a bundler imports
+`dist/aci-ohttp.min.js` from the package.
 
 Behind a relay, add `relay: { origin: 'https://relay.example' }`. If the relay
 holds the API key, add `holdsApiKey: true` and use your relay credential as
