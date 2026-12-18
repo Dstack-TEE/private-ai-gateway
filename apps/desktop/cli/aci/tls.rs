@@ -68,7 +68,7 @@ pub fn webpki_client(
         .map_err(|e| format!("failed to build HTTP client: {}", error_chain_message(&e)))
 }
 
-fn crypto_provider() -> Result<Arc<rustls::crypto::CryptoProvider>, String> {
+pub(crate) fn crypto_provider() -> Result<Arc<rustls::crypto::CryptoProvider>, String> {
     crate::install_crypto_provider();
     rustls::crypto::CryptoProvider::get_default()
         .cloned()
