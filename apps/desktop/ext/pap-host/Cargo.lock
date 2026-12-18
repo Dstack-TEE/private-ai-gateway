@@ -2537,7 +2537,7 @@ dependencies = [
 
 [[package]]
 name = "pap-host"
-version = "0.15.0"
+version = "0.16.0-beta.1"
 dependencies = [
  "arboard",
  "auto-launch",
@@ -2785,7 +2785,7 @@ dependencies = [
 
 [[package]]
 name = "private-ai-proxy-core"
-version = "0.15.0"
+version = "0.16.0-beta.1"
 dependencies = [
  "backon",
  "hex",
