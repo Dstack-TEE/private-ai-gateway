@@ -611,26 +611,52 @@ async fn direct_messages_image_fetch_5xx_returns_anthropic_400() {
 #[tokio::test]
 async fn responses_carry_the_gateway_request_id_per_surface() {
     let h = make_harness();
-    for (path, header) in [
-        ("/v1/chat/completions", "x-request-id"),
-        ("/v1/messages", "request-id"),
-    ] {
+    let routed = r#"{"model":"verified-only","max_tokens":1,"messages":[]}"#;
+    let e2ee = ("x-e2ee-version", "2");
+    let auth = ("authorization", "Bearer k");
+    let provider = ("x-aci-provider", "{}");
+    let oversize = ("content-length", "33554433");
+    let openai = "x-request-id";
+    // (path, request headers, body, status, request-id header)
+    type Case<'a> = (
+        &'static str,
+        &'a [(&'static str, &'static str)],
+        &'static str,
+        u16,
+        &'static str,
+    );
+    let cases: &[Case] = &[
+        ("/v1/chat/completions", &[], routed, 503, openai),
+        ("/v1/completions", &[provider], "{}", 400, openai),
+        ("/v1/embeddings", &[oversize], "", 413, openai),
+        ("/v1/messages", &[], routed, 503, "request-id"),
+        ("/v1/responses", &[e2ee], "{}", 400, openai),
+        ("/v1/systemone", &[e2ee], "{}", 400, "x-typesafe-request-id"),
+        ("/v1/images/generations", &[], "{}", 401, openai),
+        ("/v1/audio/transcriptions", &[], "", 401, openai),
+        ("/v1/rerank", &[auth, provider], "{}", 400, openai),
+    ];
+    for (path, headers, body, status, header) in cases {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri(*path)
+            .header("content-type", "application/json");
+        for (name, value) in *headers {
+            request = request.header(*name, *value);
+        }
         let resp = build_router(h.service.clone())
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(path)
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        r#"{"model":"verified-only","max_tokens":1,"messages":[]}"#,
-                    ))
-                    .unwrap(),
-            )
+            .oneshot(request.body(Body::from(*body)).unwrap())
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE, "{path}");
-        let id = resp.headers()[header].to_str().unwrap();
+        assert_eq!(resp.status().as_u16(), *status, "{path} {headers:?}");
+        let id = resp.headers()[*header].to_str().unwrap().to_string();
         assert!(id.starts_with("req_"), "{path}: {id}");
+        // An error envelope that carries the id carries the same one.
+        let json: Value =
+            serde_json::from_slice(&body_bytes(resp.into_body()).await).unwrap_or(Value::Null);
+        if let Some(in_body) = json["request_id"].as_str() {
+            assert_eq!(in_body, id, "{path}");
+        }
     }
 }
 

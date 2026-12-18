@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use axum::{
     body::{Body, Bytes},
-    extract::{Path, Query, RawQuery, State},
+    extract::{Extension, Path, Query, RawQuery, State},
     http::{HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     Json,
@@ -27,9 +27,9 @@ use crate::aggregator::service::{
 use crate::aggregator::upstream_config::{parse_config_text, UpstreamProvider};
 
 use super::backend::{
-    fetch_upstream_nvidia_payload, forward_to_backend, generate_request_id,
-    inbound_aci_forward_depth, strip_empty_tool_calls, upstream_direct_response,
-    upstream_proxy_error_response, BackendForwardInput,
+    fetch_upstream_nvidia_payload, forward_to_backend, inbound_aci_forward_depth,
+    strip_empty_tool_calls, upstream_direct_response, upstream_proxy_error_response,
+    BackendForwardInput,
 };
 use super::error_responses::{
     admin_not_found_response, e2ee_error_response, error_response, insert_str_header,
@@ -41,7 +41,7 @@ use super::util::{
     e2ee_request_parts, enforce_admin, enforce_owner, extract_bearer, force_tee_true,
     has_e2ee_headers, header_str, request_host_domain,
 };
-use super::AppState;
+use super::{AppState, RequestId};
 use crate::middleware::errors::Surface;
 use crate::middleware::request_transform::Endpoint;
 use crate::middleware::{hash_api_key, CompletionInput};
@@ -552,25 +552,28 @@ pub(super) fn report_with_legacy_attestation_fields(
 
 pub(super) async fn chat_completions(
     State(state): State<AppState>,
+    Extension(RequestId(id)): Extension<RequestId>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    openai_completion_endpoint(state, headers, body, CHAT_COMPLETIONS_PATH, false).await
+    openai_completion_endpoint(state, id, headers, body, CHAT_COMPLETIONS_PATH, false).await
 }
 
 pub(super) async fn embeddings(
     State(state): State<AppState>,
+    Extension(RequestId(id)): Extension<RequestId>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
     // OpenAI embeddings is buffered-only: any client-sent `stream:true`
     // is forced back to buffered so the receipt/E2EE pipeline runs the
     // single non-streaming response path.
-    openai_completion_endpoint(state, headers, body, EMBEDDINGS_PATH, true).await
+    openai_completion_endpoint(state, id, headers, body, EMBEDDINGS_PATH, true).await
 }
 
 pub(super) async fn messages(
     State(state): State<AppState>,
+    Extension(RequestId(id)): Extension<RequestId>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
@@ -586,11 +589,12 @@ pub(super) async fn messages(
             "E2EE v2 is not supported on /v1/messages",
         );
     }
-    openai_completion_endpoint(state, headers, body, MESSAGES_PATH, false).await
+    openai_completion_endpoint(state, id, headers, body, MESSAGES_PATH, false).await
 }
 
 pub(super) async fn responses(
     State(state): State<AppState>,
+    Extension(RequestId(id)): Extension<RequestId>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
@@ -607,11 +611,12 @@ pub(super) async fn responses(
             "E2EE v2 is not supported on /v1/responses",
         );
     }
-    openai_completion_endpoint(state, headers, body, RESPONSES_PATH, false).await
+    openai_completion_endpoint(state, id, headers, body, RESPONSES_PATH, false).await
 }
 
 pub(super) async fn systemone(
     State(state): State<AppState>,
+    Extension(RequestId(id)): Extension<RequestId>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
@@ -622,51 +627,57 @@ pub(super) async fn systemone(
             "E2EE v2 is not supported on /v1/systemone",
         );
     }
-    openai_completion_endpoint(state, headers, body, SYSTEMONE_PATH, true).await
+    openai_completion_endpoint(state, id, headers, body, SYSTEMONE_PATH, true).await
 }
 
 pub(super) async fn rerank(
     State(state): State<AppState>,
+    Extension(RequestId(id)): Extension<RequestId>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    buffered_native_endpoint(state, headers, body, Endpoint::Rerank).await
+    buffered_native_endpoint(state, id, headers, body, Endpoint::Rerank).await
 }
 
 pub(super) async fn images_edits(
     State(state): State<AppState>,
+    Extension(RequestId(id)): Extension<RequestId>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    buffered_native_endpoint(state, headers, body, Endpoint::ImagesEdits).await
+    buffered_native_endpoint(state, id, headers, body, Endpoint::ImagesEdits).await
 }
 
 pub(super) async fn images_generations(
     State(state): State<AppState>,
+    Extension(RequestId(id)): Extension<RequestId>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    buffered_native_endpoint(state, headers, body, Endpoint::ImagesGenerations).await
+    buffered_native_endpoint(state, id, headers, body, Endpoint::ImagesGenerations).await
 }
 
 pub(super) async fn audio_speech(
     State(state): State<AppState>,
+    Extension(RequestId(id)): Extension<RequestId>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    buffered_native_endpoint(state, headers, body, Endpoint::AudioSpeech).await
+    buffered_native_endpoint(state, id, headers, body, Endpoint::AudioSpeech).await
 }
 
 pub(super) async fn audio_transcriptions(
     State(state): State<AppState>,
+    Extension(RequestId(id)): Extension<RequestId>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    buffered_native_endpoint(state, headers, body, Endpoint::AudioTranscriptions).await
+    buffered_native_endpoint(state, id, headers, body, Endpoint::AudioTranscriptions).await
 }
 
 async fn buffered_native_endpoint(
     state: AppState,
+    request_id: String,
     headers: HeaderMap,
     body: Body,
     endpoint: Endpoint,
@@ -701,7 +712,6 @@ async fn buffered_native_endpoint(
         )
         .await;
     }
-    let request_id = generate_request_id();
     use crate::middleware::media::{IMAGE_EDIT, TRANSCRIPTION};
     let media = match endpoint {
         Endpoint::AudioTranscriptions => Some(&TRANSCRIPTION),
@@ -951,15 +961,15 @@ fn body_too_large_response(
 
 pub(super) async fn openai_completion_endpoint(
     state: AppState,
+    request_id: String,
     headers: HeaderMap,
     body: Body,
     endpoint_path: &'static str,
     force_buffered: bool,
 ) -> Response {
-    // The request id and surface exist before the body is read so an oversize
-    // body is refused with a proper envelope rather than the extractor-level
-    // 413 (an unread upload hyper turns into a connection reset).
-    let request_id = generate_request_id();
+    // The surface exists before the body is read so an oversize body is
+    // refused with a proper envelope rather than the extractor-level 413 (an
+    // unread upload hyper turns into a connection reset).
     let surface = if endpoint_path == MESSAGES_PATH {
         Surface::Anthropic
     } else {
@@ -1228,10 +1238,11 @@ async fn dispatch_completion(
 
 pub(super) async fn completions(
     State(state): State<AppState>,
+    Extension(RequestId(id)): Extension<RequestId>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    openai_completion_endpoint(state, headers, body, COMPLETIONS_PATH, false).await
+    openai_completion_endpoint(state, id, headers, body, COMPLETIONS_PATH, false).await
 }
 
 /// Canonical ACI receipt — the §7.2 receipt document. `id` accepts the

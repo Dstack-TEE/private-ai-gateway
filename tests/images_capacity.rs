@@ -65,6 +65,7 @@ async fn middleware_capacity_refusal_reports_gateway_failure_with_request_id() {
     assert_eq!(response.status(), 429);
     assert_eq!(response.headers()["retry-after"], "1");
     assert!(!response.headers().contains_key("x-ratelimit-limit"));
+    let header_id = response.headers()["x-request-id"].clone();
     let body: Value =
         serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
     assert_eq!(body["error"]["type"], "rate_limit_error");
@@ -75,7 +76,7 @@ async fn middleware_capacity_refusal_reports_gateway_failure_with_request_id() {
     server.abort();
     assert!(server.await.unwrap_err().is_cancelled());
     assert_eq!(body["request_id"], report["requestId"]);
-    assert!(body["request_id"].as_str().is_some_and(|id| !id.is_empty()));
+    assert_eq!(body["request_id"], header_id.to_str().unwrap());
     assert_eq!(report["status"], 429);
     assert_eq!(report["errorSource"], "gateway");
     assert_eq!(report["errorMessage"], "gateway_capacity");

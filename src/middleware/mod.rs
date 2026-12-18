@@ -208,9 +208,7 @@ impl Middleware {
         service: &Arc<AciService>,
         input: CompletionInput,
     ) -> Response {
-        let request_id = input.request_id.clone();
-        let endpoint_path = input.endpoint_path;
-        let mut response = completion::run(
+        completion::run(
             &self.control,
             service,
             self.sse_keepalive_ms,
@@ -220,9 +218,7 @@ impl Middleware {
             &self.cache_salt_key,
             input,
         )
-        .await;
-        apply_request_id_header(&mut response, endpoint_path, &request_id);
-        response
+        .await
     }
 }
 
