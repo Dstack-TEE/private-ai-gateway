@@ -244,15 +244,27 @@ async fn harness_with_control(seen_status: u16, pre_status: u16) -> (Harness, Co
         )
         .route("/consult/post", routing::post(|| async { StatusCode::OK }))
         .with_state(log.clone());
+    let (service, received, release) = service();
+    let harness = Harness {
+        app: middleware_router(service.clone(), control).await,
+        service,
+        received,
+        release,
+    };
+    (harness, log)
+}
+
+/// A middleware-mode router for `service`, whose control plane is `control`.
+async fn middleware_router(service: Arc<AciService>, control: Router) -> Router {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let control_url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, control).await.unwrap() });
-    (middleware_harness(control_url), log)
+    middleware_router_at(service, control_url)
 }
 
-/// A middleware-mode router whose control plane is at `control_url`.
-fn middleware_harness(control_url: String) -> Harness {
-    let (service, received, release) = service();
+/// A middleware-mode router for `service`, whose control plane is at
+/// `control_url`.
+fn middleware_router_at(service: Arc<AciService>, control_url: String) -> Router {
     let directory = tempfile::tempdir().unwrap();
     let manager = Arc::new(
         UpstreamConfigManager::load(directory.path().join("upstreams.json"), runtime_options())
@@ -272,18 +284,7 @@ fn middleware_harness(control_url: String) -> Harness {
         },
     )
     .unwrap();
-    let app = build_router_with_admin_and_middleware(
-        service.clone(),
-        manager,
-        None,
-        Arc::new(middleware),
-    );
-    Harness {
-        service,
-        app,
-        received,
-        release,
-    }
+    build_router_with_admin_and_middleware(service, manager, None, Arc::new(middleware))
 }
 
 fn runtime_options() -> UpstreamRuntimeOptions {
@@ -797,7 +798,8 @@ async fn a_pre_consult_that_records_a_sealed_request_is_not_retried() {
             });
         }
     });
-    let h = middleware_harness(control_url);
+    let (service, received, _) = service();
+    let app = middleware_router_at(service, control_url);
     let body = br#"{"model":"tee/model","messages":[]}"#;
 
     let plain = Request::post("/v1/chat/completions")
@@ -805,15 +807,15 @@ async fn a_pre_consult_that_records_a_sealed_request_is_not_retried() {
         .header("content-type", "application/json")
         .body(Body::from(&body[..]))
         .unwrap();
-    let response = h.app.clone().oneshot(plain).await.unwrap();
+    let response = app.clone().oneshot(plain).await.unwrap();
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(*consults.lock().unwrap(), 2);
 
     *consults.lock().unwrap() = 0;
-    let opened = exchange(&h.app, &Inner::post_json("/v1/chat/completions", body)).await;
+    let opened = exchange(&app, &Inner::post_json("/v1/chat/completions", body)).await;
     assert_eq!(opened.status, 503);
     assert_eq!(*consults.lock().unwrap(), 1);
-    assert!(h.received.lock().unwrap().is_empty());
+    assert!(received.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -1300,34 +1302,12 @@ async fn relay_harness() -> RelayHarness {
             ),
         )
         .with_state((consults.clone(), reports.clone()));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let control_url = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(listener, control).await.unwrap() });
-
     let release = Arc::new(Notify::new());
     let service = service_with(Arc::new(RelayUpstream {
         release: release.clone(),
     }));
-    let directory = tempfile::tempdir().unwrap();
-    let manager = Arc::new(
-        UpstreamConfigManager::load(directory.path().join("upstreams.json"), runtime_options())
-            .unwrap(),
-    );
-    let middleware = Middleware::new(
-        PrefixHashKey::new([7; 32]),
-        CacheSaltKey::new([8; 32]),
-        &MiddlewareConfig {
-            control_url,
-            control_token: None,
-            control_timeout_ms: Some(2_000),
-            control_post_timeout_ms: Some(2_000),
-            sse_keepalive_ms: None,
-            send_request_features: None,
-        },
-    )
-    .unwrap();
     RelayHarness {
-        app: build_router_with_admin_and_middleware(service, manager, None, Arc::new(middleware)),
+        app: middleware_router(service, control).await,
         release,
         consults,
         reports,

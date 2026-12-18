@@ -1,15 +1,13 @@
 //! A request paid for by a relay that holds the API key (`spec/ohttp-e2ee.md`
-//! §5). The OHTTP gateway attaches a [`Relay`] to the decrypted request; the
-//! endpoint checks the model the relay declared and records the usage it takes
-//! from the request, and metering reports the failure the relay is told about.
+//! §5), attached by the OHTTP gateway to the decrypted request.
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use axum::http::HeaderValue;
 use serde_json::{json, Value};
 
-/// A relayed request: its request id, the relay's `E2EE-Model`, the usage
-/// the service takes from the request, and the failure recorded so far.
+/// A relayed request's id, declared model, request usage, and failure, shared
+/// between the gateway and the endpoint that serves it.
 #[derive(Clone)]
 pub struct Relay(Arc<RelayInner>);
 
