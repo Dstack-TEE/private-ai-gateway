@@ -2,17 +2,17 @@ import { View } from "nsh";
 import type { JSX } from "nsh";
 import { api, applyState, notify, state } from "../session";
 import { clientKeyView } from "../client-key";
-import { Button, Card } from "../ui";
+import { Button, SheetContent } from "../ui";
 import { DEFAULT_LOCAL_API_CONFIG } from "../../shared/contracts";
 import { maskClientKey } from "../../shared/lib/format";
 import { listenerDraft, listenerPort, localAddressKind } from "../../shared/lib/local-api-config";
-import { Code, confirm, failure, List, Notice, operation, Row } from "./controls";
-import { ListenerFields, listenerForm } from "./Listener";
+import { Code, confirm, failure, Notice, SectionTitle, operation, Row } from "./controls";
+import { ListenerFields, listenerChanged, listenerForm } from "./Listener";
 
 const LOCAL_API_MIN_PORT = 1024;
 
 /** The endpoint and token agents and tools use, and the listener behind them. */
-export function LocalApi(): JSX.Element {
+export function LocalApi(props: { onClose: () => void }): JSX.Element {
   const { key: clientKey, visible, toggle, unavailable, error, rotate: rotateKey } = clientKeyView();
   const keyOps = operation();
   const draft = listenerForm(() => state().localApi);
@@ -48,11 +48,21 @@ export function LocalApi(): JSX.Element {
       destructive: true,
     })) return;
     await applyState(api.saveLocalApiConfig({ ...current, port, allowNetworkAccess: networkAccess }));
+    draft.set(listenerDraft(state().localApi));
     notify("Local API settings saved");
   });
 
-  return <View>
-    <List>
+  const changed = () => listenerChanged(draft(), state().localApi);
+  return <SheetContent footer={
+    <>
+      <Button label="Use Default" disabled={frozen() || saving.busy()} onPress={() => draft.set(listenerDraft(DEFAULT_LOCAL_API_CONFIG))} />
+      <If when={changed() || saving.busy()} else={<Button label="Done" onPress={props.onClose} />}>
+        <Button label="Revert" disabled={saving.busy()} onPress={() => { draft.set(listenerDraft(state().localApi)); saving.clear(); }} />
+        <Button label={saving.busy() ? "Saving…" : "Save"} variant="primary" loading={saving.busy()} disabled={frozen() || saving.busy()} onPress={() => void save()} />
+      </If>
+    </>
+  }>
+    <View>
       <Row title="Endpoint" description={state().endpointError ?? (state().proxyUrl ? undefined : "Not listening")}>
         <If when={Boolean(state().proxyUrl)}><Code text={state().proxyUrl ?? ""} /></If>
         <Button label="Copy" disabled={!state().proxyUrl} onPress={() => copy("Local API endpoint", state().proxyUrl)} />
@@ -63,19 +73,11 @@ export function LocalApi(): JSX.Element {
         <Button label="Copy" disabled={!clientKey()} onPress={() => copy("Local API token", clientKey(), true)} />
         <Button label="Rotate" variant="danger" disabled={frozen() || keyOps.busy()} onPress={() => void rotate()} />
       </Row>
-    </List>
-    <Notice text={keyOps.error() ?? (error() ? failure("Could not read the Local API token.", error()) : undefined)} />
-    <View class="mt-4">
-      <Card title="Listener">
-        <ListenerFields disabled={frozen() || saving.busy()} value={draft()} clientHostNote="Optional host for client URLs and agent configs. Does not change the listener." onChange={(next) => draft.set(next)} />
-        <Notice text={saving.error()} />
-        <Notice tone="neutral" text={state().status === "verifying" ? "Settings are locked while protection verifies the service." : undefined} />
-        <View class="mt-3 flex-row flex-wrap justify-end gap-2">
-          <Button label="Use Default" disabled={frozen() || saving.busy()} onPress={() => draft.set(listenerDraft(DEFAULT_LOCAL_API_CONFIG))} />
-          <Button label="Revert" disabled={saving.busy()} onPress={() => draft.set(listenerDraft(state().localApi))} />
-          <Button label={saving.busy() ? "Saving…" : "Save"} variant="primary" loading={saving.busy()} disabled={frozen() || saving.busy()} onPress={() => void save()} />
-        </View>
-      </Card>
     </View>
-  </View>;
+    <Notice text={keyOps.error() ?? (error() ? failure("Could not read the Local API token.", error()) : undefined)} />
+    <SectionTitle title="Listener" />
+    <ListenerFields disabled={frozen() || saving.busy()} value={draft()} clientHostNote="Optional host for client URLs and agent configs. Does not change the listener." onChange={(next) => draft.set(next)} />
+    <Notice text={saving.error()} />
+    <Notice tone="neutral" text={state().status === "verifying" ? "Settings are locked while protection verifies the service." : undefined} />
+  </SheetContent>;
 }

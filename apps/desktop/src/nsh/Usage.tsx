@@ -2,7 +2,7 @@ import { cleanup, computed, linkedSignal, resource, Scroll, signal, Text, UrlSch
 import { Calendar, Popover, type CalendarEntry, type CalendarValue } from "nsh/base";
 import type { UsagePage, UsageQuery } from "../shared/contracts";
 import { api, isWeb, state, webAddress } from "./session";
-import { Button, Card, CardHeader, Divider, Empty, Icon, IconButton, icons, Segmented, Select, Stat, SURFACE } from "./ui";
+import { Button, Card, CardHeader, Divider, Empty, Icon, IconButton, icons, ModelMark, Segmented, Select, Stat, SURFACE } from "./ui";
 import { agentName, countOf, formatMediaUsage, formatMoney, formatTokens } from "./pages/format";
 import { agentsView } from "./pages/agents";
 import { receiptSheet, UsageRow } from "./pages/receipt";
@@ -125,7 +125,7 @@ export function Usage(): JSX.Element {
             options={[{ value: "", label: "All agents" }, ...agentOptions().map((entry) => ({ value: entry, label: agentName(entry) }))]} />
         </View>
         <View class="min-w-[210px] flex-[1.25] @max-[390px]/usage:min-w-full">
-          <Select label="Model" value={modelFilter()} onChange={(value) => update({ model: value })} searchable={modelOptions().length >= 8}
+          <Select label="Model" renderMark={(id) => <ModelMark id={id} />} value={modelFilter()} onChange={(value) => update({ model: value })} searchable={modelOptions().length >= 8}
             options={[{ value: "", label: "All models" }, ...modelOptions().map((entry) => ({ value: entry, label: entry }))]} />
         </View>
         <View class="gap-3">

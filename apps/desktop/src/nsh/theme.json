@@ -32,23 +32,7 @@
       "success": "#4d7c0f",
       "warning": "#92400e",
       "destructive": "#b91c1c",
-      "input": "#c6c6c9",
-      "ring": "#4d7c0f",
-      "background": "#ffffff",
-      "foreground": "#1d1d1f",
-      "card": "#ffffff",
-      "card-foreground": "var(--foreground)",
-      "sidebar": "#fafafa",
-      "sidebar-accent": "#f2f2f3",
-      "sidebar-border": "#d4d4d6",
-      "muted-foreground": "#626267",
-      "muted": "#f1f1f3",
-      "border": "#dedee1",
-      "control": "#ffffff",
-      "control-hover": "#f9f9fa",
-      "switch-off": "#c5c5c9",
-      "selection": "#f4f4f5",
-      "selection-thumb": "#ffffff"
+      "ring": "#4d7c0f"
     },
     "dark": {
       "primary": "#a5d66d",
@@ -56,23 +40,7 @@
       "success": "var(--primary)",
       "warning": "#fbbf24",
       "destructive": "#f87171",
-      "ring": "var(--primary)",
-      "background": "#0a0a0a",
-      "foreground": "#f5f5f7",
-      "card": "#171717",
-      "card-foreground": "var(--foreground)",
-      "sidebar": "#171717",
-      "sidebar-accent": "#424246",
-      "sidebar-border": "#141415",
-      "muted-foreground": "#b4b4b9",
-      "muted": "#353539",
-      "border": "#444448",
-      "input": "#59595e",
-      "control": "#262626",
-      "control-hover": "#505054",
-      "switch-off": "#636368",
-      "selection": "#424246",
-      "selection-thumb": "#68686c"
+      "ring": "var(--primary)"
     }
   }
 }

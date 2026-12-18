@@ -1,8 +1,9 @@
 // The React renderer's `Button` (`components/ui/button.tsx`, shadcn/ui's) on
 // `nsh/base`'s `Button`, which owns the press, keys, focus, disabled and busy
 // states and the button role; the look is the theme's tokens.
-import { Text, token, View, type JSX } from "nsh";
+import { Text, token, View, type ImageAsset, type JSX } from "nsh";
 import { Button as BaseButton, type ButtonProps } from "nsh/base";
+import { BrandMark } from "./Marks";
 import { Icon } from "./Icon";
 import { icons, type IconSource } from "./icons";
 
@@ -19,7 +20,7 @@ export function PressTarget(props: ButtonProps) {
 const VARIANT: Record<ButtonVariant, string> = {
   primary: "bg-primary hover:bg-primary-hover",
   danger: "bg-destructive/10 hover:bg-destructive/20 dark:bg-destructive/20 dark:hover:bg-destructive/30",
-  outline: "border-border bg-control hover:bg-control-hover shadow-xs",
+  outline: "border-border bg-card hover:bg-accent shadow-xs",
   link: "",
   ghost: "hover:bg-muted dark:hover:bg-muted/50",
 };
@@ -54,6 +55,7 @@ export function Button(props: {
   loading?: boolean;
   accessibilityLabel?: string;
   icon?: IconSource;
+  mark?: ImageAsset;
   trailingIcon?: IconSource;
 }): JSX.Element {
   const variant = () => props.variant ?? "outline";
@@ -68,7 +70,10 @@ export function Button(props: {
       onPress={() => props.onPress()}
       class={`group min-w-0 shrink-0 flex-row items-center justify-center rounded-(--radius-control) border border-transparent disabled:opacity-50 ${FOCUS} ${SIZE[size()]} ${VARIANT[variant()]}`}
     >
-      <If when={props.loading} else={<If when={props.icon}>{(icon) => <Icon source={icon()} size={iconSize()} color={iconColor()} />}</If>}>
+      <If when={props.loading} else={<>
+        <If when={props.mark}>{(mark) => <BrandMark source={mark()} />}</If>
+        <If when={props.icon}>{(icon) => <Icon source={icon()} size={iconSize()} color={iconColor()} />}</If>
+      </>}>
         <View class="animate-spin motion-reduce:animate-none">
           <Icon source={icons.loaderCircle} size={iconSize()} color={iconColor()} />
         </View>

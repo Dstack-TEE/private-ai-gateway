@@ -4,7 +4,7 @@ import { api, capabilities, refresh, report } from "../session";
 import { Button } from "../ui";
 import { AuthoredError } from "../../shared/lib/error-message";
 import type { AgentAccessStatus, NotificationConfiguration, NotificationPreferences } from "../../shared/contracts";
-import { failure, List, Notice, operation, Row, Toggle } from "./controls";
+import { failure, Notice, operation, Row, Toggle } from "./controls";
 
 const NOTIFICATION_KINDS: ReadonlyArray<readonly [Exclude<keyof NotificationPreferences, "enabled">, string, string]> = [
   ["gateway", "Protection problems", "Protection, connection and agent configuration errors."],
@@ -71,12 +71,12 @@ function Notifications(): JSX.Element {
         <Button label={config()?.permission === "notDetermined" ? "Allow Notifications" : "Open System Settings"} disabled={saving.busy()} onPress={() => void permissionAction()} />
       </View>
     </If>
-    <List>
+    <View>
       <Toggle title="Allow notifications" checked={config()?.preferences.enabled ?? false} disabled={!config() || saving.busy()} onToggle={() => void change("enabled", !config()?.preferences.enabled)} />
       <Each of={NOTIFICATION_KINDS} key={(kind) => kind[0]}>
         {(kind) => <Toggle title={kind()[1]} description={kind()[2]} checked={config()?.preferences[kind()[0]] ?? false} disabled={!config()?.preferences.enabled || saving.busy()} onToggle={() => void change(kind()[0], !config()?.preferences[kind()[0]])} />}
       </Each>
-    </List>
+    </View>
     <Notice text={saving.error()} />
   </View>;
 }
@@ -89,7 +89,7 @@ function HomeAccess(): JSX.Element {
   const describe = (value: AgentAccessStatus | undefined) => value === "authorized" ? "Allowed. Installed agents are detected and the connections you choose are managed."
     : value === "reauthorizationRequired" ? "Access was lost. Allow it again to manage agent connections."
     : "Allow it to detect installed agents and manage the connections you choose. Workspace files are not read.";
-  return <List>
+  return <View>
     <Row title="Home folder access" description={describe(status())}>
       <If when={status() !== undefined && status() !== "authorized"}>
         <Button label={requesting.busy() ? "Waiting…" : status() === "reauthorizationRequired" ? "Re-enable" : "Enable"} variant="primary" loading={requesting.busy()} disabled={requesting.busy()} onPress={() => void requesting.run(async () => {
@@ -99,5 +99,5 @@ function HomeAccess(): JSX.Element {
       </If>
     </Row>
     <Notice text={requesting.error() && `Could not request access. ${requesting.error()}`} />
-  </List>;
+  </View>;
 }

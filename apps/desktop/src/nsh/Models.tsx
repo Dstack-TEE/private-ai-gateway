@@ -2,7 +2,7 @@ import { signal, Text, View, type JSX } from "nsh";
 import { Input } from "nsh/base";
 import type { ModelKind, ModelSummary } from "../shared/contracts";
 import { state } from "./session";
-import { Button, Card, CardHeader, Detail, Empty, Icon, IconButton, icons, Segmented, Sheet, Value } from "./ui";
+import { Button, Card, CardHeader, Detail, Empty, Icon, IconButton, icons, ModelMark, Segmented, Sheet, Value } from "./ui";
 import { ModelTable } from "./pages/ModelTable";
 import { useCopy } from "./pages/use-copy";
 import { countOf, formatCalendarDate } from "./pages/format";
@@ -91,7 +91,7 @@ function ModelSheet(props: { model: ModelSummary; copied: boolean; onCopy: () =>
   const labels = (values: string[]) => values.map(catalogLabel).join(", ");
   const tokens = (count: number) => `${count.toLocaleString()} tokens`;
   return (
-    <Sheet open title={displayName(m())} description={[kind(), m().isTee && "TEE", m().uncensored && "Uncensored"].filter(Boolean).join(" · ")} onClose={props.onClose}>
+    <Sheet open mark={<ModelMark id={m().id} />} title={displayName(m())} description={[kind(), m().isTee && "TEE", m().uncensored && "Uncensored"].filter(Boolean).join(" · ")} onClose={props.onClose}>
       <View class="gap-4">
         <If when={m().description}><Text class="select-text text-sm text-muted-foreground">{m().description}</Text></If>
         <Detail term="Id">

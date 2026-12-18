@@ -1,6 +1,6 @@
 import { Text, View, type JSX } from "nsh";
 
-export const SURFACE = "gap-(--gap-card) rounded-(--radius-card) bg-card p-(--gap-card) shadow-md ring-1 ring-black/5 dark:ring-white/10";
+export const SURFACE = "gap-(--gap-card) rounded-(--radius-card) bg-card p-(--gap-card) shadow-sm ring-1 ring-border";
 
 export function Card(props: { title?: string; stretch?: boolean; children?: JSX.Element }) {
   return (
@@ -39,14 +39,14 @@ export function CardHeader(props: { title: string; description?: string; adornme
  * A titled list as the React renderer's `SettingsSection`: a bold title and a
  * detail above a bordered list whose rows a hairline divides.
  */
-export function Section(props: { title: string; detail?: string; children?: JSX.Element }): JSX.Element {
+export function Section(props: { title: string; detail?: string; plain?: boolean; children?: JSX.Element }): JSX.Element {
   return (
     <View class="gap-2">
       <View class="flex-row items-center justify-between gap-3 px-0.5">
         <Text role="header" class="text-sm font-semibold text-foreground">{props.title}</Text>
         <If when={props.detail}><Text class="text-xs text-muted-foreground">{props.detail}</Text></If>
       </View>
-      <View class="overflow-hidden rounded-(--radius-group) border border-border bg-card">{props.children}</View>
+      <View class={props.plain ? "" : "overflow-hidden rounded-(--radius-group) border border-border bg-card"}>{props.children}</View>
     </View>
   );
 }

@@ -13,6 +13,11 @@ export function listenerForm<T extends ListenConfig>(saved: () => T) {
   return linkedSignal(() => listenerDraft(config()));
 }
 
+export function listenerChanged(draft: ListenerDraft, saved: ListenConfig): boolean {
+  return draft.listenAddress !== saved.listenAddress || draft.port !== String(saved.port)
+    || (draft.clientHost ?? "") !== (saved.clientHost ?? "");
+}
+
 /**
  * Listen address, port and client host shared by the Local API and the web
  * UI; `listenerPort` checks them on save.

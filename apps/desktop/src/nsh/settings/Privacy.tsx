@@ -5,7 +5,7 @@ import { Button, Section } from "../ui";
 import type { AppState, VerificationCheck } from "../../shared/contracts";
 import { checkTitle, detailWithoutWarning, hasLiveVerification } from "../../shared/lib/protection";
 import { formatTimestamp, hardwareName, shorten, trustName } from "../../shared/lib/format";
-import { List, Notice, Row } from "./controls";
+import { Notice, Row } from "./controls";
 
 const STATUS_LABEL: Record<VerificationCheck["status"], string> = { pass: "Pass", fail: "Fail", skip: "Skipped", info: "Note" };
 const STATUS_CLASS = {
@@ -72,18 +72,18 @@ export function Privacy(): JSX.Element {
         : state().status === "verifying" ? "Checking the service…"
         : "No verified live connection. A saved profile is not evidence of a currently protected connection. Protection must establish a new verified session."}
     />
-    <List>
+    <View>
       <Each of={facts(state())} key={(fact) => fact.title}>
         {(fact) => <Row title={`${fact().ok ? "✓" : "○"} ${fact().title}`} description={fact().detail} />}
       </Each>
-    </List>
+    </View>
     <Text class="mt-3 text-xs text-muted-foreground">{`${passed("id-5") ? "Key custody evidence passed." : "Key custody is not independently established by these checks."} Responses are forwarded immediately; receipts are audited afterward and cannot retract delivered content. This summary does not verify upstream inference or answer accuracy. This app does not check whether the gateway uses a production or development dstack OS image. Development images allow operator access. For OS assurance, use an independent dstack verifier.`}</Text>
     <View class="mt-3 flex-row justify-end">
       <Button label="Open Usage" onPress={() => navigate("usage")} />
     </View>
     <If when={identity()}>
       {(current) => <View class="mt-4">
-        <Section title={verified() ? "Current service identity" : "Last reported identity"}>
+        <Section plain title={verified() ? "Current service identity" : "Last reported identity"}>
           <Row title="Hardware" description={hardwareName(current().teeType)} />
           <Row title="Trust" description={trustName(current().trustLevel)} />
           <Row title="Reported source commit" description={current().source.repoCommit ?? "Unknown"} />
@@ -99,7 +99,7 @@ export function Privacy(): JSX.Element {
     </If>
     <If when={state().checks.length > 0}>
       <View class="mt-4">
-        <Section title="Verification checks" detail={`${state().checks.filter((check) => check.status === "pass").length}/${state().checks.length} passed`}>
+        <Section plain title="Verification checks" detail={`${state().checks.filter((check) => check.status === "pass").length}/${state().checks.length} passed`}>
           <Each of={state().checks} key={(check) => check.id}>
             {(check) => <Row
               title={checkTitle(check())}

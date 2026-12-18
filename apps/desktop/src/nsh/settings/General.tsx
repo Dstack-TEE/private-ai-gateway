@@ -56,11 +56,11 @@ const APPEARANCES: ReadonlyArray<{ value: Appearance; label: string; icon: IconS
 /** The saved appearance as icon toggles; the shell applies it to the window natively. */
 function AppearanceRow(): JSX.Element {
   const saving = operation();
-  return <View>
+  return <>
     <Row title="Appearance">
       <Segmented label="Appearance" value={appearance()} options={APPEARANCES} disabled={saving.busy()}
         onChange={(next) => void saving.run(() => saveAppearance(next))} />
     </Row>
     <Notice text={saving.error() && `Could not change the appearance. ${saving.error()}`} />
-  </View>;
+  </>;
 }

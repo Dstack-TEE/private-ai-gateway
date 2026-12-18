@@ -1,7 +1,7 @@
 import { cleanup, computed, effect, linkedSignal, resource, signal, Text, untracked, View } from "nsh";
 import type { JSX } from "nsh";
 import { api, applyState, capabilities, isWeb, notify, refresh, report, section, state } from "../session";
-import { Button, Card, Field, Muted, Segmented, Select, PressTarget } from "../ui";
+import { BrandMark, providerMarks, Button, SheetContent, SheetFrame, Field, Muted, Segmented, Select, PressTarget } from "../ui";
 import {
   DEFAULT_SERVICE_PROVIDER, SERVICE_PROVIDERS,
   type AccountBalanceTarget, type AccountFunding, type AccountLoginDetails, type AppState, type ConfidentialProfile,
@@ -10,9 +10,9 @@ import {
 import { AuthoredError } from "../../shared/lib/error-message";
 import { countOf, formatMoney, serviceHost } from "../../shared/lib/format";
 import { activeProfile, profileIsAvailable } from "../../shared/lib/protection";
-import { confirm, failure, List, Notice, operation, Row, Toggle } from "./controls";
+import { confirm, failure, Notice, operation, Row, Toggle } from "./controls";
 
-const PROVIDERS = Object.values(SERVICE_PROVIDERS).map((provider) => ({ value: provider.id, label: provider.label }));
+const PROVIDERS = Object.values(SERVICE_PROVIDERS).map((provider) => ({ value: provider.id, label: provider.label, mark: providerMarks[provider.id] }));
 
 function connectionRequirement(profile: Pick<ConfidentialProfile, "provider">): string {
   const provider = SERVICE_PROVIDERS[profile.provider];
@@ -33,7 +33,7 @@ type Editing = { profileId?: string; startAfterSave?: boolean } | null;
  * The providers protection can use: choose the active one, add, edit, sign
  * in, delete, import and export.
  */
-export function Profiles(): JSX.Element {
+export function Profiles(props: { onClose: () => void }): JSX.Element {
   const editing = linkedSignal<Editing>(() => {
     if (section() !== "profile-setup") return null;
     const current = untracked(state);
@@ -76,41 +76,48 @@ export function Profiles(): JSX.Element {
     message.set(`${result.imported} imported, ${countOf(result.skipped, "duplicate", "duplicates")} skipped.`);
   });
 
-  return <View>
-    <Text class="mb-3 text-sm text-foreground">Choose the provider used when protection starts.</Text>
-    <If when={editor()} else={<View>
+  const title = () => {
+    const current = editor();
+    if (!current) return "Profiles";
+    return current.profileId ? "Edit profile" : "New profile";
+  };
+  return <SheetFrame open title={title()} onClose={props.onClose}>
+    <If when={editor()} else={<SheetContent footer={
+      <>
+        <Button label="Import…" disabled={busy()} onPress={() => void importProfiles()} />
+        <Button label="Export…" disabled={busy() || state().profiles.length === 0} onPress={() => void ops.run(() => api.saveProfileExport())} />
+        <Button label="Add Profile…" variant="primary" disabled={busy()} onPress={() => editing.set({ startAfterSave: state().profiles.length === 0 })} />
+      </>
+    }>
+      <Text class="mb-3 text-sm text-foreground">Choose the provider used when protection starts.</Text>
       <If when={!profileIsAvailable(activeProfile(state()), state())}>
         <Notice tone="warning" text={activeProfile(state()) ? `${connectionRequirement(activeProfile(state()) ?? { provider: DEFAULT_SERVICE_PROVIDER })} for “${activeProfile(state())?.name ?? ""}” to start protection.` : "Add a profile to start protection."} />
       </If>
       <If when={state().profiles.length > 0}>
-        <List>
+        <View>
           <Each of={state().profiles} key={(profile) => profile.id}>
             {(profile) => <View class={`flex-row flex-wrap items-center gap-3 border-b border-border px-4 py-3 last:border-b-0 ${profile().id === state().activeProfileId ? "bg-muted" : ""}`}>
               <PressTarget
-                class="min-w-48 flex-1 gap-0.5 rounded-md"
+                class="min-w-40 flex-1 flex-row items-center gap-2 rounded-md"
                 accessibilityLabel={`Use ${profile().name}`}
                 selected={profile().id === state().activeProfileId}
                 disabled={busy()}
                 onPress={() => select(profile())}
               >
-                <Text class="text-sm font-semibold text-card-foreground">{`${profile().id === state().activeProfileId ? "● " : ""}${profile().name}`}</Text>
-                <Text class="text-xs text-muted-foreground">{`${SERVICE_PROVIDERS[profile().provider].label} · ${serviceHost(profile().remoteUrl)} · ${profileIsAvailable(profile(), state()) ? "Ready" : connectionRequirement(profile())}`}</Text>
+                <If when={providerMarks[profile().provider]}>{(mark) => <BrandMark source={mark()} />}</If>
+                <View class="min-w-0 flex-1 gap-0.5">
+                  <Text class="text-sm font-semibold text-card-foreground">{`${profile().id === state().activeProfileId ? "● " : ""}${profile().name}`}</Text>
+                  <Text class="text-xs text-muted-foreground">{`${SERVICE_PROVIDERS[profile().provider].label} · ${serviceHost(profile().remoteUrl)} · ${profileIsAvailable(profile(), state()) ? "Ready" : connectionRequirement(profile())}`}</Text>
+                </View>
               </PressTarget>
               <Button label="Edit" disabled={busy()} onPress={() => editing.set({ profileId: profile().id })} />
             </View>}
           </Each>
-        </List>
+        </View>
       </If>
       <Notice text={ops.error()} />
       <Notice tone="neutral" text={message()} />
-      <View class="mt-3 flex-row flex-wrap justify-between gap-2">
-        <Button label="Add Profile…" variant="primary" disabled={busy()} onPress={() => editing.set({ startAfterSave: state().profiles.length === 0 })} />
-        <View class="flex-row flex-wrap gap-2">
-          <Button label="Import…" disabled={busy()} onPress={() => void importProfiles()} />
-          <Button label="Export…" disabled={busy() || state().profiles.length === 0} onPress={() => void ops.run(() => api.saveProfileExport())} />
-        </View>
-      </View>
-    </View>}>
+    </SheetContent>}>
       {(open) => <ProfileEditor
         profile={state().profiles.find((profile) => profile.id === open().profileId)}
         isNew={open().profileId === undefined}
@@ -118,7 +125,7 @@ export function Profiles(): JSX.Element {
         onClose={() => editing.set(null)}
       />}
     </If>
-  </View>;
+  </SheetFrame>;
 }
 
 /**
@@ -380,7 +387,21 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
     return scope?.organization ?? scope?.workspace ?? auth.accountName ?? "Account";
   };
 
-  return <Card title={props.isNew ? "New profile" : "Edit profile"}>
+  return <SheetContent footer={
+    <View class="w-full flex-row flex-wrap items-center justify-between gap-2">
+      <If when={!props.isNew}>
+        <Button label="Delete Profile" variant="danger" disabled={working() || frozen()} onPress={() => void remove()} />
+      </If>
+      <View class="ml-auto flex-row flex-wrap gap-2">
+        <Button label="Cancel" disabled={ops.busy()} onPress={() => void close()} />
+        <If when={!(method() === "account" && provider().accountLogin && !authorized() && !(savedCredentialApplies() && savedAuth()))}>
+          <Button label={ops.busy() || frozen() ? "Saving…" : "Save"} variant="primary"
+            disabled={working() || frozen() || !draft().name.trim() || !draft().remoteUrl.trim() || needsWorkspace()}
+            onPress={() => void save()} />
+        </If>
+      </View>
+    </View>
+  }>
     <View class="gap-3">
       <View class="gap-1.5">
         <Text class="text-sm font-medium text-foreground">Provider</Text>
@@ -405,7 +426,7 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
         </If>
       </View>}>
         <If when={account.login() && !account.details() ? account.login() : undefined} else={<AccountSummary />}>
-          {(login) => <View class="gap-2 rounded-lg border border-border p-3" role="status">
+          {(login) => <View class="gap-2" role="status">
             <Text class="text-sm text-foreground">Continue in your browser</Text>
             <If when={login().userCode}>{(code) => <Text class="select-text font-mono text-sm text-muted-foreground">{code()}</Text>}</If>
             <View class="flex-row flex-wrap gap-2">
@@ -417,21 +438,8 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
         </If>
       </If>
       <Notice text={ops.error()} />
-      <View class="mt-1 flex-row flex-wrap items-center justify-between gap-2">
-        <If when={!props.isNew}>
-          <Button label="Delete Profile" variant="danger" disabled={working() || frozen()} onPress={() => void remove()} />
-        </If>
-        <View class="ml-auto flex-row flex-wrap gap-2">
-          <Button label="Cancel" disabled={ops.busy()} onPress={() => void close()} />
-          <If when={!(method() === "account" && provider().accountLogin && !authorized() && !(savedCredentialApplies() && savedAuth()))}>
-            <Button label={ops.busy() || frozen() ? "Saving…" : "Save"} variant="primary"
-              disabled={working() || frozen() || !draft().name.trim() || !draft().remoteUrl.trim() || needsWorkspace()}
-              onPress={() => void save()} />
-          </If>
-        </View>
-      </View>
     </View>
-  </Card>;
+  </SheetContent>;
 
   /** The signed-in or saved account, with its workspace, balance and billing method; or the sign-in button. */
   function AccountSummary(): JSX.Element {
@@ -439,7 +447,7 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
       <Button label={`Sign In to ${provider().label}`} variant="primary" disabled={working() || frozen() || !draft().name.trim()} onPress={() => void signIn()} />
     }>
       {(name) => <View class="gap-2">
-        <List>
+        <View>
           <Row title={name()} description={balance()?.planName ? `${balance()?.planName}${balance()?.usedPercent != null ? ` · ${balance()?.usedPercent}% of weekly usage` : ""}` : undefined}>
             <If when={balance()?.balanceUsd != null && chosenFunding() !== "subscription"}>
               <Text class="text-sm tabular-nums text-card-foreground">{formatMoney(Number(balance()?.balanceUsd ?? 0))}</Text>
@@ -453,7 +461,7 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
             </If>
             <Button label="Switch" disabled={working() || frozen()} onPress={() => void signIn()} />
           </Row>
-        </List>
+        </View>
         <If when={provider().workspaces && workspaces().length > 0}>
           <Select
             label="Workspace"

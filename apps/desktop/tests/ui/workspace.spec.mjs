@@ -248,6 +248,30 @@ test("Codex changes ask before stopping its service on either page", async ({ pa
   await expect(toggle).not.toBeChecked();
 });
 
+test("profile editing uses one sheet with its own title and actions", async ({ page }) => {
+  const profile = { id: "work", name: "Work", provider: "phala", remoteUrl: "https://example.test", auth: { kind: "apiKey" }, credentialSaved: true };
+  await serveApp(page, { profiles: [profile], activeProfileId: profile.id });
+  await page.setViewportSize({ width: 390, height: 580 });
+  await page.goto("https://pap.test/settings");
+  const sheet = page.getByRole("dialog");
+  const button = (name) => sheet.getByRole("button", { name, exact: true });
+  await page.getByRole("button", { name: "Profiles", exact: true }).click();
+  await button("Edit").click();
+  await expect(sheet).toHaveAccessibleName("Edit profile");
+  await expect(sheet.getByRole("heading")).toHaveCount(1);
+  await expect(button("Done")).toHaveCount(0);
+  await expect(button("Save")).toBeInViewport({ ratio: 1 });
+  await expect(sheet.getByRole("radio", { name: "Phala" })).toBeChecked();
+  await button("Cancel").click();
+  await expect(sheet).toHaveAccessibleName("Profiles");
+  await button("Add Profile…").click();
+  await expect(sheet).toHaveAccessibleName("New profile");
+  await expect(button("Delete Profile")).toHaveCount(0);
+  await page.goBack();
+  await expect(sheet).toHaveCount(0);
+  await expect(page).toHaveURL("https://pap.test/settings");
+});
+
 test("profile imports reject unexpected fields before offering to send them to the service", async ({ page }) => {
   await serveApp(page);
   await page.goto("https://pap.test/settings?section=profiles");
@@ -326,6 +350,26 @@ test("a replaced backend cannot leave the previous token visible or copyable", a
   await expect(page.getByText("second-test-value", { exact: true })).toHaveCount(0);
   await reveal.click();
   await expect(page.getByText("second-test-value", { exact: true })).toBeVisible();
+});
+
+test("listener edits keep one action row and revert validation errors", async ({ page }) => {
+  await serveApp(page);
+  await page.setViewportSize({ width: 390, height: 580 });
+  await page.goto("https://pap.test/settings?section=local-api");
+  const sheet = page.getByRole("dialog");
+  const button = (name) => sheet.getByRole("button", { name, exact: true });
+  const port = sheet.getByRole("textbox", { name: "Port" });
+  await expect(button("Done")).toBeVisible();
+  await port.fill("1");
+  await expect(button("Done")).toHaveCount(0);
+  await expect(button("Save")).toBeInViewport({ ratio: 1 });
+  await button("Save").click();
+  await expect(sheet.getByRole("alert")).toContainText("Enter a port");
+  await button("Revert").click();
+  await expect(sheet.getByRole("alert")).toHaveCount(0);
+  await expect(port).toHaveValue(String(LOADING_STATE.localApi.port));
+  await button("Done").click();
+  await expect(sheet).toHaveCount(0);
 });
 
 test("token rotation invalidates the underlying Overview even without a state event", async ({ page }) => {

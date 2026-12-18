@@ -1,7 +1,7 @@
 import { cleanup, computed, resource, signal, Text, View, type JSX } from "nsh";
 import type { AccountBalance, AppState, ConfidentialProfile } from "../shared/contracts";
 import { api, startBackend, startingBackend, capabilities, navigate, report, setPanel, state } from "./session";
-import { Button, Card, CardHeader, Divider, Empty, IconButton, icons, Muted, Stat, StateLabel, SURFACE, PressTarget } from "./ui";
+import { Button, providerMarks, Card, CardHeader, Divider, Empty, IconButton, icons, Muted, Stat, StateLabel, SURFACE, PressTarget } from "./ui";
 import { clientKeyView } from "./client-key";
 import { maskClientKey } from "../shared/lib/format";
 import { useCopy } from "./pages/use-copy";
@@ -167,6 +167,7 @@ function StatusCard(): JSX.Element {
                 <Button
                   label={profile()?.name ?? "Add Profile…"}
                   accessibilityLabel={profile() ? `Profiles: ${profile()?.name ?? ""}` : "Add Profile…"}
+                  mark={providerMarks[profile()?.provider ?? "custom"]}
                   icon={profile() ? undefined : icons.plus}
                   trailingIcon={profile() ? icons.chevronDown : undefined}
                   onPress={() => setPanel(profile() ? "profiles" : "profile-setup")}

@@ -10,8 +10,8 @@ export function Switch(props: { label: string; checked: boolean; disabled?: bool
       disabled={props.disabled || props.busy}
       onChange={({ checked }) => props.onToggle(checked)}
       class="rounded-full disabled:opacity-50"
-      trackClass="w-11 rounded-full bg-switch-off p-0.5 transition-colors checked:bg-primary focus-visible:ring-3 focus-visible:ring-ring/30"
-      thumbClass="size-5 rounded-full bg-white shadow-sm transition-transform checked:translate-x-5"
+      trackClass="w-11 rounded-full bg-input p-0.5 transition-colors checked:bg-primary focus-visible:ring-3 focus-visible:ring-ring/30"
+      thumbClass="size-5 rounded-full bg-background shadow-sm transition-transform checked:translate-x-5"
     />
   );
 }

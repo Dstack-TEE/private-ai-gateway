@@ -4,7 +4,7 @@ import { resource, Scroll, signal, Text, View, type JSX } from "nsh";
 import type { RequestActivity } from "../../shared/contracts";
 import { api } from "../session";
 import { agentName, currency, formatAudioDuration, formatDay, formatMoney, formatTimestamp, hasMediaUsage, isStreamCancelled, outcomeOf, usageParts, usageTokens } from "./format";
-import { Detail, IconButton, icons, Sheet, StateLabel, TONE_TEXT, Value, PressTarget } from "../ui";
+import { Detail, IconButton, icons, ModelMark, Sheet, StateLabel, TONE_TEXT, Value, PressTarget } from "../ui";
 import { useCopy } from "./use-copy";
 
 /** One request: client, outcome, model, usage, cost and time. Pressing it opens the receipt. */
@@ -16,20 +16,25 @@ export function UsageRow(props: { activity: RequestActivity; onOpen: () => void 
     <PressTarget
       accessibilityLabel={`${agentName(props.activity.agent)}, ${outcome().label}, ${props.activity.model ?? props.activity.path}. View receipt`}
       onPress={props.onOpen}
-      class="flex-row items-center gap-3 rounded-lg px-2 py-2.5 hover:bg-accent/60 active:bg-accent"
+      class="flex-row flex-wrap items-center gap-x-3 gap-y-2 rounded-lg px-2 py-2.5 hover:bg-accent/60 active:bg-accent"
     >
-      <View class="min-w-0 flex-1 gap-0.5">
-        <View class="flex-row flex-wrap items-center gap-x-2 gap-y-0.5">
-          <Text class="text-sm font-medium text-foreground">{agentName(props.activity.agent)}</Text>
-          <StateLabel tone={outcome().tone} text={outcome().label} />
+      <View class="min-w-44 max-w-full flex-1 flex-row items-center gap-2">
+        <If when={props.activity.model}>{(id) => <ModelMark id={id()} />}</If>
+        <View class="min-w-0 flex-1 gap-0.5">
+          <View class="flex-row flex-wrap items-center gap-x-2 gap-y-0.5">
+            <Text class="text-sm font-medium text-foreground">{agentName(props.activity.agent)}</Text>
+            <StateLabel tone={outcome().tone} text={outcome().label} />
+          </View>
+          <Text class="truncate font-mono text-xs text-muted-foreground">{props.activity.model ?? props.activity.path}</Text>
         </View>
-        <Text class="truncate font-mono text-xs text-muted-foreground">{props.activity.model ?? props.activity.path}</Text>
       </View>
-      <Figure value={usage()?.value ?? "—"} unit={usage()?.unit ?? "tokens"} />
-      <View class="max-sm:hidden"><Figure value={props.activity.costUsd === undefined ? "—" : formatMoney(props.activity.costUsd)} unit="cost" /></View>
-      <View class="w-16 items-end">
-        <Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>{formatDay(at())}</Text>
-        <Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>{formatTimestamp(at())}</Text>
+      <View class="ml-auto flex-row items-center gap-3">
+        <Figure value={usage()?.value ?? "—"} unit={usage()?.unit ?? "tokens"} />
+        <View class="max-sm:hidden"><Figure value={props.activity.costUsd === undefined ? "—" : formatMoney(props.activity.costUsd)} unit="cost" /></View>
+        <View class="w-16 items-end">
+          <Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>{formatDay(at())}</Text>
+          <Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>{formatTimestamp(at())}</Text>
+        </View>
       </View>
     </PressTarget>
   );
@@ -126,7 +131,12 @@ function Evidence(props: { activity: RequestActivity }): JSX.Element {
       </View>
       <View class="gap-3">
         <Detail term="Request"><Value text={`${agentName(a().agent)} · ${a().method} ${a().path}`} /></Detail>
-        <If when={a().model}><Detail term="Model"><Value mono text={a().model ?? ""} /></Detail></If>
+        <If when={a().model}>{(id) => <Detail term="Model">
+          <View class="flex-row items-center gap-2">
+            <ModelMark id={id()} />
+            <View class="min-w-0 flex-1"><Value mono text={id()} /></View>
+          </View>
+        </Detail>}</If>
         <Detail term="Outcome">
           <View class="flex-row items-center gap-2">
             <StateLabel tone={outcome().tone} text={outcome().label} />
@@ -210,7 +220,7 @@ function SignedReceipt(props: { recordId: string }): JSX.Element {
                 </View>
                 <IconButton size="sm" label="Copy signed receipt" icon={isCopied(document()) ? icons.check : icons.copy} onPress={() => void copy(document())} />
               </View>
-              <Scroll horizontal class="rounded-xl border border-border bg-muted/50">
+              <Scroll horizontal class="rounded-xl bg-muted/50">
                 <Text class="select-text p-3 font-mono text-xs text-foreground">{readableReceipt(document())}</Text>
               </Scroll>
             </View>

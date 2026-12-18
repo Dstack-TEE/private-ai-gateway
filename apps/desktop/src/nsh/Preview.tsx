@@ -4,12 +4,12 @@ import { ModelTable } from "./pages/ModelTable";
 import { modelColumns } from "./pages/models";
 import { Window } from "nsh/desktop";
 import {
-  Badge, Button, Card, CardHeader, Detail, Divider, Empty, Field, IconButton, icons, Label,
-  Muted, Section, Segmented, Select, Sheet, StateLabel, Stat, Switch, Value,
+  Badge, BrandMark, Button, Card, CardHeader, Detail, Divider, Empty, Field, IconButton, icons, Label,
+  Muted, providerMarks, Section, Segmented, Select, Sheet, StateLabel, Stat, Switch, Value,
 } from "./ui";
 
 const example: ModelSummary = {
-  id: "example/chat", name: "Example", kind: "chat", inputModalities: ["text"],
+  id: "phala/chat", name: "Example", kind: "chat", inputModalities: ["text"],
   outputModalities: ["text"], capabilities: [], inputPricePerMillion: 1, outputPricePerMillion: 2,
 };
 
@@ -54,7 +54,10 @@ function Preview() {
         <Card>
           <CardHeader title="Connection" action={<Switch label="Enable connection" checked={enabled()} onToggle={enabled.set} />} />
           <Field label="Profile name" value={name()} onChange={name.set} placeholder="Enter a name" />
-          <Select label="Provider" value={provider()} options={[
+          <Select label="Provider" value={provider()} renderMark={(id) => {
+            const mark = id === "phala" || id === "redpill" ? providerMarks[id] : undefined;
+            return mark && <BrandMark source={mark} />;
+          }} options={[
             { value: "redpill", label: "RedPill" }, { value: "phala", label: "Phala" }, { value: "custom", label: "Custom" },
           ]} onChange={provider.set} />
           <Divider />

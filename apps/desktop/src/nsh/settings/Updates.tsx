@@ -71,18 +71,18 @@ export function About(): JSX.Element {
 function ChannelRow(): JSX.Element {
   const ops = operation();
   const channelManaged = () => Boolean(updates.info()?.packageManagerChannel || updates.info()?.packageUrl);
-  return <View>
-        <Row title="Update channel" description={channelManaged()
-          ? updates.info()?.packageUrl ? "Stable releases from the Arch User Repository" : "Managed by your package repositories"
-          : updates.info()?.channel === "beta" ? "Beta and stable releases" : "Stable releases"}>
-          <If when={!channelManaged()}>
-            <Segmented label="Update channel" value={updates.info()?.channel} options={[{ value: "stable", label: "Stable" }, { value: "beta", label: "Beta" }]}
-              disabled={!updates.info()?.channel || Boolean(updates.activity())}
-              onChange={(next) => { void ops.run(() => changeChannel(next)); }} />
-          </If>
-        </Row>
+  return <>
+    <Row title="Update channel" description={channelManaged()
+      ? updates.info()?.packageUrl ? "Stable releases from the Arch User Repository" : "Managed by your package repositories"
+      : updates.info()?.channel === "beta" ? "Beta and stable releases" : "Stable releases"}>
+      <If when={!channelManaged()}>
+        <Segmented label="Update channel" value={updates.info()?.channel} options={[{ value: "stable", label: "Stable" }, { value: "beta", label: "Beta" }]}
+          disabled={!updates.info()?.channel || Boolean(updates.activity())}
+          onChange={(next) => { void ops.run(() => changeChannel(next)); }} />
+      </If>
+    </Row>
     <Notice text={ops.error()} />
-  </View>;
+  </>;
 }
 
 const ABOUT: ReadonlyArray<{ target: AboutLink; label: string }> = [
@@ -157,7 +157,7 @@ function CliCommand(): JSX.Element {
     if (!current.installed) return `Default location: ${directory}`;
     return current.onPath ? `Installed at ${directory}. This app can run pap; your terminal’s PATH may differ.` : `Installed at ${directory}. Add this directory to your terminal’s PATH.`;
   };
-  return <View>
+  return <>
     <Row title="pap command" description={description()}>
       <If when={registration() && !registration()?.systemManaged}>
         <Button label={ops.busy() ? "Working…" : registration()?.installed ? "Remove" : "Install"} loading={ops.busy()} onPress={() => void ops.run(async () => {
@@ -168,5 +168,5 @@ function CliCommand(): JSX.Element {
     </Row>
     <If when={registration()?.startupError}>{(error) => <Notice tone="warning" text={error()} />}</If>
     <Notice text={ops.error()} />
-  </View>;
+  </>;
 }
