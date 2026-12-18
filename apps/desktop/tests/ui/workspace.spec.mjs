@@ -49,6 +49,12 @@ test("workspace dialogs retain the originating page and its filters", async ({ p
   await page.goBack();
   await expect(dialog).toHaveCount(0);
   await expect(button("Privacy verification")).toBeVisible();
+  await button("Privacy verification").click();
+  await button("Open Usage").click();
+  await expect(page).toHaveURL("https://pap.test/usage");
+  await page.goBack();
+  await expect(page).toHaveURL("https://pap.test/");
+  await expect(dialog).toHaveCount(0);
 
   const usage = "https://pap.test/usage?range=30d&rows=50";
   await page.goto(usage);
@@ -87,6 +93,41 @@ test("service recovery actions appear on failure and stay hidden during startup"
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Overview", exact: true }).click();
   await expect(start).toBeVisible();
+  const service = Promise.withResolvers();
+  await page.route("**/api/rpc/start_backend_service", async (route) => {
+    await service.promise;
+    await route.fulfill({ json: { result: { ...LOADING_STATE, backendConnected: true, sequence: 1 } } });
+  });
+  await start.click();
+  await expect(reconnect).toBeDisabled();
+  service.resolve();
+  await expect(reconnect).toHaveCount(0);
+});
+
+test("a pending protection change cannot lock the next sign-in", async ({ page }) => {
+  await serveApp(page, {
+    profiles: [{ id: "work", name: "Work", provider: "custom", remoteUrl: "https://example.test", auth: { kind: "apiKey" }, credentialSaved: true }],
+    activeProfileId: "work",
+    protection: { phase: "protected", title: "Protected", tone: "success", action: { operation: "stop", enabled: true, label: "Stop" } },
+  });
+  const stop = Promise.withResolvers();
+  await page.route("**/api/session", (route) => route.fulfill({ json: { result: null } }));
+  await page.route("**/api/rpc/stop", async (route) => {
+    await stop.promise;
+    await route.fulfill({ status: 401, json: {} });
+  });
+  await page.goto("https://pap.test/settings");
+  const toggle = page.getByRole("switch", { name: "Protection", exact: true });
+  await toggle.click();
+  await expect(toggle).toBeDisabled();
+  await page.getByRole("button", { name: "Sign Out" }).click();
+  await page.getByRole("textbox", { name: "Password" }).fill("test");
+  await page.getByRole("button", { name: "Sign In" }).click();
+  await expect(toggle).toBeEnabled();
+  const lateAnswer = page.waitForResponse("**/api/rpc/stop");
+  stop.resolve();
+  await lateAnswer;
+  await expect(toggle).toBeChecked();
 });
 
 test("changing pages resets scroll and keeps every model filter reachable on a phone", async ({ page }) => {
@@ -169,6 +210,48 @@ test("long agent repair messages keep actions reachable and defer navigation", a
   await expect(page).toHaveURL("https://pap.test/settings");
 });
 
+test("Codex changes ask before stopping its service on either page", async ({ page }) => {
+  await serveApp(page);
+  const agent = { id: "codex", name: "Codex", installed: true, recorded: false, connected: false, authorized: false, configPath: "" };
+  let stops = 0;
+  await page.route("**/api/rpc/list_agents", (route) => route.fulfill({ json: { result: [agent] } }));
+  await page.route("**/api/rpc/set_agent_connection", (route) => {
+    const { connect } = route.request().postDataJSON();
+    agent.recorded = connect;
+    agent.connected = connect;
+    return route.fulfill({ json: { result: agent } });
+  });
+  await page.route("**/api/rpc/agent_service_running", (route) => route.fulfill({ json: { result: true } }));
+  await page.route("**/api/rpc/stop_agent_service", (route) => {
+    stops++;
+    return route.fulfill({ json: { result: null } });
+  });
+  await page.goto("https://pap.test/");
+  const toggle = page.getByRole("switch", { name: "Codex connection" });
+  await toggle.click();
+  await page.getByRole("button", { name: "Later" }).click();
+  await expect(toggle).toBeChecked();
+  await expect(page).toHaveURL("https://pap.test/");
+  await page.getByRole("button", { name: "Agents", exact: true }).click();
+  await toggle.press("Space");
+  await page.getByRole("button", { name: "Stop Codex Service" }).click();
+  await expect.poll(() => stops).toBe(1);
+  await expect(toggle).not.toBeChecked();
+});
+
+test("profile imports reject unexpected fields before offering to send them to the service", async ({ page }) => {
+  await serveApp(page);
+  await page.goto("https://pap.test/settings?section=profiles");
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Import…" }).click();
+  const profile = { name: "Example", provider: "custom", remoteUrl: "https://example.test", apiKey: "unexpected" };
+  await (await chooser).setFiles({
+    name: "profiles.json", mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify({ version: 1, profiles: [profile] })),
+  });
+  await expect(page.getByText("The profile configuration file is invalid")).toBeVisible();
+});
+
 test("first profile starts with the saved endpoint before the event stream catches up", async ({ page }) => {
   await serveApp(page);
   const config = { remoteUrl: "https://provider.example.test" };
@@ -193,6 +276,18 @@ test("first profile starts with the saved endpoint before the event stream catch
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect.poll(() => started).toEqual(config);
   await expect(page.getByRole("button", { name: "Use RedPill" })).toBeVisible();
+});
+
+test("copy writes the token to the focused browser clipboard while keeping it masked", async ({ browserName, context, page }) => {
+  test.skip(browserName !== "chromium", "Only Chromium grants clipboard-read in Playwright");
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: "https://pap.test" });
+  await serveApp(page, { clientKeyAvailable: true });
+  const token = "test-only-clipboard-value";
+  await page.route("**/api/rpc/get_client_key", (route) => route.fulfill({ json: { result: token } }));
+  await page.goto("https://pap.test/");
+  await page.getByRole("button", { name: "Copy API token" }).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(token);
+  await expect(page.getByText(token, { exact: true })).toHaveCount(0);
 });
 
 test("a replaced backend cannot leave the previous token visible or copyable", async ({ page }) => {

@@ -1,26 +1,10 @@
 import { cleanup, signal, Text, token, View } from "nsh";
-import { api, applyState, report, setPanel, state } from "../session";
+import { protectionPending, report, state, toggleProtection } from "../session";
 import { Button, Icon, icons, Muted, Switch, TONE_TEXT } from "../ui";
 import { elapsed } from "./format";
 
-const pending = signal(false);
-export const protectionPending = () => pending();
-
-export async function toggleProtection() {
-  const { action } = state().protection;
-  if (!action.enabled || protectionPending()) return;
-  if (action.operation === "setUpProfile") {
-    setPanel("profile-setup");
-    return;
-  }
-  pending.set(true);
-  try {
-    await applyState(action.operation === "stop" ? api.stop() : api.start(state().config));
-  } catch (error) {
-    report(error);
-  } finally {
-    pending.set(false);
-  }
+function toggle() {
+  void toggleProtection().catch(report);
 }
 
 function SessionTime(props: { since: number }) {
@@ -55,12 +39,12 @@ export function ProtectionStatus(props: { card?: boolean }) {
         </If>
       </View>
       <If when={!props.card && setup()}>
-        <Button label={protection().action.label} disabled={protectionPending()} onPress={toggleProtection} />
+        <Button label={protection().action.label} disabled={protectionPending()} onPress={toggle} />
       </If>
       <If when={!setup() && (!props.card || state().backendConnected !== false)}>
         <View class="min-h-8 justify-center">
           <Switch label="Protection" checked={protection().action.operation === "stop"}
-            disabled={!protection().action.enabled || protectionPending()} busy={protectionPending()} onToggle={toggleProtection} />
+            disabled={!protection().action.enabled || protectionPending()} busy={protectionPending()} onToggle={toggle} />
         </View>
       </If>
     </View>

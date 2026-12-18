@@ -2,11 +2,12 @@ import { cleanup, colorScheme, effect, Image, keymap, mount, Scroll, type JSX, s
 import { Application, currentWindow, titleBar, Window } from "nsh/desktop";
 import lightIcon from "./assets/app-icon-light.png";
 import darkIcon from "./assets/app-icon-dark.png";
-import { api, applyState, backendUnavailable, initialize, isWeb, navigate, notice, notify, page, pages, report, retryConnection, signIn, state, status, titles } from "./session";
+import { api, backendUnavailable, startBackend, startingBackend, initialize, isWeb, navigate, notice, notify, page, pages, report, retryConnection, signIn, state, status, titles } from "./session";
 import { Button, Card, Field, Icon, icons, Muted, PressTarget } from "./ui";
 import { PageSheets } from "./ui/Sheet";
 import { ProtectionStatus } from "./pages/protection";
 import { DesktopMenus } from "./menus";
+import { followAgents } from "./pages/agents";
 import { cancelConfirmations } from "./confirm";
 import { Overview } from "./Overview";
 import { Models } from "./Models";
@@ -95,7 +96,7 @@ function PageContent(props: { children: JSX.Element }) {
         <If when={backendUnavailable()}>
           <Card title="Background service unavailable">
             <Muted text={state().error ?? "Reconnect to refresh the proxy status."} />
-            <Button label="Reconnect" onPress={() => void applyState(api.startBackendService()).catch(report)} />
+            <Button label="Reconnect" loading={startingBackend()} onPress={() => void startBackend()} />
           </Card>
         </If>
         {props.children}
@@ -107,6 +108,7 @@ function PageContent(props: { children: JSX.Element }) {
 function Workspace() {
   cleanup(startUpdates(api, checks()));
   cleanup(cancelConfirmations);
+  followAgents();
   const { request, resume, registerPageSheet } = createMenuNavigation();
   effect(resume);
   if (isWeb) keymap.bind("mod+,", () => request("settings"));

@@ -1,38 +1,16 @@
-import { cleanup, computed, effect, keymap, platform, signal, untracked } from "nsh";
+import { cleanup, effect, keymap, platform, signal } from "nsh";
 import { Menu, Tray, type MenuItem, type WindowRef } from "nsh/desktop";
 import protectedIcon from "../../assets/tray/protected.svg";
 import idleIcon from "../../assets/tray/unprotected.svg";
 import protectedLinuxIcon from "../../assets/tray/protected-linux.png";
 import idleLinuxIcon from "../../assets/tray/unprotected-linux.png";
-import type { AgentStatus } from "../shared/contracts";
 import { AuthoredError, errorMessage } from "../shared/lib/error-message";
-import { api, applyState, capabilities, notify, pages, state, titles, type Destination, type Page } from "./session";
+import { api, applyState, capabilities, notify, pages, protectionPending, state, titles, toggleProtection, type Destination, type Page } from "./session";
 import { ask } from "./confirm";
-import { SERVICE_AGENT, setServiceStopOffer } from "./pages/agents";
-import { protectionPending, toggleProtection } from "./pages/protection";
+import { agentsView, setConnection } from "./pages/agents";
 import { checkForUpdates, checks, ready, restartable, restartToUpdate, updates } from "./settings/update-state";
 
 const PRODUCT = "Private AI Proxy";
-
-/** The detected agents the tray lists, following the backend's revision. */
-function trayAgents() {
-  const agents = signal<AgentStatus[]>([]);
-  let latest = 0;
-  const read = () => {
-    const started = ++latest;
-    api.listAgents().then((list) => { if (started === latest) agents.set(list); }, () => undefined);
-  };
-  const revision = computed(() => {
-    const current = state();
-    if (current.backendConnected === false) return undefined;
-    return JSON.stringify([current.backendInstance, current.agentsRevision]);
-  });
-  effect(() => {
-    if (revision() !== undefined) untracked(read);
-  });
-  cleanup(api.onAgentsChange(read));
-  return { agents, read };
-}
 
 function trayIcon(protectedNow: boolean) {
   if (platform.os === "linux") return protectedNow ? protectedLinuxIcon : idleLinuxIcon;
@@ -42,7 +20,6 @@ function trayIcon(protectedNow: boolean) {
 
 /** Install the desktop tray and macOS application menus for this workspace. */
 export function DesktopMenus(win: WindowRef, request: (target: Destination) => void) {
-  const { agents, read } = trayAgents();
   /** A tray or menu action that failed shows the window, which reports it. */
   function fail(title: string, error: unknown) {
     win.focus();
@@ -53,35 +30,30 @@ export function DesktopMenus(win: WindowRef, request: (target: Destination) => v
     void action().catch((error: unknown) => fail(title, error));
   }
 
-  // A repeated request while one asks joins it: one answer settles it.
+  let stopping = false;
   async function confirmStopAll() {
     win.focus();
-    const access = await api.getAgentAccess().catch(() => undefined);
-    const confirmed = await ask({
-      title: "Stop the background service and quit?",
-      message: access === "authorized"
-        ? "This stops protection, restores managed agent configurations, shuts down the background service, and quits the app. In-flight requests may be interrupted."
-        : "This stops protection, shuts down the background service, and quits the app. In-flight requests may be interrupted.",
-      confirmLabel: "Stop Background Service and Quit",
-      destructive: true,
-    });
-    if (confirmed) run("Could not stop the background service", () => api.stopAllAndQuit());
+    if (stopping) return;
+    stopping = true;
+    try {
+      const access = await api.getAgentAccess().catch(() => undefined);
+      const confirmed = await ask({
+        title: "Stop the background service and quit?",
+        message: access === "authorized"
+          ? "This stops protection, restores managed agent configurations, shuts down the background service, and quits the app. In-flight requests may be interrupted."
+          : "This stops protection, shuts down the background service, and quits the app. In-flight requests may be interrupted.",
+        confirmLabel: "Stop Background Service and Quit",
+        destructive: true,
+      });
+      if (confirmed) await api.stopAllAndQuit();
+    } finally {
+      stopping = false;
+    }
   }
 
   function show(target: Destination) {
     win.focus();
     request(target);
-  }
-  async function toggleAgent(agent: AgentStatus) {
-    try {
-      await api.setAgentConnection(agent.id, !agent.recorded);
-      if (agent.id === SERVICE_AGENT && await api.agentServiceRunning(agent.id).catch(() => false)) {
-        setServiceStopOffer(true);
-        show("agents");
-      }
-    } finally {
-      read();
-    }
   }
   const openAtLogin = signal<boolean | undefined>(undefined);
   if (capabilities.launchAtLogin) {
@@ -103,7 +75,7 @@ export function DesktopMenus(win: WindowRef, request: (target: Destination) => v
       disabled: protectionPending() || !action.enabled,
       onSelect: () => {
         if (action.operation === "setUpProfile") show("profile-setup");
-        else void toggleProtection();
+        else run("Could not change protection", toggleProtection);
       },
     };
   };
@@ -132,14 +104,14 @@ export function DesktopMenus(win: WindowRef, request: (target: Destination) => v
       onSelect: () => run("Could not restart to update", () => restartToUpdate(version)),
     };
   };
-  const stopAll: MenuItem = { label: "Stop Background Service and Quit…", onSelect: () => void confirmStopAll() };
+  const stopAll: MenuItem = { label: "Stop Background Service and Quit…", onSelect: () => run("Could not stop the background service", confirmStopAll) };
 
   effect(() => {
     const current = state();
     const protection = current.protection;
     protectedShown = protection.phase === "protected" || (protection.phase === "appUpdated" && protectedShown);
     const profiles = current.profiles;
-    const listedAgents = agents().filter((agent) => agent.installed || agent.recorded);
+    const listedAgents = agentsView.agents().filter((agent) => agent.installed || agent.recorded);
     const update = restart();
     Tray.set({
       icon: trayIcon(protectedShown),
@@ -179,8 +151,8 @@ export function DesktopMenus(win: WindowRef, request: (target: Destination) => v
             ...listedAgents.map((agent): MenuItem => ({
               label: agent.name + (agent.attention || agent.error ? " – Needs Attention" : ""),
               checked: agent.recorded,
-              disabled: !agent.recorded && !!agent.error,
-              onSelect: () => run("Could not change the agent connection", () => toggleAgent(agent)),
+              disabled: agentsView.locked() || agent.id in agentsView.pending() || (!agent.recorded && !!agent.error),
+              onSelect: () => void setConnection(agent, !agent.recorded, () => win.focus()),
             })),
             listedAgents.length > 0 && { type: "separator" },
             { label: "Manage Agents…", onSelect: () => show("agents") },

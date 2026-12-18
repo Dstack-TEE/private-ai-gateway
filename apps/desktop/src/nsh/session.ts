@@ -77,7 +77,8 @@ export function navigate(next: Page) {
   }
   if (isWeb) {
     const path = next === "overview" ? "/" : "/" + next;
-    UrlScheme.setUrl(path, { history: section() ? "replace" : "push" });
+    // Closing a Dialog already pops its own entry. Keep the originating page behind the new one.
+    UrlScheme.setUrl(path, { history: "push" });
   }
   batch(() => {
     currentSection.set("");
@@ -98,6 +99,39 @@ export async function applyState(request: Promise<AppState>) {
   return state();
 }
 
+// The header, Overview and tray share the same operation for this session.
+const reconnecting = signal(false);
+const changingProtection = signal(false);
+export const startingBackend = () => reconnecting();
+export const protectionPending = () => changingProtection() || reconnecting();
+
+async function runServiceAction(pending: typeof reconnecting, request: () => Promise<AppState>) {
+  if (pending()) return;
+  const started = generation;
+  pending.set(true);
+  try {
+    await applyState(request());
+  } catch (error) {
+    if (started === generation) throw error;
+  } finally {
+    if (started === generation) pending.set(false);
+  }
+}
+
+export function startBackend() {
+  if (backendUnavailable()) return runServiceAction(reconnecting, () => api.startBackendService()).catch(report);
+}
+
+export async function toggleProtection() {
+  const { action } = state().protection;
+  if (!action.enabled || protectionPending()) return;
+  if (action.operation === "setUpProfile") {
+    setPanel("profile-setup");
+    return;
+  }
+  await runServiceAction(changingProtection, () => action.operation === "stop" ? api.stop() : api.start(state().config));
+}
+
 export function refresh() {
   return applyState(api.getState());
 }
@@ -116,6 +150,8 @@ export async function saveAppearance(next: Appearance) {
 
 function disconnect() {
   generation++;
+  reconnecting.set(false);
+  changingProtection.set(false);
   for (const remove of removeListeners) remove();
   removeListeners = [];
   currentAppearance.set(undefined);
@@ -172,7 +208,7 @@ export function initialize() {
   let disposed = false;
   let removeHistory: (() => void) | undefined;
   async function load() {
-    const backend = isWeb ? await import("../shared/backends/http-api") : await import("./native");
+    const backend = isWeb ? await import("./web") : await import("./native");
     if (disposed) return;
     if (isWeb) {
       readLocation();

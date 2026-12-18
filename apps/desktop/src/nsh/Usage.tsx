@@ -4,7 +4,7 @@ import type { UsagePage, UsageQuery } from "../shared/contracts";
 import { api, isWeb, state, webAddress } from "./session";
 import { Button, Card, CardHeader, Divider, Empty, Icon, IconButton, icons, Segmented, Select, Stat, SURFACE } from "./ui";
 import { agentName, countOf, formatMediaUsage, formatMoney, formatTokens } from "./pages/format";
-import { agentsView, followAgents } from "./pages/agents";
+import { agentsView } from "./pages/agents";
 import { receiptSheet, UsageRow } from "./pages/receipt";
 import { UsageChart } from "./pages/usage-chart";
 import { DATE_PRESETS, USAGE_PAGE_SIZES, dayKey, usageDateBounds, usageDateLabel, type UsageMetric } from "./pages/usage-data";
@@ -32,7 +32,6 @@ function addressFilters(): UsageFilters {
 
 /** Usage history: filters, totals, a chart by model and the paged records with their receipts. */
 export function Usage(): JSX.Element {
-  followAgents();
   // The page's own state, made again each time it mounts: nothing outlives a sign-out.
   const current = signal<UsageFilters>(addressFilters());
   const metric = signal<UsageMetric>("tokens");

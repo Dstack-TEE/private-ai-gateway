@@ -1,3 +1,4 @@
+import { Clipboard } from "nsh";
 import {
   ABOUT_LINKS,
   AGENTS,
@@ -14,9 +15,9 @@ import {
   type UiResponses,
   type UpdateInfo,
   type WebBootstrap,
-} from "../contracts";
-import { createDesktopApi, type Backend, type UiParams, type UiPlatform, type UiTransport, type WebSession } from "./create-api";
-import { AuthoredError, SessionEndedError } from "../lib/error-message";
+} from "../shared/contracts";
+import { createDesktopApi, type Backend, type UiParams, type UiPlatform, type UiTransport, type WebSession } from "../shared/backends/create-api";
+import { AuthoredError, SessionEndedError } from "../shared/lib/error-message";
 
 const sessionEnded = "Your web UI session ended. Sign in again.";
 const signedOut = "You signed out. Sign in again to continue.";
@@ -87,7 +88,10 @@ const platform: UiPlatform = {
   copyText: async (text) => {
     // Absent outside secure contexts, such as plain HTTP on a network address.
     if (!window.isSecureContext) throw new AuthoredError("Copying needs 127.0.0.1 or HTTPS in this browser. Select and copy the text instead.");
-    await navigator.clipboard.writeText(text);
+    // NSH owns the focused document. The app's own browser realm cannot write to the clipboard.
+    if (await Clipboard.writeText(text) === "failed") {
+      throw new AuthoredError("The browser could not copy the text. Check clipboard permissions and try again.");
+    }
   },
   selectProfileBackup,
   saveProfileExport: async () => download(
@@ -306,9 +310,12 @@ async function parseProfileBackup(file: File): Promise<ProfileBackup> {
 
 function isProfileBackup(value: unknown): value is ProfileBackup {
   if (!value || typeof value !== "object" || !("version" in value) || value.version !== 1
-    || !("profiles" in value) || !Array.isArray(value.profiles)) return false;
+    || !("profiles" in value) || !Array.isArray(value.profiles) || value.profiles.length > 50) return false;
+  // Match ProfileBackup's deny_unknown_fields before sending a file that might contain credentials.
+  if (Object.keys(value).some((key) => key !== "version" && key !== "profiles")) return false;
   return value.profiles.every((profile: unknown) => Boolean(
     profile && typeof profile === "object"
+      && Object.keys(profile).every((key) => key === "name" || key === "provider" || key === "remoteUrl")
       && "name" in profile && typeof profile.name === "string"
       && "provider" in profile && typeof profile.provider === "string" && Object.hasOwn(SERVICE_PROVIDERS, profile.provider)
       && "remoteUrl" in profile && typeof profile.remoteUrl === "string",

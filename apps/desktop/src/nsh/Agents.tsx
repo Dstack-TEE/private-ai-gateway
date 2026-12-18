@@ -1,11 +1,10 @@
 import { Text, View, type JSX } from "nsh";
-import { Button, Divider, Empty, Section } from "./ui";
-import { agentsView, followAgents, setServiceStopOffer, stopService } from "./pages/agents";
+import { Divider, Empty, Section } from "./ui";
+import { agentsView } from "./pages/agents";
 import { AccessNotice, AgentRow } from "./pages/agent-row";
 
 /** Every supported agent: the detected ones with their connection switch, the rest with their website. */
 export function Agents(): JSX.Element {
-  followAgents();
   // Until access is granted and detection works, every agent is listed, locked.
   const label = () => agentsView.detectionLabel() ?? (agentsView.problem() ? "Detection unavailable" : undefined);
   const installed = () => agentsView.agents().filter((agent) => agent.installed);
@@ -16,17 +15,6 @@ export function Agents(): JSX.Element {
   return (
     <View class="w-full max-w-[920px] self-center gap-5">
       <AccessNotice />
-      <If when={agentsView.serviceStopOffered()}>
-        <View role="alert" class="flex-row flex-wrap items-center justify-between gap-3 rounded-xl border border-warning/30 bg-warning/10 px-3.5 py-2.5">
-          <Text class="min-w-0 flex-1 text-xs text-warning">
-            Codex's background service still has the previous settings. Stopping it ends running Codex sessions; it starts again the next time you open Codex.
-          </Text>
-          <View class="flex-row gap-2">
-            <Button label="Later" onPress={() => setServiceStopOffer(false)} />
-            <Button label="Stop Codex Service" variant="danger" onPress={() => void stopService()} />
-          </View>
-        </View>
-      </If>
       <Section title={label() ? "Agents" : "Detected"} detail={listed() ? `${connected()} connected` : undefined}>
         <If when={label()} else={
           <If when={installed().length > 0} else={<Empty text={agentsView.detecting() ? "Detecting agents…" : "No agents detected"} />}>

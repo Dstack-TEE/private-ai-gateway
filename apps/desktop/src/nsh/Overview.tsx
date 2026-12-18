@@ -1,11 +1,11 @@
 import { cleanup, computed, resource, signal, Text, View, type JSX } from "nsh";
 import type { AccountBalance, AppState, ConfidentialProfile } from "../shared/contracts";
-import { api, applyState, capabilities, navigate, report, setPanel, state } from "./session";
+import { api, startBackend, startingBackend, capabilities, navigate, report, setPanel, state } from "./session";
 import { Button, Card, CardHeader, Divider, Empty, IconButton, icons, Muted, Stat, StateLabel, SURFACE, PressTarget } from "./ui";
 import { clientKeyView } from "./client-key";
 import { maskClientKey } from "../shared/lib/format";
 import { useCopy } from "./pages/use-copy";
-import { agentsView, followAgents } from "./pages/agents";
+import { agentsView } from "./pages/agents";
 import { AccessNotice, AgentRow } from "./pages/agent-row";
 import { LocalApiExamples } from "./pages/local-api-examples";
 import { ProtectionStatus } from "./pages/protection";
@@ -27,7 +27,6 @@ const CHECK_SUBJECTS: Record<string, string> = {
 
 /** Protection, the current session, the Local API, agents and the latest requests at a glance. */
 export function Overview(): JSX.Element {
-  followAgents();
   const receipt = receiptSheet();
   const client = clientKeyView();
   const examplesOpen = signal(false);
@@ -124,18 +123,6 @@ function StatusCard(): JSX.Element {
   const warning = () => protectedNow() ? state().checks.find((check) => check.status === "pass" && check.warning)?.warning : undefined;
   const backendDown = () => state().backendConnected === false;
   const appUpdated = () => state().appOutdated === true;
-  const startingBackend = signal(false);
-  const startBackend = async () => {
-    if (startingBackend()) return;
-    startingBackend.set(true);
-    try {
-      await applyState(api.startBackendService());
-    } catch (error) {
-      report(error);
-    } finally {
-      startingBackend.set(false);
-    }
-  };
   const relaunch = () => {
     const restart = api.relaunch;
     if (restart) void restart().catch(report);
