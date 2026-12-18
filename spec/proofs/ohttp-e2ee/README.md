@@ -226,9 +226,7 @@ genuine roots would behave alike.
    (OE §4) is not modelled; the spec says the recipient can also forge
    responses, so it must be trusted as the client.
 6. **The current and the next key have different OHTTP key identifiers**
-   (`NotEq($kid1, $kid2)`). OE §2.1 derives the identifier from the key, so
-   two keys share one with probability 1/256; see
-   [the open finding](#open-the-current-and-next-key-can-share-an-identifier).
+   (`NotEq($kid1, $kid2)`), as OE §2.1 requires.
 
 Integrity and authenticity lemmas are stated for requests sealed to a
 workload key (`WorkloadKey(cfg)`). A client only seals credentials and
@@ -354,6 +352,7 @@ what is proved:
 | Where the date problem's `Date` sits was unclear | OE §4.3: inside the sealed response | `Gateway_Date_Problem`; `date_problem_authenticity` |
 | Report fetch behind a key-holding relay; IP privacy wording | OE §5.1, §9 | [What the model covers](#what-the-model-covers) |
 | ACI said replicas share no keys, while OE §2.1 has them share the gateway key | ACI §3.3: replicas share a key when the custody rules release it to each | `Workload_Keyset`, any replica `$r` |
+| The current and the next key could share an OHTTP key identifier; after the change, a request sealed to the old key then got a plain `400` instead of `ohttp-key` | OE §2.1: the next key's identifier differs from the current key's; OE §4.3: a request that does not decrypt under any accepted key gets `ohttp-key` | assumption 6 |
 
 ### Why the re-seal condition is one-sided
 
@@ -394,24 +393,6 @@ The shared record cannot stop it, because the resent request is a new
 sealed request. Under OE §7 as it stands the client never resends, and
 `prompt_runs_at_most_once` holds with key changes and real or fake
 `ohttp-key` problems.
-
-### Open: the current and next key can share an identifier
-
-**Spec (OE §2.1).** "The first byte of the SHA-256 hash of the public key,
-so a new key almost always gets a new identifier."
-
-**What can go wrong (by hand; the model assumes distinct identifiers).** In
-one key change in 256, the next key gets the current key's identifier. A
-gateway that picks the key by identifier, as RFC 9458 gateways do, then
-fails requests sealed to one of the two keys while both are accepted. After
-the change, a request sealed to the retired key carries the new key's
-identifier, fails to decrypt, and gets the plain `400` with no detail
-instead of `ohttp-key`, so the client is not told to fetch the key again.
-This costs failed requests, not replay or secrecy.
-
-**Suggested fix.** Either the service draws a new key until its identifier
-differs from the current key's, or the gateway tries every accepted key
-with the request's identifier and answers `ohttp-key` when none opens it.
 
 ### Open: the clock at arrival must not jump
 
