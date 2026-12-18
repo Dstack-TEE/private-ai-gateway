@@ -137,10 +137,6 @@ struct GatewayConfigFile {
     /// no third party. Reported as `serving: "direct"`, and receipts then
     /// carry no `upstream.verified` event (§7.5).
     direct_serving: bool,
-    /// Advertise and terminate E2EE: the v2 compatibility extension and the
-    /// OHTTP gateway (v3). Enabled by default. Operators may disable it
-    /// explicitly for a plaintext/TLS-only deployment.
-    enable_e2ee: bool,
     dstack_endpoint: Option<String>,
     middleware: Option<MiddlewareConfig>,
     upstream_verification_concurrency: usize,
@@ -191,7 +187,6 @@ impl Default for GatewayConfigFile {
             subject: None,
             tls: GatewayTlsConfig::default(),
             direct_serving: false,
-            enable_e2ee: true,
             dstack_endpoint: None,
             middleware: None,
             upstream_verification_concurrency: 4,
@@ -789,11 +784,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 private_ai_gateway::aggregator::service::AUDIO_TRANSCRIPTIONS_PATH.into(),
                 private_ai_gateway::aggregator::service::IMAGES_EDITS_PATH.into(),
             ],
-            supported_e2ee_versions: if gateway_config.enable_e2ee {
-                vec!["2".to_string(), "2.1".to_string(), "3".to_string()]
-            } else {
-                Vec::new()
-            },
+            supported_e2ee_versions: vec!["2".to_string(), "2.1".to_string(), "3".to_string()],
             serving: if gateway_config.direct_serving {
                 "direct".to_string()
             } else {
@@ -858,24 +849,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "no source provenance (git-launcher metadata missing): conformant verifiers \
              will reject this deployment's attestation report (spec 4.1)"
         );
-    }
-    if service.supported_e2ee_versions().is_empty() {
-        // This warning is reachable only when an operator explicitly opts out
-        // of the default E2EE paths.
-        tracing::warn!(
-            "E2EE is off (enable_e2ee is false): v2 requests are rejected and the \
-             OHTTP gateway is not served. \
-             Core ACI remains available over a keyset-bound TLS channel; \
-             the legacy dstack-vllm-proxy path is unaffected"
-        );
-        if service.keyset().tls_public_keys.is_empty() {
-            // §1.1/§3.1: with no TLS pin and no E2EE termination, no client
-            // channel can be bound to the attested keyset at all.
-            tracing::warn!(
-                "no TLS keys in the keyset either (tls.domain_certificates unset): \
-                 clients have no way to bind their channel to this workload (spec 1.1)"
-            );
-        }
     }
     spawn_upstream_lifecycle(
         upstream_config.clone(),
@@ -1752,24 +1725,13 @@ kBH1U3IsAJyU8UbZqzFEUGG7Ro3vdOQ=
     }
 
     #[test]
-    fn gateway_config_enables_e2ee_v2_by_default() {
-        let (_config_path_dir, config_path) = temp_path("gateway-config-default-e2ee");
+    fn gateway_config_defaults_upstream_verification_concurrency() {
+        let (_config_path_dir, config_path) = temp_path("gateway-config-defaults");
         std::fs::write(&config_path, "{}").unwrap();
 
         let config = load_gateway_config(config_path.to_str().unwrap()).unwrap();
 
-        assert!(config.enable_e2ee);
         assert_eq!(config.upstream_verification_concurrency, 4);
-    }
-
-    #[test]
-    fn gateway_config_allows_explicit_e2ee_opt_out() {
-        let (_config_path_dir, config_path) = temp_path("gateway-config-disable-e2ee");
-        std::fs::write(&config_path, r#"{ "enable_e2ee": false }"#).unwrap();
-
-        let config = load_gateway_config(config_path.to_str().unwrap()).unwrap();
-
-        assert!(!config.enable_e2ee);
     }
 
     #[test]
