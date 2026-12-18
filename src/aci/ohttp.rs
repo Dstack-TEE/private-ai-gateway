@@ -33,8 +33,8 @@ impl OhttpGatewayKey {
             KeyConfig::derive(ohttp_key_id, KEM, vec![SUITE], seed)
                 .map_err(|e| KeyError::Crypto(format!("OHTTP key derivation failed: {e}")))
         };
-        // The OHTTP key identifier is the first byte of SHA-256 over the public key,
-        // so a new key gets a new identifier (barring a 1-in-256 collision).
+        // The OHTTP key identifier is the first byte of SHA-256 of the public key.
+        // `KeyConfig` cannot change its identifier, so derive the key pair again with it.
         let public_key = derive(0)?
             .encoded_public_key()
             .map_err(|e| KeyError::Crypto(format!("OHTTP key encoding failed: {e}")))?;
@@ -108,9 +108,6 @@ mod tests {
         assert_eq!(config[..3], [id, 0x64, 0x7a]);
         assert_eq!(config[1219..], [0x00, 0x04, 0x00, 0x01, 0x00, 0x02]);
         assert_eq!(key.request_header(), [id, 0x64, 0x7a, 0, 1, 0, 2]);
-        // A different key gets a different identifier.
-        let other = OhttpGatewayKey::derive("k", &[8; 32]).unwrap();
-        assert_ne!(other.encoded_config()[0], id);
         // Derivation is deterministic, so every replica serves the same key.
         let again = OhttpGatewayKey::derive("k", &[7; 32]).unwrap();
         assert_eq!(again.encoded_config(), config);

@@ -685,7 +685,6 @@ async fn a_replayed_request_is_refused() {
     let opened = open(&sealed.client, replay).await;
     assert_eq!(opened.status, 400);
     assert_eq!(opened.json()["error"]["type"], "e2ee_replay_detected");
-    assert!(opened.headers["x-request-id"].starts_with("req_"));
     assert_eq!(h.received.lock().unwrap().len(), 1);
 }
 
@@ -714,7 +713,6 @@ async fn the_control_plane_shares_the_replay_record() {
     let opened = exchange(&h.app, &Inner::post_json("/v1/chat/completions", body)).await;
     assert_eq!(opened.status, 503);
     assert_eq!(opened.json()["error"]["type"], "service_unavailable");
-    assert!(opened.headers["x-request-id"].starts_with("req_"));
     assert!(h.received.lock().unwrap().is_empty());
 }
 

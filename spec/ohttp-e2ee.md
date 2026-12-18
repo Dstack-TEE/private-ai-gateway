@@ -105,8 +105,8 @@ look for them: `GET /.well-known/ohttp-gateway` (RFC 9540 §6) returns an
 2-byte length (RFC 9458 §3.2).
 
 The keyset normally lists one gateway key. While the service changes keys, it
-lists both the current and the next, each with its own OHTTP key identifier,
-and accepts both. A client seals to any gateway key the keyset lists.
+lists both the current and the next, and accepts both. A client seals to any
+gateway key the keyset lists.
 
 All replicas of the service share one gateway key, released by an
 attestation-gated KMS to each attested replica under
