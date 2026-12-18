@@ -232,6 +232,7 @@ async fn harness_with_control(seen_status: u16) -> (Harness, Arc<Mutex<Vec<Value
             control_post_timeout_ms: Some(2_000),
             sse_keepalive_ms: None,
             send_request_features: None,
+            provider_names: Default::default(),
         },
     )
     .unwrap();
