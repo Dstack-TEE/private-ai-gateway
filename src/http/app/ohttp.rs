@@ -692,19 +692,24 @@ impl OhttpGateway {
         replay_id: [u8; 32],
         relayed: Option<&Relayed>,
     ) -> Response {
+        // A relay's request keeps the id its event stream reports.
+        let request_id =
+            relayed.map_or_else(generate_request_id, |relayed| relayed.request_id.clone());
         let parsed = inner_request(&plain, host);
         // The request owns a copy of the body; free the plaintext before serving it.
         drop(plain);
         let (mut request, date) = match parsed {
             Ok(parsed) => parsed,
-            Err(message) => return self.sealed_error(400, "e2ee_invalid_request", message),
+            Err(message) => {
+                return self.sealed_error(&request_id, 400, "e2ee_invalid_request", message)
+            }
         };
         let expires_at = match self.service.check_ohttp_date(date) {
             Ok(expires_at) => expires_at,
-            Err(err) => return self.date_problem(err),
+            Err(err) => return self.date_problem(&request_id, err),
         };
         if !self.service.claim_ohttp_replay(replay_id, expires_at) {
-            return self.replay_refusal();
+            return self.replay_refusal(&request_id);
         }
         if let Some(middleware) = &self.middleware {
             let seen = SeenRequest {
@@ -716,10 +721,11 @@ impl OhttpGateway {
             } else {
                 match middleware.record_seen_request(&seen).await {
                     Ok(true) => {}
-                    Ok(false) => return self.replay_refusal(),
+                    Ok(false) => return self.replay_refusal(&request_id),
                     Err(err) => {
                         tracing::error!(error = %err, "recording the request as seen with the control plane failed");
                         return self.sealed_error(
+                            &request_id,
                             503,
                             error_type(Surface::Openai, 503),
                             "control plane unavailable",
@@ -751,6 +757,7 @@ impl OhttpGateway {
     ) -> Result<(), Response> {
         let Some(credential) = &relayed.credential else {
             return Err(self.sealed_error(
+                &relayed.request_id,
                 400,
                 "e2ee_credential_conflict",
                 "an outer Authorization needs one E2EE-Model and one E2EE-Path",
@@ -758,6 +765,7 @@ impl OhttpGateway {
         };
         if request.headers().contains_key(header::AUTHORIZATION) {
             return Err(self.sealed_error(
+                &relayed.request_id,
                 400,
                 "e2ee_credential_conflict",
                 "the request carries both an outer and a sealed Authorization",
@@ -769,6 +777,7 @@ impl OhttpGateway {
             || !RELAY_PATHS.contains(&uri.path())
         {
             return Err(self.sealed_error(
+                &relayed.request_id,
                 403,
                 "e2ee_endpoint_not_allowed",
                 "a relay's API key reaches only the inference endpoints",
@@ -776,6 +785,7 @@ impl OhttpGateway {
         }
         if credential.path.as_bytes() != uri.path().as_bytes() {
             return Err(self.sealed_error(
+                &relayed.request_id,
                 400,
                 "e2ee_relay_header_mismatch",
                 "E2EE-Path differs from the sealed request's path",
@@ -792,15 +802,20 @@ impl OhttpGateway {
         Ok(())
     }
 
-    fn sealed_error(&self, status: u16, error_type: &str, message: &str) -> Response {
+    fn sealed_error(
+        &self,
+        request_id: &str,
+        status: u16,
+        error_type: &str,
+        message: &str,
+    ) -> Response {
         let response = error_response(Surface::Openai, status, error_type, message, None);
-        self.refusal(response, message)
+        self.refusal(request_id, response, message)
     }
 
-    /// Give a refusal the gateway builds itself the API's ACI headers and a
+    /// Give a refusal the gateway builds itself the API's ACI headers and the
     /// request id, and log it under that id.
-    fn refusal(&self, mut response: Response, reason: &str) -> Response {
-        let request_id = generate_request_id();
+    fn refusal(&self, request_id: &str, mut response: Response, reason: &str) -> Response {
         tracing::info!(
             request_id = %request_id,
             status = response.status().as_u16(),
@@ -808,19 +823,20 @@ impl OhttpGateway {
             "sealed request refused"
         );
         stamp_aci_headers(&self.service, response.headers_mut());
-        apply_request_id_header(&mut response, OHTTP_GATEWAY_PATH, &request_id);
+        apply_request_id_header(&mut response, OHTTP_GATEWAY_PATH, request_id);
         response
     }
 
-    fn replay_refusal(&self) -> Response {
+    fn replay_refusal(&self, request_id: &str) -> Response {
         self.refusal(
+            request_id,
             replay_detected(),
             "this sealed request was already accepted",
         )
     }
 
     /// The RFC 9458 `date` problem, with the service's `Date`.
-    fn date_problem(&self, err: OhttpDateOutsideWindow) -> Response {
+    fn date_problem(&self, request_id: &str, err: OhttpDateOutsideWindow) -> Response {
         let body = json!({
             "type": PROBLEM_DATE,
             "title": "date field value outside of acceptable range",
@@ -835,7 +851,11 @@ impl OhttpGateway {
             body.to_string(),
         )
             .into_response();
-        self.refusal(response, "sealed Date missing or outside the window")
+        self.refusal(
+            request_id,
+            response,
+            "sealed Date missing or outside the window",
+        )
     }
 }
 

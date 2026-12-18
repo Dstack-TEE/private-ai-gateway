@@ -1654,9 +1654,14 @@ async fn a_relay_request_carries_exactly_one_credential() {
         ),
     ];
     for (inner, headers) in cases {
-        let (_, opened) = relay_exchange(&h.app, &inner, &headers).await;
+        let (events, opened) = relay_exchange(&h.app, &inner, &headers).await;
         assert_eq!(opened.status, 400, "{headers:?}");
         assert_eq!(opened.json()["error"]["type"], "e2ee_credential_conflict");
+        // The gateway's own refusal carries the id the relay sees.
+        assert_eq!(
+            opened.headers["x-request-id"],
+            events[0]["request_id"].as_str().unwrap()
+        );
     }
     assert!(h.received.lock().unwrap().is_empty());
 

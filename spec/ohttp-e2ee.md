@@ -222,9 +222,9 @@ key receives the form described in §5.2 instead.
 
 The sealed content is the Binary HTTP response the API produced: the real
 status, the response headers, and the body. The headers include
-`X-Receipt-Id` and the request id: `x-request-id`, or `request-id` on
-`/v1/messages` and `x-typesafe-request-id` on `/v1/systemone`. A sealed
-refusal the gateway makes before the API sees the request uses `x-request-id`.
+`X-Receipt-Id` and the request id. The request id is in `x-request-id`, except
+on `/v1/messages` (`request-id`) and `/v1/systemone` (`x-typesafe-request-id`).
+The gateway's own sealed refusals (§4.3, §10) always use `x-request-id`.
 
 The response is sealed to a key derived from the request and a fresh response
 nonce, so only the client that sent the request can open it.
@@ -285,6 +285,10 @@ their requests with its own API key, while its users' content stays sealed end
 to end. In this section, "relay" means a relay that holds the API key; a relay
 that only forwards needs nothing from this section.
 
+A relay serves `/.well-known/ohttp-gateway` on its own origin: `GET` returns
+the key configuration and `POST` takes requests. So a client can talk to the
+relay exactly as it would to the gateway.
+
 ### 5.1 Forwarding
 
 The user's client seals an inference request (§3.3) without an
@@ -314,11 +318,16 @@ So the relay knows what it forwards, and can apply its own policy from the
 relay headers: which models and endpoints its users may call, and what each
 costs.
 
+These checks run after the `Date` check and the replay record (§6). A refused
+relay request is used up, so it cannot be retried with other relay headers.
+
 A request carries at most one credential. The gateway rejects a request that
 has both an outer `Authorization` and a sealed one, an outer `Authorization`
 without both relay headers, and an outer `Authorization` on a non-chunked
-(`message/ohttp-req`) request. A request refused before it decrypts gets the
-plain response of §4.3; everything after uses the stream of §5.2.
+(`message/ohttp-req`) request. Relay headers without an outer `Authorization`
+are ignored: the request is an ordinary sealed request. A request refused
+before it decrypts gets the plain response of §4.3; everything after uses the
+stream of §5.2.
 
 The relay adds its key only to inference requests. Other requests, such as
 fetching the attestation report (§2.2), it forwards as they are.
@@ -340,9 +349,9 @@ data: {"chunk":"<base64>","usage":{...},"final":true}
 | --- | --- | --- |
 | `chunk` | every | Base64 of the next bytes of the sealed chunked response. The first event's chunk begins with the response nonce. Each event carries one sealed chunk with its length prefix. |
 | `status` | first | The sealed response's HTTP status. |
-| `request_id` | first | The service's request id, for reconciliation and support. |
-| `usage` | once known | The latest cumulative usage the response has reported, as the client receives it: the endpoint's own `usage` object (Chat Completions, Responses, or Messages format). An endpoint whose response carries no usage gives the usage the service records for the request: for speech, the input's characters. With a control plane, this is also what the service bills. |
-| `error` | when the request fails | `{"type": ..., "code": ...}` from the service's error classification. The message stays sealed. |
+| `request_id` | first | The request id the sealed response carries (§4), for reconciliation and support. |
+| `usage` | once known | The usage the client receives, with `cost` when the request is priced: the endpoint's own cumulative `usage` object (Chat Completions, Responses, or Messages format), as the response last reported it. Its token counts are the ones the service bills. An endpoint whose response carries no usage gives the usage the service records for the request: for speech, the input's characters. |
+| `error` | when the request fails | `{"type": ..., "code": ...}` from the service's error classification. The message stays sealed. An error response (status 400 or above) always gives one. A failure inside a `200`, such as a stream that breaks or a Responses `status: "failed"`, gives one only on a gateway with a control plane. |
 | `final` | last | `true` on the event that carries the final chunk. |
 
 For a buffered response, the events arrive together once the response is
