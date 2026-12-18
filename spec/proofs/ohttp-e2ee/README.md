@@ -12,11 +12,10 @@ Two files:
 
 - [`ohttp-e2ee.spthy`](ohttp-e2ee.spthy): the full model.
 - [`ohttp-e2ee-reduced.spthy`](ohttp-e2ee-reduced.spthy): a smaller model
-  for response secrecy and the replay property under the date and
-  `ohttp-key` rules, which do not finish in the full model within the
-  limits. It also models the key change over time (OE §2.1) and the plain
-  `ohttp-key` problem (OE §4.3, §7), which the full model leaves out. Its
-  soundness argument is under [The reduced model](#the-reduced-model).
+  for response secrecy and the replay property, which do not finish in the
+  full model within the limits. It alone models the key change (OE §2.1)
+  and the `ohttp-key` problem (OE §4.3, §7). Its soundness argument is
+  under [The reduced model](#the-reduced-model).
 
 ## Running it
 
@@ -31,18 +30,10 @@ systemd-run --user --scope -q -p MemoryMax=12G -p MemorySwapMax=0 \
 ```
 
 Each lemma names its own proof strategy (`[heuristic={...}]`, see
-[Proof strategy](#proof-strategy)), so no other flag is needed, except for
-the attack on the superseded `ohttp-key` rule, which exists only with
-`-D=SUPERSEDED_KEY_RULE`:
-
-```sh
-systemd-run --user --scope -q -p MemoryMax=12G -p MemorySwapMax=0 \
-  timeout 600 nix shell nixpkgs#tamarin-prover -c tamarin-prover \
-  --prove=superseded_key_rule_attack -D=SUPERSEDED_KEY_RULE ohttp-e2ee-reduced.spthy
-```
- Some proofs
-in the full model need up to 7.2 GB; running several at once on one machine
-will run out of memory.
+[Proof strategy](#proof-strategy)), so no other flag is needed. The one
+exception is `superseded_key_rule_attack`, which exists only when run with
+`-D=SUPERSEDED_KEY_RULE`. Some proofs in the full model need up to 7.2 GB;
+running several at once on one machine will run out of memory.
 
 Tamarin prints one wellformedness warning per file, both expected: the full
 model's derivation check times out, and in the reduced model
@@ -77,14 +68,13 @@ model" are in `ohttp-e2ee-reduced.spthy`.
 | OE §6, §9 No replay: a sealed request reaches the API once across replicas (honest shared record; a replica without it refuses) | `no_replay_across_replicas_honest_cp` | verified, 14 s, 0.7 GB, 350 steps |
 | OE §6: once per replica with a dishonest control plane, and no better | `no_replay_per_replica` | verified, 16 s, 0.8 GB, 350 steps |
 |  | `exec_dishonest_cp_two_replicas` | trace found, 27 s, 1.7 GB, 16 steps |
-| OE §6, §7 date and `ohttp-key` rules, §2.1 key change, §9 "Each request runs at most once": a prompt runs at most once, re-seal, key change and real or forged `ohttp-key` problems included | `prompt_runs_at_most_once` | verified, 68 s, 2.9 GB, 3944 steps (reduced model) |
+| OE §6, §7 date and `ohttp-key` rules, §2.1 key change, §9 "Each request runs at most once": a prompt runs at most once, re-seal, key change and real or forged `ohttp-key` problems included | `prompt_runs_at_most_once` | verified, 72 s, 3.0 GB, 3944 steps (reduced model) |
 |  | `exec_reseal_clock_behind` | trace found, 8 s, 0.4 GB, 15 steps (reduced model) |
 | OE §7: without the one-sided condition, a request runs twice ([finding](#why-the-re-seal-condition-is-one-sided)) | `two_sided_rule_attack_clock_within` | **attack** trace found, 12 s, 0.6 GB, 24 steps (reduced model) |
 |  | `two_sided_rule_attack_clock_ahead` | **attack** trace found, 9 s, 0.5 GB, 25 steps (reduced model) |
-| OE §7 `ohttp-key` rule, §4.3, §2.1: a forged `ohttp-key` problem never makes a prompt run twice | `forged_key_problem_no_double_run` | verified, 18 s, 0.8 GB, 592 steps (reduced model) |
+| OE §7 `ohttp-key` rule, §4.3, §2.1: a key change, and a forged `ohttp-key` problem for a request that ran | `exec_key_change` | trace found, 18 s, 0.7 GB, 20 steps (reduced model) |
 |  | `exec_forged_key_problem` | trace found, 8 s, 0.4 GB, 12 steps (reduced model) |
-|  | `exec_key_change` | trace found, 14 s, 0.7 GB, 20 steps (reduced model) |
-| OE §7: the superseded `ohttp-key` rule (resend if the re-confirmed keyset no longer lists the key) runs a request twice ([finding](#why-the-client-never-resends-after-ohttp-key)) | `superseded_key_rule_attack` | **attack** trace found, 16 s, 0.9 GB, 25 steps (reduced model, `-D=SUPERSEDED_KEY_RULE`) |
+| OE §7: the superseded `ohttp-key` rule (resend if the re-confirmed keyset no longer lists the key) runs a request twice ([finding](#why-the-client-never-resends-after-ohttp-key)) | `superseded_key_rule_attack` | **attack** trace found, 22 s, 0.9 GB, 25 steps (reduced model, `-D=SUPERSEDED_KEY_RULE`) |
 | OE §5.1, §9 Integrity: relay headers equal the served and the sealed model and path | `relay_headers_equal_served` | verified, 1 s, memory not sampled, 2 steps |
 |  | `relay_headers_from_relay` | verified, 10 s, 0.6 GB, 11 steps |
 |  | `relay_served_equals_client_sealed` | verified, 12 s, 0.7 GB, 283 steps |
@@ -125,8 +115,6 @@ What the lemmas do not say:
   `error` member a relay receives for a failed request is not modelled.
 - `prompt_runs_at_most_once` assumes that no gateway key is revealed, not
   only the key the request was sealed to.
-- The key change is one change: of the two keys a keyset lists, either may
-  be retired once. A key that comes back later is not modelled.
 
 ## What the model covers
 
@@ -199,8 +187,8 @@ genuine roots would behave alike.
   once, which is the key change of OE §2.1; a third key and `not_after`
   expiry are not modelled. The OHTTP key identifier is a public name, not
   the hash of the key (assumption 6).
-- **The `ohttp-key` problem** is the public constant `'ohttp-key'`: a plain
-  response carries nothing the adversary could not write itself.
+- **The `ohttp-key` problem** is the public constant `'ohttp-key'`, which
+  the adversary can send at any time.
 - **Relay policy** is not modelled: an honest relay forwards whatever model
   and path its user names. The relay-to-service leg and the event stream
   back are a secure channel (TLS pinned under ACI §9.1 check 6).
@@ -268,9 +256,8 @@ smaller model. Compared with the full model it:
 5. adds what the full model leaves out: the key change (`Retire_Gateway_Key`,
    with `KeyAcceptedUntilRetired` and `KeyListedUntilRetired`) and the plain
    `ohttp-key` problem (`Gateway_Key_Problem`, `Client_Key_Problem`,
-   `Client_Reconfirm_Key`). A client's first answer to a request, whether a
-   date problem or an `ohttp-key` problem, uses up the request's
-   `CanReseal` fact, as a full-model client's in-flight state is used up.
+   `Client_Reconfirm_Key`). An `ohttp-key` problem uses up the request's
+   `CanReseal` fact: a request is re-sealed or given up, not both.
 
 The other rules are the full model's, less the facts and action labels that
 only removed rules or full-model lemmas use.
@@ -312,12 +299,12 @@ its reduced counterpart.
 - The rest of the hypotheses carry over: the kept rules' clock and record
   events are unchanged.
 
-The key change and the `ohttp-key` problem (item 5) are additions, so for
-the `ohttp-key` rule the reduced model is the reference. They do not weaken
-the full model's results either: retiring a key only takes away gateway
-behaviour; the plain problem is a constant the adversary can already send;
-and a client that gives up on an exchange behaves as one whose answer never
-came, which the network adversary can already arrange.
+Item 5 does not affect this mapping: a full-model trace retires no key, so
+the two key restrictions never apply to it. For the `ohttp-key` rule the
+reduced model is the reference. Adding item 5 to the full model would not
+break its lemmas either: retiring a key only takes away gateway behaviour,
+the problem is a constant the adversary already knows, and a client that
+gives up on an exchange is like one whose answer never came.
 
 ## Proof strategy
 
@@ -359,7 +346,7 @@ what is proved:
 | --- | --- | --- |
 | A date-problem re-seal let an on-path adversary run one request twice | OE §7: re-seal only when the response's `Date` is more than 301 s ahead of the client's clock | `prompt_runs_at_most_once`; the attacks below |
 | Setting the client's clock back could make a re-seal run a request twice | OE §7: the client's clock is the request's `Date` plus the time since it was sent, on a clock that never jumps | assumption 3; [the counterexample below](#why-the-clock-at-arrival-must-not-jump) |
-| A resend after an `ohttp-key` problem let an on-path adversary run one request twice during a key change | OE §7: on an `ohttp-key` problem the client never resends; OE §2.1, §2.2: it re-confirms the key for later requests | `prompt_runs_at_most_once`, `forged_key_problem_no_double_run`; [the attack below](#why-the-client-never-resends-after-ohttp-key) |
+| A resend after an `ohttp-key` problem let an on-path adversary run one request twice during a key change | OE §7: on an `ohttp-key` problem the client never resends; OE §2.1, §2.2: it re-confirms the key for later requests | `prompt_runs_at_most_once`; [the attack below](#why-the-client-never-resends-after-ohttp-key) |
 | Behaviour without the shared record was unspecified | OE §6: the replica refuses (sealed `503`) | every accept writes the shared record; `no_replay_across_replicas_honest_cp` |
 | The exported secret also lets its holder forge responses | OE §4, §9 Authenticity | assumption 5 |
 | No replay rests on the KEM binding its ciphertext | OE §6 (X-Wing does) | built into the symbolic KEM |
@@ -397,39 +384,34 @@ service, or within the window, never re-seals.
 
 ### Why the client never resends after `ohttp-key`
 
-OE §4.3's `ohttp-key` problem is a plain response, so anyone on the path can
+The `ohttp-key` problem (OE §4.3) is not sealed, so anyone on the path can
 send it. The superseded rule resent a request when the re-confirmed keyset
-no longer listed the key it was sealed to. `superseded_key_rule_attack`
-finds the attack OE §7 describes: the request runs just before the key
-change; the adversary holds back the answer, and after the old key is
-retired sends a forged `ohttp-key` problem; the client re-confirms, sees the
-old key gone, resends under the new key, and the prompt runs a second time.
-The gateway never sent an `ohttp-key` problem for that request, and the
-shared record cannot help, because the resent request is a new sealed
-request. Under OE §7 as it stands the client never resends:
-`prompt_runs_at_most_once` holds with key changes and with real and forged
-`ohttp-key` problems, and `exec_key_change` shows the honest change (a
-request under the retired key gets the problem and never runs; a later
-request under the new key does).
+no longer listed its key. `superseded_key_rule_attack` finds the attack OE
+§7 describes: the request runs just before the key change; the adversary
+holds back the answer and, after the change, sends a fake `ohttp-key`
+problem; the client resends under the new key, and the prompt runs again.
+The shared record cannot stop it, because the resent request is a new
+sealed request. Under OE §7 as it stands the client never resends, and
+`prompt_runs_at_most_once` holds with key changes and real or fake
+`ohttp-key` problems.
 
 ### Open: the current and next key can share an identifier
 
 **Spec (OE §2.1).** "The first byte of the SHA-256 hash of the public key,
 so a new key almost always gets a new identifier."
 
-**What can go wrong (by hand; the model assumes distinct identifiers).** One
-key change in 256 gives the next key the identifier of the current one.
-While both are listed and accepted, a gateway that picks the key by
-identifier, as RFC 9458 gateways do, opens requests under one of them and
-fails the others. After the change, a request under the retired key carries
-the new key's identifier, so it fails to decrypt and gets the plain `400`
-with no detail rather than `ohttp-key`: the client is not told to fetch the
-key again.
+**What can go wrong (by hand; the model assumes distinct identifiers).** In
+one key change in 256, the next key gets the current key's identifier. A
+gateway that picks the key by identifier, as RFC 9458 gateways do, then
+fails requests sealed to one of the two keys while both are accepted. After
+the change, a request sealed to the retired key carries the new key's
+identifier, fails to decrypt, and gets the plain `400` with no detail
+instead of `ohttp-key`, so the client is not told to fetch the key again.
+This costs failed requests, not replay or secrecy.
 
 **Suggested fix.** Either the service draws a new key until its identifier
-differs from the current one (§2.1: "The next key's identifier differs from
-the current key's"), or the gateway tries every accepted key with a
-request's identifier and answers `ohttp-key` when none opens it.
+differs from the current key's, or the gateway tries every accepted key
+with the request's identifier and answers `ohttp-key` when none opens it.
 
 ### Why the clock at arrival must not jump
 
