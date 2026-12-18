@@ -186,9 +186,8 @@ genuine roots would behave alike.
   restrictions in the reduced model; no full-model lemma uses them.
 - **The client's clock at arrival** is the original request's `Date` plus
   the time elapsed since the send, on a clock that never jumps (assumption
-  3). The date rule's check ("the response's `Date` is more than 301 s
-  ahead of its own clock as the response arrives") then reduces to a
-  condition on the original request. The response's `Date` is at most the
+  3). The date rule's check (the response's `Date` is more than 301 s
+  ahead of the client's clock) then reduces to a condition on the original request. The response's `Date` is at most the
   service's time at arrival, which is the service's time at the send plus
   the same elapsed time. So the check passes only if the service's clock was
   more than 301 s past the request's `Date` when the client sent it: that
