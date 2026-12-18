@@ -49,6 +49,7 @@ test("restart waits for a concurrent check and installs only the confirmed versi
     restartToUpdate: async (version) => { installed.push(version); },
   }, true);
   try {
+    void checkForUpdates();
     const restarting = restartToUpdate("0.16.0");
     pending.finish("0.16.0");
     await restarting;

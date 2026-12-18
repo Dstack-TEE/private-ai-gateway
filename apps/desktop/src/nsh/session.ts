@@ -1,4 +1,4 @@
-import { UrlScheme, batch, platform, setColorScheme, signal } from "nsh";
+import { UrlScheme, batch, computed, platform, setColorScheme, signal } from "nsh";
 import { LOADING_STATE, type Appearance, type AppState, type DesktopApi, type DistributionCapabilities, type NavigationTarget } from "../shared/contracts";
 import type { WebSession } from "../shared/backends/create-api";
 import { errorMessage, SessionEndedError } from "../shared/lib/error-message";
@@ -22,7 +22,8 @@ export const page = () => currentPage();
 export const section = () => currentSection();
 export const notice = () => currentNotice();
 export const state = () => appState();
-export const backendUnavailable = () => state().backendConnected === false && state().protection.phase !== "starting";
+export const backendConnected = computed(() => state().backendConnected !== false);
+export const backendUnavailable = () => !backendConnected() && state().protection.phase !== "starting";
 export const status = () => connectionStatus();
 export const titles: Record<Page, string> = { overview: "Overview", agents: "Agents", usage: "Usage", models: "Models", settings: "Settings" };
 
@@ -176,14 +177,19 @@ async function connect() {
     api.onAppearanceChange(applyAppearance),
     api.onSettingsReset(() => navigate("settings")),
   ];
-  await Promise.all([
-    refresh().catch((error) => {
-      if (generation === started && state() === LOADING_STATE) appState.set(unavailableState(error));
-    }),
-    api.getAppearance().then((value) => {
+  await refresh().catch((error) => {
+    if (generation === started && state() === LOADING_STATE) appState.set(unavailableState(error));
+  });
+  if (generation !== started) return;
+  // A starting service publishes its preferences on connection. Only read an already available one.
+  if (backendConnected() && appearance() === undefined) {
+    try {
+      const value = await api.getAppearance();
       if (generation === started && appearance() === undefined) applyAppearance(value);
-    }).catch((error) => { if (generation === started) report(error); }),
-  ]);
+    } catch (error) {
+      if (generation === started && backendConnected() && appearance() === undefined) report(error);
+    }
+  }
   if (generation !== started) return;
   connectionStatus.set("ready");
   if (isWeb && section()) writePanelAddress(section());

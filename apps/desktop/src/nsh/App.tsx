@@ -1,8 +1,8 @@
-import { cleanup, colorScheme, effect, Image, keymap, mount, Scroll, type JSX, signal, Text, View, windowSize } from "nsh";
+import { cleanup, colorScheme, effect, Image, keymap, mount, Scroll, type JSX, signal, Text, untracked, View, windowSize } from "nsh";
 import { Application, currentWindow, titleBar, Window } from "nsh/desktop";
 import lightIcon from "./assets/app-icon-light.png";
 import darkIcon from "./assets/app-icon-dark.png";
-import { api, backendUnavailable, startBackend, startingBackend, initialize, isWeb, navigate, notice, notify, page, pages, report, retryConnection, signIn, state, status, titles } from "./session";
+import { api, backendConnected, backendUnavailable, startBackend, startingBackend, initialize, isWeb, navigate, notice, notify, page, pages, report, retryConnection, signIn, state, status, titles } from "./session";
 import { Button, Card, Field, Icon, icons, Muted, PressTarget } from "./ui";
 import { PageSheets } from "./ui/Sheet";
 import { ProtectionStatus } from "./pages/protection";
@@ -13,7 +13,7 @@ import { Overview } from "./Overview";
 import { Models } from "./Models";
 import { Agents } from "./Agents";
 import { Usage } from "./Usage";
-import { checks, startUpdates } from "./settings/update-state";
+import { checkForUpdates, checks, startUpdates } from "./settings/update-state";
 import { createMenuNavigation, Settings, WorkspaceDialog } from "./Settings";
 
 const compact = () => windowSize().width <= 620;
@@ -107,6 +107,9 @@ function PageContent(props: { children: JSX.Element }) {
 
 function Workspace() {
   cleanup(startUpdates(api, checks()));
+  effect(() => {
+    if (backendConnected()) untracked(() => void checkForUpdates());
+  });
   cleanup(cancelConfirmations);
   followAgents();
   const { request, resume, registerPageSheet } = createMenuNavigation();

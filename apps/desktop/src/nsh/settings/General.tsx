@@ -1,6 +1,6 @@
 import { cleanup, signal, View } from "nsh";
 import type { JSX } from "nsh";
-import { api, appearance, capabilities, report, saveAppearance, setPanel } from "../session";
+import { api, appearance, backendConnected, capabilities, report, saveAppearance, setPanel } from "../session";
 import type { Appearance, LaunchPreference, LaunchPreferences } from "../../shared/contracts";
 import { icons, Segmented, type IconSource } from "../ui";
 import { confirm, Link, List, Notice, operation, Row, SectionTitle, Toggle } from "./controls";
@@ -9,7 +9,7 @@ import { confirm, Link, List, Notice, operation, Row, SectionTitle, Toggle } fro
 export function General(): JSX.Element {
   const preferences = signal<LaunchPreferences | undefined>(undefined);
   const saving = operation();
-  void api.getLaunchPreferences().then((next) => preferences.update((current) => current ?? next), report);
+  if (backendConnected()) void api.getLaunchPreferences().then((next) => preferences.update((current) => current ?? next), report);
   // The tray, the CLI and another window may change them too.
   cleanup(api.onLaunchPreferencesChange((next) => preferences.set(next)));
 
