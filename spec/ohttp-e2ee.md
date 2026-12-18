@@ -222,9 +222,9 @@ key receives the form described in §5.2 instead.
 
 The sealed content is the Binary HTTP response the API produced: the real
 status, the response headers, and the body. The headers include
-`X-Receipt-Id` and the request id. The request id is in `x-request-id`, except
-on `/v1/messages` (`request-id`) and `/v1/systemone` (`x-typesafe-request-id`).
-The gateway's own sealed refusals (§4.3, §10) always use `x-request-id`.
+`X-Receipt-Id` and the request id: `x-request-id`, or `request-id` on
+`/v1/messages` and `x-typesafe-request-id` on `/v1/systemone`. A sealed
+refusal the gateway makes before the API sees the request uses `x-request-id`.
 
 The response is sealed to a key derived from the request and a fresh response
 nonce, so only the client that sent the request can open it.
@@ -285,9 +285,8 @@ their requests with its own API key, while its users' content stays sealed end
 to end. In this section, "relay" means a relay that holds the API key; a relay
 that only forwards needs nothing from this section.
 
-A relay serves `/.well-known/ohttp-gateway` on its own origin: `GET` returns
-the key configuration and `POST` takes requests. So a client can talk to the
-relay exactly as it would to the gateway.
+A relay serves `/.well-known/ohttp-gateway` on its own origin, as the gateway
+does: `GET` returns the key configuration and `POST` takes requests.
 
 ### 5.1 Forwarding
 
