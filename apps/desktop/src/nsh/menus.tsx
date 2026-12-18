@@ -1,5 +1,5 @@
 import { cleanup, computed, effect, keymap, platform, signal, untracked } from "nsh";
-import { currentWindow, Menu, Tray, type MenuItem } from "nsh/desktop";
+import { Menu, Tray, type MenuItem, type WindowRef } from "nsh/desktop";
 import protectedIcon from "../../assets/tray/protected.svg";
 import idleIcon from "../../assets/tray/unprotected.svg";
 import protectedLinuxIcon from "../../assets/tray/protected-linux.png";
@@ -13,31 +13,6 @@ import { protectionPending, toggleProtection } from "./pages/protection";
 import { checkForUpdates, checks, ready, restartable, restartToUpdate, updates } from "./settings/update-state";
 
 const PRODUCT = "Private AI Proxy";
-
-/** A tray or menu action that failed shows the window, which reports it. */
-function fail(title: string, error: unknown) {
-  currentWindow().focus();
-  notify(`${title} · ${errorMessage(error)}`);
-}
-
-function run(title: string, action: () => Promise<unknown>) {
-  void action().catch((error: unknown) => fail(title, error));
-}
-
-// A repeated request while one asks joins it: one answer settles it.
-async function confirmStopAll() {
-  currentWindow().focus();
-  const access = await api.getAgentAccess().catch(() => undefined);
-  const confirmed = await ask({
-    title: "Stop the background service and quit?",
-    message: access === "authorized"
-      ? "This stops protection, restores managed agent configurations, shuts down the background service, and quits the app. In-flight requests may be interrupted."
-      : "This stops protection, shuts down the background service, and quits the app. In-flight requests may be interrupted.",
-    confirmLabel: "Stop Background Service and Quit",
-    destructive: true,
-  });
-  if (confirmed) run("Could not stop the background service", () => api.stopAllAndQuit());
-}
 
 /** The detected agents the tray lists, following the backend's revision. */
 function trayAgents() {
@@ -66,10 +41,35 @@ function trayIcon(protectedNow: boolean) {
 }
 
 /** Install the desktop tray and macOS application menus for this workspace. */
-export function DesktopMenus(request: (target: Destination) => void) {
+export function DesktopMenus(win: WindowRef, request: (target: Destination) => void) {
   const { agents, read } = trayAgents();
+  /** A tray or menu action that failed shows the window, which reports it. */
+  function fail(title: string, error: unknown) {
+    win.focus();
+    notify(`${title} · ${errorMessage(error)}`);
+  }
+
+  function run(title: string, action: () => Promise<unknown>) {
+    void action().catch((error: unknown) => fail(title, error));
+  }
+
+  // A repeated request while one asks joins it: one answer settles it.
+  async function confirmStopAll() {
+    win.focus();
+    const access = await api.getAgentAccess().catch(() => undefined);
+    const confirmed = await ask({
+      title: "Stop the background service and quit?",
+      message: access === "authorized"
+        ? "This stops protection, restores managed agent configurations, shuts down the background service, and quits the app. In-flight requests may be interrupted."
+        : "This stops protection, shuts down the background service, and quits the app. In-flight requests may be interrupted.",
+      confirmLabel: "Stop Background Service and Quit",
+      destructive: true,
+    });
+    if (confirmed) run("Could not stop the background service", () => api.stopAllAndQuit());
+  }
+
   function show(target: Destination) {
-    currentWindow().focus();
+    win.focus();
     request(target);
   }
   async function toggleAgent(agent: AgentStatus) {
@@ -140,14 +140,14 @@ export function DesktopMenus(request: (target: Destination) => void) {
       icon: trayIcon(protectedShown),
       tooltip: `${PRODUCT} – ${protection.title}`,
       // Windows opens a notification area app's window on a left click; macOS and Linux show the menu.
-      ...(platform.os === "windows" ? { onClick: () => currentWindow().focus() } : {}),
+      ...(platform.os === "windows" ? { onClick: () => win.focus() } : {}),
       menu: [
         update,
         update && { type: "separator" },
         { label: protection.title, disabled: true },
         protectionItem(),
         { type: "separator" },
-        { label: `Open ${PRODUCT}`, onSelect: () => currentWindow().focus() },
+        { label: `Open ${PRODUCT}`, onSelect: () => win.focus() },
         { label: "Settings…", onSelect: () => show("settings") },
         { type: "separator" },
         copyEndpoint(),

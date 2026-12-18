@@ -1,6 +1,6 @@
 import { View } from "nsh";
 import type { JSX } from "nsh";
-import { capabilities, isWeb, section, setPanel, signOut, state } from "./session";
+import { capabilities, isWeb, navigate, section, setPanel, signOut, state, type Destination } from "./session";
 import { Button, Sheet } from "./ui";
 import { serviceHost } from "../shared/lib/format";
 import { activeProfile, profileIsAvailable } from "../shared/lib/protection";
@@ -21,11 +21,30 @@ const SETTINGS_DIALOGS = [
   { id: "privacy", title: "Privacy verification" },
 ] as const;
 
-export function activeDialog() {
+function activeDialog() {
   const id = section() === "profile-setup" ? "profiles" : section();
   if (id === "web-ui" && !capabilities.webUi) return;
   if (id === "notifications" && !capabilities.notifications) return;
   return SETTINGS_DIALOGS.find((entry) => entry.id === id);
+}
+
+/** Defer navigation until the editor closes. Both profile commands share one sheet. */
+export function createMenuNavigation() {
+  let pending: Destination | undefined;
+  function request(target: Destination) {
+    const dialog = activeDialog();
+    const profiles = target === "profiles" || target === "profile-setup";
+    if (dialog) pending = profiles && dialog.id === "profiles" ? undefined : target;
+    else if (profiles) setPanel(target);
+    else navigate(target);
+  }
+  function resume() {
+    if (activeDialog() || !pending) return;
+    const target = pending;
+    pending = undefined;
+    request(target);
+  }
+  return { request, resume };
 }
 
 function profileSummary(): string {
