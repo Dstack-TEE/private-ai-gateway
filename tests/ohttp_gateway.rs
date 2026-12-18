@@ -1736,8 +1736,8 @@ async fn a_relay_cannot_retry_a_request_with_other_relay_headers() {
         &Inner::post_json("/v1/chat/completions", body).encode(),
     )
     .await;
-    // The relay checks run after the request is recorded as seen: a refused
-    // guess uses the request up.
+    // The relay checks run after this replica records the request: a refused
+    // guess uses the request up here.
     let guesses = [
         (
             chat_relay_headers("tee/other"),
