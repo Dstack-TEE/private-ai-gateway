@@ -106,7 +106,8 @@ look for them: `GET /.well-known/ohttp-gateway` (RFC 9540 §6) returns an
 
 The keyset normally lists one gateway key. While the service changes keys, it
 lists both the current and the next, and accepts both. A client seals to any
-gateway key the keyset lists.
+gateway key the keyset lists. Announcing the next key before the switch lets
+clients move to it without failed requests.
 
 All replicas of the service share one gateway key, released by an
 attestation-gated KMS to each attested replica under
@@ -135,8 +136,8 @@ only report that lists a key is one produced by the workload that holds it.
 Until the key is confirmed, the client sends no credential and no prompt.
 
 A client that gets an `ohttp-key` problem (§4.3) fetches the key
-configuration again and confirms it the same way. It resends the request only
-as §7 allows.
+configuration again and confirms it the same way for its later requests. It
+does not resend the request (§7).
 
 ## 3. Requests
 
@@ -391,11 +392,11 @@ A conformant client:
   - Otherwise the first request may have run, or may still run. The client
     treats the exchange as failed and does not resend it: resending would let
     someone on the path who held back the first request make it run twice;
-- on an `ohttp-key` problem (§4.3), fetches and confirms the key again
-  (§2.2). The problem is not sealed, so anyone on the path can fake it. The
-  client resends the request only if the confirmed keyset no longer lists the
-  key it sealed to. Otherwise it treats the exchange as failed and does not
-  resend it: a request that already ran would run twice;
+- on an `ohttp-key` problem (§4.3), treats the exchange as failed and never
+  resends it. It fetches and confirms the key again (§2.2) for its later
+  requests. The problem is not sealed, so anyone on the path can fake it: they
+  can let a request run just before a key change, hold back the answer, and
+  fake the problem after the change, and a resend would run it twice;
 - accepts a response only when it authenticates in full, which in the chunked
   form means up to its final chunk. A stream that ends without it has failed,
   and the client does not act on any part of it, such as a tool call;
