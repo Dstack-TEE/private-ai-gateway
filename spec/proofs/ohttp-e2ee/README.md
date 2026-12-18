@@ -74,7 +74,7 @@ model" are in `ohttp-e2ee-reduced.spthy`.
 |  | `two_sided_rule_attack_clock_ahead` | **attack** trace found, 9 s, 0.5 GB, 25 steps (reduced model) |
 | OE §7 `ohttp-key` rule, §4.3, §2.1: a key change, and a forged `ohttp-key` problem for a request that ran | `exec_key_change` | trace found, 18 s, 0.7 GB, 20 steps (reduced model) |
 |  | `exec_forged_key_problem` | trace found, 8 s, 0.4 GB, 12 steps (reduced model) |
-| OE §7: the superseded `ohttp-key` rule (resend if the re-confirmed keyset no longer lists the key) runs a request twice ([finding](#why-the-client-never-resends-after-ohttp-key)) | `superseded_key_rule_attack` | **attack** trace found, 22 s, 0.9 GB, 25 steps (reduced model, `-D=SUPERSEDED_KEY_RULE`) |
+| OE §7: the superseded `ohttp-key` rule runs a request twice ([finding](#why-the-client-never-resends-after-ohttp-key)) | `superseded_key_rule_attack` | **attack** trace found, 22 s, 0.9 GB, 25 steps (reduced model, `-D=SUPERSEDED_KEY_RULE`) |
 | OE §5.1, §9 Integrity: relay headers equal the served and the sealed model and path | `relay_headers_equal_served` | verified, 1 s, memory not sampled, 2 steps |
 |  | `relay_headers_from_relay` | verified, 10 s, 0.6 GB, 11 steps |
 |  | `relay_served_equals_client_sealed` | verified, 12 s, 0.7 GB, 283 steps |
@@ -134,7 +134,7 @@ What the lemmas do not say:
 | OE §5.2 status and usage to the relay | `RelayStream` fact, `Relay_Read_Stream` |
 | OE §6 decrypt, check `Date`, record; shared and per-replica records; a replica without the shared record refuses | `Gateway_Open_*`, then `Gateway_Accept` (every accept writes both records); `Clock_Enter`, `Clock_Expire`; record honesty is a lemma hypothesis |
 | OE §7 client behaviour | confirm before any credential or prompt; fresh HPKE context per request; the date rule (`Client_Date_Retry_*`, with its clock condition in the reduced model); accept only up to the final chunk; no rule ever sends plaintext or an older version |
-| OE §2.2, §7 `ohttp-key` rule | reduced model: `Client_Key_Problem` ends the exchange and never resends it; `Client_Reconfirm_Key` marks the re-confirmation for later requests. The superseded rule (resend if the re-confirmed keyset no longer lists the key) is `Client_Resend_After_Key_Problem`, present only with `-D=SUPERSEDED_KEY_RULE` |
+| OE §2.2, §7 `ohttp-key` rule | reduced model: `Client_Key_Problem` ends the exchange and never resends it; `Client_Reconfirm_Key` marks the re-confirmation for later requests. The superseded rule is `Client_Resend_After_Key_Problem` |
 | ACI §3.1, §3.2, §9.1 | the quote signs `h(<h(keyset), nonce, 'aci.report_data.v1'>)` under the hardware key; the client checks the signature, the nonce, and that the keyset lists the key |
 
 The sealed `503` a replica sends when it cannot reach the shared record is a
@@ -187,8 +187,6 @@ genuine roots would behave alike.
   once, which is the key change of OE §2.1; a third key and `not_after`
   expiry are not modelled. The OHTTP key identifier is a public name, not
   the hash of the key (assumption 6).
-- **The `ohttp-key` problem** is the public constant `'ohttp-key'`, which
-  the adversary can send at any time.
 - **Relay policy** is not modelled: an honest relay forwards whatever model
   and path its user names. The relay-to-service leg and the event stream
   back are a secure channel (TLS pinned under ACI §9.1 check 6).
@@ -251,11 +249,9 @@ smaller model. Compared with the full model it:
 3. removes `Gateway_Date_Problem`, `Gateway_Serve_Attestation`,
    `Gateway_API_Error` and `Relay_Read_Stream`;
 4. makes the service clock's laws restrictions;
-5. adds what the full model leaves out: the key change (`Retire_Gateway_Key`,
-   with `KeyAcceptedUntilRetired` and `KeyListedUntilRetired`) and the plain
-   `ohttp-key` problem (`Gateway_Key_Problem`, `Client_Key_Problem`,
-   `Client_Reconfirm_Key`). An `ohttp-key` problem uses up the request's
-   `CanReseal` fact: a request is re-sealed or given up, not both.
+5. adds the key change and the `ohttp-key` problem, which the full model
+   leaves out. An `ohttp-key` problem uses up the request's `CanReseal`
+   fact: a request is re-sealed or given up, not both.
 
 The other rules are the full model's, less the facts and action labels that
 only removed rules or full-model lemmas use.
@@ -298,11 +294,10 @@ its reduced counterpart.
   events are unchanged.
 
 Item 5 does not affect this mapping: a full-model trace retires no key, so
-the two key restrictions never apply to it. For the `ohttp-key` rule the
-reduced model is the reference. Adding item 5 to the full model would not
-break its lemmas either: retiring a key only takes away gateway behaviour,
-the problem is a constant the adversary already knows, and a client that
-gives up on an exchange is like one whose answer never came.
+the two key restrictions never apply to it. Adding item 5 to the full model
+would not break its lemmas either: retiring a key only takes away gateway
+behaviour, the problem is a constant the adversary already knows, and a
+client that gives up on an exchange is like one whose answer never came.
 
 ## Proof strategy
 
@@ -423,8 +418,7 @@ window when sent, so it never runs, whatever happens to the wall clock.
   ([draft-connolly-cfrg-xwing-kem](https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/)).
 - Receipts (OE §8), E2EE v1 and v2, and the implementation. Reviews compare
   this model with the spec, not with code.
-- Keyset expiry (`not_after`), and more than one key change. The full
-  model has no key change; the reduced model has one.
+- Keyset expiry (`not_after`) and more than one key change.
 - The non-chunked form (`message/ohttp-req`).
 - **IP privacy** (OE §9) as observational equivalence was not attempted.
   In this model a client behind a relay sends nothing straight to the
