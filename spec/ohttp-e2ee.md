@@ -107,8 +107,8 @@ look for them: `GET /.well-known/ohttp-gateway` (RFC 9540 §6) returns an
 The keyset normally lists one gateway key. While the service changes keys, it
 lists both the current and the next, and accepts both. It picks a next key
 whose OHTTP key identifier differs from the current key's. A client seals to
-any gateway key the keyset lists. Announcing the next key before the switch lets
-clients move to it without failed requests.
+any gateway key the keyset lists. Announcing the next key before the switch
+lets clients move to it without failed requests.
 
 All replicas of the service share one gateway key, released by an
 attestation-gated KMS to each attested replica under

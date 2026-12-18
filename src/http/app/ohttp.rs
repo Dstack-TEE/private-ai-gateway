@@ -176,7 +176,7 @@ fn request_form(headers: &HeaderMap) -> Option<Form> {
 
 /// The RFC 9458 `ohttp-key` problem: the request is not sealed to the gateway key.
 fn ohttp_key_problem() -> Response {
-    let body = json!({ "type": PROBLEM_OHTTP_KEY, "title": "key identifier unknown" });
+    let body = json!({ "type": PROBLEM_OHTTP_KEY, "title": "key not accepted" });
     (
         StatusCode::BAD_REQUEST,
         [(header::CONTENT_TYPE, PROBLEM_JSON)],
