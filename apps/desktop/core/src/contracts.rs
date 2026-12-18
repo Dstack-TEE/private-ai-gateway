@@ -705,6 +705,9 @@ pub struct CommandRegistration {
     pub command_path: std::path::PathBuf,
     pub installed: bool,
     pub on_path: bool,
+    /// The system package owns this command and controls its removal.
+    #[serde(default)]
+    pub system_managed: bool,
 }
 
 /// The `pap` command registration the renderer shows, with the error from

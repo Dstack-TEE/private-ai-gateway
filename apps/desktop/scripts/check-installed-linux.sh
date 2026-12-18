@@ -32,6 +32,7 @@ sudo dpkg -i "$deb"
 test "$(dpkg-query -W -f='${Version}' "$package")" = "$(dpkg-deb -f "$deb" Version)"
 test -s /usr/lib/org.dstack.private-ai-proxy/nsh/bundle.nshc
 test -s /usr/lib/org.dstack.private-ai-proxy/nsh/app.json
+/usr/bin/pap --json cli status | jq -e '.installed and .systemManaged' >/dev/null
 node scripts/packaged-sidecars-smoke.mjs /usr/bin
 # Install again over the running app and backend, as later in-app updates do.
 xvfb-run -a dbus-run-session -- node scripts/native-backend-smoke.mjs /usr/bin sudo dpkg -i "$deb"

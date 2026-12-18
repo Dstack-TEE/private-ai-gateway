@@ -377,12 +377,20 @@ export type DownloadEvent = { "event": "Started", "data": { contentLength: numbe
  * A `pap cli status|install|uninstall` result; the desktop shell reads it
  * from the CLI's JSON output.
  */
-export type CommandRegistration = { executable: string, commandPath: string, installed: boolean, onPath: boolean, };
+export type CommandRegistration = { executable: string, commandPath: string, installed: boolean, onPath: boolean,
+/**
+ * The system package owns this command and controls its removal.
+ */
+systemManaged: boolean, };
 /**
  * The `pap` command registration the renderer shows, with the error from
  * the desktop app's automatic registration attempt, if any.
  */
-export type CliRegistration = { startupError?: string, executable: string, commandPath: string, installed: boolean, onPath: boolean, };
+export type CliRegistration = { startupError?: string, executable: string, commandPath: string, installed: boolean, onPath: boolean,
+/**
+ * The system package owns this command and controls its removal.
+ */
+systemManaged: boolean, };
 export type DistributionChannel = "direct" | "macAppStore" | "web";
 /**
  * What this distribution of the app may offer; the renderer hides the rest.

@@ -182,24 +182,39 @@ mod platform {
 
     pub fn status() -> Result<CommandRegistration, String> {
         let executable = current_executable()?;
-        let directory = match managed_system_directory(&executable) {
-            Some(directory) => directory,
-            None => default_directory()?,
+        let (directory, system_managed) = match managed_system_directory(&executable) {
+            Some(directory) => (directory, true),
+            None => (default_directory()?, false),
         };
-        inspect(&executable, &directory, env::var_os("PATH").as_deref())
+        inspect(
+            &executable,
+            &directory,
+            env::var_os("PATH").as_deref(),
+            system_managed,
+        )
     }
 
     pub fn install(directory: Option<PathBuf>) -> Result<CommandRegistration, String> {
         let executable = current_executable()?;
         if directory.is_none() {
             if let Some(directory) = managed_system_directory(&executable) {
-                return inspect(&executable, &directory, env::var_os("PATH").as_deref());
+                return inspect(
+                    &executable,
+                    &directory,
+                    env::var_os("PATH").as_deref(),
+                    true,
+                );
             }
         }
         let directory = prepare_directory(directory)?;
         register_commands(&executable, &directory)?;
 
-        inspect(&executable, &directory, env::var_os("PATH").as_deref())
+        inspect(
+            &executable,
+            &directory,
+            env::var_os("PATH").as_deref(),
+            false,
+        )
     }
 
     pub fn uninstall(directory: Option<PathBuf>) -> Result<CommandRegistration, String> {
@@ -229,13 +244,19 @@ mod platform {
             sync_directory(&directory)?;
         }
 
-        inspect(&executable, &directory, env::var_os("PATH").as_deref())
+        inspect(
+            &executable,
+            &directory,
+            env::var_os("PATH").as_deref(),
+            false,
+        )
     }
 
     fn inspect(
         executable: &Path,
         directory: &Path,
         path_value: Option<&std::ffi::OsStr>,
+        system_managed: bool,
     ) -> Result<CommandRegistration, String> {
         let command_path = directory.join("private-ai-proxy");
         let installed = command_states(executable, directory)?
@@ -248,6 +269,7 @@ mod platform {
             command_path,
             installed,
             on_path: installed && path_contains(directory, path_value),
+            system_managed,
         })
     }
 
@@ -483,6 +505,7 @@ mod platform {
                 &executable,
                 &directory.canonicalize().unwrap(),
                 Some(directory.as_os_str()),
+                false,
             )
             .unwrap();
             assert!(registration.installed);
@@ -655,6 +678,7 @@ mod platform {
             executable: PathBuf::from(path_text(&executable)?),
             command_path: PathBuf::from(path_text(&command_path)?),
             installed,
+            system_managed: false,
             on_path: installed
                 && resolves_from_process_path(&executable)
                 && reject_path_conflict(&executable).is_ok(),

@@ -153,15 +153,18 @@ function CliCommand(): JSX.Element {
     const current = registration();
     if (!current) return "Command registration is unavailable.";
     const directory = parentDirectory(current.commandPath);
+    if (current.systemManaged) return `Managed by the system package at ${directory}.`;
     if (!current.installed) return `Default location: ${directory}`;
     return current.onPath ? `Installed at ${directory}. This app can run pap; your terminal’s PATH may differ.` : `Installed at ${directory}. Add this directory to your terminal’s PATH.`;
   };
   return <View>
     <Row title="pap command" description={description()}>
-      <Button label={ops.busy() ? "Working…" : registration()?.installed ? "Remove" : "Install"} loading={ops.busy()} disabled={ops.busy() || !registration()} onPress={() => void ops.run(async () => {
-        const current = registration();
-        if (current) registration.set(await api.setCliRegistration(!current.installed));
-      })} />
+      <If when={registration() && !registration()?.systemManaged}>
+        <Button label={ops.busy() ? "Working…" : registration()?.installed ? "Remove" : "Install"} loading={ops.busy()} onPress={() => void ops.run(async () => {
+          const current = registration();
+          if (current) registration.set(await api.setCliRegistration(!current.installed));
+        })} />
+      </If>
     </Row>
     <If when={registration()?.startupError}>{(error) => <Notice tone="warning" text={error()} />}</If>
     <Notice text={ops.error()} />
