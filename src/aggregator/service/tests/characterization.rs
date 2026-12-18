@@ -520,6 +520,7 @@ async fn capture_with_upstream(
         control_post_timeout_ms: Some(2_000),
         sse_keepalive_ms: Some(if case.early { 1 } else { 0 }),
         send_request_features: Some(false),
+        provider_names: Default::default(),
     };
     let mw = Middleware::new(
         PrefixHashKey::new([7; 32]),

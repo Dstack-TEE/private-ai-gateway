@@ -1110,6 +1110,7 @@ fn setup_with_control(
             control_post_timeout_ms: Some(2_000),
             sse_keepalive_ms: None,
             send_request_features: None,
+            provider_names: Default::default(),
         },
     )
     .unwrap();
@@ -2016,6 +2017,7 @@ async fn configured_backend_terminal_receipt(content_type: &'static str, early: 
                 control_post_timeout_ms: Some(2_000),
                 sse_keepalive_ms: Some(if early { 1 } else { 0 }),
                 send_request_features: Some(false),
+                provider_names: Default::default(),
             },
         )
         .unwrap(),

@@ -6,6 +6,7 @@
 //! response, inject cost, post the usage report, and finalize through the
 //! existing receipt/E2EE finalizers.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -31,6 +32,7 @@ use crate::aggregator::service::{
     MiddlewareForwardResult, MiddlewareReceiptDraft, MiddlewareReceiptJournal, ReceiptOwner,
     ServiceError, ServiceResponseStream, UpstreamVerificationError,
 };
+use crate::aggregator::upstream_config::UpstreamProvider;
 
 use super::cache_salt::CacheSaltKey;
 use super::control::ControlClient;
@@ -97,11 +99,13 @@ struct OutcomeCtx<'a> {
 }
 
 /// Run the completion flow and produce the client response.
+#[allow(clippy::too_many_arguments)]
 pub async fn run(
     control: &ControlClient,
     service: &Arc<AciService>,
     sse_keepalive_ms: Option<u64>,
     send_request_features: bool,
+    provider_names: &BTreeMap<String, Vec<UpstreamProvider>>,
     prefix_hash_key: &PrefixHashKey,
     cache_salt_key: &CacheSaltKey,
     input: CompletionInput,
@@ -112,6 +116,7 @@ pub async fn run(
         service,
         sse_keepalive_ms,
         send_request_features,
+        provider_names,
         prefix_hash_key,
         cache_salt_key,
         input,
@@ -127,6 +132,7 @@ async fn run_inner(
     service: &Arc<AciService>,
     sse_keepalive_ms: Option<u64>,
     send_request_features: bool,
+    provider_names: &BTreeMap<String, Vec<UpstreamProvider>>,
     prefix_hash_key: &PrefixHashKey,
     cache_salt_key: &CacheSaltKey,
     input: CompletionInput,
@@ -339,7 +345,21 @@ async fn run_inner(
         return finalize_generated(status, body, &[], e2ee, outcome_ctx);
     }
 
-    let candidates = drop_conflicting_route_twins(consult.candidates.clone().unwrap_or_default());
+    let mut candidates =
+        drop_conflicting_route_twins(consult.candidates.clone().unwrap_or_default());
+    // None left takes the `model_not_found` exit below.
+    if let Some(allowed) = only_providers(provider_names, provider) {
+        candidates.retain(|candidate| {
+            let keep = service
+                .upstream()
+                .route_provider(&candidate.route_id)
+                .is_some_and(|provider| allowed.contains(&provider));
+            if !keep {
+                tracing::warn!(route_id = %candidate.route_id, "dropped a candidate outside provider.only");
+            }
+            keep
+        });
+    }
     // Shape one body per candidate (typed per-route contract).
     let shaped = match build_candidates(
         &params,
@@ -989,6 +1009,26 @@ async fn run_inner(
             service_error_response(outcome_ctx, err, e2ee)
         }
     }
+}
+
+/// The providers `provider.only` allows, or `None` when it is absent, malformed
+/// or lists a name the configuration does not state: the control plane decides.
+fn only_providers(
+    names: &BTreeMap<String, Vec<UpstreamProvider>>,
+    provider: Option<&Value>,
+) -> Option<Vec<UpstreamProvider>> {
+    let mut allowed = None;
+    for name in provider?.get("only")?.as_array()? {
+        // Normalized as the control plane does, which also ignores an empty
+        // name, so a spelling cannot skip the check.
+        let name = name.as_str()?.trim().to_lowercase();
+        if !name.is_empty() {
+            allowed
+                .get_or_insert_with(Vec::new)
+                .extend(names.get(&name)?);
+        }
+    }
+    allowed
 }
 
 /// Enforce at the consult boundary what the selected-format lookups below

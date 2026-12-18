@@ -40,9 +40,11 @@ pub use config::MiddlewareConfig;
 pub use control::{hash_api_key, ControlClient};
 pub use request_features::PrefixHashKey;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::aggregator::service::AciService;
+use crate::aggregator::upstream_config::UpstreamProvider;
 use errors::Surface;
 
 /// Validate buffered JSON metadata and return its upstream allowlist, when applicable.
@@ -92,6 +94,8 @@ pub struct Middleware {
     sse_keepalive_ms: Option<u64>,
     /// See `MiddlewareConfig::send_request_features`; `None` means on.
     send_request_features: bool,
+    /// See `MiddlewareConfig::provider_names`.
+    provider_names: BTreeMap<String, Vec<UpstreamProvider>>,
     /// Keys the consult `prefixHash`; see `request_features::PrefixHashKey`.
     prefix_hash_key: PrefixHashKey,
     cache_salt_key: CacheSaltKey,
@@ -107,6 +111,7 @@ impl Middleware {
             control: ControlClient::new(config)?,
             sse_keepalive_ms: config.sse_keepalive_ms,
             send_request_features: config.send_request_features.unwrap_or(true),
+            provider_names: config.provider_names.clone(),
             prefix_hash_key,
             cache_salt_key,
         })
@@ -200,6 +205,7 @@ impl Middleware {
             service,
             self.sse_keepalive_ms,
             self.send_request_features,
+            &self.provider_names,
             &self.prefix_hash_key,
             &self.cache_salt_key,
             input,
@@ -259,6 +265,7 @@ mod tests {
             control_post_timeout_ms: Some(2_000),
             sse_keepalive_ms: None,
             send_request_features: None,
+            provider_names: Default::default(),
         })
         .unwrap();
 
@@ -285,6 +292,7 @@ mod tests {
             control_post_timeout_ms: Some(200),
             sse_keepalive_ms: None,
             send_request_features: None,
+            provider_names: Default::default(),
         })
         .unwrap();
 

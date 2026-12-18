@@ -752,6 +752,7 @@ fn middleware(control_url: String) -> Middleware {
         control_post_timeout_ms: Some(2_000),
         sse_keepalive_ms: None,
         send_request_features: None,
+        provider_names: Default::default(),
     })
     .unwrap()
 }
@@ -4206,6 +4207,7 @@ async fn send_request_features_off_restores_the_featureless_pre_body() {
         control_post_timeout_ms: Some(2_000),
         sse_keepalive_ms: None,
         send_request_features: Some(false),
+        provider_names: Default::default(),
     })
     .unwrap();
     let service = build_service();
@@ -4492,6 +4494,7 @@ fn middleware_with_keepalive(control_url: String, ms: u64) -> Middleware {
         control_post_timeout_ms: Some(2_000),
         sse_keepalive_ms: Some(ms),
         send_request_features: None,
+        provider_names: Default::default(),
     })
     .unwrap()
 }
@@ -7052,4 +7055,73 @@ async fn buffered_native_endpoints_require_explicit_opt_in() {
         assert_eq!(body["error"]["type"], "model_not_found");
     }
     assert!(requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn provider_only_is_held_against_the_candidates_the_control_plane_returns() {
+    use private_ai_gateway::aggregator::upstream_config::UpstreamProvider;
+
+    // The control plane always lists `other` first.
+    for (only, status, served) in [
+        (json!(["alpha"]), 200, Some("direct:gpt-test")),
+        (json!([" Alpha ", ""]), 200, Some("direct:gpt-test")),
+        (json!(["beta"]), 404, None),
+        (json!(["empty"]), 404, None),
+        (json!([""]), 200, Some("other:gpt-test")),
+        // A name the configuration does not state is the control plane's.
+        (json!(["alpha", "gamma"]), 200, Some("other:gpt-test")),
+    ] {
+        let mut router = ModelRouterBackend::new("provider-router");
+        let mut reached = HashMap::new();
+        for (route_id, provider) in [
+            ("other:gpt-test", UpstreamProvider::Tinfoil),
+            ("direct:gpt-test", UpstreamProvider::PhalaDirect),
+        ] {
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            reached.insert(route_id, requests.clone());
+            let upstream = RecordingUpstream {
+                format: ProviderFormat::Openai,
+                requests,
+                status: 200,
+                body: br#"{"id":"u","object":"chat.completion","model":"m","choices":[]}"#.to_vec(),
+                content_type: "application/json",
+            };
+            router
+                .add_route(
+                    ModelRoute::new("gpt-test", "actual-model", Arc::new(upstream), route_id)
+                        .unwrap()
+                        .with_provider(provider),
+                )
+                .unwrap();
+        }
+        let control_url = spawn_control(
+            200,
+            json!({"allow": true, "candidates": [
+                {"routeId": "other:gpt-test", "format": "openai"},
+                {"routeId": "direct:gpt-test", "format": "openai"},
+            ]}),
+        )
+        .await;
+        let config = serde_json::from_value(json!({
+            "control_url": control_url,
+            "provider_names": {"alpha": ["phala-direct"], "beta": ["near-ai"], "empty": []},
+        }))
+        .unwrap();
+        let mut input = chat_input();
+        input.params["provider"] = json!({ "only": only });
+        input.received_body = serde_json::to_vec(&input.params).unwrap().into();
+        let response = new_middleware(&config)
+            .unwrap()
+            .handle_completion(&build_service_with_backend(Arc::new(router)), input)
+            .await;
+        assert_eq!(response.status(), status, "{only}");
+        for (route_id, requests) in &reached {
+            let expected = usize::from(served == Some(*route_id));
+            assert_eq!(
+                requests.lock().unwrap().len(),
+                expected,
+                "{only} {route_id}"
+            );
+        }
+    }
 }

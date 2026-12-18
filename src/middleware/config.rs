@@ -4,7 +4,11 @@
 //! present, the gateway consults the control plane directly over HTTP, in
 //! process, with no Unix-domain-socket hop.
 
+use std::collections::BTreeMap;
+
 use serde::Deserialize;
+
+use crate::aggregator::upstream_config::UpstreamProvider;
 
 /// Middleware settings. `control_url` is required; the rest fall back
 /// to the defaults documented in the configuration reference.
@@ -50,4 +54,9 @@ pub struct MiddlewareConfig {
     /// byte-for-byte — the rollback lever if extraction ever misbehaves.
     #[serde(default)]
     pub send_request_features: Option<bool>,
+    /// The upstream providers each `provider.only` name stands for. Keys are
+    /// lowercase. When a request's `only` lists nothing but these names, the
+    /// gateway drops candidates of any other provider.
+    #[serde(default)]
+    pub provider_names: BTreeMap<String, Vec<UpstreamProvider>>,
 }

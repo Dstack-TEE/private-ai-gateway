@@ -68,6 +68,7 @@ fn configured_backend_protocol_comes_from_provider_and_wire_operation() {
                 UpstreamConfigManager::load(&path, runtime_options(UpstreamVerifierMode::None))
                     .unwrap();
             let backend = manager.backend();
+            assert_eq!(backend.route_provider("protocol:public"), Some(provider));
             for (operation, protocol) in [
                 (Endpoint::ChatComplete, Some(SseProtocol::OpenaiChat)),
                 (Endpoint::Messages, messages_protocol),

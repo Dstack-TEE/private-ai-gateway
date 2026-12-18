@@ -6,7 +6,7 @@ use std::sync::{Arc, RwLock};
 use async_trait::async_trait;
 use serde_json::json;
 
-use super::ConfiguredUpstreams;
+use super::{ConfiguredUpstreams, UpstreamProvider};
 use crate::aci::receipt::{UpstreamVerifiedEvent, VerificationFailure, VerificationResult};
 use crate::aci::upstream::{
     PreparedUpstreamRequest, SseProtocol, UpstreamBackend, UpstreamError, UpstreamRequest,
@@ -102,6 +102,10 @@ impl UpstreamBackend for DynamicUpstreamBackend {
 
     fn prepare(&self, req: UpstreamRequest) -> Result<PreparedUpstreamRequest, UpstreamError> {
         self.backend().prepare(req)
+    }
+
+    fn route_provider(&self, route_id: &str) -> Option<UpstreamProvider> {
+        self.backend().route_provider(route_id)
     }
 
     fn requires_verified_binding(&self, req: &PreparedUpstreamRequest) -> bool {

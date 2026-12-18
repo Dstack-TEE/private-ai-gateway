@@ -2588,6 +2588,7 @@ async fn chutes_responses_route_decodes_and_bills_the_responses_protocol() {
             control_post_timeout_ms: Some(2000),
             sse_keepalive_ms: Some(0),
             send_request_features: Some(false),
+            provider_names: Default::default(),
         },
     )
     .unwrap();

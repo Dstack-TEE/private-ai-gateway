@@ -12,6 +12,7 @@ use super::{
     UpstreamRequest, UpstreamResponse, UpstreamStreamResponse,
 };
 use crate::aci::receipt::UpstreamVerifiedEvent;
+use crate::aggregator::upstream_config::UpstreamProvider;
 use crate::endpoint::Endpoint;
 
 pub struct ModelRoute {
@@ -34,6 +35,8 @@ pub struct ModelRoute {
     /// means unclassified and therefore ineligible for requests constrained by
     /// `provider.aci_verified`. See [`PreparedUpstreamRequest::is_tee`].
     pub is_tee: Option<bool>,
+    /// The configured provider of this route's upstream, when stated.
+    pub provider: Option<UpstreamProvider>,
 }
 
 impl ModelRoute {
@@ -71,6 +74,7 @@ impl ModelRoute {
             streaming_usage: None,
             cache_salt_field: None,
             is_tee: None,
+            provider: None,
         })
     }
 
@@ -104,6 +108,11 @@ impl ModelRoute {
     /// Classify whether this route's provider is attested (TEE).
     pub fn with_is_tee(mut self, is_tee: Option<bool>) -> Self {
         self.is_tee = is_tee;
+        self
+    }
+
+    pub fn with_provider(mut self, provider: UpstreamProvider) -> Self {
+        self.provider = Some(provider);
         self
     }
 }
@@ -183,6 +192,10 @@ impl UpstreamBackend for ModelRouterBackend {
 
     fn url_origin(&self) -> Option<&str> {
         None
+    }
+
+    fn route_provider(&self, route_id: &str) -> Option<UpstreamProvider> {
+        self.routes.get(route_id)?.provider
     }
 
     fn prepare(&self, req: UpstreamRequest) -> Result<PreparedUpstreamRequest, UpstreamError> {
