@@ -1658,6 +1658,44 @@ async fn a_relay_request_carries_exactly_one_credential() {
 }
 
 #[tokio::test]
+async fn relay_headers_without_an_outer_credential_are_ignored() {
+    let h = harness();
+    let body = br#"{"model":"tee/model","messages":[]}"#;
+    let mut inner = Inner::post_json("/v1/chat/completions", body);
+    inner
+        .headers
+        .push(("authorization", "Bearer client-key".to_string()));
+    let sealed = seal(&h.app, &inner.encode()).await;
+    // Relay headers that match nothing in the seal, and no outer credential.
+    let response = h
+        .app
+        .clone()
+        .oneshot(
+            Request::post(GATEWAY)
+                .header("host", HOST)
+                .header("content-type", CHUNKED)
+                .header("e2ee-model", "tee/other")
+                .header("e2ee-path", "/v1/embeddings")
+                .body(Body::from(sealed.bytes))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()["content-type"],
+        "message/ohttp-chunked-res"
+    );
+    let opened = open(&sealed.client, response).await;
+    assert_eq!(opened.status, 200);
+    assert_eq!(opened.body, CHAT);
+    assert_eq!(
+        h.received.lock().unwrap().as_slice(),
+        [serde_json::from_slice::<Value>(body).unwrap()]
+    );
+}
+
+#[tokio::test]
 async fn a_relay_key_reaches_only_the_inference_endpoints() {
     let h = harness();
     let chat = br#"{"model":"tee/model","messages":[]}"#;
