@@ -68,6 +68,9 @@ export type {
 export { createE2eeFetch, E2eeError, E2EE_V2_1_X25519 } from './e2ee.js';
 export type { E2eeFetch, E2eeFetchOptions } from './e2ee.js';
 
+// OHTTP E2EE (E2EE v3) key algo, for the id-6 binding; the client is `@phala/aci-verifier/ohttp`
+export { OHTTP_KEY_ALGO } from './ohttp/algo.js';
+
 // Errors
 export { AciError, AciFormatError } from './errors.js';
 

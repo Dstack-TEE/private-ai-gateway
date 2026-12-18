@@ -18,6 +18,7 @@ import { verifyReceipt, checkRequestBodyHash, checkResponseBodyHash, findEvent }
 import { computeSessionId, checkSessionApiVersion, checkSessionEvidence } from './session.js';
 import { AciError } from './errors.js';
 import { E2EE_V2_1_X25519 } from './e2ee.js';
+import { OHTTP_KEY_ALGO } from './ohttp/algo.js';
 import { DEFAULT_ARTIFACT_TIMEOUT_MS, readAciJson, timedFetch } from './attestation-http.js';
 import type {
   AttestationReport,
@@ -60,8 +61,13 @@ export interface ReportTranscript {
   channel?: ChannelBinding;
 }
 
-/** How this client's channel is bound to the attested keyset (§9.1(6)). */
-export type ChannelBinding = { observedSpkiSha256: string; host?: string } | { e2ee: string };
+/**
+ * How this client's channel is bound to the attested keyset (§9.1(6)). For
+ * OHTTP E2EE, `publicKey` is the hex key configuration requests are sealed to.
+ */
+export type ChannelBinding =
+  | { observedSpkiSha256: string; host?: string }
+  | { e2ee: string; publicKey?: string };
 
 export interface TranscriptOptions {
   /**
@@ -83,10 +89,11 @@ export interface TranscriptOptions {
   online?: boolean;
   /**
    * How this client's channel is bound to the attested keyset (§9.1(6)):
-   * the TLS leaf SPKI the caller's own stack observed, or E2EE v2.1
-   * (`{ e2ee: E2EE_V2_1_X25519 }`) for a client that cannot observe TLS, such
-   * as one behind a relay. The E2EE binding needs `acceptedComposeHashes` and
-   * holds only for requests sent through `createE2eeFetch`.
+   * the TLS leaf SPKI the caller's own stack observed, or E2EE for a client
+   * that cannot observe TLS, such as one behind a relay: v2.1
+   * (`{ e2ee: E2EE_V2_1_X25519 }`, holds only for requests sent through
+   * `createE2eeFetch`) or OHTTP (`{ e2ee: OHTTP_KEY_ALGO, publicKey }`). An
+   * E2EE binding needs `acceptedComposeHashes`.
    */
   channel?: ChannelBinding;
   /**
@@ -393,10 +400,10 @@ function channelLine(
       return line(ID_TITLES, 'id-6', 'fail', 'no decoded keyset to match the channel against (see id-2)');
     }
     if ('e2ee' in channel) {
-      // Only v2.1 binds the request to the key it is encrypted to, and only a
-      // pinned release makes that key one the caller chose (§1.1).
-      if (channel.e2ee !== E2EE_V2_1_X25519) {
-        return line(ID_TITLES, 'id-6', 'fail', `channel.e2ee must be ${E2EE_V2_1_X25519} (§1.1)`);
+      // Only v2.1 and OHTTP bind the request to the key it is encrypted to, and
+      // only a pinned release makes that key one the caller chose (§1.1).
+      if (channel.e2ee !== E2EE_V2_1_X25519 && channel.e2ee !== OHTTP_KEY_ALGO) {
+        return line(ID_TITLES, 'id-6', 'fail', `channel.e2ee must be ${E2EE_V2_1_X25519} or ${OHTTP_KEY_ALGO} (§1.1)`);
       }
       if ((options.acceptedComposeHashes ?? []).length === 0) {
         return line(
@@ -407,6 +414,13 @@ function channelLine(
         );
       }
       const entries = Array.isArray(keyset.e2ee_public_keys) ? keyset.e2ee_public_keys : [];
+      if (channel.e2ee === OHTTP_KEY_ALGO) {
+        const sealedTo = channel.publicKey?.toLowerCase();
+        const key = entries.find((entry) => entry?.algo === OHTTP_KEY_ALGO && entry.public_key.toLowerCase() === sealedTo);
+        return key
+          ? line(ID_TITLES, 'id-6', 'pass', `OHTTP gateway key ${key.key_id} is in the attested keyset; the binding holds for requests sealed to it`)
+          : line(ID_TITLES, 'id-6', 'fail', 'the attested keyset does not list the OHTTP key configuration the requests are sealed to (§1.1)');
+      }
       const key = entries.find((entry) => entry?.algo === channel.e2ee);
       return key
         ? line(
