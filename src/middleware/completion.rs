@@ -293,7 +293,10 @@ async fn run_inner(
         .await
     {
         Ok(consult) => consult,
-        Err(AlreadySeen) => return errors::replay_detected(),
+        Err(AlreadySeen) => {
+            tracing::info!(request_id = %request_id, "sealed request refused: already seen");
+            return errors::replay_detected();
+        }
     };
 
     let mut meter = Meter {

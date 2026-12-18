@@ -221,9 +221,13 @@ and proxies to pass each chunk on as it arrives. A relay that holds the API
 key receives the form described in §5.2 instead.
 
 The sealed content is the Binary HTTP response the API produced: the real
-status, the response headers (including `X-Receipt-Id` and `x-request-id`),
-and the body. The response is sealed to a key derived from the request and a
-fresh response nonce, so only the client that sent the request can open it.
+status, the response headers, and the body. The headers include
+`X-Receipt-Id` and the request id: `x-request-id`, or `request-id` on
+`/v1/messages` and `x-typesafe-request-id` on `/v1/systemone`. A sealed
+refusal the gateway makes before the API sees the request uses `x-request-id`.
+
+The response is sealed to a key derived from the request and a fresh response
+nonce, so only the client that sent the request can open it.
 
 Because that key derives only from the request's HPKE context, a client can
 hand the secret it exported from that context, together with the request's
