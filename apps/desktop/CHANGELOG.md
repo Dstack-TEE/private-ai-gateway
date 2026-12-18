@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.16.0-beta.1](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.15.0...desktop-v0.16.0-beta.1) (2026-12-18)
+
+
+### Features
+
+* **desktop:** migrate Private AI Proxy desktop and web UI to Native Shell ([#856](https://github.com/Dstack-TEE/private-ai-gateway/issues/856)) ([5c0ac4e](https://github.com/Dstack-TEE/private-ai-gateway/commit/5c0ac4e18f720ab859ccc43170d468fdf5ec7aa5))
+
+
+### Bug Fixes
+
+* **desktop:** show balances and totals in cents, sub-dollar amounts to four significant digits ([#844](https://github.com/Dstack-TEE/private-ai-gateway/issues/844)) ([be16f4c](https://github.com/Dstack-TEE/private-ai-gateway/commit/be16f4cf87c8f8deb9475e2b8a51358e4ad78402))
+* **desktop:** wait for a service failure before offering startup recovery ([#862](https://github.com/Dstack-TEE/private-ai-gateway/issues/862)) ([4640d41](https://github.com/Dstack-TEE/private-ai-gateway/commit/4640d419fcceef83fc78adc5bd2c569c7fa053f1))
+
 ## [0.15.0](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.14.0...desktop-v0.15.0) (2026-12-12)
 
 This release covers every change since 0.14.0, including 0.15.0-beta.1.

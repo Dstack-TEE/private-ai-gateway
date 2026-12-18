@@ -19,6 +19,16 @@
         },
         {
           "type": "json",
+          "path": "nsh.json",
+          "jsonpath": "$.dependencies['pap-host'].version"
+        },
+        {
+          "type": "json",
+          "path": "nsh.lock",
+          "jsonpath": "$.packages[?(@.name == 'pap-host')].version"
+        },
+        {
+          "type": "json",
           "path": "src-tauri/tauri.conf.json",
           "jsonpath": "$.version"
         },
