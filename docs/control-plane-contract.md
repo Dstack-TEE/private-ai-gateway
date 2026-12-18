@@ -14,14 +14,15 @@ control-plane request includes `Authorization: Bearer <token>`.
 For an inference request, the gateway:
 
 1. Parses and, when needed, decrypts the client body.
-2. Calls `POST /consult/pre` before any provider request.
-3. Shapes one upstream request per returned candidate.
-4. Tries the candidates in order and finalizes the client response.
-5. Calls `POST /consult/post` for admitted attempts and reportable request
+2. For a sealed OHTTP request, calls `POST /seen-requests` to record it as seen.
+3. Calls `POST /consult/pre` before any provider request.
+4. Shapes one upstream request per returned candidate.
+5. Tries the candidates in order and finalizes the client response.
+6. Calls `POST /consult/post` for admitted attempts and reportable request
    outcomes, including failures and client cancellation.
 
-The pre-consult fails closed, so a control-plane outage denies every inference
-request. Run the control plane close to the gateway and make it highly
+The seen-request call and the pre-consult fail closed, so a control-plane outage
+denies every inference request. Run the control plane close to the gateway and make it highly
 available. The post-consult is best effort because the client response may
 already have been served.
 
