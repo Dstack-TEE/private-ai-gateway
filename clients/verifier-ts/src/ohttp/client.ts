@@ -272,30 +272,24 @@ export function createOhttpFetch(options: OhttpFetchOptions): OhttpClient {
     const outerInit: RequestInit = { ...init, signal: request.signal };
     const hold: Hold = (status, headers) =>
       options.holdUntilFinal === true || (status === 400 && mediaType(headers) === PROBLEM_JSON);
-    let key = await confirmed();
-    for (let keyRetried = false; ; keyRetried = true) {
-      const sealingKey = key;
-      const response = await send(
-        channel,
-        (date) => {
-          const headers = new Headers(prepared.inner.headers);
-          headers.set('date', date);
-          return sealRequest(sealingKey, { ...prepared.inner, headers });
-        },
-        prepared.outer,
-        outerInit,
-        hold,
-        clock,
-      );
-      if (response !== 'ohttp-key') return response;
-      // §7: the problem is unsealed, so anyone on the path can forge it to have a
-      // held-back request run twice: resend only if the key is really gone.
-      if (keyRetried) throw new OhttpError('ohttp-key', 'the gateway refused the request key twice');
-      key = await reconfirm(key);
-      if (key.lists(sealingKey.key.hex)) {
-        throw new OhttpError('ohttp-key', 'the gateway refused a key its attested keyset still lists; the request may still run, so it was not resent');
-      }
-    }
+    const key = await confirmed();
+    const response = await send(
+      channel,
+      (date) => {
+        const headers = new Headers(prepared.inner.headers);
+        headers.set('date', date);
+        return sealRequest(key, { ...prepared.inner, headers });
+      },
+      prepared.outer,
+      outerInit,
+      hold,
+      clock,
+    );
+    if (response !== 'ohttp-key') return response;
+    // §7: the problem is unsealed, so anyone on the path can fake it to make a
+    // held-back request run twice. Never resend; confirm again for later requests.
+    reconfirm(key).catch(() => {});
+    throw new OhttpError('ohttp-key', 'the gateway refused the request key; the request may still run, so it was not resent');
   };
 
   return {
