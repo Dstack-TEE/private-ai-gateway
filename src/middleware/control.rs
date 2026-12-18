@@ -49,13 +49,6 @@ pub struct CatalogResponse {
     pub cache_control: Option<Vec<u8>>,
 }
 
-/// The control plane's answer to a replay claim.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReplayClaim {
-    Accepted,
-    AlreadySeen,
-}
-
 #[derive(Clone)]
 pub struct ControlClient {
     client: reqwest::Client,
@@ -225,13 +218,14 @@ impl ControlClient {
     }
 
     /// Claim a sealed request's replay id in the record all replicas share:
-    /// `200` accepts it, `409` means it was already accepted. Anything else is
-    /// an error. Sent once, never retried: a repeated claim reads as a replay.
+    /// `200` accepts it (`true`), `409` means it was already accepted (`false`).
+    /// Anything else is an error. Sent once, never retried: a repeated claim
+    /// reads as a replay.
     pub async fn claim_replay(
         &self,
         replay_id: &str,
         expires_at: u64,
-    ) -> Result<ReplayClaim, ControlError> {
+    ) -> Result<bool, ControlError> {
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
         struct Body<'a> {
@@ -249,8 +243,8 @@ impl ControlClient {
             .await
             .map_err(|err| ControlError(err.to_string()))?;
         match response.status().as_u16() {
-            200 => Ok(ReplayClaim::Accepted),
-            409 => Ok(ReplayClaim::AlreadySeen),
+            200 => Ok(true),
+            409 => Ok(false),
             status => Err(ControlError(format!("replay claim returned {status}"))),
         }
     }

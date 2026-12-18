@@ -239,8 +239,7 @@ fn build_router_inner(
         sealed: true,
         ..state.clone()
     });
-    let gateway = ohttp::OhttpGateway::new(key, &state, sealed_api);
-    api.merge(gateway.router(state))
+    api.merge(ohttp::router(key, &state, sealed_api))
 }
 
 /// The API routes, with the layers every API response gets.

@@ -394,10 +394,9 @@ A conformant client:
     treats the exchange as failed and does not resend it: resending would let
     someone on the path who held back the first request make it run twice;
 - on an `ohttp-key` problem (§4.3), treats the exchange as failed and never
-  resends it. It fetches and confirms the key again (§2.2) for its later
-  requests. The problem is not sealed, so anyone on the path can fake it: they
-  can let a request run just before a key change, hold back the answer, and
-  fake the problem after the change, and a resend would run it twice;
+  resends it. The problem is not sealed, so anyone on the path can fake it:
+  they can let a request run just before a key change, hold back the answer,
+  and fake the problem after the change, and a resend would run it twice;
 - accepts a response only when it authenticates in full, which in the chunked
   form means up to its final chunk. A stream that ends without it has failed,
   and the client does not act on any part of it, such as a tool call;

@@ -32,7 +32,7 @@ use super::{stamp_aci_headers, AppState, MAX_REQUEST_BODY_BYTES};
 use crate::aci::ohttp::{OhttpGatewayKey, OHTTP_REQUEST_HEADER_LEN};
 use crate::aggregator::service::{AciService, OhttpDateOutsideWindow};
 use crate::middleware::errors::{error_response, error_type, Surface};
-use crate::middleware::{apply_request_id_header, audio, image_edits, Middleware, ReplayClaim};
+use crate::middleware::{apply_request_id_header, audio, image_edits, Middleware};
 
 /// Where the gateway serves requests and its key configurations (RFC 9540).
 pub const OHTTP_GATEWAY_PATH: &str = "/.well-known/ohttp-gateway";
@@ -71,7 +71,7 @@ const CONNECTION_FIELDS: [&str; 6] = [
 ];
 
 /// The gateway: its key, and the API router that serves decrypted requests.
-pub(super) struct OhttpGateway {
+struct OhttpGateway {
     service: Arc<AciService>,
     middleware: Option<Arc<Middleware>>,
     /// The API router for decrypted requests, built with `AppState::sealed`.
@@ -82,35 +82,31 @@ pub(super) struct OhttpGateway {
     key_list: Bytes,
 }
 
-impl OhttpGateway {
-    pub(super) fn new(key: &OhttpGatewayKey, state: &AppState, api: Router) -> Self {
-        // RFC 9458 §3.2: each configuration behind a 2-byte length.
-        let config = key.encoded_config();
-        let length = u16::try_from(config.len()).expect("an OHTTP key configuration fits u16");
-        let mut key_list = length.to_be_bytes().to_vec();
-        key_list.extend_from_slice(config);
-        Self {
-            service: state.service.clone(),
-            middleware: state.middleware.clone(),
-            api,
-            server: key.server(),
-            request_header: key.request_header(),
-            enc_len: key.enc_len(),
-            key_list: key_list.into(),
-        }
-    }
-
-    /// The gateway route, with the same CORS and ACI headers as the API.
-    pub(super) fn router(self, state: AppState) -> Router {
-        Router::new()
-            .route(OHTTP_GATEWAY_PATH, get(key_configs).post(gateway))
-            .with_state(Arc::new(self))
-            .layer(CorsLayer::permissive())
-            .layer(axum::middleware::from_fn_with_state(
-                state,
-                super::aci_headers_middleware,
-            ))
-    }
+/// The gateway route for `key`, serving decrypted requests through `api`, with
+/// the same CORS and ACI headers as the API.
+pub(super) fn router(key: &OhttpGatewayKey, state: &AppState, api: Router) -> Router {
+    // RFC 9458 §3.2: each configuration behind a 2-byte length.
+    let config = key.encoded_config();
+    let length = u16::try_from(config.len()).expect("an OHTTP key configuration fits u16");
+    let mut key_list = length.to_be_bytes().to_vec();
+    key_list.extend_from_slice(config);
+    let shared = OhttpGateway {
+        service: state.service.clone(),
+        middleware: state.middleware.clone(),
+        api,
+        server: key.server(),
+        request_header: key.request_header(),
+        enc_len: key.enc_len(),
+        key_list: key_list.into(),
+    };
+    Router::new()
+        .route(OHTTP_GATEWAY_PATH, get(key_configs).post(gateway))
+        .with_state(Arc::new(shared))
+        .layer(CorsLayer::permissive())
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            super::aci_headers_middleware,
+        ))
 }
 
 /// `GET`: the `application/ohttp-keys` list (RFC 9458 §3.2).
@@ -327,8 +323,8 @@ impl OhttpGateway {
                 .claim_replay(&hex::encode(replay_id), expires_at)
                 .await
             {
-                Ok(ReplayClaim::Accepted) => {}
-                Ok(ReplayClaim::AlreadySeen) => return self.replay_refusal(),
+                Ok(true) => {}
+                Ok(false) => return self.replay_refusal(),
                 Err(err) => {
                     tracing::error!(error = %err, "control-plane replay claim failed");
                     return self.sealed_error(

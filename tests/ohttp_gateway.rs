@@ -466,6 +466,21 @@ async fn exchange(app: &Router, inner: &Inner<'_>) -> Opened {
     exchange_on(app, HOST, inner).await
 }
 
+/// Seal an encoded inner request in the non-chunked form, post it, and open
+/// the response.
+async fn exchange_whole(app: &Router, inner: Vec<u8>) -> Opened {
+    let (sealed, client) = ohttp::ClientRequest::from_encoded_config_list(&key_list(app).await)
+        .unwrap()
+        .encapsulate(&inner)
+        .unwrap();
+    drop(inner);
+    let response = post(app, HOST, WHOLE, sealed).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["content-type"], "message/ohttp-res");
+    let wire = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    Opened::parse(&client.decapsulate(&wire).unwrap())
+}
+
 fn receipt_event(service: &AciService, receipt_id: &str, kind: &str) -> Value {
     service
         .get_receipt_by_receipt_id(receipt_id)
@@ -484,13 +499,8 @@ fn receipt_event(service: &AciService, receipt_id: &str, kind: &str) -> Value {
 async fn gateway_key_is_listed_advertised_and_served() {
     let h = harness();
     let list = key_list(&h.app).await;
-    let configs = ohttp::KeyConfig::decode_list(&list).unwrap();
-    assert_eq!(configs.len(), 1);
+    assert_eq!(ohttp::KeyConfig::decode_list(&list).unwrap().len(), 1);
     let config = &list[2..];
-    assert_eq!(
-        usize::from(u16::from_be_bytes([list[0], list[1]])),
-        config.len()
-    );
 
     let response = h
         .app
@@ -627,15 +637,7 @@ async fn whole_form_round_trips() {
     let h = harness();
     let body = br#"{"model":"tee/model","messages":[]}"#;
     let inner = Inner::post_json("/v1/chat/completions", body).encode();
-    let (sealed, client) = ohttp::ClientRequest::from_encoded_config_list(&key_list(&h.app).await)
-        .unwrap()
-        .encapsulate(&inner)
-        .unwrap();
-    let response = post(&h.app, HOST, WHOLE, sealed).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.headers()["content-type"], "message/ohttp-res");
-    let wire = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let opened = Opened::parse(&client.decapsulate(&wire).unwrap());
+    let opened = exchange_whole(&h.app, inner).await;
     assert_eq!(opened.status, 200);
     assert_eq!(opened.body, CHAT);
     assert!(opened.headers.contains_key("x-receipt-id"));
@@ -828,15 +830,7 @@ async fn each_endpoint_keeps_its_own_body_limit_through_the_gateway() {
     let body = vec![b' '; LARGEST];
     let inner = Inner::post_json("/v1/chat/completions", &body).encode();
     drop(body);
-    let (sealed, client) = ohttp::ClientRequest::from_encoded_config_list(&key_list(&h.app).await)
-        .unwrap()
-        .encapsulate(&inner)
-        .unwrap();
-    drop(inner);
-    let response = post(&h.app, HOST, WHOLE, sealed).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let wire = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let opened = Opened::parse(&client.decapsulate(&wire).unwrap());
+    let opened = exchange_whole(&h.app, inner).await;
     assert_eq!(opened.status, 413);
     assert!(opened.json()["error"]["message"]
         .as_str()
