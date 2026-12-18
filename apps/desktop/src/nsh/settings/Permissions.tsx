@@ -2,6 +2,7 @@ import { signal, View } from "nsh";
 import type { JSX } from "nsh";
 import { api, capabilities, refresh, report } from "../session";
 import { Button } from "../ui";
+import { AuthoredError } from "../../shared/lib/error-message";
 import type { AgentAccessStatus, NotificationConfiguration, NotificationPreferences } from "../../shared/contracts";
 import { failure, List, Notice, operation, Row, Toggle } from "./controls";
 
@@ -48,7 +49,7 @@ function Notifications(): JSX.Element {
       await api.saveNotificationSettings({ ...current.preferences, [key]: enabled });
       if (key === "enabled" && enabled && current.permission === "notDetermined") {
         await api.requestNotificationPermission().catch(() => {
-          throw new Error("Notifications are enabled in this app, but system permission could not be requested.");
+          throw new AuthoredError("Notifications are enabled in this app, but system permission could not be requested.");
         });
       }
     } finally {

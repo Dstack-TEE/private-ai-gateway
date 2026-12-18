@@ -1,6 +1,6 @@
 import { View } from "nsh";
 import type { JSX } from "nsh";
-import { capabilities, isWeb, navigate, section, signOut, state } from "./session";
+import { capabilities, isWeb, navigate, page, section, setPanel, signOut, state, status, type Destination } from "./session";
 import { Button, Sheet } from "./ui";
 import { serviceHost } from "../shared/lib/format";
 import { activeProfile, profileIsAvailable } from "../shared/lib/protection";
@@ -13,11 +13,7 @@ import { Privacy } from "./settings/Privacy";
 import { Permissions } from "./settings/Permissions";
 import { About, Advanced } from "./settings/Updates";
 
-/**
- * The dialogs Settings opens, addressed by `navigate("settings", id)` as the
- * original page opened them; `profile-setup` opens the profile editor.
- */
-export const SETTINGS_DIALOGS = [
+const SETTINGS_DIALOGS = [
   { id: "profiles", title: "Profiles" },
   { id: "local-api", title: "Local API settings" },
   { id: "web-ui", title: "Web UI settings" },
@@ -25,11 +21,40 @@ export const SETTINGS_DIALOGS = [
   { id: "privacy", title: "Privacy verification" },
 ] as const;
 
-export type SettingsDialog = (typeof SETTINGS_DIALOGS)[number]["id"];
+function activeDialog() {
+  const id = section() === "profile-setup" ? "profiles" : section();
+  if (id === "web-ui" && !capabilities.webUi) return;
+  if (id === "notifications" && !capabilities.notifications) return;
+  return SETTINGS_DIALOGS.find((entry) => entry.id === id);
+}
 
-function dialogOf(value: string): SettingsDialog | undefined {
-  if (value === "profile-setup") return "profiles";
-  return SETTINGS_DIALOGS.find((entry) => entry.id === value)?.id;
+/** Defer navigation until the editor closes. Both profile commands share one sheet. */
+export function createMenuNavigation() {
+  let pending: Destination | undefined;
+  let pageSheetOpen = false;
+  function registerPageSheet() {
+    const origin = page();
+    pageSheetOpen = true;
+    return () => {
+      pageSheetOpen = false;
+      if (status() === "ready" && page() === origin) resume();
+      else pending = undefined;
+    };
+  }
+  function request(target: Destination) {
+    const dialog = activeDialog();
+    const profiles = target === "profiles" || target === "profile-setup";
+    if (dialog || pageSheetOpen) pending = profiles && dialog?.id === "profiles" ? undefined : target;
+    else if (profiles) setPanel(target);
+    else navigate(target);
+  }
+  function resume() {
+    if (activeDialog() || pageSheetOpen || !pending) return;
+    const target = pending;
+    pending = undefined;
+    request(target);
+  }
+  return { request, resume, registerPageSheet };
 }
 
 function profileSummary(): string {
@@ -49,10 +74,10 @@ export function Settings(): JSX.Element {
 
     <SectionTitle title="Connections" />
     <List>
-      <Link title="Profiles" description={profileSummary()} disabled={state().protection.phase === "starting"} onPress={() => navigate("settings", "profiles")} />
-      <Link title="Local API" description="Listener and client access" onPress={() => navigate("settings", "local-api")} />
+      <Link title="Profiles" description={profileSummary()} disabled={state().protection.phase === "starting"} onPress={() => setPanel("profiles")} />
+      <Link title="Local API" description="Listener and client access" onPress={() => setPanel("local-api")} />
       <If when={capabilities.webUi}>
-        <Link title="Web UI" description={webUiSummary(state().webUi)} onPress={() => navigate("settings", "web-ui")} />
+        <Link title="Web UI" description={webUiSummary(state().webUi)} onPress={() => setPanel("web-ui")} />
       </If>
       <If when={isWeb}>
         <Row title="This browser" description="Signing out ends this browser session. Sign in again with the web UI password."><Button label="Sign Out" onPress={signOut} /></Row>
@@ -62,22 +87,17 @@ export function Settings(): JSX.Element {
     <Advanced />
 
     <View class="mt-5"><About /></View>
-
-    <If when={dialogOf(section())}>
-      {(dialog) => <SettingsDialogFrame id={dialog()} />}
-    </If>
   </View>;
 }
 
-/** The original `AppDialog` as an NSH Dialog: title with a close button, a scrolling body and a Done footer. */
-function SettingsDialogFrame(props: { id: SettingsDialog }): JSX.Element {
-  const close = () => navigate("settings");
-  const title = () => SETTINGS_DIALOGS.find((entry) => entry.id === props.id)?.title ?? "Settings";
-  return <Sheet open title={title()} onClose={close}>
-    <If when={props.id === "profiles"}><Profiles /></If>
-    <If when={props.id === "local-api"}><LocalApi /></If>
-    <If when={props.id === "web-ui"}><WebUi /></If>
-    <If when={props.id === "notifications"}><Permissions /></If>
-    <If when={props.id === "privacy"}><Privacy /></If>
-  </Sheet>;
+export function WorkspaceDialog(): JSX.Element {
+  return <If when={activeDialog()}>
+    {(dialog) => <Sheet open title={dialog().title} onClose={() => setPanel("")}>
+      <If when={dialog().id === "profiles"}><Profiles /></If>
+      <If when={dialog().id === "local-api"}><LocalApi /></If>
+      <If when={dialog().id === "web-ui"}><WebUi /></If>
+      <If when={dialog().id === "notifications"}><Permissions /></If>
+      <If when={dialog().id === "privacy"}><Privacy /></If>
+    </Sheet>}
+  </If>;
 }

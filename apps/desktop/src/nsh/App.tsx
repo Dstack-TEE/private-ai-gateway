@@ -1,25 +1,27 @@
-import { cleanup, colorScheme, Image, mount, Scroll, type JSX, signal, Text, View, windowSize } from "nsh";
-import { Application, currentWindow, Window } from "nsh/desktop";
+import { cleanup, colorScheme, effect, Image, keymap, mount, Scroll, type JSX, signal, Text, View, windowSize } from "nsh";
+import { Application, currentWindow, titleBar, Window } from "nsh/desktop";
 import lightIcon from "./assets/app-icon-light.png";
 import darkIcon from "./assets/app-icon-dark.png";
-import { api, backendUnavailable, initialize, isWeb, navigate, notice, notify, page, pages, refresh, report, retryConnection, signIn, state, status, titles } from "./session";
+import { api, backendUnavailable, startBackend, startingBackend, initialize, isWeb, navigate, notice, notify, page, pages, report, retryConnection, signIn, state, status, titles } from "./session";
 import { Button, Card, Field, Icon, icons, Muted, PressTarget } from "./ui";
+import { PageSheets } from "./ui/Sheet";
 import { ProtectionStatus } from "./pages/protection";
 import { DesktopMenus } from "./menus";
+import { followAgents } from "./pages/agents";
 import { cancelConfirmations } from "./confirm";
 import { Overview } from "./Overview";
 import { Models } from "./Models";
 import { Agents } from "./Agents";
 import { Usage } from "./Usage";
 import { checks, startUpdates } from "./settings/update-state";
-import { Settings } from "./Settings";
+import { createMenuNavigation, Settings, WorkspaceDialog } from "./Settings";
 
 const compact = () => windowSize().width <= 620;
 const sidebarWidth = () => {
   const width = windowSize().width;
   if (width <= 440) return 56;
   if (width <= 620) return 68;
-  return width <= 780 ? 164 : 200;
+  return width <= 780 ? 184 : 200;
 };
 
 const navigationIcons = { overview: icons.layoutGrid, agents: icons.bot, usage: icons.chartNoAxesColumn, models: icons.boxes, settings: icons.settings };
@@ -61,7 +63,7 @@ function Login() {
           <Text class="text-lg font-medium text-foreground">Sign in to Private AI Proxy</Text>
           <Muted text="Enter the web UI password." />
         </View>
-        <Field autoFocus label="Password" value={password()} onChange={password.set} onSubmit={submit} secret />
+        <Field autoFocus disabled={busy()} label="Password" value={password()} onChange={password.set} onSubmit={submit} secret />
         <Button label={busy() ? "Signing in…" : "Sign In"} variant="primary" loading={busy()} onPress={submit} disabled={busy() || !password()} />
         <Text class="text-sm text-muted-foreground">Find the password in the desktop app under Settings › Web UI, or run <Text class="font-mono text-xs">pap web-ui password show</Text>.</Text>
       </View>
@@ -71,8 +73,10 @@ function Login() {
 
 function Navigation() {
   return (
-    <View style={{ width: sidebarWidth() }} class="gap-0.5 border-r border-sidebar-border bg-sidebar px-2 pt-3">
-      <View class="mb-3 mx-1.5"><Brand /></View>
+    <View style={{ width: sidebarWidth() }} class="gap-0.5 border-r border-sidebar-border bg-sidebar px-2">
+      <View desktop={{ windowDrag: true }} class="mb-3 px-1.5" style={{ paddingTop: titleBar().left > 0 ? titleBar().height : 12 }}>
+        <Brand />
+      </View>
       <Each of={pages}>{(item) => (
         <PressTarget onPress={() => navigate(item())} selected={page() === item()} accessibilityLabel={titles[item()]}
           class="h-(--height-nav) flex-row items-center gap-2.5 rounded-(--radius-nav) px-2.5 hover:bg-sidebar-accent"
@@ -92,7 +96,7 @@ function PageContent(props: { children: JSX.Element }) {
         <If when={backendUnavailable()}>
           <Card title="Background service unavailable">
             <Muted text={state().error ?? "Reconnect to refresh the proxy status."} />
-            <Button label="Reconnect" onPress={() => void api.startBackendService().then(refresh).catch(report)} />
+            <Button label="Reconnect" loading={startingBackend()} onPress={() => void startBackend()} />
           </Card>
         </If>
         {props.children}
@@ -104,29 +108,34 @@ function PageContent(props: { children: JSX.Element }) {
 function Workspace() {
   cleanup(startUpdates(api, checks()));
   cleanup(cancelConfirmations);
+  followAgents();
+  const { request, resume, registerPageSheet } = createMenuNavigation();
+  effect(resume);
+  if (isWeb) keymap.bind("mod+,", () => request("settings"));
   if (!isWeb) {
     const win = currentWindow();
-    cleanup(Application.on("reopen", () => win.focus()));
-    cleanup(win.on("closePress", () => {
-      void api.closeWindow?.().catch(report);
-    }));
-    DesktopMenus();
+    DesktopMenus(win, request);
   }
   return (
     <View class="flex-1 flex-row">
       <Navigation />
       <View class="flex-1 bg-background">
-        <View class="h-12 flex-row items-center justify-between gap-2 border-b border-border px-3 md:px-5">
-          <Text class="text-(length:--text-title) font-semibold text-foreground">{titles[page()]}</Text>
-          <If when={page() !== "overview"}><ProtectionStatus /></If>
+        <View desktop={{ windowDrag: true }} class="border-b border-border" style={{ height: titleBar().height || 48, paddingRight: titleBar().right }}>
+          <View class="flex-1 flex-row items-center justify-between gap-2 px-3 md:px-5">
+            <Text role="header" class="text-(length:--text-title) font-semibold text-foreground">{titles[page()]}</Text>
+            <If when={page() !== "overview"}><ProtectionStatus /></If>
+          </View>
         </View>
         <Banner />
-        <If when={page() === "overview"}><PageContent><Overview /></PageContent></If>
-        <If when={page() === "agents"}><PageContent><Agents /></PageContent></If>
-        <If when={page() === "usage"}><PageContent><Usage /></PageContent></If>
-        <If when={page() === "models"}><PageContent><Models /></PageContent></If>
-        <If when={page() === "settings"}><PageContent><Settings /></PageContent></If>
+        <PageSheets.Provider value={registerPageSheet}>
+          <If when={page() === "overview"}><PageContent><Overview /></PageContent></If>
+          <If when={page() === "agents"}><PageContent><Agents /></PageContent></If>
+          <If when={page() === "usage"}><PageContent><Usage /></PageContent></If>
+          <If when={page() === "models"}><PageContent><Models /></PageContent></If>
+          <If when={page() === "settings"}><PageContent><Settings /></PageContent></If>
+        </PageSheets.Provider>
       </View>
+      <WorkspaceDialog />
     </View>
   );
 }
@@ -143,6 +152,16 @@ function Banner() {
 }
 
 function App() {
+  if (!isWeb) {
+    const win = currentWindow();
+    cleanup(Application.on("reopen", () => win.focus()));
+    cleanup(win.on("closePress", () => {
+      if (status() === "ready") void api.closeWindow?.().catch(report);
+      else Application.quit();
+    }));
+    // A login launch may already have hidden the window before startup failed.
+    effect(() => { if (status() === "failed") win.focus(); });
+  }
   let dispose = initialize();
   cleanup(() => dispose());
   const retry = () => {
@@ -151,9 +170,12 @@ function App() {
   };
   return (
     <View class="flex-1 bg-background">
-      <If when={status() !== "ready"}><Banner /></If>
+      <If when={status() !== "ready"}>
+        <If when={!isWeb}><View desktop={{ windowDrag: true }} style={{ height: titleBar().height }} /></If>
+        <Banner />
+      </If>
       <If when={status() === "loading"}><View class="m-auto"><Brand /></View></If>
-      <If when={status() === "failed"}><Button label="Try again" onPress={retry} /></If>
+      <If when={status() === "failed"}><View class="m-auto"><Button label="Try again" onPress={retry} /></View></If>
       <If when={status() === "signIn"}><Login /></If>
       <If when={status() === "ready"}><Workspace /></If>
     </View>

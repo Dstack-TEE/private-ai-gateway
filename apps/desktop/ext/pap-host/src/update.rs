@@ -250,9 +250,7 @@ fn ready(mut info: UpdateInfo, saved: &Pending) -> Result<Value, CallError> {
 }
 
 pub(super) async fn notify_ready() {
-    if desktop::main_window()
-        .state()
-        .is_none_or(|window| window.focused)
+    if !BACKGROUND.load(std::sync::atomic::Ordering::Relaxed)
         || !PREFERENCES
             .lock()
             .is_ok_and(|prefs| prefs.is_some_and(|config| config.enabled))

@@ -1,6 +1,6 @@
 // Usage over time by model: stacked bars per day or month (`nsh/base/plot`),
 // the hovered period's figures over the plot, and a legend under it.
-import { computed, signal, Text, token, View, type JSX } from "nsh";
+import { computed, signal, Text, token, View, windowSize, type JSX } from "nsh";
 import { Bar, Grid, Plot, PlotAxis } from "nsh/base/plot";
 import type { UsagePage } from "../../shared/contracts";
 import { formatCompact, formatCount, formatMoney } from "./format";
@@ -21,29 +21,11 @@ function periodLabel(period: string, monthly: boolean): string {
 /** The x axis' tick, as the React renderer's recharts axis writes it. */
 const axisLabel = (period: string, monthly: boolean) => monthly ? period : period.slice(5);
 
-/** Grid values at a "nice" step (1, 2 or 5 × 10^k) up to `top`. */
-function ticks(top: number): number[] {
-  if (top <= 0) return [];
-  const raw = top / 4;
-  const magnitude = 10 ** Math.floor(Math.log10(raw));
-  const step = [1, 2, 2.5, 5, 10].map((m) => m * magnitude).find((s) => s >= raw) ?? raw;
-  const values: number[] = [];
-  for (let value = step; value <= top + step / 1e6; value += step) values.push(Number(value.toPrecision(12)));
-  return values;
-}
-
 export function UsageChart(props: { page?: UsagePage; loading: boolean; metric: UsageMetric; bounds: { start?: Date; end?: Date } }): JSX.Element {
   const hover = signal<number | null>(null);
   const chart = computed(() => modelChartData(props.page ?? { modelSeries: [], series: [], models: [] }, props.metric, props.bounds));
   const empty = () => props.page?.summary.requests === 0;
   const total = (row: ChartRow) => chart().series.reduce((sum, entry) => sum + Number(row[entry.key] ?? 0), 0);
-  const top = computed(() => {
-    const highest = Math.max(0, ...chart().rows.map(total));
-    const grid = ticks(highest);
-    return grid.length ? grid[grid.length - 1] : 1;
-  });
-  // Label about six periods so the axis stays readable at any width.
-  const every = () => Math.max(1, Math.ceil(chart().rows.length / 7));
   const shown = () => chart().rows[hover() ?? chart().rows.length - 1];
   const yLabel = (value: number) => props.metric === "cost" ? `$${formatCompact(value)}` : formatCompact(value);
   const summary = () => {
@@ -58,13 +40,12 @@ export function UsageChart(props: { page?: UsagePage; loading: boolean; metric: 
         <Plot
           data={chart().rows}
           xScale={{ type: "band", paddingInner: 0.3, paddingOuter: 0.15, maxBandWidth: 48 }}
-          yScale={{ type: "linear", domain: [0, top()] }}
           accessibilityLabel={`${props.metric} usage by model${chart().monthly ? " per month" : " per day"}`}
           accessibilityValue={{ text: summary() }}
           onHoverChange={({ index }) => hover.set(index)}
           class="mb-5 ml-12 h-[250px]"
         >
-          <Grid y={empty() ? [0, 1] : ticks(top())} class="stroke-muted" />
+          <Grid ticks={4} class="stroke-muted" />
           <Each of={chart().series} key={(entry) => entry.key}>
             {(entry) => (
               <Bar
@@ -75,18 +56,18 @@ export function UsageChart(props: { page?: UsagePage; loading: boolean; metric: 
               />
             )}
           </Each>
-          <If when={!empty()}><PlotAxis placement="left" tickValues={ticks(top())} format={(value) => yLabel(value)} labelClass="w-12 pr-2 text-right text-xs text-muted-foreground" /></If>
-          <PlotAxis format={(_, index) => index % every() === 0 ? axisLabel(chart().rows[index]?.period ?? "", chart().monthly) : ""} labelClass="pt-2 text-xs text-muted-foreground" />
+          <If when={!empty()}><PlotAxis placement="left" ticks={4} format={(value) => yLabel(value)} labelClass="w-12 pr-2 text-right text-xs text-muted-foreground" /></If>
+          <PlotAxis ticks={windowSize().width < 520 ? 4 : 7} format={(index) => axisLabel(chart().rows[index]?.period ?? "", chart().monthly)} labelClass="pt-2 text-xs text-muted-foreground" />
         </Plot>
         <If when={empty()}>
           <Text class="text-sm text-muted-foreground">No usage in this range.</Text>
         </If>
-        <If when={chart().series.length > 0}><View class="max-h-24 flex-row flex-wrap gap-x-4 gap-y-1.5 overflow-hidden">
+        <If when={chart().series.length > 0}><View class="flex-row flex-wrap gap-x-4 gap-y-1.5">
           <Each of={chart().series} key={(entry) => entry.key}>
             {(entry) => (
               <View class="max-w-full flex-row items-center gap-1.5">
                 <View class="size-2 rounded-full" style={{ backgroundColor: token(entry().color) }} />
-                <Text class="truncate text-xs text-muted-foreground">{entry().label}</Text>
+                <Text class="min-w-0 shrink truncate text-xs text-muted-foreground">{entry().label}</Text>
                 <If when={shown()}>
                   <Text class="text-xs text-foreground" style={{ fontVariant: ["tabular-nums"] }}>{formatUsageValue(props.metric, Number(shown()?.[entry().key] ?? 0))}</Text>
                 </If>

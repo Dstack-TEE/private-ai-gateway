@@ -1,7 +1,7 @@
 import { UrlScheme, batch, platform, setColorScheme, signal } from "nsh";
-import { LOADING_STATE, type AppState, type DesktopApi, type DistributionCapabilities } from "../shared/contracts";
+import { LOADING_STATE, type Appearance, type AppState, type DesktopApi, type DistributionCapabilities, type NavigationTarget } from "../shared/contracts";
 import type { WebSession } from "../shared/backends/create-api";
-import { errorMessage } from "../shared/lib/error-message";
+import { errorMessage, SessionEndedError } from "../shared/lib/error-message";
 import { newerState, readState } from "../shared/lib/app-state";
 import { returnPath } from "../shared/lib/return-path";
 import { unavailableState } from "../shared/lib/protection";
@@ -9,9 +9,13 @@ import { unavailableState } from "../shared/lib/protection";
 export const isWeb = platform.os === "web";
 export const pages = ["overview", "agents", "usage", "models", "settings"] as const;
 export type Page = typeof pages[number];
+export type Destination = Exclude<NavigationTarget, "confirm-stop-all" | "confirm-codex-service-stop">;
+export type Panel = "profiles" | "profile-setup" | "local-api" | "web-ui" | "notifications" | "privacy";
 const currentPage = signal<Page>("overview");
 const currentSection = signal("");
 const appState = signal<AppState>(LOADING_STATE);
+const currentAppearance = signal<Appearance | undefined>(undefined);
+export const appearance = () => currentAppearance();
 const currentNotice = signal("");
 const connectionStatus = signal<"loading" | "signIn" | "ready" | "failed">("loading");
 export const page = () => currentPage();
@@ -33,7 +37,7 @@ export function notify(message: string) {
 }
 
 export function report(error: unknown) {
-  notify(errorMessage(error));
+  if (!(error instanceof SessionEndedError)) notify(errorMessage(error));
 }
 
 export function webAddress() {
@@ -48,18 +52,38 @@ function readLocation() {
     address = new URL(target, address);
   }
   const route = address.pathname.slice(1);
-  currentPage.set(pages.find((candidate) => candidate === route) ?? "overview");
-  currentSection.set(address.searchParams.get("section") ?? "");
+  batch(() => {
+    currentPage.set(pages.find((candidate) => candidate === route) ?? "overview");
+    currentSection.set(address.searchParams.get("section") ?? "");
+  });
 }
 
-export function navigate(next: Page, panel = "") {
+function writePanelAddress(panel: string) {
+  const address = webAddress();
+  if (panel) address.searchParams.set("section", panel);
+  else address.searchParams.delete("section");
+  UrlScheme.setUrl(address.pathname + address.search + address.hash, { history: panel ? "push" : "replace" });
+}
+
+// A sheet belongs to the page that opened it, including its filters and scroll position.
+export function setPanel(panel: Panel | "") {
+  if (panel === section()) return;
+  if (isWeb) writePanelAddress(panel);
+  currentSection.set(panel);
+}
+
+export function navigate(next: Page) {
+  if (next === page()) {
+    setPanel("");
+    return;
+  }
   if (isWeb) {
     const path = next === "overview" ? "/" : "/" + next;
-    const query = panel ? "?section=" + encodeURIComponent(panel) : "";
-    UrlScheme.setUrl(path + query, { history: "push" });
+    // Closing a Dialog already pops its own entry. Keep the originating page behind the new one.
+    UrlScheme.setUrl(path, { history: "push" });
   }
   batch(() => {
-    currentSection.set(panel);
+    currentSection.set("");
     currentPage.set(next);
     currentNotice.set("");
   });
@@ -69,17 +93,70 @@ function receive(next: AppState) {
   appState.set(newerState(state(), next));
 }
 
-export async function refresh() {
+export async function applyState(request: Promise<AppState>) {
   const started = generation;
-  const next = await readState(state, api);
-  if (started !== generation) return;
+  const next = await readState(state, request);
+  if (started !== generation) throw new SessionEndedError("Your session ended. Sign in again.");
   receive(next);
+  return state();
+}
+
+// The header, Overview and tray share the same operation for this session.
+const reconnecting = signal(false);
+const changingProtection = signal(false);
+export const startingBackend = () => reconnecting();
+export const protectionPending = () => changingProtection() || reconnecting();
+
+async function runServiceAction(pending: typeof reconnecting, request: () => Promise<AppState>) {
+  if (pending()) return;
+  const started = generation;
+  pending.set(true);
+  try {
+    await applyState(request());
+  } catch (error) {
+    if (started === generation) throw error;
+  } finally {
+    if (started === generation) pending.set(false);
+  }
+}
+
+export function startBackend() {
+  if (backendUnavailable()) return runServiceAction(reconnecting, () => api.startBackendService()).catch(report);
+}
+
+export async function toggleProtection() {
+  const { action } = state().protection;
+  if (!action.enabled || protectionPending()) return;
+  if (action.operation === "setUpProfile") {
+    setPanel("profile-setup");
+    return;
+  }
+  await runServiceAction(changingProtection, () => action.operation === "stop" ? api.stop() : api.start(state().config));
+}
+
+export function refresh() {
+  return applyState(api.getState());
+}
+
+function applyAppearance(next: Appearance) {
+  currentAppearance.set(next);
+  setColorScheme(next);
+}
+
+export async function saveAppearance(next: Appearance) {
+  const started = generation;
+  const previous = appearance();
+  await api.setAppearance(next);
+  if (started === generation && previous === appearance()) applyAppearance(next);
 }
 
 function disconnect() {
   generation++;
+  reconnecting.set(false);
+  changingProtection.set(false);
   for (const remove of removeListeners) remove();
   removeListeners = [];
+  currentAppearance.set(undefined);
   appState.set(LOADING_STATE);
 }
 
@@ -92,9 +169,11 @@ async function connect() {
     connectionStatus.set("signIn");
     return;
   }
+  // A deep link opens two layers. Give the page its own address before NSH mounts the Dialog.
+  if (isWeb && section()) writePanelAddress("");
   removeListeners = [
     api.onStateChange(receive),
-    api.onAppearanceChange(setColorScheme),
+    api.onAppearanceChange(applyAppearance),
     api.onSettingsReset(() => navigate("settings")),
   ];
   await Promise.all([
@@ -102,10 +181,12 @@ async function connect() {
       if (generation === started && state() === LOADING_STATE) appState.set(unavailableState(error));
     }),
     api.getAppearance().then((value) => {
-      if (generation === started) setColorScheme(value);
+      if (generation === started && appearance() === undefined) applyAppearance(value);
     }).catch((error) => { if (generation === started) report(error); }),
   ]);
-  if (generation === started) connectionStatus.set("ready");
+  if (generation !== started) return;
+  connectionStatus.set("ready");
+  if (isWeb && section()) writePanelAddress(section());
 }
 
 export async function signIn(password: string) {
@@ -133,7 +214,7 @@ export function initialize() {
   let disposed = false;
   let removeHistory: (() => void) | undefined;
   async function load() {
-    const backend = isWeb ? await import("../shared/backends/http-api") : await import("./native");
+    const backend = isWeb ? await import("./web") : await import("./native");
     if (disposed) return;
     if (isWeb) {
       readLocation();

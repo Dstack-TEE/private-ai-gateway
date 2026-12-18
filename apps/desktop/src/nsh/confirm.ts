@@ -6,6 +6,7 @@ interface Question {
   title: string;
   message: string;
   confirmLabel: string;
+  cancelLabel?: string;
   destructive?: boolean;
 }
 
@@ -23,7 +24,7 @@ async function present(question: Question) {
       title: question.title,
       description: question.message,
       actions: [
-        { label: "Cancel", role: "cancel", id: "cancel" },
+        { label: question.cancelLabel ?? "Cancel", role: "cancel", id: "cancel" },
         { label: question.confirmLabel, role: question.destructive ? "destructive" : undefined, id: "confirm" },
       ],
     });

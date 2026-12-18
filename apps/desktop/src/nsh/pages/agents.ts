@@ -1,11 +1,12 @@
-// Overview and Agents share a live list. Only Enable requests access to Home.
+// The workspace and tray share a live list. Only Enable requests access to Home.
 import { cleanup, computed, effect, signal, untracked } from "nsh";
 import { agentIntegrationsLocked, completeAgentStatuses, readAgentIntegrations, supportedAgentStatuses } from "../../shared/lib/agent-integrations";
 import type { AgentAccessStatus, AgentStatus } from "../../shared/contracts";
+import { ask } from "../confirm";
 import { api, backendUnavailable, capabilities, notify, report, state } from "../session";
 
 /** The agent whose background service keeps the settings it started with. */
-export const SERVICE_AGENT = "codex";
+const SERVICE_AGENT = "codex";
 
 const agents = signal<AgentStatus[]>(supportedAgentStatuses());
 const access = signal<AgentAccessStatus | undefined>(undefined);
@@ -14,14 +15,11 @@ const failures = signal(0);
 const authorizing = signal(false);
 /** Connection changes under way, by agent: what each asks for. */
 const pending = signal<Record<string, boolean>>({});
-/** Codex's service still runs with its old settings and the user may stop it. */
-const serviceStopOffered = signal(false);
 let generation = 0;
 /** Changes when the shared list is cleared, so a change finishing afterwards writes nothing. */
 let epoch = 0;
-let followers = 0;
 
-/** Forgets what was read, as a sign-out or the last page leaving must. */
+/** Discard the workspace’s agent state on sign-out. */
 function reset(): void {
   generation++;
   epoch++;
@@ -31,7 +29,6 @@ function reset(): void {
   failures.set(0);
   authorizing.set(false);
   pending.set({});
-  serviceStopOffered.set(false);
 }
 
 const requiresAuthorization = () => capabilities.sandboxHomeAccess;
@@ -53,20 +50,9 @@ async function read(enable = false): Promise<void> {
   }
 }
 
-/**
- * Starts following the backend for as long as the calling page shows. The
- * pages share one list; once none shows (a sign-out unmounts them all) it is
- * cleared. A page switch mounts the next page right after the last one goes,
- * so the check waits a microtask and keeps the list across it.
- */
+/** Own detection, pending changes and retry timers for the whole signed-in workspace. */
 export function followAgents(): void {
-  followers++;
-  cleanup(() => {
-    followers--;
-    queueMicrotask(() => {
-      if (followers === 0) reset();
-    });
-  });
+  cleanup(reset);
   const revision = computed(() => {
     const current = state();
     if (current.backendConnected === false) return undefined;
@@ -90,7 +76,6 @@ export const agentsView = {
   access: () => (requiresAuthorization() ? access() : "authorized") as AgentAccessStatus | undefined,
   authorizing: () => authorizing(),
   pending: () => pending(),
-  serviceStopOffered: () => serviceStopOffered(),
   /** Why the agents can't be listed yet: access is being checked, required or granted. */
   detectionLabel: (): string | undefined => {
     const status = agentsView.access();
@@ -101,10 +86,6 @@ export const agentsView = {
   problem: () => failures() > 0 || backendUnavailable(),
   locked: () => agentIntegrationsLocked(agentsView.access(), authorizing()) || state().backendConnected === false,
 };
-
-export function setServiceStopOffer(show: boolean) {
-  serviceStopOffered.set(show);
-}
 
 /** The only action that requests Home access. */
 export async function requestAccess(): Promise<void> {
@@ -119,8 +100,8 @@ export async function requestAccess(): Promise<void> {
 }
 
 /** Connects or disconnects one agent with the backend's own preview; one change per agent at a time. */
-export async function setConnection(agent: AgentStatus, connect: boolean): Promise<void> {
-  if (agent.id in pending()) return;
+export async function setConnection(agent: AgentStatus, connect: boolean, focusWindow?: () => void): Promise<void> {
+  if (agentsView.locked() || agent.id in pending()) return;
   pending.update((current) => ({ ...current, [agent.id]: connect }));
   const started = epoch;
   try {
@@ -128,9 +109,22 @@ export async function setConnection(agent: AgentStatus, connect: boolean): Promi
     if (started !== epoch) return;
     agents.update((list) => list.map((entry) => entry.id === status.id ? status : entry));
     notify(`${agent.name} ${connect ? "connected" : "disconnected"}.`);
-    if (agent.id === SERVICE_AGENT && await api.agentServiceRunning(agent.id).catch(() => false) && started === epoch) serviceStopOffered.set(true);
+    if (agent.id !== SERVICE_AGENT || !await api.agentServiceRunning(agent.id).catch(() => false) || started !== epoch) return;
+    focusWindow?.();
+    const confirmed = await ask({
+      title: "Stop Codex's background service?",
+      message: "Codex's background service still has the previous settings. Stopping it ends running Codex sessions; it starts again the next time you open Codex.",
+      cancelLabel: "Later",
+      confirmLabel: "Stop Codex Service",
+      destructive: true,
+    });
+    if (!confirmed || started !== epoch) return;
+    await api.stopAgentService(agent.id);
+    if (started === epoch) notify("Codex's background service stopped.");
   } catch (error) {
-    if (started === epoch) report(error);
+    if (started !== epoch) return;
+    focusWindow?.();
+    report(error);
   } finally {
     // After a reset the list is someone else's: leave it as it is.
     if (started === epoch) {
@@ -141,17 +135,6 @@ export async function setConnection(agent: AgentStatus, connect: boolean): Promi
       });
       void read();
     }
-  }
-}
-
-/** Stops Codex's background service, ending its running sessions; the next Codex run starts it with the new settings. */
-export async function stopService(): Promise<void> {
-  serviceStopOffered.set(false);
-  try {
-    await api.stopAgentService(SERVICE_AGENT);
-    notify("Codex's background service stopped.");
-  } catch (error) {
-    report(error);
   }
 }
 

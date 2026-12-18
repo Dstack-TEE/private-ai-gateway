@@ -20,7 +20,7 @@ test("Store staging resolves the host and includes tray and application icons", 
     const host = config.dependencies["pap-host"];
     assert.equal(path.resolve(project, host.path), path.join(appRoot, "ext/pap-host"));
     assert.deepEqual(host.features, ["mac-app-store"]);
-    for (const item of ["assets/tray/protected.png", "assets/tray/unprotected-dark.png", "src-tauri/icons/icon.png"]) {
+    for (const item of ["assets/tray/protected.svg", "assets/tray/unprotected.svg", "src-tauri/icons/icon.png"]) {
       assert.deepEqual(await readFile(path.join(project, item)), await readFile(path.join(appRoot, item)));
     }
   } finally {

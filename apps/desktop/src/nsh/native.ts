@@ -1,13 +1,15 @@
 import { UrlScheme } from "nsh";
 import { Application, Window } from "nsh/desktop";
+import { AuthoredError } from "../shared/lib/error-message";
 let PapHost: typeof import("pap-host").PapHost;
 import { createDesktopApi, type Backend, type UiPlatform, type UiTransport } from "../shared/backends/create-api";
 import { UNAVAILABLE_STATE } from "../shared/contracts";
 import type { DownloadEvent, UiEvent, UiEventPayloads } from "../shared/contracts";
 
 async function invoke<T>(method: string, params: object = {}): Promise<T> {
-  const result = await PapHost.call(method, JSON.stringify(params));
-  return JSON.parse(result);
+  const reply: { result: T } | { error: { message: string } } = JSON.parse(await PapHost.call(method, JSON.stringify(params)));
+  if ("error" in reply) throw new AuthoredError(reply.error.message);
+  return reply.result;
 }
 
 const OAUTH_RETURN = "org.dstack.private-ai-proxy://oauth/return";
@@ -20,7 +22,9 @@ function eventStream(onProgress: (event: DownloadEvent) => void): UiTransport["s
   async function next() {
     running = true;
     try {
-      const messages: (Message | { event: "pap://download"; payload: DownloadEvent })[] = JSON.parse(await PapHost.drainEvents());
+      // The app root is an invisible host. Only the workspace window owns focus.
+      const background = Window.get("main")?.state()?.focused === false;
+      const messages: (Message | { event: "pap://download"; payload: DownloadEvent })[] = JSON.parse(await PapHost.drainEvents(background));
       for (const message of messages) {
         if (message.event === "pap://download") onProgress(message.payload);
         else for (const listener of listeners) listener(message);

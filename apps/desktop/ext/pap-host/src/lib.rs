@@ -24,7 +24,6 @@ use desktop_core::{
 };
 use distribution::CAPABILITIES;
 use nsh_core::{
-    desktop::MenuRole,
     element::desktop,
     file_dialog::{FileFilter, OpenDialog, SaveDialog},
     prelude::*,
@@ -60,15 +59,17 @@ impl PapHost {
             return Err(INVALID.into());
         }
         authorize(&method)?;
-        let value = dispatch(method, params).await?;
-        Ok(value.to_string())
+        // Match the web RPC boundary. Only command errors carry user-facing
+        // messages. Invalid calls and failures of the bridge itself reject.
+        let reply = match dispatch(method, params).await {
+            Ok(value) => json!({ "result": value }),
+            Err(error) => json!({ "error": error }),
+        };
+        Ok(reply.to_string())
     }
 
     /// Returns queued events for the desktop session as a JSON array.
-    pub async fn drain_events() -> Result<String, String> {
-        let background = desktop::main_window()
-            .state()
-            .is_some_and(|window| !window.focused);
+    pub async fn drain_events(background: bool) -> Result<String, String> {
         BACKGROUND.store(background, std::sync::atomic::Ordering::Relaxed);
         let alerts = std::mem::take(&mut *ALERTS.lock().map_err(|_| FAILED)?);
         if background {
@@ -320,31 +321,17 @@ async fn open_notification_settings() -> Result<(), String> {
         Err("Open Notifications in your desktop environment's settings.".into())
     }
 }
-async fn dispatch(name: String, params: Value) -> Result<Value, String> {
+async fn dispatch(name: String, params: Value) -> Result<Value, CallError> {
     #[cfg(not(target_os = "macos"))]
     if name == "request_notification_permission" {
         open_notification_settings().await?;
     }
     #[cfg(all(target_os = "macos", feature = "mac-app-store"))]
     if name == "request_agent_access" {
-        return request_access().await;
+        return request_access().await.map_err(CallError::from);
     }
     match name.as_str() {
         "get_app_version" => return Ok(json!(BUILD_VERSION)),
-        "show_edit_menu" => {
-            let mut items = vec![MenuRole::Copy];
-            if field(&params, "editable")? {
-                items = vec![
-                    MenuRole::Undo,
-                    MenuRole::Redo,
-                    MenuRole::Cut,
-                    MenuRole::Copy,
-                    MenuRole::Paste,
-                ];
-            }
-            items.push(MenuRole::SelectAll);
-            desktop::popup_menu(items.into_iter().map(desktop::MenuItem::role).collect()).await;
-        }
         "open_about_link" => browse(field::<AboutLink>(&params, "target")?.url()).await?,
         "open_agent_website" => {
             browse(Agent::from_id(&field::<String>(&params, "agentId")?)?.website()).await?
@@ -366,19 +353,12 @@ async fn dispatch(name: String, params: Value) -> Result<Value, String> {
             let started = autostart::launched_at_login();
             return Ok(json!(started));
         }
-        "tray_available" | "close_window" => {
+        "tray_available" => {
             let available = runtime()?
                 .spawn(tray::host_registered())
                 .await
                 .unwrap_or(false);
-            if name == "tray_available" {
-                return Ok(json!(available));
-            }
-            if available {
-                desktop::main_window().hide();
-            } else {
-                desktop::main_window().minimize();
-            }
+            return Ok(json!(available));
         }
         "prepare_exit" => prepare_exit().await,
         "quit_app" => {
@@ -405,15 +385,15 @@ async fn dispatch(name: String, params: Value) -> Result<Value, String> {
                     maintenance::ProfileBackup::read(&path).map(|backup| json!(backup))
                 })
                 .await
-                .map_err(|_| FAILED)?;
+                .map_err(|_| FAILED)?
+                .map_err(CallError::from);
         }
         _ => {
             let action = name.clone();
             let value = runtime()?
                 .spawn(async move { execute(&action, params).await })
                 .await
-                .map_err(|_| FAILED)?
-                .map_err(|error| error.into_api().message)?;
+                .map_err(|_| FAILED)??;
             match name.as_str() {
                 "open_top_up" | "open_organization" | "open_web_ui" => {
                     browse(value.as_str().ok_or(FAILED)?).await?
@@ -614,10 +594,21 @@ mod tests {
             "export declare const PapHost: PapHostModule;",
             "distribution(): string;",
             "call(method: string, paramsJson: string): Promise<string>;",
-            "drainEvents(): Promise<string>;",
+            "drainEvents(background: boolean): Promise<string>;",
         ] {
             assert!(declarations.contains(signature), "{declarations}");
         }
+    }
+
+    #[test]
+    fn command_errors_are_distinct_from_bridge_failures() {
+        let runtime = runtime().unwrap();
+        let call =
+            |params: &str| runtime.block_on(PapHost::call("open_about_link".into(), params.into()));
+        assert!(call("[]").is_err());
+        let reply: Value = serde_json::from_str(&call("{}").unwrap()).unwrap();
+        assert_eq!(reply["error"]["message"], INVALID);
+        assert!(reply.get("result").is_none());
     }
 
     #[test]

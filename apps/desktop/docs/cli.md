@@ -895,6 +895,10 @@ directory with the home directory shown as `~`.
 | Installation and connection diagnostics | `doctor` |
 | Package upgrades | `update` |
 
+When a system package owns the command, `pap --json cli status` reports
+`systemManaged: true`. Settings → Advanced shows the command directory and
+leaves removal to the package manager.
+
 `models list` shows each model's id, name (with `[Uncensored]` when the
 service marks the model `uncensored`, and `(Deprecated)` or
 `(Deprecating <date>)` once the service sets a deprecation date, a calendar

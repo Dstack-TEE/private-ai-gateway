@@ -1,14 +1,29 @@
-import { cleanup, computed, linkedSignal, resource, signal, Text, UrlScheme, View, windowSize, type JSX } from "nsh";
-import { Calendar, Popover, type CalendarValue } from "nsh/base";
+import { cleanup, computed, linkedSignal, resource, Scroll, signal, Text, UrlScheme, View, windowSize, type JSX } from "nsh";
+import { Calendar, Popover, type CalendarEntry, type CalendarValue } from "nsh/base";
 import type { UsagePage, UsageQuery } from "../shared/contracts";
 import { api, isWeb, state, webAddress } from "./session";
 import { Button, Card, CardHeader, Divider, Empty, Icon, IconButton, icons, Segmented, Select, Stat, SURFACE } from "./ui";
 import { agentName, countOf, formatMediaUsage, formatMoney, formatTokens } from "./pages/format";
-import { agentsView, followAgents } from "./pages/agents";
+import { agentsView } from "./pages/agents";
 import { receiptSheet, UsageRow } from "./pages/receipt";
 import { UsageChart } from "./pages/usage-chart";
 import { DATE_PRESETS, USAGE_PAGE_SIZES, dayKey, usageDateBounds, usageDateLabel, type UsageMetric } from "./pages/usage-data";
 import { DEFAULT_FILTERS, formatUsageSearch, parseUsageSearch, USAGE_PATH, type UsageFilters } from "./pages/usage-search";
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const WEEKDAYS = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
+const twoMonths = () => windowSize().width >= 768;
+
+function calendarItem(item: CalendarEntry) {
+  switch (item.kind) {
+    case "previous": return <Icon source={icons.chevronLeft} />;
+    case "next": return <Icon source={icons.chevronRight} />;
+    case "weekday": return <Text class="text-xs text-muted-foreground">{WEEKDAYS[item.value]}</Text>;
+    case "month": return <Text>{MONTHS[item.value - 1]}</Text>;
+    case "monthToggle": return <Text class="font-medium">{MONTHS[item.month - 1]}{twoMonths() ? " " + item.year : ""}</Text>;
+    default: return <Text class={item.today ? "font-bold" : ""}>{String(item.value)}</Text>;
+  }
+}
 
 /** The filters the web UI's address names while it shows Usage; the defaults on the desktop. */
 function addressFilters(): UsageFilters {
@@ -17,7 +32,6 @@ function addressFilters(): UsageFilters {
 
 /** Usage history: filters, totals, a chart by model and the paged records with their receipts. */
 export function Usage(): JSX.Element {
-  followAgents();
   // The page's own state, made again each time it mounts: nothing outlives a sign-out.
   const current = signal<UsageFilters>(addressFilters());
   const metric = signal<UsageMetric>("tokens");
@@ -46,19 +60,23 @@ export function Usage(): JSX.Element {
     const { since, until } = usageDateBounds(range());
     return { agent: agentFilter() || undefined, model: modelFilter() || undefined, since, until, limit: pageSize() };
   });
-  const filterKey = computed(() => JSON.stringify(filters()));
+  const filterKey = computed(() => JSON.stringify([state().backendInstance, filters()]));
   // A cursor belongs to one filter set. A usage refresh keeps the current page.
   const cursors = linkedSignal<(string | undefined)[]>(() => {
     filterKey();
     return [undefined];
   });
-  // A key that changes with the query and with stored usage, not with every state update.
-  const queryKey = computed(() => JSON.stringify([filters(), cursors()[cursors().length - 1], state().usageRevision]));
-  const page = resource(queryKey, (key) => {
-    const [query, cursor] = JSON.parse(key) as [UsageQuery, string | null];
-    return api.queryUsage({ ...query, cursor: cursor ?? undefined });
+  // A refresh can retain the current results, but a different filter, cursor or
+  // service must never show the previous page's records and totals.
+  const pageKey = computed(() => JSON.stringify([filterKey(), cursors().at(-1)]));
+  const query = computed(() => ({ key: pageKey(), revision: state().usageRevision }), {
+    equals: (a, b) => a.key === b.key && a.revision === b.revision,
   });
-  const loading = () => page.loading();
+  const result = resource(query, async ({ key }) => ({
+    key, page: await api.queryUsage({ ...filters(), cursor: cursors().at(-1) }),
+  }));
+  const page = () => result()?.key === pageKey() ? result()?.page : undefined;
+  const loading = () => result.loading();
   const bounds = () => {
     const { start, end } = usageDateBounds(range());
     return { start, end };
@@ -80,6 +98,7 @@ export function Usage(): JSX.Element {
     return `Page ${cursors().length} · ${first.toLocaleString()}–${(first + current.items.length - 1).toLocaleString()} of ${current.summary.requests.toLocaleString()}`;
   };
   const calendarOpen = signal(false);
+  const calendarHeight = signal<number | undefined>(undefined);
   const draft = signal<CalendarValue>(null);
   const applyRange = () => {
     const dates = draft();
@@ -101,11 +120,11 @@ export function Usage(): JSX.Element {
   return (
     <View class="@container/usage w-full max-w-[920px] self-center gap-4">
       <View role="group" accessibilityLabel="Usage filters" class="flex-row flex-wrap items-end gap-2.5">
-        <View class="min-w-[150px] flex-[0.8]">
+        <View class="min-w-[150px] flex-[0.8] @max-[390px]/usage:min-w-full">
           <Select label="Agent" value={agentFilter()} onChange={(value) => update({ agent: value })} searchable={agentOptions().length >= 8}
             options={[{ value: "", label: "All agents" }, ...agentOptions().map((entry) => ({ value: entry, label: agentName(entry) }))]} />
         </View>
-        <View class="min-w-[210px] flex-[1.25]">
+        <View class="min-w-[210px] flex-[1.25] @max-[390px]/usage:min-w-full">
           <Select label="Model" value={modelFilter()} onChange={(value) => update({ model: value })} searchable={modelOptions().length >= 8}
             options={[{ value: "", label: "All models" }, ...modelOptions().map((entry) => ({ value: entry, label: entry }))]} />
         </View>
@@ -116,49 +135,64 @@ export function Usage(): JSX.Element {
               if (open) draft.set(customRange());
               calendarOpen.set(open);
             }}
-            popupClass="rounded-(--radius-group) border border-border bg-card p-3 shadow-lg"
+            onPosition={({ available }) => calendarHeight.set(available.height)}
+            popupStyle={{ maxHeight: calendarHeight() }}
+            popupClass="w-[312px] rounded-(--radius-group) border border-border bg-card p-3 shadow-lg md:w-[560px]"
             trigger={<View class="h-(--height-input) flex-row items-center gap-2 rounded-(--radius-control) border border-input px-3" accessibilityLabel={"Date range: " + usageDateLabel(range())}>
               <Icon source={icons.calendarRange} />
               <Text class="text-sm text-foreground">{usageDateLabel(range())}</Text>
             </View>}>
-            <View class="gap-3">
-              <Select label="Quick date range" value={range().preset} onChange={(value) => {
-                if (value === "24h" || value === "7d" || value === "30d" || value === "90d" || value === "all") {
-                  update({ range: { preset: value } });
-                  calendarOpen.set(false);
-                }
-              }} options={Object.entries(DATE_PRESETS).map(([value, label]) => ({ value, label }))} />
-              <Calendar range numberOfMonths={windowSize().width < 768 ? 1 : 2}
-                value={draft()} onChange={({ value }) => draft.set(value)}
-                disabledMatcher={{ before: "1970-01-01", after: dayKey(new Date()) }} />
-              <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-xs text-muted-foreground">{Intl.DateTimeFormat().resolvedOptions().timeZone}</Text>
-                <Button label="Cancel" onPress={() => calendarOpen.set(false)} />
-                <Button label="Apply" disabled={!complete()} variant="primary" onPress={applyRange} />
+            <Scroll class="min-h-0 shrink">
+              <View class="gap-3">
+                <Select label="Quick date range" placeholder="Custom range" value={range().preset === "custom" ? undefined : range().preset} onChange={(value) => {
+                  if (value === "24h" || value === "7d" || value === "30d" || value === "90d" || value === "all") {
+                    update({ range: { preset: value } });
+                    calendarOpen.set(false);
+                  }
+                }} options={Object.entries(DATE_PRESETS).map(([value, label]) => ({ value, label }))} />
+                <Calendar range numberOfMonths={twoMonths() ? 2 : 1}
+                  value={draft()} onChangeStart={({ value }) => draft.set(value)} onChange={({ value }) => draft.set(value)}
+                  previousAccessibilityLabel="Previous month" nextAccessibilityLabel="Next month"
+                  class="gap-1" headerClass="flex-row items-center justify-between" bodyClass="gap-3"
+                  itemClass="h-8 min-w-8 items-center justify-center rounded-md text-sm text-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring selected:bg-primary selected:text-primary-foreground data-range-middle:rounded-none data-range-middle:bg-muted data-range-middle:text-foreground data-range-preview-middle:bg-muted data-outside:text-muted-foreground disabled:opacity-40"
+                  renderItem={calendarItem}
+                  disabledMatcher={{ before: "1970-01-01", after: dayKey(new Date()) }} />
               </View>
+            </Scroll>
+            <View class="mt-3 flex-row items-center justify-between gap-2">
+              <Text class="min-w-0 flex-1 text-xs text-muted-foreground">{Intl.DateTimeFormat().resolvedOptions().timeZone}</Text>
+              <Button label="Cancel" onPress={() => calendarOpen.set(false)} />
+              <Button label="Apply" disabled={!complete()} variant="primary" onPress={applyRange} />
             </View>
           </Popover>
         </View>
       </View>
       <UsageStats page={page()} />
       <Card>
-        <CardHeader title="Usage over time" action={
+        <View class="flex-row items-start justify-between gap-3 @max-[400px]/usage:flex-col">
+          <Text role="header" class="text-base font-medium text-foreground">Usage over time</Text>
           <Segmented<UsageMetric>
             label="Chart metric"
             value={metric()}
             options={[{ value: "tokens", label: "Tokens" }, { value: "cost", label: "Cost" }, { value: "requests", label: "Requests" }]}
             onChange={(value) => metric.set(value)}
           />
-        } />
+        </View>
         <UsageChart page={page()} loading={loading()} metric={metric()} bounds={bounds()} />
       </Card>
       <Card>
-        <CardHeader title="Usage history" description={loading() && !page() ? "Loading" : page() ? `${countOf(page()?.summary.requests ?? 0, "record", "records")} · kept on this device` : page.error() ? "Could not load usage" : "Unavailable"} />
-        <If when={(page()?.items.length ?? 0) > 0} else={
+        <CardHeader title="Usage history" description={loading() && !page() ? "Loading" : page() ? `${countOf(page()?.summary.requests ?? 0, "record", "records")} · kept on this device` : undefined} />
+        <If when={result.error() && !loading()}>
+          <Empty text={page() ? "Could not refresh usage." : "Could not load usage."}>
+            <Button label="Retry" onPress={result.refetch} />
+          </Empty>
+        </If>
+        <If when={page()?.items.length === 0}>
           <If when={filtered()} else={<Empty text={`No requests in the ${usageDateLabel(range()).toLowerCase()}. Requests appear here once your agents or tools use the Local API with protection on.`} />}>
             <Empty text="No requests match these filters."><Button label="Clear Filters" onPress={clearFilters} /></Empty>
           </If>
-        }>
+        </If>
+        <If when={(page()?.items.length ?? 0) > 0}>
           <View>
             <Each of={page()?.items ?? []} key={(item) => item.id}>
               {(item, index) => (
@@ -207,7 +241,7 @@ function UsageStats(props: { page?: UsagePage }): JSX.Element {
     <View class="flex-row flex-wrap gap-4">
       <Each of={stats()} key={(stat) => stat.label}>
         {(stat) => (
-          <View class={`min-w-40 flex-1 ${SURFACE}`}>
+          <View class={`min-w-40 flex-1 @max-[688px]/usage:min-w-[45%] @max-[350px]/usage:min-w-full ${SURFACE}`}>
             <Stat label={stat().label} value={stat().value} detail={stat().detail} />
           </View>
         )}
