@@ -987,9 +987,8 @@ pub(super) async fn openai_completion_endpoint(
         Err(err) => return e2ee_error_response(err),
     };
     // `supported_e2ee_versions` advertises client-facing E2EE extensions (ACI
-    // §6). The inherited
-    // dstack-vllm-proxy path predates it and is identified by
-    // `x-signing-algo`, so an explicit ACI opt-out does not disable that path.
+    // §6). The inherited dstack-vllm-proxy path predates it and is identified
+    // by `x-signing-algo`, so this check does not apply to it.
     // A missing version is left to the v2 parser so it returns the precise
     // `e2ee_header_missing` error.
     if headers.get("x-signing-algo").is_none()

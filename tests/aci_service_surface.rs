@@ -1424,7 +1424,7 @@ async fn verified_result_with_no_channel_binding_is_refused() {
 
 #[tokio::test]
 async fn e2ee_v2_is_rejected_on_prompt_endpoints_without_a_v2_field_contract() {
-    let h = harness_with_upstream(RecordingUpstream::default());
+    let h = harness();
 
     for path in ["/v1/messages", "/v1/responses", "/v1/systemone"] {
         let resp = h
@@ -1738,7 +1738,7 @@ async fn legacy_signing_algo_with_nonce_is_rejected_as_removed_v2() {
     // request that carries a nonce/timestamp is rejected, rather than silently
     // decrypted without AAD. Such clients must drop X-Signing-Algo and use the
     // ACI path instead.
-    let h = harness_with_upstream(RecordingUpstream::default());
+    let h = harness();
     let client_secret = k256::SecretKey::from_slice(&[0x62; 32]).unwrap();
     let (body, mut headers) = legacy_ecdsa_request(&h, &client_secret);
     headers.push(("x-e2ee-nonce", "any-nonce".to_string()));
@@ -1755,7 +1755,7 @@ async fn legacy_signing_algo_with_nonce_is_rejected_as_removed_v2() {
 
 #[tokio::test]
 async fn e2ee_v2_missing_headers_are_rejected_before_upstream() {
-    let h = harness_with_upstream(RecordingUpstream::default());
+    let h = harness();
     let resp = h
         .requester
         .post(
@@ -1771,7 +1771,7 @@ async fn e2ee_v2_missing_headers_are_rejected_before_upstream() {
 
 #[tokio::test]
 async fn e2ee_v2_invalid_version_is_rejected_before_upstream() {
-    let h = harness_with_upstream(RecordingUpstream::default());
+    let h = harness();
     let client_secret = k256::SecretKey::from_slice(&[0x56; 32]).unwrap();
     let (_body, mut headers) = e2ee_request(&h, &client_secret, &hex_nonce("nonce-version"));
     headers
@@ -1790,7 +1790,7 @@ async fn e2ee_v2_invalid_version_is_rejected_before_upstream() {
 
 #[tokio::test]
 async fn e2ee_v2_invalid_timestamp_is_rejected_before_upstream() {
-    let h = harness_with_upstream(RecordingUpstream::default());
+    let h = harness();
     let client_secret = k256::SecretKey::from_slice(&[0x57; 32]).unwrap();
     let (_body, mut headers) = e2ee_request(&h, &client_secret, &hex_nonce("nonce-timestamp"));
     headers
@@ -2041,7 +2041,7 @@ async fn e2ee_v2_replay_detection_normalizes_nonce_hex_case() {
 
 #[tokio::test]
 async fn e2ee_v2_invalid_payload_model_is_rejected_before_upstream() {
-    let h = harness_with_upstream(RecordingUpstream::default());
+    let h = harness();
     let client_secret = k256::SecretKey::from_slice(&[0x59; 32]).unwrap();
     let model_key = &h.service.keyset().e2ee_public_keys[0];
     // JCS AAD needs no escaping, so `model` is rejected only when it is absent
@@ -2071,7 +2071,7 @@ async fn e2ee_v2_invalid_payload_model_is_rejected_before_upstream() {
 #[tokio::test]
 async fn e2ee_v2_malformed_nonce_is_rejected_before_upstream() {
     // E2EE v2 §7: the nonce must be exactly 64 hexadecimal characters.
-    let h = harness_with_upstream(RecordingUpstream::default());
+    let h = harness();
     let client_secret = k256::SecretKey::from_slice(&[0x60; 32]).unwrap();
     let (_body, mut headers) = e2ee_request(&h, &client_secret, &hex_nonce("valid-nonce"));
     headers
@@ -5188,7 +5188,7 @@ async fn post_v2_1(h: &Harness, body: &Value, headers: &[(&'static str, String)]
 
 #[tokio::test]
 async fn e2ee_v2_1_keyset_lists_the_x25519_key_under_its_v2_1_algo() {
-    let h = harness_with_upstream(RecordingUpstream::default());
+    let h = harness();
     let keys = h.service.keyset().e2ee_public_keys;
     let v2_key = keys
         .iter()
