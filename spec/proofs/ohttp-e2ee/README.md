@@ -187,7 +187,8 @@ genuine roots would behave alike.
 - **The client's clock at arrival** is the original request's `Date` plus
   the time elapsed since the send, on a clock that never jumps (assumption
   3). The date rule's check (the response's `Date` is more than 301 s
-  ahead of the client's clock) then reduces to a condition on the original request. The response's `Date` is at most the
+  ahead of the client's clock) then reduces to a
+  condition on the original request. The response's `Date` is at most the
   service's time at arrival, which is the service's time at the send plus
   the same elapsed time. So the check passes only if the service's clock was
   more than 301 s past the request's `Date` when the client sent it: that
@@ -203,9 +204,8 @@ genuine roots would behave alike.
    uses.
 2. **One service clock** for all replicas.
 3. **The client measures its clock at arrival as the request's `Date` plus
-   monotonic elapsed time**, as OE §7 states, and that clock runs at the
-   service clock's rate. See
-   [why the clock must not jump](#why-the-clock-at-arrival-must-not-jump).
+   monotonic elapsed time** (OE §7), and that clock runs at the service
+   clock's rate.
 4. **The relay-to-service channel is authentic and confidential**, as OE
    §5.2 describes for the response direction; the model also uses it for the
    request that carries the relay's key.
@@ -363,13 +363,9 @@ set back by more than 301 s, for instance by a time-sync correction or by
 the user. The response's `Date` is now more than 301 s ahead of the client's
 clock, so the client re-seals, and the request runs a second time.
 
-**Fix (OE §7).** The client's clock as the response arrives is the `Date`
-the client put on the request plus the time elapsed since it sent it, on a
-clock that never jumps (a monotonic clock). If the response's `Date` is then
-more than 301 s ahead, the service's clock was more than 301 s past the
-request's `Date` when the request was sent, so the request was outside the
-window from the start and can never run, whatever happens to the wall clock.
-The model assumes this measurement (assumption 3).
+**Fix (OE §7).** Measured as the request's `Date` plus monotonic elapsed
+time (assumption 3), the check passes only if the request was outside the
+window when sent, so it never runs, whatever happens to the wall clock.
 
 ## Out of scope
 
