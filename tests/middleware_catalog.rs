@@ -175,6 +175,7 @@ async fn relays_catalogs_from_control() {
             control_post_timeout_ms: Some(2_000),
             sse_keepalive_ms: None,
             send_request_features: None,
+            provider_names: Default::default(),
         })
         .unwrap(),
     );
@@ -209,6 +210,7 @@ async fn relays_catalog_query_string_to_control() {
             control_post_timeout_ms: Some(2_000),
             sse_keepalive_ms: None,
             send_request_features: None,
+            provider_names: Default::default(),
         })
         .unwrap(),
     );
@@ -253,6 +255,7 @@ async fn relays_caller_key_hash_to_control() {
             control_post_timeout_ms: Some(2_000),
             sse_keepalive_ms: None,
             send_request_features: None,
+            provider_names: Default::default(),
         })
         .unwrap(),
     );
@@ -292,6 +295,7 @@ async fn relays_usage_status_and_cache_control() {
                 control_post_timeout_ms: Some(2_000),
                 sse_keepalive_ms: None,
                 send_request_features: None,
+                provider_names: Default::default(),
             })
             .unwrap(),
         );
@@ -330,6 +334,7 @@ async fn sub_catalog_paths_outside_the_catalog_tree_are_not_relayed() {
             control_post_timeout_ms: Some(2_000),
             sse_keepalive_ms: None,
             send_request_features: None,
+            provider_names: Default::default(),
         })
         .unwrap(),
     );
