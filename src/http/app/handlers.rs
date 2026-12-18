@@ -1019,6 +1019,7 @@ fn body_too_large_response(
     (StatusCode::PAYLOAD_TOO_LARGE, headers, body).into_response()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn openai_completion_endpoint(
     state: AppState,
     request_id: String,
