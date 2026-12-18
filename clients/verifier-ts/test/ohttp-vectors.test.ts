@@ -6,7 +6,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { ChunkedOHTTPServer, KeyConfig, parseFramedChunk } from 'ohttp-ts';
+import { AEAD_AES_256_GCM, KDF_HKDF_SHA256 } from 'hpke';
+import { BHttpResponseStreamEncoder } from 'bhttp-ts';
+import { ChunkedOHTTPServer, KeyConfig, frameChunk, parseFramedChunk } from 'ohttp-ts';
 import { fromHex, toHex } from '../src/index.js';
 import { OhttpError } from '../src/ohttp.js';
 import { encodeRequest, gatewayKey, openResponse, parseKeyList, relayChunks } from '../src/ohttp/wire.js';
@@ -110,6 +112,26 @@ test('ohttp vectors: a cut or reordered stream fails', async () => {
   [swapped[2], swapped[3]] = [swapped[3]!, swapped[2]!];
   const reordered = await open(concat(swapped));
   await assert.rejects(reordered.text(), (error: unknown) => error instanceof OhttpError && error.code === 'invalid-response');
+});
+
+test('ohttp vectors: an empty non-final chunk fails as a decryption error', async () => {
+  // Sealed here from the response secret, by RFC 9458 §4.4 and chunked OHTTP §6.2.
+  const kdf = KDF_HKDF_SHA256();
+  const aead = AEAD_AES_256_GCM();
+  const nonce = new Uint8Array(32).fill(1);
+  const prk = await kdf.Extract(concat([requestEnc, nonce]), secret);
+  const key = await kdf.Expand(prk, enc.encode('key'), 32);
+  const base = await kdf.Expand(prk, enc.encode('nonce'), 12);
+  const chunk = async (counter: number, plaintext: Uint8Array, final: boolean) => {
+    const chunkNonce = base.slice();
+    chunkNonce[11]! ^= counter;
+    return frameChunk(await aead.Seal(key, chunkNonce, final ? enc.encode('final') : new Uint8Array(0), plaintext), final);
+  };
+  const bhttp = new BHttpResponseStreamEncoder();
+  const response = concat([bhttp.encodePreamble(204, new Headers()), bhttp.encodeEnd()]);
+  assert.equal((await open(concat([nonce, await chunk(0, response, true)]))).status, 204);
+  const withEmpty = concat([nonce, await chunk(0, new Uint8Array(0), false), await chunk(1, response, true)]);
+  await assert.rejects(open(withEmpty), (error: unknown) => error instanceof OhttpError && error.code === 'invalid-response');
 });
 
 test('ohttp vectors: the relay event stream carries the chunked response', async () => {
