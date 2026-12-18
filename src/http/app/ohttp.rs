@@ -235,13 +235,7 @@ impl Relayed {
 }
 
 fn request_form(headers: &HeaderMap) -> Option<Form> {
-    let media_type: mime::Mime = headers
-        .get(header::CONTENT_TYPE)?
-        .to_str()
-        .ok()?
-        .parse()
-        .ok()?;
-    match media_type.essence_str() {
+    match media_type(headers)?.essence_str() {
         CHUNKED_REQUEST => Some(Form::Chunked),
         REQUEST => Some(Form::Whole),
         _ => None,
@@ -459,7 +453,9 @@ fn relay_events(
                     }
                     reader = protocol.and_then(|protocol| UsageReader::new(&headers, protocol));
                     if head.is_client_error() || head.is_server_error() {
-                        error_body = Some((Vec::new(), is_problem(&headers)));
+                        let problem = media_type(&headers)
+                            .is_some_and(|media_type| media_type.essence_str() == PROBLEM_JSON);
+                        error_body = Some((Vec::new(), problem));
                     }
                     continue;
                 }
@@ -627,10 +623,6 @@ fn media_type(headers: &HeaderMap) -> Option<mime::Mime> {
         .ok()?
         .parse()
         .ok()
-}
-
-fn is_problem(headers: &HeaderMap) -> bool {
-    media_type(headers).is_some_and(|media_type| media_type.essence_str() == PROBLEM_JSON)
 }
 
 /// `{type, code}` of an error response: its ACI §10 error, or the type of its
