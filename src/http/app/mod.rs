@@ -245,13 +245,7 @@ fn build_router_inner(
 /// The API routes, with the layers every API response gets.
 fn api_router(state: AppState) -> Router {
     Router::new()
-        .route("/", get(root))
-        .route("/health", get(health))
         // OpenAI- and Anthropic-compatible inference surface.
-        .route("/v1/models", get(models))
-        .route("/v1/models/*rest", get(models_subpath))
-        .route("/v1/embeddings/models", get(embeddings_models))
-        .route("/v1/usage", get(usage))
         .route("/v1/chat/completions", post(chat_completions))
         .route("/v1/completions", post(completions))
         .route("/v1/embeddings", post(embeddings))
@@ -265,6 +259,14 @@ fn api_router(state: AppState) -> Router {
         .route(RERANK_PATH, post(rerank))
         .route("/v2/rerank", post(rerank))
         .route("/rerank", post(rerank))
+        // Wraps only the inference routes above.
+        .route_layer(middleware::from_fn(request_id_middleware))
+        .route("/", get(root))
+        .route("/health", get(health))
+        .route("/v1/models", get(models))
+        .route("/v1/models/*rest", get(models_subpath))
+        .route("/v1/embeddings/models", get(embeddings_models))
+        .route("/v1/usage", get(usage))
         // Gateway operations.
         .route("/v1/metrics", get(metrics))
         .route(
@@ -298,6 +300,27 @@ fn api_router(state: AppState) -> Router {
         // legitimate payloads fit.
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .with_state(state)
+}
+
+/// The gateway's id for one inference request.
+#[derive(Clone)]
+struct RequestId(String);
+
+/// Mint the request id before an inference handler runs and name it on every
+/// response, refusals included, in the header the surface's SDK reads.
+async fn request_id_middleware(mut req: Request, next: Next) -> Response {
+    let request_id = backend::generate_request_id();
+    let path = req.uri().path().to_owned();
+    req.extensions_mut().insert(RequestId(request_id.clone()));
+    let mut resp = next.run(req).await;
+    let status = resp.status();
+    if status.is_server_error() {
+        tracing::warn!(request_id = %request_id, path = %path, status = status.as_u16(), "inference request failed");
+    } else if status.is_client_error() {
+        tracing::info!(request_id = %request_id, path = %path, status = status.as_u16(), "inference request refused");
+    }
+    crate::middleware::apply_request_id_header(&mut resp, &path, &request_id);
+    resp
 }
 
 /// Middleware that stamps `X-ACI-Version` and `X-ACI-Keyset-Digest` on every

@@ -1334,14 +1334,13 @@ async fn systemone_success_keeps_native_shape_and_uses_native_candidate() {
     }"#;
     let (service, requests) = build_recording_service(200, upstream.to_vec(), "application/json");
 
-    let (status, headers, body) = response_parts(
+    let (status, _, body) = response_parts(
         middleware(control_url)
             .handle_completion(&service, systemone_input())
             .await,
     )
     .await;
     assert_eq!(status, 200);
-    assert_eq!(headers["x-typesafe-request-id"], "req-systemone");
     assert_eq!(body["model"], json!("gpt-test"));
     assert_eq!(body["answers"]["kind"]["vendor_detail"], json!("keep"));
     assert_eq!(body["usage"]["input_tokens"], json!(2));
