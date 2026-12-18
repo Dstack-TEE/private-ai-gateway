@@ -126,7 +126,7 @@ test('ohttp: a clock ahead of the gateway fails without a resend', async () => {
   assert.equal(gateway.apiRequests().length, 1);
 });
 
-test('ohttp: a forged ohttp-key problem for a key still listed fails without a resend', async () => {
+test('ohttp: an ohttp-key problem fails without a resend', async () => {
   const gateway = await MockGateway.create();
   const ohttp = client(gateway);
   await ohttp.confirm();
@@ -135,13 +135,15 @@ test('ohttp: a forged ohttp-key problem for a key still listed fails without a r
   assert.equal(gateway.apiRequests().length, 0);
 });
 
-test('ohttp: after a key change the request is resent sealed to the new confirmed key', async () => {
+test('ohttp: after a key change the request fails, and later requests use the new confirmed key', async () => {
   const gateway = await MockGateway.create();
   const ohttp = client(gateway);
   const before = await ohttp.confirm();
   gateway.keys = [await deriveKey(7, 0x2c)];
-  assert.equal((await ohttp.fetch(CHAT, chat())).status, 200);
+  await rejects(ohttp.fetch(CHAT, chat()), 'ohttp-key');
+  assert.equal(gateway.apiRequests().length, 0);
   assert.notEqual((await ohttp.confirm()).keyConfig, before.keyConfig);
+  assert.equal((await ohttp.fetch(CHAT, chat())).status, 200);
   assert.equal(gateway.apiRequests().length, 1);
 });
 

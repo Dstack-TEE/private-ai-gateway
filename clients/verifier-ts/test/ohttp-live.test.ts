@@ -88,6 +88,7 @@ test('live: a forged ohttp-key problem is not resent; a cut stream is incomplete
   const before = posts;
   forge = true;
   await rejects(ohttp.fetch(`${GATEWAY}/v1/chat/completions`, chat()), 'ohttp-key');
+  await ohttp.confirm();
   assert.equal(posts - before, 1, 'only the re-confirmation reached the gateway');
 
   cut = true;
