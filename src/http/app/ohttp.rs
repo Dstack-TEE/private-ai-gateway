@@ -320,13 +320,13 @@ impl OhttpGateway {
         }
         if let Some(middleware) = &self.middleware {
             match middleware
-                .claim_replay(&hex::encode(replay_id), expires_at)
+                .record_seen_request(&hex::encode(replay_id), expires_at)
                 .await
             {
                 Ok(true) => {}
                 Ok(false) => return self.replay_refusal(),
                 Err(err) => {
-                    tracing::error!(error = %err, "control-plane replay claim failed");
+                    tracing::error!(error = %err, "recording the request as seen with the control plane failed");
                     return self.sealed_error(
                         503,
                         error_type(Surface::Openai, 503),

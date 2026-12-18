@@ -196,22 +196,22 @@ fn harness() -> Harness {
     }
 }
 
-/// A middleware-mode router whose control plane answers `POST /replay` with
-/// `replay_status`, recording each claim.
-async fn harness_with_control(replay_status: u16) -> (Harness, Arc<Mutex<Vec<Value>>>) {
-    let claims: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+/// A middleware-mode router whose control plane answers `POST /seen-requests`
+/// with `seen_status`, keeping each body it receives.
+async fn harness_with_control(seen_status: u16) -> (Harness, Arc<Mutex<Vec<Value>>>) {
+    let seen: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
     let control = Router::new()
         .route(
-            "/replay",
+            "/seen-requests",
             routing::post(
-                |State((status, claims)): State<(u16, Arc<Mutex<Vec<Value>>>)>,
+                |State((status, seen)): State<(u16, Arc<Mutex<Vec<Value>>>)>,
                  Json(body): Json<Value>| async move {
-                    claims.lock().unwrap().push(body);
+                    seen.lock().unwrap().push(body);
                     StatusCode::from_u16(status).unwrap()
                 },
             ),
         )
-        .with_state((replay_status, claims.clone()));
+        .with_state((seen_status, seen.clone()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let control_url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, control).await.unwrap() });
@@ -247,7 +247,7 @@ async fn harness_with_control(replay_status: u16) -> (Harness, Arc<Mutex<Vec<Val
         received,
         release,
     };
-    (harness, claims)
+    (harness, seen)
 }
 
 fn runtime_options() -> UpstreamRuntimeOptions {
@@ -675,7 +675,7 @@ async fn a_replayed_request_is_refused() {
 
 #[tokio::test]
 async fn the_control_plane_shares_the_replay_record() {
-    let (h, claims) = harness_with_control(200).await;
+    let (h, seen) = harness_with_control(200).await;
     let inner = Inner::new("GET", "/v1/aci/attestation");
     let sealed = seal(&h.app, &inner.encode()).await;
     let enc = &sealed.bytes[7..7 + 1120];
@@ -683,8 +683,8 @@ async fn the_control_plane_shares_the_replay_record() {
     let response = post(&h.app, HOST, CHUNKED, sealed.bytes).await;
     assert_eq!(open(&sealed.client, response).await.status, 200);
     assert_eq!(
-        claims.lock().unwrap().as_slice(),
-        [json!({"replayId": expected_id, "expiresAt": NOW + 300})]
+        seen.lock().unwrap().as_slice(),
+        [json!({"id": expected_id, "expiresAt": NOW + 300})]
     );
 
     let (h, _) = harness_with_control(409).await;

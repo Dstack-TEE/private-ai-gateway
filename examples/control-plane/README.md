@@ -21,7 +21,7 @@ The example does not implement:
 
 - `/models/*` sub-catalogs;
 - `/embeddings/models`;
-- `POST /replay`, so requests through the OHTTP gateway are refused with `503`;
+- `POST /seen-requests`, so requests through the OHTTP gateway are refused with `503`;
 - `tee=true` catalog filtering;
 - `provider.only` or other provider-routing policy;
 - special TEE-only denial behavior;

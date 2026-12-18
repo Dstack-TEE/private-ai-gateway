@@ -191,14 +191,14 @@ impl Middleware {
         }
     }
 
-    /// Claim a sealed OHTTP request's replay id with the control plane; false
-    /// when it was already claimed.
-    pub async fn claim_replay(
+    /// Record a sealed OHTTP request as seen with the control plane; false when
+    /// it was already seen.
+    pub async fn record_seen_request(
         &self,
-        replay_id: &str,
+        id: &str,
         expires_at: u64,
     ) -> Result<bool, ControlError> {
-        self.control.claim_replay(replay_id, expires_at).await
+        self.control.record_seen_request(id, expires_at).await
     }
 
     /// Run the completion flow: consult the control plane, shape

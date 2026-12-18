@@ -217,35 +217,32 @@ impl ControlClient {
         }
     }
 
-    /// Claim a sealed request's replay id in the record all replicas share:
-    /// `200` accepts it (`true`), `409` means it was already accepted (`false`).
-    /// Anything else is an error. Sent once, never retried: a repeated claim
-    /// reads as a replay.
-    pub async fn claim_replay(
+    /// Record a sealed request as seen in the record all replicas share: `200`
+    /// means it is new (`true`), `409` means it was already seen (`false`).
+    /// Anything else is an error. Sent once, never retried: a resend would
+    /// find the id already seen.
+    pub async fn record_seen_request(
         &self,
-        replay_id: &str,
+        id: &str,
         expires_at: u64,
     ) -> Result<bool, ControlError> {
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
         struct Body<'a> {
-            replay_id: &'a str,
+            id: &'a str,
             expires_at: u64,
         }
         let response = self
-            .authorize(self.client.post(self.url("/replay")))
+            .authorize(self.client.post(self.url("/seen-requests")))
             .timeout(self.pre_timeout)
-            .json(&Body {
-                replay_id,
-                expires_at,
-            })
+            .json(&Body { id, expires_at })
             .send()
             .await
             .map_err(|err| ControlError(err.to_string()))?;
         match response.status().as_u16() {
             200 => Ok(true),
             409 => Ok(false),
-            status => Err(ControlError(format!("replay claim returned {status}"))),
+            status => Err(ControlError(format!("seen-requests returned {status}"))),
         }
     }
 
