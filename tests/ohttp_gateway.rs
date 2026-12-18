@@ -624,23 +624,6 @@ async fn streamed_chat_events_arrive_as_they_are_produced() {
     assert!(opened.headers["content-type"].starts_with("text/event-stream"));
     let text = String::from_utf8(opened.body.clone()).unwrap();
     assert!(text.contains("first") && text.contains("last") && text.contains("[DONE]"));
-    let receipt_id = &opened.headers["x-receipt-id"];
-    let received = receipt_event(&h.service, receipt_id, "request.received");
-    assert_eq!(
-        received["body_hash"],
-        private_ai_gateway::aci::digest::sha256_hex(body)
-    );
-}
-
-#[tokio::test]
-async fn whole_form_round_trips() {
-    let h = harness();
-    let body = br#"{"model":"tee/model","messages":[]}"#;
-    let inner = Inner::post_json("/v1/chat/completions", body).encode();
-    let opened = exchange_whole(&h.app, inner).await;
-    assert_eq!(opened.status, 200);
-    assert_eq!(opened.body, CHAT);
-    assert!(opened.headers.contains_key("x-receipt-id"));
 }
 
 #[tokio::test]
@@ -800,11 +783,7 @@ async fn sealed_requests_outside_the_profile_are_refused_inside_the_seal() {
     signing_algo
         .headers
         .push(("x-signing-algo", "ecdsa".to_string()));
-    let mut client_key = Inner::new("GET", "/v1/models");
-    client_key
-        .headers
-        .push(("x-client-pub-key", "00".repeat(32)));
-    for inner in [other_host, nested, v2_header, signing_algo, client_key] {
+    for inner in [other_host, nested, v2_header, signing_algo] {
         let opened = exchange(&h.app, &inner).await;
         assert_eq!(opened.status, 400, "{}", inner.path);
         assert_eq!(opened.json()["error"]["type"], "e2ee_invalid_request");

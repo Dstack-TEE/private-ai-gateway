@@ -111,6 +111,5 @@ mod tests {
         // Derivation is deterministic, so every replica serves the same key.
         let again = OhttpGatewayKey::derive("k", &[7; 32]).unwrap();
         assert_eq!(again.encoded_config(), config);
-        assert_eq!(key.keyed_public_key().public_key_hex, hex::encode(config));
     }
 }

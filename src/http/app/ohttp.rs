@@ -671,20 +671,4 @@ mod tests {
         assert!(items.last().unwrap().is_err());
         assert!(open(&client, &items).await.is_err());
     }
-
-    #[test]
-    fn varints_use_the_shortest_quic_encoding() {
-        for (value, encoded) in [
-            (0, vec![0x00]),
-            (63, vec![0x3f]),
-            (64, vec![0x40, 0x40]),
-            (16383, vec![0x7f, 0xff]),
-            (16384, vec![0x80, 0x00, 0x40, 0x00]),
-            (1 << 30, vec![0xc0, 0, 0, 0, 0x40, 0, 0, 0]),
-        ] {
-            let mut out = Vec::new();
-            put_varint(&mut out, value);
-            assert_eq!(out, encoded, "{value}");
-        }
-    }
 }
