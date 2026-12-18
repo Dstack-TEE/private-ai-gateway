@@ -94,14 +94,14 @@ test("service recovery actions appear on failure and stay hidden during startup"
   await expect(page.getByText("Detecting agents…", { exact: true })).toBeVisible();
 
   await serveApp(page, UNAVAILABLE_STATE);
-  const updateChecks = [];
+  let updateChecks = 0;
   await page.route("**/api/rpc/get_update_notice", (route) => {
-    updateChecks.push(route.request());
+    updateChecks++;
     return route.fallback();
   });
   await page.goto("https://pap.test/settings");
   await expect(reconnect).toBeVisible();
-  expect(updateChecks).toHaveLength(0);
+  expect(updateChecks).toBe(0);
   await page.getByRole("button", { name: "Local API", exact: true }).click();
   await expect(page.getByRole("button", { name: "Rotate" })).toBeDisabled();
   await expect(page.getByText(/Rotate it to restore access/)).toHaveCount(0);
@@ -115,9 +115,14 @@ test("service recovery actions appear on failure and stay hidden during startup"
   });
   await start.click();
   await expect(reconnect).toBeDisabled();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const launch = page.getByRole("switch", { name: "Protect on launch" });
+  await expect(launch).toBeDisabled();
   service.resolve();
   await expect(reconnect).toHaveCount(0);
-  await expect.poll(() => updateChecks.length).toBe(1);
+  await expect(launch).toBeEnabled();
+  await expect(page.getByRole("radio", { name: "System" })).toBeChecked();
+  await expect.poll(() => updateChecks).toBe(1);
 });
 
 test("a pending protection change cannot lock the next sign-in", async ({ page }) => {

@@ -1,4 +1,4 @@
-import { cleanup, signal, View } from "nsh";
+import { cleanup, effect, signal, View } from "nsh";
 import type { JSX } from "nsh";
 import { api, appearance, backendConnected, capabilities, report, saveAppearance, setPanel } from "../session";
 import type { Appearance, LaunchPreference, LaunchPreferences } from "../../shared/contracts";
@@ -9,7 +9,17 @@ import { confirm, Link, List, Notice, operation, Row, SectionTitle, Toggle } fro
 export function General(): JSX.Element {
   const preferences = signal<LaunchPreferences | undefined>(undefined);
   const saving = operation();
-  if (backendConnected()) void api.getLaunchPreferences().then((next) => preferences.update((current) => current ?? next), report);
+  effect(() => {
+    if (!backendConnected()) {
+      preferences.set(undefined);
+      return;
+    }
+    let active = true;
+    void api.getLaunchPreferences().then((next) => {
+      if (active) preferences.update((current) => current ?? next);
+    }, (error) => { if (active) report(error); });
+    return () => { active = false; };
+  });
   // The tray, the CLI and another window may change them too.
   cleanup(api.onLaunchPreferencesChange((next) => preferences.set(next)));
 
@@ -58,7 +68,7 @@ function AppearanceRow(): JSX.Element {
   const saving = operation();
   return <>
     <Row title="Appearance">
-      <Segmented label="Appearance" value={appearance()} options={APPEARANCES} disabled={saving.busy()}
+      <Segmented label="Appearance" value={appearance()} options={APPEARANCES} disabled={!backendConnected() || saving.busy()}
         onChange={(next) => void saving.run(() => saveAppearance(next))} />
     </Row>
     <Notice text={saving.error() && `Could not change the appearance. ${saving.error()}`} />

@@ -1,4 +1,4 @@
-import { Text, View, type ImageAsset, type JSX } from "nsh";
+import { Text, token, View, type ImageAsset, type JSX } from "nsh";
 import { Radio, RadioGroup, Select as BaseSelect } from "nsh/base";
 import { BrandMark } from "./Marks";
 import { Icon } from "./Icon";
@@ -32,13 +32,13 @@ export function Segmented<T extends string>(props: SelectionProps<T>): JSX.Eleme
             onChange={() => {
               if (props.value !== option().value) props.onChange(option().value);
             }}
-            class="min-h-7 flex-row items-center gap-1.5 justify-center rounded-(--radius-control) px-3 hover:bg-border checked:bg-background checked:shadow-sm focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+            class="min-h-7 flex-row items-center gap-1.5 justify-center rounded-(--radius-control) px-3 hover:bg-border checked:bg-primary checked:shadow-sm focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
           >
             <If when={option().mark}>{(mark) => <BrandMark source={mark()} />}</If>
             <If when={option().icon} else={
-              <Text class="text-sm text-muted-foreground" classList={{ "text-foreground": props.value === option().value }}>{option().label}</Text>
+              <Text class="text-sm text-muted-foreground" classList={{ "text-primary-foreground": props.value === option().value }}>{option().label}</Text>
             }>
-              {(source) => <Icon source={source()} muted={props.value !== option().value} />}
+              {(source) => <Icon source={source()} color={token(props.value === option().value ? "primary-foreground" : "muted-foreground")} />}
             </If>
           </Radio>
         )}

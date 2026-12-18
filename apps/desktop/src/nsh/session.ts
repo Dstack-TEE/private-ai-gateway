@@ -91,7 +91,9 @@ export function navigate(next: Page) {
 }
 
 function receive(next: AppState) {
+  const wasConnected = backendConnected();
   appState.set(newerState(state(), next));
+  if (!wasConnected && backendConnected() && status() === "ready") void loadAppearance();
 }
 
 export async function applyState(request: Promise<AppState>) {
@@ -144,6 +146,19 @@ function applyAppearance(next: Appearance) {
   setColorScheme(next);
 }
 
+/** The preference event can arrive before the read, or be missing while reconnecting. */
+async function loadAppearance() {
+  if (appearance() !== undefined) return;
+  const started = generation;
+  const current = () => generation === started && backendConnected() && appearance() === undefined;
+  try {
+    const value = await api.getAppearance();
+    if (current()) applyAppearance(value);
+  } catch (error) {
+    if (current()) report(error);
+  }
+}
+
 export async function saveAppearance(next: Appearance) {
   const started = generation;
   const previous = appearance();
@@ -181,15 +196,7 @@ async function connect() {
     if (generation === started && state() === LOADING_STATE) appState.set(unavailableState(error));
   });
   if (generation !== started) return;
-  // A starting service publishes its preferences on connection. Only read an already available one.
-  if (backendConnected() && appearance() === undefined) {
-    try {
-      const value = await api.getAppearance();
-      if (generation === started && appearance() === undefined) applyAppearance(value);
-    } catch (error) {
-      if (generation === started && backendConnected() && appearance() === undefined) report(error);
-    }
-  }
+  if (backendConnected()) await loadAppearance();
   if (generation !== started) return;
   connectionStatus.set("ready");
   if (isWeb && section()) writePanelAddress(section());
