@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.0-beta.2](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.16.0-beta.1...desktop-v0.16.0-beta.2) (2026-12-18)
+
+
+### Bug Fixes
+
+* **desktop:** keep dialogs on their page and restore integrated window and tray controls ([#868](https://github.com/Dstack-TEE/private-ai-gateway/issues/868)) ([f91af45](https://github.com/Dstack-TEE/private-ai-gateway/commit/f91af459db3775c29444065fe9eadf2f3103dd1e))
+
 ## [0.16.0-beta.1](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.15.0...desktop-v0.16.0-beta.1) (2026-12-18)
 
 
