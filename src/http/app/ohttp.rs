@@ -25,13 +25,14 @@ use sha2::{Digest, Sha256};
 use tower::ServiceExt as _;
 use tower_http::cors::CorsLayer;
 
+use super::backend::generate_request_id;
 use super::rejected_body::discard_before_reply;
 use super::util::{has_e2ee_headers, normalize_host_domain, request_host_domain};
 use super::{stamp_aci_headers, AppState, MAX_REQUEST_BODY_BYTES};
 use crate::aci::ohttp::{OhttpGatewayKey, OHTTP_REQUEST_HEADER_LEN};
 use crate::aggregator::service::{AciService, OhttpDateOutsideWindow};
 use crate::middleware::errors::{error_response, error_type, Surface};
-use crate::middleware::{audio, image_edits, Middleware, ReplayClaim};
+use crate::middleware::{apply_request_id_header, audio, image_edits, Middleware, ReplayClaim};
 
 /// Where the gateway serves requests and its key configurations (RFC 9540).
 pub const OHTTP_GATEWAY_PATH: &str = "/.well-known/ohttp-gateway";
@@ -345,8 +346,22 @@ impl OhttpGateway {
     }
 
     fn sealed_error(&self, status: u16, error_type: &str, message: &str) -> Response {
-        let mut response = error_response(Surface::Openai, status, error_type, message, None);
+        let response = error_response(Surface::Openai, status, error_type, message, None);
+        self.refusal(response, message)
+    }
+
+    /// Give a refusal the gateway builds itself the API's ACI headers and a
+    /// request id, and log it under that id.
+    fn refusal(&self, mut response: Response, reason: &str) -> Response {
+        let request_id = generate_request_id();
+        tracing::info!(
+            request_id = %request_id,
+            status = response.status().as_u16(),
+            reason,
+            "sealed request refused"
+        );
         stamp_aci_headers(&self.service, response.headers_mut());
+        apply_request_id_header(&mut response, OHTTP_GATEWAY_PATH, &request_id);
         response
     }
 
@@ -365,7 +380,7 @@ impl OhttpGateway {
             "title": "date field value outside of acceptable range",
         });
         let now = httpdate::fmt_http_date(UNIX_EPOCH + Duration::from_secs(err.now));
-        let mut response = (
+        let response = (
             StatusCode::BAD_REQUEST,
             [
                 (header::CONTENT_TYPE, PROBLEM_JSON),
@@ -374,8 +389,7 @@ impl OhttpGateway {
             body.to_string(),
         )
             .into_response();
-        stamp_aci_headers(&self.service, response.headers_mut());
-        response
+        self.refusal(response, "sealed Date missing or outside the window")
     }
 }
 

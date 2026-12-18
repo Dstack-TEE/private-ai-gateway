@@ -91,7 +91,7 @@ configuration:
 
 | Field | Value |
 | --- | --- |
-| OHTTP key identifier | A one-byte field the format requires. It changes only when the key does. It is separate from the keyset entry's `key_id`. |
+| OHTTP key identifier | The first byte of the SHA-256 hash of the public key, so a new key almost always gets a new identifier. It is separate from the keyset entry's `key_id`. |
 | KEM | `0x647a`, MLKEM768-X25519 (X-Wing: ML-KEM-768 + X25519) |
 | Public key | The 1216-byte X-Wing public key |
 | Symmetric algorithms | Exactly one pair: KDF `0x0001` (HKDF-SHA256), AEAD `0x0002` (AES-256-GCM) |
@@ -134,8 +134,9 @@ A key held by anyone other than the attested workload cannot pass step 4: the
 only report that lists a key is one produced by the workload that holds it.
 Until the key is confirmed, the client sends no credential and no prompt.
 
-When the gateway answers with an `ohttp-key` problem (§4.3), the client
-fetches the key configuration again and confirms it the same way.
+A client that gets an `ohttp-key` problem (§4.3) fetches the key
+configuration again and confirms it the same way. It resends the request only
+as §7 allows.
 
 ## 3. Requests
 
@@ -260,10 +261,13 @@ service's real error. Nobody else does.
 
 ### 4.3 Requests that do not decrypt
 
-The gateway reports these with the standard RFC 9458 problem types:
+The gateway answers these without serving the request. The two problem types
+are the standard RFC 9458 ones.
 
 | Problem | Response |
 | --- | --- |
+| The content type is not one of the two request media types (§3.1) | Plain `415` |
+| The sealed request is larger than the largest body any endpoint accepts, plus sealing overhead | Plain `413` |
 | The OHTTP key identifier or suite is not the current gateway key | Plain `400`, `application/problem+json`, type `https://iana.org/assignments/http-problem-types#ohttp-key` |
 | Any other request that does not decrypt | Plain `400` with no detail |
 | The sealed `Date` is outside the window | Sealed `400`, `application/problem+json`, type `https://iana.org/assignments/http-problem-types#date`, with the service's `Date` header |
@@ -387,6 +391,11 @@ A conformant client:
   - Otherwise the first request may have run, or may still run. The client
     treats the exchange as failed and does not resend it: resending would let
     someone on the path who held back the first request make it run twice;
+- on an `ohttp-key` problem (§4.3), fetches and confirms the key again
+  (§2.2). The problem is not sealed, so anyone on the path can fake it. The
+  client resends the request only if the confirmed keyset no longer lists the
+  key it sealed to. Otherwise it treats the exchange as failed and does not
+  resend it: a request that already ran would run twice;
 - accepts a response only when it authenticates in full, which in the chunked
   form means up to its final chunk. A stream that ends without it has failed,
   and the client does not act on any part of it, such as a tool call;

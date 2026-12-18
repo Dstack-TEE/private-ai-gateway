@@ -595,9 +595,11 @@ A request that does not decrypt gets a plain error: `400` with the
 `ohttp-key` problem type when it is sealed to another key, and `400` with no
 body otherwise. A request with an outer `Authorization` header also gets a
 plain `400`: the gateway does not serve relays that hold the API key. A sealed
-request over 32 MiB gets a plain `413`.
+request larger than the largest plaintext body limit plus sealing overhead,
+about 68 MiB, gets a plain `413`.
 
-Refusals after decryption are sealed:
+Refusals after decryption are sealed, and each carries an `x-request-id`
+header:
 
 | Condition | Sealed response |
 | --- | --- |

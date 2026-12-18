@@ -658,6 +658,7 @@ async fn date_outside_the_window_or_missing_is_a_sealed_date_problem() {
         assert_eq!(opened.status, 400, "{date:?}");
         assert_eq!(opened.headers["content-type"], "application/problem+json");
         assert_eq!(opened.headers["date"], http_date(NOW));
+        assert!(opened.headers["x-request-id"].starts_with("req_"));
         assert_eq!(
             opened.json()["type"],
             "https://iana.org/assignments/http-problem-types#date"
@@ -684,6 +685,7 @@ async fn a_replayed_request_is_refused() {
     let opened = open(&sealed.client, replay).await;
     assert_eq!(opened.status, 400);
     assert_eq!(opened.json()["error"]["type"], "e2ee_replay_detected");
+    assert!(opened.headers["x-request-id"].starts_with("req_"));
     assert_eq!(h.received.lock().unwrap().len(), 1);
 }
 
@@ -693,7 +695,7 @@ async fn the_control_plane_shares_the_replay_record() {
     let inner = Inner::new("GET", "/v1/aci/attestation");
     let sealed = seal(&h.app, &inner.encode()).await;
     let enc = &sealed.bytes[7..7 + 1120];
-    let expected_id = hex::encode(sha2::Sha256::digest([&[1u8][..], enc].concat()));
+    let expected_id = hex::encode(sha2::Sha256::digest([&sealed.bytes[..1], enc].concat()));
     let response = post(&h.app, HOST, CHUNKED, sealed.bytes).await;
     assert_eq!(open(&sealed.client, response).await.status, 200);
     assert_eq!(
@@ -712,6 +714,7 @@ async fn the_control_plane_shares_the_replay_record() {
     let opened = exchange(&h.app, &Inner::post_json("/v1/chat/completions", body)).await;
     assert_eq!(opened.status, 503);
     assert_eq!(opened.json()["error"]["type"], "service_unavailable");
+    assert!(opened.headers["x-request-id"].starts_with("req_"));
     assert!(h.received.lock().unwrap().is_empty());
 }
 
@@ -722,7 +725,7 @@ async fn requests_that_do_not_open_get_plain_errors() {
 
     // Another key identifier: the ohttp-key problem.
     let mut sealed = seal(&h.app, &inner).await.bytes;
-    sealed[0] = 2;
+    sealed[0] ^= 1;
     let response = post(&h.app, HOST, CHUNKED, sealed).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
@@ -804,6 +807,7 @@ async fn sealed_requests_outside_the_profile_are_refused_inside_the_seal() {
         let opened = exchange(&h.app, &inner).await;
         assert_eq!(opened.status, 400, "{}", inner.path);
         assert_eq!(opened.json()["error"]["type"], "e2ee_invalid_request");
+        assert!(opened.headers["x-request-id"].starts_with("req_"));
     }
     assert!(h.received.lock().unwrap().is_empty());
 
