@@ -798,6 +798,29 @@ async fn sealed_requests_outside_the_profile_are_refused_inside_the_seal() {
 }
 
 #[tokio::test]
+async fn sealed_connection_fields_and_content_length_are_ignored() {
+    let h = harness();
+    let body = br#"{"model":"tee/model","messages":[{"role":"user","content":"hi"}]}"#;
+    let mut inner = Inner::post_json("/v1/chat/completions", body);
+    // `Connection` nominates `x-aci-provider`, which the API refuses on a
+    // JSON request; the declared length is past every body limit.
+    inner.headers.extend([
+        ("connection", "keep-alive, x-aci-provider".to_string()),
+        ("keep-alive", "timeout=5".to_string()),
+        ("transfer-encoding", "chunked".to_string()),
+        ("x-aci-provider", "stub".to_string()),
+        ("content-length", "1000000000".to_string()),
+    ]);
+    let opened = exchange(&h.app, &inner).await;
+    assert_eq!(opened.status, 200);
+    assert_eq!(opened.body, CHAT);
+    assert_eq!(
+        h.received.lock().unwrap().as_slice(),
+        [serde_json::from_slice::<Value>(body).unwrap()]
+    );
+}
+
+#[tokio::test]
 async fn each_endpoint_keeps_its_own_body_limit_through_the_gateway() {
     const MIB: usize = 1024 * 1024;
     const LARGEST: usize = private_ai_gateway::middleware::image_edits::MAX_BODY_BYTES;
