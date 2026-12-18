@@ -37,7 +37,7 @@ use axum::{
 pub use cache_salt::CacheSaltKey;
 pub use completion::CompletionInput;
 pub use config::MiddlewareConfig;
-pub use control::{hash_api_key, ControlClient};
+pub use control::{hash_api_key, ControlClient, ControlError};
 pub use request_features::PrefixHashKey;
 
 use std::collections::BTreeMap;
@@ -189,6 +189,16 @@ impl Middleware {
                 Err(control_unavailable_response())
             }
         }
+    }
+
+    /// Record a sealed OHTTP request as seen with the control plane; false when
+    /// it was already seen.
+    pub async fn record_seen_request(
+        &self,
+        id: &str,
+        expires_at: u64,
+    ) -> Result<bool, ControlError> {
+        self.control.record_seen_request(id, expires_at).await
     }
 
     /// Run the completion flow: consult the control plane, shape

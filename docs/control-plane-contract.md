@@ -14,14 +14,15 @@ control-plane request includes `Authorization: Bearer <token>`.
 For an inference request, the gateway:
 
 1. Parses and, when needed, decrypts the client body.
-2. Calls `POST /consult/pre` before any provider request.
-3. Shapes one upstream request per returned candidate.
-4. Tries the candidates in order and finalizes the client response.
-5. Calls `POST /consult/post` for admitted attempts and reportable request
+2. For a sealed OHTTP request, calls `POST /seen-requests` to record it as seen.
+3. Calls `POST /consult/pre` before any provider request.
+4. Shapes one upstream request per returned candidate.
+5. Tries the candidates in order and finalizes the client response.
+6. Calls `POST /consult/post` for admitted attempts and reportable request
    outcomes, including failures and client cancellation.
 
-The pre-consult fails closed, so a control-plane outage denies every inference
-request. Run the control plane close to the gateway and make it highly
+The seen-request call and the pre-consult fail closed, so a control-plane outage
+denies every inference request. Run the control plane close to the gateway and make it highly
 available. The post-consult is best effort because the client response may
 already have been served.
 
@@ -565,6 +566,34 @@ request and attempt identity used by your billing model.
 
 The gateway ignores a post-consult timeout or transport failure after logging
 it. A failed usage report does not change the already selected client response.
+
+## `POST /seen-requests`
+
+The [OHTTP gateway](../spec/ohttp-e2ee.md) accepts every sealed request once.
+After a request decrypts and its sealed `Date` is within 300 seconds of the
+gateway clock, the gateway records it as seen before the API sees it:
+
+```json
+{ "id": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "expiresAt": 1700000300 }
+```
+
+| Field | Meaning |
+| --- | --- |
+| `id` | Lowercase SHA-256 hex of the OHTTP key identifier byte followed by the request's HPKE encapsulated key (`enc`). Each sealed request has its own. |
+| `expiresAt` | Unix seconds: the sealed `Date` plus 300. After this time the gateway refuses the request by its `Date` alone, so the record can be dropped. |
+
+Answer `200` when the id is new, and record it until `expiresAt`. Answer `409`
+when it was already seen and has not expired; the client receives a sealed
+`400 e2ee_replay_detected`. Checking and recording must be one atomic step
+across all gateway replicas.
+
+Any other status, a timeout, or a transport failure refuses the request with a
+sealed `503 control plane unavailable`, as a failed pre-consult does. The
+gateway sends each request's id once and never resends it, because a resend
+cannot be told apart from a replay.
+
+Each gateway replica also keeps its own record, and refuses a repeat it has
+already seen without calling the control plane.
 
 ## Catalog endpoints
 

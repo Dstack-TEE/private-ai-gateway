@@ -51,6 +51,12 @@ hmac = "0.12"
 # the 0G Private Computer E2EE protocol; 0.12 reuses the RustCrypto versions above.
 hpke = { version = "0.12", default-features = false, features = ["alloc", "x25519"] }
 ml-kem = { version = "0.3", features = ["getrandom"] }
+# Oblivious HTTP (RFC 9458, chunked OHTTP) for the E2EE v3 gateway, with
+# X-Wing / HKDF-SHA256 / AES-256-GCM. Pinned to a commit because the 0.8.0
+# release's rust-hpke backend has no AES-256-GCM.
+ohttp = { git = "https://github.com/martinthomson/ohttp", rev = "a5c6e6248339be8513479dc81b36d609d65fcc94", default-features = false, features = ["server", "rust-hpke", "stream"] }
+bhttp = "0.8"
+httpdate = "1"
 rand = "0.8"
 rand_core = "0.6"
 hex = "0.4"
@@ -63,7 +69,7 @@ axum = "0.7"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net", "process", "io-util", "time"] }
 tower = "0.5"
 tower-http = { version = "0.6", features = ["cors"] }
-futures-util = "0.3"
+futures-util = { version = "0.3", features = ["io"] }
 multer = "3"
 mime = "0.3"
 # Serving the public entry directly (rather than via axum::serve) is what lets the
@@ -102,6 +108,7 @@ libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"
+ohttp = { git = "https://github.com/martinthomson/ohttp", rev = "a5c6e6248339be8513479dc81b36d609d65fcc94", default-features = false, features = ["client", "server", "rust-hpke", "stream"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }
 serde_json = "1"
 

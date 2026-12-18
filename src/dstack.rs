@@ -31,6 +31,7 @@ use crate::aci::keys::{
     ethereum_address_from_uncompressed_public_key, KeyError, KeyProvider, LegacySignature, Quote,
     Quoter, ALGO_ED25519, LEGACY_ALGO_ECDSA, LEGACY_ALGO_ED25519,
 };
+use crate::aci::ohttp::{OhttpGatewayKey, OHTTP_KEY_ALGO};
 use crate::aci::types::{KeyedPublicKey, TlsSpki};
 
 mod attestation;
@@ -41,6 +42,8 @@ type DstackClientV0 = dstack_sdk::dstack_client_v0::DstackClientV0;
 
 const RECEIPT_PURPOSE: &str = "aci.receipt.ed25519.v1";
 const E2EE_X25519_PURPOSE: &str = "aci.e2ee.x25519.v1";
+/// Seed of the OHTTP E2EE (v3) X-Wing key.
+const E2EE_OHTTP_PURPOSE: &str = "aci.e2ee.ohttp-mlkem768-x25519.v1";
 /// The k256 E2EE key doubles as the E2EE v2 secp256k1 key, legacy
 /// `signing_address`, and legacy `ecdsa` E2EE key. The ed25519 key is used only
 /// by the legacy `ed25519` mode.
@@ -59,11 +62,13 @@ const QUOTE_CACHE_MAX: usize = 32;
 pub struct DstackAciProviderConfig {
     pub receipt_path: String,
     pub x25519_e2ee_path: String,
+    pub ohttp_e2ee_path: String,
     pub legacy_e2ee_path: String,
     pub legacy_ed25519_path: String,
     pub prefix_hash_path: String,
     pub receipt_key_id: String,
     pub x25519_e2ee_key_id: String,
+    pub ohttp_e2ee_key_id: String,
     pub legacy_e2ee_key_id: String,
     pub legacy_ed25519_key_id: String,
 }
@@ -73,6 +78,7 @@ impl Default for DstackAciProviderConfig {
         Self {
             receipt_path: "aci/receipt-ed25519/v1".to_string(),
             x25519_e2ee_path: "aci/e2ee-x25519/v1".to_string(),
+            ohttp_e2ee_path: "aci/e2ee-ohttp-mlkem768-x25519/v1".to_string(),
             // Unchanged from the pre-ACI deployment: this path fixes the
             // legacy `signing_address` old clients already pin.
             legacy_e2ee_path: "aci/e2ee/v1".to_string(),
@@ -80,6 +86,7 @@ impl Default for DstackAciProviderConfig {
             prefix_hash_path: "aci/prefix-hash-hmac-sha256/v1".to_string(),
             receipt_key_id: "dstack-kms-receipt-ed25519-v1".to_string(),
             x25519_e2ee_key_id: "dstack-kms-e2ee-x25519-v1".to_string(),
+            ohttp_e2ee_key_id: "dstack-kms-e2ee-ohttp-mlkem768-x25519-v1".to_string(),
             legacy_e2ee_key_id: "dstack-kms-e2ee-v1".to_string(),
             legacy_ed25519_key_id: "dstack-kms-legacy-ed25519-v1".to_string(),
         }
@@ -106,11 +113,13 @@ pub struct DstackAciProvider {
     attest_client: Option<DstackClientV1>,
     receipt: Ed25519SigningKey,
     x25519_e2ee: X25519SecretKey,
+    ohttp_e2ee: OhttpGatewayKey,
     legacy_e2ee: k256::SecretKey,
     legacy_ed25519: Ed25519SigningKey,
     receipt_evidence: KmsKeyEvidence,
     secp256k1_e2ee_evidence: KmsKeyEvidence,
     x25519_e2ee_evidence: KmsKeyEvidence,
+    ohttp_e2ee_evidence: KmsKeyEvidence,
     receipt_key_id: String,
     x25519_e2ee_key_id: String,
     legacy_e2ee_key_id: String,
@@ -198,6 +207,24 @@ impl DstackAciProvider {
             signature_chain: x25519_chain,
         };
 
+        let (ohttp_seed, ohttp_chain) = load_kms_raw32_key(
+            &client,
+            "e2ee-ohttp",
+            &config.ohttp_e2ee_path,
+            E2EE_OHTTP_PURPOSE,
+        )
+        .await?;
+        let ohttp_e2ee = OhttpGatewayKey::derive(config.ohttp_e2ee_key_id, &ohttp_seed)?;
+        let ohttp_e2ee_evidence = KmsKeyEvidence {
+            role: "e2ee-ohttp",
+            path: config.ohttp_e2ee_path.clone(),
+            purpose: E2EE_OHTTP_PURPOSE,
+            algo: OHTTP_KEY_ALGO,
+            public_key_hex: ohttp_e2ee.keyed_public_key().public_key_hex,
+            kms_public_key_hex: kms_counterpart_public_key_hex("e2ee-ohttp", &ohttp_seed)?,
+            signature_chain: ohttp_chain,
+        };
+
         let (legacy_e2ee_bytes, legacy_e2ee_chain) = load_kms_raw32_key(
             &client,
             "legacy-e2ee",
@@ -234,11 +261,13 @@ impl DstackAciProvider {
             attest_client,
             receipt,
             x25519_e2ee,
+            ohttp_e2ee,
             legacy_e2ee,
             legacy_ed25519,
             receipt_evidence,
             secp256k1_e2ee_evidence,
             x25519_e2ee_evidence,
+            ohttp_e2ee_evidence,
             receipt_key_id: config.receipt_key_id,
             x25519_e2ee_key_id: config.x25519_e2ee_key_id,
             legacy_e2ee_key_id: config.legacy_e2ee_key_id,
@@ -475,6 +504,10 @@ impl KeyProvider for DstackAciProvider {
         Err(KeyError::UnknownE2eeKeyId(key_id.to_string()))
     }
 
+    fn ohttp_gateway_key(&self) -> Option<&OhttpGatewayKey> {
+        Some(&self.ohttp_e2ee)
+    }
+
     fn legacy_e2ee_keys(&self) -> Vec<KeyedPublicKey> {
         vec![
             KeyedPublicKey {
@@ -558,6 +591,7 @@ impl KeyProvider for DstackAciProvider {
                 key_evidence_json(&self.receipt_evidence),
                 key_evidence_json(&self.secp256k1_e2ee_evidence),
                 key_evidence_json(&self.x25519_e2ee_evidence),
+                key_evidence_json(&self.ohttp_e2ee_evidence),
             ],
         })
     }
@@ -1118,6 +1152,7 @@ mod tests {
             for (path, purpose) in [
                 (&config.receipt_path, "aci.receipt.ed25519.v1"),
                 (&config.x25519_e2ee_path, "aci.e2ee.x25519.v1"),
+                (&config.ohttp_e2ee_path, "aci.e2ee.ohttp-mlkem768-x25519.v1"),
                 (&config.legacy_e2ee_path, "aci.e2ee.v1"),
                 (&config.legacy_ed25519_path, "aci.legacy.ed25519.v1"),
             ] {

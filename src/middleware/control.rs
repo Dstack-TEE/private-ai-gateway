@@ -217,6 +217,35 @@ impl ControlClient {
         }
     }
 
+    /// Record a sealed request as seen in the record all replicas share: `200`
+    /// means it is new (`true`), `409` means it was already seen (`false`).
+    /// Anything else is an error. Sent once, never retried: a resend would
+    /// find the id already seen.
+    pub async fn record_seen_request(
+        &self,
+        id: &str,
+        expires_at: u64,
+    ) -> Result<bool, ControlError> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Body<'a> {
+            id: &'a str,
+            expires_at: u64,
+        }
+        let response = self
+            .authorize(self.client.post(self.url("/seen-requests")))
+            .timeout(self.pre_timeout)
+            .json(&Body { id, expires_at })
+            .send()
+            .await
+            .map_err(|err| ControlError(err.to_string()))?;
+        match response.status().as_u16() {
+            200 => Ok(true),
+            409 => Ok(false),
+            status => Err(ControlError(format!("seen-requests returned {status}"))),
+        }
+    }
+
     /// Post-request usage report. Best-effort: a control-plane hiccup must never
     /// fail the already-served response. Retried once on a broken pooled
     /// connection, like the consult — otherwise a keep-alive connection the peer

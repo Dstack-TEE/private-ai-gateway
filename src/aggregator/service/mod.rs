@@ -50,6 +50,7 @@ mod errors;
 mod forward;
 mod helpers;
 mod middleware;
+mod ohttp;
 mod receipt_store;
 mod receipts;
 mod streaming;
@@ -61,6 +62,7 @@ pub use config::{
     DEFAULT_ATTESTED_SESSION_TTL_SECONDS, DEFAULT_KEYSET_NOT_AFTER_SECONDS, TEST_NON_TEE_HOST,
 };
 pub use errors::{E2eeError, ServiceError, UpstreamVerificationError};
+pub use ohttp::OhttpDateOutsideWindow;
 pub use receipt_store::{InMemoryReceiptStore, ReceiptStore};
 pub use wire::{
     ChatCompletionRequest, E2eePreparedRequest, E2eeRequestContext, E2eeRequestParts,
@@ -88,6 +90,8 @@ pub struct AciService {
     clock: Arc<dyn Clock>,
     metrics: Arc<ServiceMetrics>,
     e2ee_replay: RwLock<std::collections::HashMap<E2eeReplayKey, u64>>,
+    /// Accepted OHTTP replay ids, kept until their sealed `Date` leaves the window.
+    ohttp_replay: std::sync::Mutex<ohttp::OhttpReplayRecord>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -159,9 +163,9 @@ impl AciService {
             not_after: config.keyset_not_after,
             receipt_signing_keys: keys.receipt_keys(),
             e2ee_public_keys: advertised_e2ee_keys(
-                keys.e2ee_keys(),
+                keys.as_ref(),
                 &config.service_capabilities.supported_e2ee_versions,
-            ),
+            )?,
             tls_public_keys,
         };
         validate_keyset(&unsealed, &config)?;
@@ -201,6 +205,7 @@ impl AciService {
                 ServiceMetrics::new().map_err(|e| ServiceError::Metrics(e.to_string()))?,
             ),
             e2ee_replay: RwLock::new(std::collections::HashMap::new()),
+            ohttp_replay: std::sync::Mutex::new(ohttp::OhttpReplayRecord::default()),
         })
     }
 
@@ -347,24 +352,36 @@ impl AciService {
 /// The keyset's E2EE entries. When the service terminates v2.1, each v2 suite
 /// key is also listed under its v2.1 `algo`, same `key_id` and key material.
 /// That entry is the quote-bound signal a client relies on to require v2.1.
+/// When it serves v3, the OHTTP gateway key follows.
 fn advertised_e2ee_keys(
-    keys: Vec<crate::aci::types::KeyedPublicKey>,
+    provider: &dyn KeyProvider,
     supported_versions: &[String],
-) -> Vec<crate::aci::types::KeyedPublicKey> {
+) -> Result<Vec<crate::aci::types::KeyedPublicKey>, ServiceError> {
     use crate::aci::e2ee::{v2_1_algo_for, E2EE_VERSION_V2_1};
-    if !supported_versions.iter().any(|v| v == E2EE_VERSION_V2_1) {
-        return keys;
-    }
-    let v2_1 = keys
-        .iter()
-        .filter_map(|key| {
-            v2_1_algo_for(&key.algo).map(|algo| crate::aci::types::KeyedPublicKey {
-                algo: algo.to_string(),
-                ..key.clone()
+    use crate::aci::ohttp::E2EE_VERSION_V3;
+    let supports = |version: &str| supported_versions.iter().any(|v| v == version);
+    let mut keys = provider.e2ee_keys();
+    if supports(E2EE_VERSION_V2_1) {
+        let v2_1 = keys
+            .iter()
+            .filter_map(|key| {
+                v2_1_algo_for(&key.algo).map(|algo| crate::aci::types::KeyedPublicKey {
+                    algo: algo.to_string(),
+                    ..key.clone()
+                })
             })
-        })
-        .collect::<Vec<_>>();
-    keys.into_iter().chain(v2_1).collect()
+            .collect::<Vec<_>>();
+        keys.extend(v2_1);
+    }
+    if supports(E2EE_VERSION_V3) {
+        let gateway_key = provider.ohttp_gateway_key().ok_or_else(|| {
+            ServiceError::Keyset(
+                "E2EE v3 is advertised but the key provider has no OHTTP gateway key".to_string(),
+            )
+        })?;
+        keys.push(gateway_key.keyed_public_key());
+    }
+    Ok(keys)
 }
 
 /// Keyset seal-time rules a library consumer could otherwise violate: this

@@ -20,6 +20,7 @@ use private_ai_gateway::aci::keys::{
     ethereum_address_from_uncompressed_public_key, KeyError, KeyProvider, LegacySignature, Quote,
     Quoter, ALGO_ED25519, LEGACY_ALGO_ECDSA, LEGACY_ALGO_ED25519,
 };
+use private_ai_gateway::aci::ohttp::OhttpGatewayKey;
 use private_ai_gateway::aci::receipt::{ChannelBinding, UpstreamVerifiedEvent, VerificationResult};
 use private_ai_gateway::aci::types::{KeyedPublicKey, TlsSpki};
 use private_ai_gateway::aggregator::service::UpstreamVerificationRequest;
@@ -102,6 +103,7 @@ pub struct StaticKeyProvider {
     x25519_e2ee: X25519SecretKey,
     legacy_e2ee: k256::SecretKey,
     legacy_ed25519: Ed25519SigningKey,
+    ohttp_e2ee: OhttpGatewayKey,
     receipt_key_id: String,
     x25519_e2ee_key_id: String,
     legacy_e2ee_key_id: String,
@@ -114,6 +116,7 @@ impl Default for StaticKeyProvider {
             x25519_e2ee: x25519_secret_key_from_bytes(&[0x55; 32]).unwrap(),
             legacy_e2ee: secret_key_from_bytes(&[0x44; 32]).unwrap(),
             legacy_ed25519: Ed25519SigningKey::from_bytes(&[0x33; 32]),
+            ohttp_e2ee: OhttpGatewayKey::derive("static-e2ee-ohttp-key", &[0x22; 32]).unwrap(),
             receipt_key_id: "static-receipt-ed25519".to_string(),
             x25519_e2ee_key_id: "static-e2ee-x25519-key".to_string(),
             legacy_e2ee_key_id: "static-e2ee-key".to_string(),
@@ -179,6 +182,10 @@ impl KeyProvider for StaticKeyProvider {
             return decrypt_x25519(&self.x25519_e2ee, ciphertext_hex, aad, kdf);
         }
         Err(KeyError::UnknownE2eeKeyId(key_id.to_string()))
+    }
+
+    fn ohttp_gateway_key(&self) -> Option<&OhttpGatewayKey> {
+        Some(&self.ohttp_e2ee)
     }
 
     fn legacy_e2ee_keys(&self) -> Vec<KeyedPublicKey> {

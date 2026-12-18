@@ -6,14 +6,15 @@ workload keyset (ACI §3.1), the attestation binding (§3.2) and the client's
 identity checks (§9.1). The model is written from the two specs alone. Every
 rule and lemma cites the section it stands for: "OE §x" for the OHTTP E2EE
 spec, "ACI §x" for ACI. [Spec findings](#spec-findings) lists the spec text
-this model led to and what is still open.
+this model led to.
 
 Two files:
 
 - [`ohttp-e2ee.spthy`](ohttp-e2ee.spthy): the full model.
 - [`ohttp-e2ee-reduced.spthy`](ohttp-e2ee-reduced.spthy): a smaller model
-  for response secrecy and the date rule's replay property, which do not
-  finish in the full model within the limits. Its soundness argument is
+  for response secrecy and the replay property, which do not finish in the
+  full model within the limits. It alone models the key change (OE §2.1)
+  and the `ohttp-key` problem (OE §4.3, §7). Its soundness argument is
   under [The reduced model](#the-reduced-model).
 
 ## Running it
@@ -29,9 +30,10 @@ systemd-run --user --scope -q -p MemoryMax=12G -p MemorySwapMax=0 \
 ```
 
 Each lemma names its own proof strategy (`[heuristic={...}]`, see
-[Proof strategy](#proof-strategy)), so no other flag is needed. Some proofs
-in the full model need up to 7.2 GB; running several at once on one machine
-will run out of memory.
+[Proof strategy](#proof-strategy)), so no other flag is needed. The one
+exception is `superseded_key_rule_attack`, which exists only when run with
+`-D=SUPERSEDED_KEY_RULE`. Some proofs in the full model need up to 7.2 GB;
+running several at once on one machine will run out of memory.
 
 Tamarin prints one wellformedness warning per file, both expected: the full
 model's derivation check times out, and in the reduced model
@@ -55,9 +57,9 @@ model" are in `ohttp-e2ee-reduced.spthy`.
 | OE §9 Confidentiality: the relay and the network never see request content or API keys | `request_prompt_secrecy` | verified, 59 s, 1.1 GB, 396 steps |
 |  | `request_api_key_secrecy` | verified, 37 s, 0.9 GB, 199 steps |
 |  | `relay_api_key_secrecy` | verified, 10 s, 0.6 GB, 3 steps |
-| OE §9 Confidentiality: responses | `response_secrecy` | verified, 104 s, 1.1 GB, 812 steps (reduced model) |
+| OE §9 Confidentiality: responses | `response_secrecy` | verified, 99 s, 1.1 GB, 812 steps (reduced model) |
 | OE §9 Integrity: the workload opens exactly the request the client sealed | `request_integrity` | verified, 73 s, 2.4 GB, 1936 steps |
-|  | `request_integrity_timed` | verified, 14 s, 0.4 GB, 130 steps (reduced model) |
+|  | `request_integrity_timed` | verified, 10 s, 0.5 GB, 130 steps (reduced model) |
 | OE §4, §4.1, §9 Authenticity, Integrity, Completeness: the accepted response is what the workload sent for that request, both chunks from one response (agreement), accepted once (injectivity) | `response_authenticity` | verified, 310 s, 6.0 GB, 3316 steps |
 |  | `response_accepted_once` | verified, 12 s, 0.7 GB, 96 steps |
 |  | `exec_truncated_stream` | trace found, 146 s, 3.3 GB, 28 steps |
@@ -66,10 +68,13 @@ model" are in `ohttp-e2ee-reduced.spthy`.
 | OE §6, §9 No replay: a sealed request reaches the API once across replicas (honest shared record; a replica without it refuses) | `no_replay_across_replicas_honest_cp` | verified, 14 s, 0.7 GB, 350 steps |
 | OE §6: once per replica with a dishonest control plane, and no better | `no_replay_per_replica` | verified, 16 s, 0.8 GB, 350 steps |
 |  | `exec_dishonest_cp_two_replicas` | trace found, 27 s, 1.7 GB, 16 steps |
-| OE §6, §7 date rule, §9 "Each request runs at most once": a prompt runs at most once, re-seal included | `prompt_runs_at_most_once_one_sided_rule` | verified, 69 s, 2.8 GB, 3944 steps (reduced model) |
-|  | `exec_reseal_clock_behind` | trace found, 12 s, 0.4 GB, 15 steps (reduced model) |
-| OE §7: without the one-sided condition, a request runs twice ([finding](#why-the-re-seal-condition-is-one-sided)) | `two_sided_rule_attack_clock_within` | **attack** trace found, 17 s, 0.6 GB, 24 steps (reduced model) |
-|  | `two_sided_rule_attack_clock_ahead` | **attack** trace found, 13 s, 0.5 GB, 25 steps (reduced model) |
+| OE §6, §7 date and `ohttp-key` rules, §2.1 key change, §9 "Each request runs at most once": a prompt runs at most once, re-seal, key change and real or forged `ohttp-key` problems included | `prompt_runs_at_most_once` | verified, 72 s, 3.0 GB, 3944 steps (reduced model) |
+|  | `exec_reseal_clock_behind` | trace found, 8 s, 0.4 GB, 15 steps (reduced model) |
+| OE §7: without the one-sided condition, a request runs twice ([finding](#why-the-re-seal-condition-is-one-sided)) | `two_sided_rule_attack_clock_within` | **attack** trace found, 12 s, 0.6 GB, 24 steps (reduced model) |
+|  | `two_sided_rule_attack_clock_ahead` | **attack** trace found, 9 s, 0.5 GB, 25 steps (reduced model) |
+| OE §7 `ohttp-key` rule, §4.3, §2.1: a key change, and a forged `ohttp-key` problem for a request that ran | `exec_key_change` | trace found, 18 s, 0.7 GB, 20 steps (reduced model) |
+|  | `exec_forged_key_problem` | trace found, 8 s, 0.4 GB, 12 steps (reduced model) |
+| OE §7: the superseded `ohttp-key` rule runs a request twice ([finding](#why-the-client-never-resends-after-ohttp-key)) | `superseded_key_rule_attack` | **attack** trace found, 22 s, 0.9 GB, 25 steps (reduced model, `-D=SUPERSEDED_KEY_RULE`) |
 | OE §5.1, §9 Integrity: relay headers equal the served and the sealed model and path | `relay_headers_equal_served` | verified, 1 s, memory not sampled, 2 steps |
 |  | `relay_headers_from_relay` | verified, 10 s, 0.6 GB, 11 steps |
 |  | `relay_served_equals_client_sealed` | verified, 12 s, 0.7 GB, 283 steps |
@@ -77,7 +82,7 @@ model" are in `ohttp-e2ee-reduced.spthy`.
 | OE §3.3, §5.1: relay key reaches inference endpoints only; at most one credential | `relay_key_inference_only` | verified, 10 s, 0.6 GB, 12 steps |
 |  | `at_most_one_credential` | verified, 10 s, 0.6 GB, 5 steps |
 | Helpers | `retry_typing` | verified, 31 s, 0.7 GB, 36 steps |
-|  | `retry_typing` | verified, 11 s, 0.4 GB, 32 steps (reduced model) |
+|  | `retry_typing` | verified, 7 s, 0.4 GB, 32 steps (reduced model) |
 |  | `kem_secret_secrecy` | verified, 132 s, 0.9 GB, 217 steps |
 |  | `quote_origin` | verified, 14 s, 0.6 GB, 6 steps |
 |  | `first_chunk_origin_attest` | verified, 32 s, 1.0 GB, 224 steps |
@@ -86,7 +91,7 @@ model" are in `ohttp-e2ee-reduced.spthy`.
 |  | `final_chunk_origin_attest` | verified, 28 s, 1.0 GB, 196 steps |
 |  | `final_chunk_origin_own` | verified, 227 s, 5.4 GB, 2041 steps |
 |  | `final_chunk_origin_relay` | verified, 376 s, 5.9 GB, 2585 steps |
-|  | `prompt_origin` | verified, 17 s, 0.5 GB, 174 steps (reduced model) |
+|  | `prompt_origin` | verified, 13 s, 0.5 GB, 174 steps (reduced model) |
 | Sanity: honest flows complete | `exec_own_key` | trace found, 254 s, 7.2 GB, 28 steps |
 |  | `exec_confirm_through_gateway` | trace found, 155 s, 3.7 GB, 23 steps |
 |  | `exec_relay` | trace found, 206 s, 7.2 GB, 28 steps |
@@ -108,14 +113,16 @@ What the lemmas do not say:
   carries the argument, and the gateway checks both headers the same way.
 - The relay's view is modelled for served requests (status and usage). The
   `error` member a relay receives for a failed request is not modelled.
-- `prompt_runs_at_most_once_one_sided_rule` assumes that no gateway key is
-  revealed, not only the key the request was sealed to.
+- `prompt_runs_at_most_once` assumes that no gateway key is revealed, not
+  only the key the request was sealed to.
 
 ## What the model covers
 
 | Spec | In the model |
 | --- | --- |
 | OE §2.1 key, current and next key, shared by replicas | `Workload_Keyset` lists two gateway keys; every gateway rule can use either, on any replica `$r` |
+| OE §2.1 key change: both keys listed and accepted, then the old one retired | reduced model: `Retire_Gateway_Key`; restrictions `KeyAcceptedUntilRetired` (the gateway opens no request under a retired key) and `KeyListedUntilRetired` (a client confirms only a key the keyset still lists) |
+| OE §4.3 plain `ohttp-key` problem | reduced model: `Gateway_Key_Problem` answers a request under a retired key with the public constant `'ohttp-key'`; anyone can send that constant |
 | OE §2.2 key confirmation, plaintext report | `Client_Fetch_Report_Plaintext`, `Workload_Attest_Plaintext`, `Client_Confirm_Plaintext` |
 | OE §2.2 report fetched through the gateway with an unconfirmed key | `Client_Fetch_Report_Sealed` (key chosen by the adversary, no credential, no prompt), `Gateway_Serve_Attestation`, `Client_Confirm_Sealed` |
 | OE §3.2 sealed request | `Client_Send_Own_Key`, `Client_Send_Via_Relay`; the gateway opens it in `Gateway_Open_*` |
@@ -127,6 +134,7 @@ What the lemmas do not say:
 | OE §5.2 status and usage to the relay | `RelayStream` fact, `Relay_Read_Stream` |
 | OE §6 decrypt, check `Date`, record; shared and per-replica records; a replica without the shared record refuses | `Gateway_Open_*`, then `Gateway_Accept` (every accept writes both records); `Clock_Enter`, `Clock_Expire`; record honesty is a lemma hypothesis |
 | OE §7 client behaviour | confirm before any credential or prompt; fresh HPKE context per request; the date rule (`Client_Date_Retry_*`, with its clock condition in the reduced model); accept only up to the final chunk; no rule ever sends plaintext or an older version |
+| OE §2.2, §7 `ohttp-key` rule | reduced model: `Client_Key_Problem` ends the exchange and never resends it; `Client_Reconfirm_Key` marks the re-confirmation for later requests. The superseded rule is `Client_Resend_After_Key_Problem` |
 | ACI §3.1, §3.2, §9.1 | the quote signs `h(<h(keyset), nonce, 'aci.report_data.v1'>)` under the hardware key; the client checks the signature, the nonce, and that the keyset lists the key |
 
 The sealed `503` a replica sends when it cannot reach the shared record is a
@@ -175,8 +183,10 @@ genuine roots would behave alike.
   client. A request is one final chunk.
 - **Non-chunked form** (`message/ohttp-req`, OE §3.1) is not modelled.
 - **One keyset** that lists two keys. A one-key keyset is this keyset with
-  the second key unused. Key rotation over time and `not_after` expiry are
-  not modelled.
+  the second key unused. In the reduced model either key can be retired
+  once, which is the key change of OE §2.1; a third key and `not_after`
+  expiry are not modelled. The OHTTP key identifier is a public name, not
+  the hash of the key (assumption 6).
 - **Relay policy** is not modelled: an honest relay forwards whatever model
   and path its user names. The relay-to-service leg and the event stream
   back are a secure channel (TLS pinned under ACI §9.1 check 6).
@@ -186,8 +196,8 @@ genuine roots would behave alike.
   restrictions in the reduced model; no full-model lemma uses them.
 - **The client's clock at arrival** is the original request's `Date` plus
   the time elapsed since the send, on a clock that never jumps (assumption
-  3). The date rule's check ("the response's `Date` is more than 301 s
-  ahead of its own clock as the response arrives") then reduces to a
+  3). The date rule's check (the response's `Date` is more than 301 s
+  ahead of the client's clock) then reduces to a
   condition on the original request. The response's `Date` is at most the
   service's time at arrival, which is the service's time at the send plus
   the same elapsed time. So the check passes only if the service's clock was
@@ -204,15 +214,16 @@ genuine roots would behave alike.
    uses.
 2. **One service clock** for all replicas.
 3. **The client measures its clock at arrival as the request's `Date` plus
-   monotonic elapsed time**, and that clock runs at the service clock's rate.
-   OE §7 says only "its own clock"; see
-   [the open finding](#open-the-clock-at-arrival-must-not-jump).
+   monotonic elapsed time** (OE §7), and that clock runs at the service
+   clock's rate.
 4. **The relay-to-service channel is authentic and confidential**, as OE
    §5.2 describes for the response direction; the model also uses it for the
    request that carries the relay's key.
 5. **The client keeps its exported secret.** Handing it to another process
    (OE §4) is not modelled; the spec says the recipient can also forge
    responses, so it must be trusted as the client.
+6. **The current and the next key have different OHTTP key identifiers**
+   (`NotEq($kid1, $kid2)`), as OE §2.1 requires.
 
 Integrity and authenticity lemmas are stated for requests sealed to a
 workload key (`WorkloadKey(cfg)`). A client only seals credentials and
@@ -237,7 +248,10 @@ smaller model. Compared with the full model it:
    replay lemma states the date rule's clock condition as a hypothesis;
 3. removes `Gateway_Date_Problem`, `Gateway_Serve_Attestation`,
    `Gateway_API_Error` and `Relay_Read_Stream`;
-4. makes the service clock's laws restrictions.
+4. makes the service clock's laws restrictions;
+5. adds the key change and the `ohttp-key` problem, which the full model
+   leaves out. An `ohttp-key` problem uses up the request's `CanReseal`
+   fact: a request is re-sealed or given up, not both.
 
 The other rules are the full model's, less the facts and action labels that
 only removed rules or full-model lemmas use.
@@ -279,6 +293,12 @@ its reduced counterpart.
 - The rest of the hypotheses carry over: the kept rules' clock and record
   events are unchanged.
 
+Item 5 does not affect this mapping: a full-model trace retires no key, so
+the two key restrictions never apply to it. Adding item 5 to the full model
+would not break its lemmas either: retiring a key only takes away gateway
+behaviour, the problem is a constant the adversary already knows, and a
+client that gives up on an exchange is like one whose answer never came.
+
 ## Proof strategy
 
 The model is large for Tamarin, so the proofs need help. None of it changes
@@ -317,7 +337,9 @@ what is proved:
 
 | Finding | Spec | In the model |
 | --- | --- | --- |
-| A date-problem re-seal let an on-path adversary run one request twice | OE §7: re-seal only when the response's `Date` is more than 301 s ahead of the client's clock | `prompt_runs_at_most_once_one_sided_rule`; the attacks below |
+| A date-problem re-seal let an on-path adversary run one request twice | OE §7: re-seal only when the response's `Date` is more than 301 s ahead of the client's clock | `prompt_runs_at_most_once`; the attacks below |
+| Setting the client's clock back could make a re-seal run a request twice | OE §7: the client's clock is the request's `Date` plus the time since it was sent, on a clock that never jumps | assumption 3; [the counterexample below](#why-the-clock-at-arrival-must-not-jump) |
+| A resend after an `ohttp-key` problem let an on-path adversary run one request twice during a key change | OE §7: on an `ohttp-key` problem the client never resends; OE §2.1, §2.2: it re-confirms the key for later requests | `prompt_runs_at_most_once`; [the attack below](#why-the-client-never-resends-after-ohttp-key) |
 | Behaviour without the shared record was unspecified | OE §6: the replica refuses (sealed `503`) | every accept writes the shared record; `no_replay_across_replicas_honest_cp` |
 | The exported secret also lets its holder forge responses | OE §4, §9 Authenticity | assumption 5 |
 | No replay rests on the KEM binding its ciphertext | OE §6 (X-Wing does) | built into the symbolic KEM |
@@ -325,6 +347,7 @@ what is proved:
 | Where the date problem's `Date` sits was unclear | OE §4.3: inside the sealed response | `Gateway_Date_Problem`; `date_problem_authenticity` |
 | Report fetch behind a key-holding relay; IP privacy wording | OE §5.1, §9 | [What the model covers](#what-the-model-covers) |
 | ACI said replicas share no keys, while OE §2.1 has them share the gateway key | ACI §3.3: replicas share a key when the custody rules release it to each | `Workload_Keyset`, any replica `$r` |
+| The current and the next key could share an OHTTP key identifier; after the change, a request sealed to the old key then got a plain `400` instead of `ohttp-key` | OE §2.1: the next key's identifier differs from the current key's; OE §4.3: a request that does not decrypt under any accepted key gets `ohttp-key` | assumption 6 |
 
 ### Why the re-seal condition is one-sided
 
@@ -353,12 +376,22 @@ attack, before it entered in the second), and the client's check passes for
 the reasons given. The one-sided rule rules out both: a client ahead of the
 service, or within the window, never re-seals.
 
-### Open: the clock at arrival must not jump
+### Why the client never resends after `ohttp-key`
 
-**Spec (OE §7).** "re-seals the request once ... only when that `Date` is
-more than 301 seconds ahead of its own clock as the response arrives".
+The `ohttp-key` problem (OE §4.3) is not sealed, so anyone on the path can
+send it. The superseded rule resent a request when the re-confirmed keyset
+no longer listed its key. `superseded_key_rule_attack` finds the attack OE
+§7 describes: the request runs just before the key change; the adversary
+holds back the answer and, after the change, sends a fake `ohttp-key`
+problem; the client resends under the new key, and the prompt runs again.
+The shared record cannot stop it, because the resent request is a new
+sealed request. Under OE §7 as it stands the client never resends, and
+`prompt_runs_at_most_once` holds with key changes and real or fake
+`ohttp-key` problems.
 
-**Counterexample (by hand), if "its own clock" is the wall clock.** The
+### Why the clock at arrival must not jump
+
+**Counterexample (by hand), if the client's clock is the wall clock.** The
 client's clock is right when it sends request R1, and R1 runs. The adversary
 drops the response, replays R1 after its `Date` leaves the window, and holds
 the sealed date problem. Before the problem arrives, the client's clock is
@@ -366,13 +399,9 @@ set back by more than 301 s, for instance by a time-sync correction or by
 the user. The response's `Date` is now more than 301 s ahead of the client's
 clock, so the client re-seals, and the request runs a second time.
 
-**Fix.** Measure "its own clock as the response arrives" as the `Date` the
-client put on the request plus the time elapsed since it sent it, on a clock
-that never jumps (a monotonic clock). If the response's `Date` is then more
-than 301 s ahead, the service's clock was more than 301 s past the request's
-`Date` when the request was sent, so the request was outside the window from
-the start and can never run, whatever happens to the wall clock. The model
-assumes this measurement (assumption 3).
+**Fix (OE §7).** Measured as the request's `Date` plus monotonic elapsed
+time (assumption 3), the check passes only if the request was outside the
+window when sent, so it never runs, whatever happens to the wall clock.
 
 ## Out of scope
 
@@ -389,7 +418,7 @@ assumes this measurement (assumption 3).
   ([draft-connolly-cfrg-xwing-kem](https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/)).
 - Receipts (OE §8), E2EE v1 and v2, and the implementation. Reviews compare
   this model with the spec, not with code.
-- Keyset expiry (`not_after`) and key rotation over time.
+- Keyset expiry (`not_after`) and more than one key change.
 - The non-chunked form (`message/ohttp-req`).
 - **IP privacy** (OE §9) as observational equivalence was not attempted.
   In this model a client behind a relay sends nothing straight to the

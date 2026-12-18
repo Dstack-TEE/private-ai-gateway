@@ -5,8 +5,9 @@ begin
  * Reduced model of OHTTP E2EE for two properties that are out of the
  * prover's reach in the full model (ohttp-e2ee.spthy):
  *   - response_secrecy (OE §9 Confidentiality of responses), and
- *   - prompt_runs_at_most_once_one_sided_rule (OE §6, §7 date rule, §9 No
- *     replay), with attacks on date rules without the one-sided condition.
+ *   - prompt_runs_at_most_once (OE §6, §7 date and ohttp-key rules, §9 No
+ *     replay), with attacks on date rules without the one-sided condition
+ *     and on the superseded ohttp-key resend rule.
  *
  * It keeps the full model's rules for keys, accounts, sealing, relays, the
  * gateway's open/accept/serve path and the clock, less the facts and action
@@ -25,6 +26,11 @@ begin
  *     any time, with any Date, whether or not a date problem arrived.
  *   - Gateway_Date_Problem, Gateway_Serve_Attestation, Gateway_API_Error and
  *     Relay_Read_Stream are removed.
+ * Added here, not in the full model: the key change over time
+ * (Retire_Gateway_Key) and the ohttp-key problem (Gateway_Key_Problem,
+ * Client_Key_Problem, Client_Reconfirm_Key). The superseded resend rule
+ * (Client_Resend_After_Key_Problem) exists only when the file is run with
+ * -D=SUPERSEDED_KEY_RULE, for the attack lemma at the end.
  * "OE §x" is spec/ohttp-e2ee.md, "ACI §x" is spec/aci.md.
  */
 
@@ -56,6 +62,16 @@ restriction DateInWindow:
   "All d #i. DateOK(d) @ #i ==>
        (Ex #e. Entered(d) @ #e & #e < #i) & not (Ex #x. Expired(d) @ #x & #x < #i)"
 
+/* The key change (OE §2.1): a gateway key is accepted until it is retired,
+ * and is retired at most once. Retiring it also drops it from the keyset, so
+ * a client re-confirming after that does not get it (KeyListed). */
+restriction RetireOnce:
+  "All cfg #i #j. KeyRetired(cfg) @ #i & KeyRetired(cfg) @ #j ==> #i = #j"
+restriction KeyAcceptedUntilRetired:
+  "All cfg #i #j. GatewayUsesKey(cfg) @ #i & KeyRetired(cfg) @ #j ==> #i < #j"
+restriction KeyListedUntilRetired:
+  "All cfg #i #j. KeyListed(cfg) @ #i & KeyRetired(cfg) @ #j ==> #i < #j"
+
 /* ---------------------------------------------------------------------------
  * Keys and accounts (as in the full model)
  * --------------------------------------------------------------------------- */
@@ -69,6 +85,14 @@ rule Workload_Keyset:
     [ Fr(~sk1), Fr(~sk2) ]
   --[ NotEq($kid1, $kid2), WorkloadKey(cfg1), WorkloadKey(cfg2) ]->
     [ !GatewayKey(cfg1, gsk(~sk1)), !GatewayKey(cfg2, gsk(~sk2)), Out(ks) ]
+
+// OE §2.1: the service changes keys. The keyset lists the current and the
+// next key, the service accepts both, and then it retires the old one: it
+// stops accepting it and stops listing it.
+rule Retire_Gateway_Key:
+    [ !GatewayKey(cfg, sk) ]
+  --[ KeyRetired(cfg) ]->
+    [ !Retired(cfg) ]
 
 // Threat model: explicit reveal of a gateway key (OE §9 Scope).
 rule Reveal_Gateway_Key:
@@ -119,10 +143,11 @@ rule Clock_Expire:
  * --------------------------------------------------------------------------- */
 
 // OE §2.2: over-approximation of key confirmation: a client may trust any
-// workload key (the full model proves it trusts no other: key_confirmation).
+// workload key the keyset still lists (the full model proves it trusts no
+// other: key_confirmation), at any time, also after an ohttp-key problem.
 rule Client_Confirm_Workload_Key:
     [ !GatewayKey(cfg, sk) ]
-  -->
+  --[ KeyListed(cfg) ]->
     [ !Confirmed($U, cfg) ]
 
 // OE §1 table row 1, §3.2, §7 (as in the full model).
@@ -179,6 +204,47 @@ rule Client_Reseal_Via_Relay:
       ClientSealed(U, kind, cfg, enc2, req2), ClientKem(U, cfg, css(~r2)) ]->
     [ Out(<<enc2, aenc(req2, hkey(css(~r2), kid), 'req')>, route>) ]
 
+// OE §7, §4.3: on an ohttp-key problem the client treats the exchange as
+// failed and never resends it. The problem is plain, so the adversary can
+// send it at any time (here: any message 'ohttp-key' from the network).
+// The failed exchange ends: it uses up the request's CanReseal, as a full-
+// model client's in-flight state is used up by the first answer it takes.
+rule Client_Key_Problem:
+    let cfg = <kid, pk>
+        enc = kenc(ss, pk)
+    in
+    [ CanReseal(U, kind, cfg, req, ss, route), In('ohttp-key') ]
+  --[ ClientKeyProblem(U, enc, cfg) ]->
+    [ NeedsKey(U) ]
+
+// OE §2.2, §7: it fetches and confirms the key again for its later
+// requests, from a keyset that lists only keys not yet retired. Confirming
+// is Client_Confirm_Workload_Key, possible at any time; this rule marks the
+// re-confirmation that follows the problem.
+rule Client_Reconfirm_Key:
+    [ NeedsKey(U), !Confirmed(U, cfg) ]
+  --[ KeyListed(cfg), ClientReconfirm(U, cfg) ]->
+    [ ]
+
+#ifdef SUPERSEDED_KEY_RULE
+// The superseded rule, for the attack lemma only: on an ohttp-key problem,
+// resend the request if the re-confirmed keyset no longer lists the key it
+// was sealed to. Own-key requests sent directly are enough for the attack.
+rule Client_Resend_After_Key_Problem:
+    let cfg   = <kid, pk>
+        cfg2  = <kid2, pk2>
+        req   = <$path, d, cred, $model, body>
+        req2  = <$path, $ds, cred, $model, body>
+        enc   = kenc(ss, pk)
+        enc2  = kenc(css(~r2), pk2)
+    in
+    [ CanReseal(U, kind, cfg, req, ss, 'direct'), In('ohttp-key'),
+      !Retired(cfg), !GatewayKey(cfg2, sk2), Fr(~r2) ]
+  --[ NotEq(cfg, cfg2), KeyListed(cfg2), KeyResend(U, enc, enc2),
+      RetryBody(body), RetryCred(cred), ClientSealed(U, kind, cfg2, enc2, req2) ]->
+    [ Out(<<enc2, aenc(req2, hkey(css(~r2), kid2), 'req')>, 'direct'>) ]
+#endif
+
 /* ---------------------------------------------------------------------------
  * Relay and gateway (as in the full model)
  * --------------------------------------------------------------------------- */
@@ -195,7 +261,7 @@ rule Gateway_Open_Network:
         enc = kenc(ss, kpk(sk))
     in
     [ !GatewayKey(cfg, sk), In(<<enc, aenc(req, hkey(ss, kid), 'req')>, outer>) ]
-  --[ GatewayOpen(enc, req) ]->
+  --[ GatewayOpen(enc, req), GatewayUsesKey(cfg) ]->
     [ GatewayOpened($r, 'net', outer, cfg, ss, req) ]
 
 rule Gateway_Open_From_Relay:
@@ -204,8 +270,17 @@ rule Gateway_Open_From_Relay:
     in
     [ !GatewayKey(cfg, sk),
       RelayToGateway(relay, <<enc, aenc(req, hkey(ss, kid), 'req')>, outer>) ]
-  --[ GatewayOpen(enc, req) ]->
+  --[ GatewayOpen(enc, req), GatewayUsesKey(cfg) ]->
     [ GatewayOpened($r, <'relay', relay>, outer, cfg, ss, req) ]
+
+// OE §4.3: a request sealed to a retired key gets a plain ohttp-key problem.
+rule Gateway_Key_Problem:
+    let cfg = <kid, kpk(sk)>
+        enc = kenc(ss, kpk(sk))
+    in
+    [ !GatewayKey(cfg, sk), !Retired(cfg), In(<<enc, ct>, outer>) ]
+  --[ GatewayKeyProblem(enc) ]->
+    [ Out('ohttp-key') ]
 
 // OE §6: decrypt, check Date, record.
 rule Gateway_Accept:
@@ -373,10 +448,11 @@ lemma prompt_origin [reuse, heuristic={prompt}]:
  * clock condition on the re-seal.
  */
 
-// OE §6, §7 (one-sided rule), §9 No replay: with an honest shared record
-// and no gateway key revealed, the prompt of one client request reaches the
-// API at most once, re-seal included.
-lemma prompt_runs_at_most_once_one_sided_rule [heuristic={combine}]:
+// OE §6, §7 (one-sided date rule; never resend after ohttp-key), §2.1 (key
+// change), §9 No replay: with an honest shared record and no gateway key
+// revealed, the prompt of one client request reaches the API at most once,
+// with re-seals, key changes and real or forged ohttp-key problems.
+lemma prompt_runs_at_most_once [heuristic={combine}]:
   "(All e #a #b. SharedRecord(e) @ #a & SharedRecord(e) @ #b ==> #a = #b)
  & (All e d #a #b. ClockOff(e, d) @ #a & ClientDate(e, d) @ #b ==>
         Ex #x. Expired(d) @ #x & #x < #b)
@@ -386,6 +462,56 @@ lemma prompt_runs_at_most_once_one_sided_rule [heuristic={combine}]:
       ClientPrompt(U, p) @ #a
     & GatewayServes(r1, e1, c1, p1, p) @ #i
     & GatewayServes(r2, e2, c2, p2, p) @ #j ==> #i = #j)"
+
+/* OE §7 ohttp-key rule, §4.3, §2.1. */
+
+// Sanity, honest key change: a request sealed to the old key arrives after
+// the key is retired, gets a real ohttp-key problem and never runs; the
+// client re-confirms, and a later request under the new key runs.
+lemma exec_key_change [heuristic={combine}]:
+  exists-trace
+  "Ex U cfg1 cfg2 e1 e2 req1 req2 r c2 p2 b2 #a #x #g #k #c #s #j.
+       ClientSealed(U, 'own', cfg1, e1, req1) @ #a
+     & KeyRetired(cfg1) @ #x & #a < #x
+     & GatewayKeyProblem(e1) @ #g & #x < #g
+     & ClientKeyProblem(U, e1, cfg1) @ #k & #g < #k
+     & ClientReconfirm(U, cfg2) @ #c & #k < #c
+     & ClientSealed(U, 'own', cfg2, e2, req2) @ #s & #c < #s
+     & GatewayServes(r, e2, c2, p2, b2) @ #j
+     & not (Ex r1 c1 p1 b1 #i. GatewayServes(r1, e1, c1, p1, b1) @ #i)
+     & not (Ex cc #r. RevealGatewayKey(cc) @ #r)"
+
+// Sanity, forged problem: a request runs, the adversary withholds the answer
+// and sends a forged ohttp-key problem; the client gives up on it.
+lemma exec_forged_key_problem [heuristic={combine}]:
+  exists-trace
+  "Ex U cfg e1 req r c1 p1 b1 #a #i #k.
+       ClientSealed(U, 'own', cfg, e1, req) @ #a
+     & GatewayServes(r, e1, c1, p1, b1) @ #i
+     & ClientKeyProblem(U, e1, cfg) @ #k & #i < #k
+     & not (Ex #g. GatewayKeyProblem(e1) @ #g)
+     & not (Ex cc #r. RevealGatewayKey(cc) @ #r)"
+
+#ifdef SUPERSEDED_KEY_RULE
+// Superseded rule (resend if the re-confirmed keyset no longer lists the
+// key the request was sealed to): the request runs just before the key
+// change; the adversary withholds the answer and, after the change, sends a
+// forged ohttp-key problem; the client resends under the new key and the
+// prompt runs a second time. Honest shared record, no key revealed.
+lemma superseded_key_rule_attack [heuristic={combine}]:
+  exists-trace
+  "Ex U cfg1 cfg2 pa d c mo p ds e1 e2 r1 r2 #a #i #x #t #j.
+       ClientPrompt(U, p) @ #a
+     & ClientSealed(U, 'own', cfg1, e1, <pa, d, c, mo, p>) @ #a
+     & GatewayServes(r1, e1, c, pa, p) @ #i
+     & KeyRetired(cfg1) @ #x & #i < #x
+     & KeyResend(U, e1, e2) @ #t & #x < #t
+     & ClientSealed(U, 'own', cfg2, e2, <pa, ds, c, mo, p>) @ #t
+     & GatewayServes(r2, e2, c, pa, p) @ #j
+     & not (Ex #g. GatewayKeyProblem(e1) @ #g)
+     & (All e #k1 #l. SharedRecord(e) @ #k1 & SharedRecord(e) @ #l ==> #k1 = #l)
+     & not (Ex cc #r. RevealGatewayKey(cc) @ #r)"
+#endif
 
 // Sanity for the one-sided rule, under the hypotheses of the lemma above: a
 // client behind by more than the window re-seals and the re-sealed request

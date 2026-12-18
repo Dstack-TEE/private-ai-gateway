@@ -137,8 +137,8 @@ struct GatewayConfigFile {
     /// no third party. Reported as `serving: "direct"`, and receipts then
     /// carry no `upstream.verified` event (§7.5).
     direct_serving: bool,
-    /// Advertise and terminate the E2EE v2 compatibility extension. Enabled by
-    /// default to preserve the deployed v2 contract. Operators may disable it
+    /// Advertise and terminate E2EE: the v2 compatibility extension and the
+    /// OHTTP gateway (v3). Enabled by default. Operators may disable it
     /// explicitly for a plaintext/TLS-only deployment.
     enable_e2ee: bool,
     dstack_endpoint: Option<String>,
@@ -790,7 +790,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 private_ai_gateway::aggregator::service::IMAGES_EDITS_PATH.into(),
             ],
             supported_e2ee_versions: if gateway_config.enable_e2ee {
-                vec!["2".to_string(), "2.1".to_string()]
+                vec!["2".to_string(), "2.1".to_string(), "3".to_string()]
             } else {
                 Vec::new()
             },
@@ -861,9 +861,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if service.supported_e2ee_versions().is_empty() {
         // This warning is reachable only when an operator explicitly opts out
-        // of the default E2EE v2 compatibility path.
+        // of the default E2EE paths.
         tracing::warn!(
-            "E2EE v2 is off (enable_e2ee is false): v2 requests are rejected. \
+            "E2EE is off (enable_e2ee is false): v2 requests are rejected and the \
+             OHTTP gateway is not served. \
              Core ACI remains available over a keyset-bound TLS channel; \
              the legacy dstack-vllm-proxy path is unaffected"
         );

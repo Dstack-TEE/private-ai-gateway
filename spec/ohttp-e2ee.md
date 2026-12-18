@@ -1,7 +1,7 @@
 # OHTTP E2EE: Oblivious HTTP for attested inference
 
 > **Version:** E2EE `3`
-> **Status:** draft; not yet served by the reference gateway
+> **Status:** draft; the reference gateway serves all of it except relays that hold the API key (§5)
 > **Audience:** client, relay, and service implementers
 > **Conformance language:** MUST, SHOULD, and MAY are used in the RFC 2119 sense
 
@@ -91,7 +91,7 @@ configuration:
 
 | Field | Value |
 | --- | --- |
-| OHTTP key identifier | A one-byte field the format requires. It changes only when the key does. It is separate from the keyset entry's `key_id`. |
+| OHTTP key identifier | The first byte of the SHA-256 hash of the public key, so a new key almost always gets a new identifier. It is separate from the keyset entry's `key_id`. |
 | KEM | `0x647a`, MLKEM768-X25519 (X-Wing: ML-KEM-768 + X25519) |
 | Public key | The 1216-byte X-Wing public key |
 | Symmetric algorithms | Exactly one pair: KDF `0x0001` (HKDF-SHA256), AEAD `0x0002` (AES-256-GCM) |
@@ -105,8 +105,10 @@ look for them: `GET /.well-known/ohttp-gateway` (RFC 9540 §6) returns an
 2-byte length (RFC 9458 §3.2).
 
 The keyset normally lists one gateway key. While the service changes keys, it
-lists both the current and the next, each with its own OHTTP key identifier,
-and accepts both. A client seals to any gateway key the keyset lists.
+lists both the current and the next, and accepts both. It picks a next key
+whose OHTTP key identifier differs from the current key's. A client seals to
+any gateway key the keyset lists. Announcing the next key before the switch
+lets clients move to it without failed requests.
 
 All replicas of the service share one gateway key, released by an
 attestation-gated KMS to each attested replica under
@@ -134,8 +136,9 @@ A key held by anyone other than the attested workload cannot pass step 4: the
 only report that lists a key is one produced by the workload that holds it.
 Until the key is confirmed, the client sends no credential and no prompt.
 
-When the gateway answers with an `ohttp-key` problem (§4.3), the client
-fetches the key configuration again and confirms it the same way.
+A client that gets an `ohttp-key` problem (§4.3) fetches the key
+configuration again and confirms it the same way for its later requests. It
+does not resend the request (§7).
 
 ## 3. Requests
 
@@ -171,7 +174,7 @@ indeterminate-length), formed exactly as the plaintext request would be:
 | --- | --- |
 | Method, path, query | Those of the API request |
 | Scheme | `https` |
-| Authority | The API hostname the client verified. The gateway refuses any authority that is not one of the service's hostnames. |
+| Authority | The API hostname the client verified. The gateway refuses an authority other than the hostname the request was sent to. |
 | `Date` | Required. The client's current time (RFC 9110 format), accepted within 300 seconds of the service's clock (§6). A missing or unreadable `Date` gets the `date` problem (§4.3). |
 | `Authorization` | The endpoint's usual credential when the client holds the API key. Absent when a relay holds it (§5) or the endpoint needs none. |
 | Other headers and body | Those of the API request |
@@ -179,7 +182,8 @@ indeterminate-length), formed exactly as the plaintext request would be:
 The gateway ignores connection-specific fields, `Content-Length`, and trailer
 fields in the sealed request. It refuses a sealed request that targets
 `/.well-known/ohttp-gateway` itself, or that carries headers of an earlier
-E2EE version (`X-E2EE-*` or `X-Signing-Algo`).
+E2EE version (`X-E2EE-*`, `X-Client-Pub-Key`, `X-Model-Pub-Key`, or
+`X-Signing-Algo`).
 
 ### 3.3 What the gateway serves
 
@@ -259,12 +263,15 @@ service's real error. Nobody else does.
 
 ### 4.3 Requests that do not decrypt
 
-The gateway reports these with the standard RFC 9458 problem types:
+The gateway answers these without serving the request. The two problem types
+are the standard RFC 9458 ones.
 
 | Problem | Response |
 | --- | --- |
-| The OHTTP key identifier or suite is not the current gateway key | Plain `400`, `application/problem+json`, type `https://iana.org/assignments/http-problem-types#ohttp-key` |
-| Any other request that does not decrypt | Plain `400` with no detail |
+| The content type is not one of the two request media types (§3.1) | Plain `415` |
+| The sealed request is larger than the largest body any endpoint accepts, plus sealing overhead | Plain `413` |
+| The body is shorter than the 7-byte OHTTP request header | Plain `400` with no detail |
+| The request does not decrypt under any gateway key the service accepts | Plain `400`, `application/problem+json`, type `https://iana.org/assignments/http-problem-types#ohttp-key` |
 | The sealed `Date` is outside the window | Sealed `400`, `application/problem+json`, type `https://iana.org/assignments/http-problem-types#date`, with the service's `Date` header |
 
 ## 5. Relays that hold the API key
@@ -361,9 +368,9 @@ request is served only once. For each request that decrypts with its `Date`
 in the window, the gateway remembers the request's `enc` (the HPKE value at the
 start of every sealed request) until that `Date` leaves the window, and refuses
 any later request with the same `enc`. All replicas share this record; the
-reference gateway keeps it in its control plane. A replica that cannot reach
-the record refuses the request with a sealed `503`. A replayed request never
-reaches the API.
+reference gateway keeps it in its control plane, and each replica also keeps
+its own. A replica that cannot reach the shared record refuses the request with
+a sealed `503`. A replayed request never reaches the API.
 
 The `enc` is a reliable way to recognise a request: with X-Wing, a sealed
 request opens only with its own `enc`, so changing the `enc` makes the request
@@ -377,7 +384,9 @@ A conformant client:
   or prompt (§2.2);
 - seals every request with a fresh HPKE context, and never sends the same
   sealed request twice;
-- on a sealed `date` problem (§4.3), checks whether its own clock is wrong:
+- on a sealed `date` problem (§4.3), checks whether its own clock is wrong.
+  Its clock here is the request's `Date` plus the time since it was sent,
+  on a clock that never jumps:
   - If the `Date` inside the sealed response is more than 301 seconds ahead
     of the client's clock (the 300-second window plus one second for
     rounding), the client's clock is behind. Its first request was already
@@ -386,6 +395,10 @@ A conformant client:
   - Otherwise the first request may have run, or may still run. The client
     treats the exchange as failed and does not resend it: resending would let
     someone on the path who held back the first request make it run twice;
+- on an `ohttp-key` problem (§4.3), treats the exchange as failed and never
+  resends it. The problem is not sealed, so anyone on the path can fake it:
+  they can let a request run just before a key change, hold back the answer,
+  and fake the problem after the change, and a resend would run it twice;
 - accepts a response only when it authenticates in full, which in the chunked
   form means up to its final chunk. A stream that ends without it has failed,
   and the client does not act on any part of it, such as a tool call;
@@ -399,10 +412,9 @@ A conformant client:
 Inference requests through the gateway get
 [ACI receipts](aci.md#7-inference-receipts) like any other inference request:
 
-- `request.received.body_hash` covers the sealed request bytes, as received.
-- `response.returned.body_hash` covers the sealed response bytes, the
-  `message/ohttp-chunked-res` or `message/ohttp-res` body. For a relay that
-  holds the API key, that is the concatenation of the decoded `chunk` values.
+- `request.received.body_hash` and `response.returned.body_hash` cover the
+  request and response bodies inside the seal: the bodies the API processed
+  and produced, the same bytes a plaintext request would hash.
 - `model` is the sealed request's model.
 - `X-Receipt-Id` travels inside the sealed response, so the receipt id reaches
   only the client. A client that holds its own API key fetches the receipt
