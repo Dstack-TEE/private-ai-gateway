@@ -102,7 +102,7 @@ export function sealAttestationRequest(
 }
 
 /** Indeterminate-length Binary HTTP, built from fields: a `Request` would drop `Date`. */
-function encodeRequest(request: InnerRequest): Uint8Array {
+export function encodeRequest(request: InnerRequest): Uint8Array {
   const bhttp = new BHttpRequestStreamEncoder();
   const parts = [bhttp.encodePreamble(request.method, 'https', request.authority, request.path, request.headers)];
   if (request.body.length > 0) parts.push(bhttp.encodeContentChunk(request.body));
