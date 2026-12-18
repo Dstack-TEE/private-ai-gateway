@@ -63,6 +63,12 @@ test('ohttp: an unlisted key is never used for an API request', async () => {
   assert.equal(gateway.apiRequests().length, 0);
 });
 
+test('ohttp: the default verification refuses a report whose quote does not verify', async () => {
+  const gateway = await MockGateway.create();
+  await rejects(client(gateway, { attestation: { acceptedComposeHashes: ['00'.repeat(32)] } }).fetch(CHAT, chat()), 'attestation');
+  assert.equal(gateway.apiRequests().length, 0);
+});
+
 test('ohttp: only a confirmed key seals an API request', () => {
   const key = { config: new Uint8Array(), hex: '' };
   const inner = { method: 'GET', authority: 'a', path: '/', headers: new Headers(), body: new Uint8Array() };
