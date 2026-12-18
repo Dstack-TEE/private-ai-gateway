@@ -596,8 +596,7 @@ gets a plain `400`: the gateway does not serve relays that hold the API key. A
 sealed request larger than the largest plaintext body limit plus sealing
 overhead, about 68 MiB, gets a plain `413`.
 
-Refusals after decryption are sealed, and each carries an `x-request-id`
-header:
+Refusals after decryption are sealed, and each carries a request id header:
 
 | Condition | Sealed response |
 | --- | --- |
