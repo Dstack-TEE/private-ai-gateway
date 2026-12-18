@@ -56,6 +56,15 @@ test("workspace dialogs retain the originating page and its filters", async ({ p
   await expect(page).toHaveURL("https://pap.test/");
   await expect(dialog).toHaveCount(0);
 
+  await page.goto("https://pap.test/settings?section=privacy");
+  await button("Open Usage").click();
+  await expect(page).toHaveURL("https://pap.test/usage");
+  await page.goBack();
+  await expect(page).toHaveURL("https://pap.test/settings");
+  await expect(dialog).toHaveCount(0);
+  await page.goForward();
+  await expect(page).toHaveURL("https://pap.test/usage");
+
   const usage = "https://pap.test/usage?range=30d&rows=50";
   await page.goto(usage);
   await button("Usage").click();

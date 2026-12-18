@@ -58,15 +58,17 @@ function readLocation() {
   });
 }
 
+function writePanelAddress(panel: string) {
+  const address = webAddress();
+  if (panel) address.searchParams.set("section", panel);
+  else address.searchParams.delete("section");
+  UrlScheme.setUrl(address.pathname + address.search + address.hash, { history: panel ? "push" : "replace" });
+}
+
 // A sheet belongs to the page that opened it, including its filters and scroll position.
 export function setPanel(panel: Panel | "") {
   if (panel === section()) return;
-  if (isWeb) {
-    const address = webAddress();
-    if (panel) address.searchParams.set("section", panel);
-    else address.searchParams.delete("section");
-    UrlScheme.setUrl(address.pathname + address.search + address.hash, { history: panel ? "push" : "replace" });
-  }
+  if (isWeb) writePanelAddress(panel);
   currentSection.set(panel);
 }
 
@@ -167,6 +169,8 @@ async function connect() {
     connectionStatus.set("signIn");
     return;
   }
+  // A deep link opens two layers. Give the page its own address before NSH mounts the Dialog.
+  if (isWeb && section()) writePanelAddress("");
   removeListeners = [
     api.onStateChange(receive),
     api.onAppearanceChange(applyAppearance),
@@ -180,7 +184,9 @@ async function connect() {
       if (generation === started && appearance() === undefined) applyAppearance(value);
     }).catch((error) => { if (generation === started) report(error); }),
   ]);
-  if (generation === started) connectionStatus.set("ready");
+  if (generation !== started) return;
+  connectionStatus.set("ready");
+  if (isWeb && section()) writePanelAddress(section());
 }
 
 export async function signIn(password: string) {
