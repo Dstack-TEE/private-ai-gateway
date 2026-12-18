@@ -42,8 +42,8 @@
   "devDependencies": {
     "@playwright/test": "1.66.0",
     "@tauri-apps/cli": "2.13.0",
-    "@types/node": "26.6.11",
-    "js-yaml": "5.5.0",
+    "@types/node": "26.6.12",
+    "js-yaml": "5.6.0",
     "semver": "^7.8.6",
     "smol-toml": "1.9.1",
     "typescript": "7.0.2"
