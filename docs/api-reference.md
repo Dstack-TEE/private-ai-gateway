@@ -640,7 +640,7 @@ data: {"chunk":"<base64: final chunk>","usage":{...},"final":true}
 | Member | Meaning |
 | --- | --- |
 | `chunk` | One sealed chunk with its length prefix; the first begins with the 32-byte response nonce. Concatenated, the decoded chunks are the `message/ohttp-chunked-res` body. |
-| `status`, `request_id` | First event only: the sealed response's status, and the request id in its `x-request-id` header (`request-id` on `/v1/messages`, `x-typesafe-request-id` on `/v1/systemone`; the gateway's own sealed refusals always use `x-request-id`). It is the id the gateway logs and bills the request under. |
+| `status`, `request_id` | First event only: the sealed response's status and [request id](#error-handling), the id the gateway logs and bills the request under. |
 | `usage` | Every event once known: the cumulative usage the client has received so far, read from the stream's events or, once complete, the JSON body. A Messages stream's usage combines its `message_start` and latest `message_delta`. Audio speech gives the input's characters, `{"type": "characters", "characters": 5}`, once the response succeeds. In middleware mode it includes `cost` when the route is priced, and it is what the control plane bills. |
 | `error` | `{"type", "code"}` once the request has failed. An error response gives its own error's `type` and `code`, and the `date` problem its problem type. In middleware mode, a failure inside a `200` response, such as a broken stream, gives the error type of the recorded status and the failure class as `code`, for example `{"type": "upstream_error", "code": "upstream_transport"}`. |
 | `final` | `true` on the event that carries the final chunk. |
