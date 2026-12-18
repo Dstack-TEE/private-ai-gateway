@@ -1270,7 +1270,7 @@ async fn relay_harness() -> RelayHarness {
     let consults: Log = Arc::default();
     let reports: Log = Arc::default();
     let control = Router::new()
-        .route("/replay", routing::post(|| async { StatusCode::OK }))
+        .route("/seen-requests", routing::post(|| async { StatusCode::OK }))
         .route(
             "/consult/pre",
             routing::post(
@@ -1698,8 +1698,8 @@ async fn a_relay_cannot_retry_a_request_with_other_relay_headers() {
         &Inner::post_json("/v1/chat/completions", body).encode(),
     )
     .await;
-    // The relay checks run after the replay claim: a refused guess uses the
-    // request up.
+    // The relay checks run after the request is recorded as seen: a refused
+    // guess uses the request up.
     let guesses = [
         (
             chat_relay_headers("tee/other"),

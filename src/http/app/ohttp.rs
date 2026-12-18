@@ -726,8 +726,8 @@ impl OhttpGateway {
                 }
             }
         }
-        // After the replay claim, so one sealed request cannot be probed with
-        // different relay headers.
+        // After the request is recorded as seen, so one sealed request cannot
+        // be probed with different relay headers.
         if let Some(relayed) = relayed {
             if let Err(refusal) = self.admit_relayed(&mut request, relayed) {
                 return refusal;
