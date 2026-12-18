@@ -686,7 +686,15 @@ pub(super) async fn audio_transcriptions(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    buffered_native_endpoint(state, id, seen, headers, body, Endpoint::AudioTranscriptions).await
+    buffered_native_endpoint(
+        state,
+        id,
+        seen,
+        headers,
+        body,
+        Endpoint::AudioTranscriptions,
+    )
+    .await
 }
 
 async fn buffered_native_endpoint(
