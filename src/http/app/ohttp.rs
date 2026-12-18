@@ -703,6 +703,13 @@ impl OhttpGateway {
         if !self.service.claim_ohttp_replay(replay_id, expires_at) {
             return self.replay_refusal(&request_id);
         }
+        // After this replica's record, so one sealed request cannot be probed
+        // here with different relay headers.
+        if let Some(relayed) = relayed {
+            if let Err(refusal) = self.admit_relayed(&mut request, relayed) {
+                return refusal;
+            }
+        }
         if let Some(middleware) = &self.middleware {
             let seen = SeenRequest {
                 id: hex::encode(replay_id),
@@ -724,13 +731,6 @@ impl OhttpGateway {
                         );
                     }
                 }
-            }
-        }
-        // After the request is recorded as seen, so one sealed request cannot
-        // be probed with different relay headers.
-        if let Some(relayed) = relayed {
-            if let Err(refusal) = self.admit_relayed(&mut request, relayed) {
-                return refusal;
             }
         }
         match self.api.clone().oneshot(request).await {

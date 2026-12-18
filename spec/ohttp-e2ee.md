@@ -317,8 +317,9 @@ So the relay knows what it forwards, and can apply its own policy from the
 relay headers: which models and endpoints its users may call, and what each
 costs.
 
-These checks run after the `Date` check and the replay record (§6). A refused
-relay request is used up, so it cannot be retried with other relay headers.
+These checks run after the `Date` check and after the replica enters the
+request in its own record (§6). A refused relay request is used up on that
+replica, so it cannot be retried there with other relay headers.
 
 A request carries at most one credential. The gateway rejects a request that
 has both an outer `Authorization` and a sealed one, an outer `Authorization`
