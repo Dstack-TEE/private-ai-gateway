@@ -192,7 +192,9 @@ function StatusCard(): JSX.Element {
               <IconButton size="sm" label="Privacy verification" icon={icons.info} onPress={() => navigate("settings", "privacy")} />
             </>
           }>
-            <Button icon={icons.refreshCw} label={startingBackend() ? "Starting…" : "Start Background Service"} loading={startingBackend()} onPress={() => void startBackend()} />
+            <If when={protection().phase !== "starting"}>
+              <Button icon={icons.refreshCw} label={startingBackend() ? "Starting…" : "Start Background Service"} loading={startingBackend()} onPress={() => void startBackend()} />
+            </If>
           </If>
         }>
           <Button icon={icons.rotateCw} label="Restart App" onPress={relaunch} />

@@ -18,6 +18,7 @@ export const page = () => currentPage();
 export const section = () => currentSection();
 export const notice = () => currentNotice();
 export const state = () => appState();
+export const backendUnavailable = () => state().backendConnected === false && state().protection.phase !== "starting";
 export const status = () => connectionStatus();
 export const titles: Record<Page, string> = { overview: "Overview", agents: "Agents", usage: "Usage", models: "Models", settings: "Settings" };
 

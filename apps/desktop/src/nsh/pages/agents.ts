@@ -2,7 +2,7 @@
 import { cleanup, computed, effect, signal, untracked } from "nsh";
 import { agentIntegrationsLocked, completeAgentStatuses, readAgentIntegrations, supportedAgentStatuses } from "../../shared/lib/agent-integrations";
 import type { AgentAccessStatus, AgentStatus } from "../../shared/contracts";
-import { api, capabilities, notify, report, state } from "../session";
+import { api, backendUnavailable, capabilities, notify, report, state } from "../session";
 
 /** The agent whose background service keeps the settings it started with. */
 export const SERVICE_AGENT = "codex";
@@ -97,8 +97,8 @@ export const agentsView = {
     return status === "authorized" ? undefined : authorizing() ? "Waiting for access" : status ? "Access required" : "Checking access";
   },
   /** No detection result has arrived yet, and none has failed. */
-  detecting: () => !loaded() && !failures() && state().backendConnected !== false,
-  problem: () => failures() > 0 || state().backendConnected === false,
+  detecting: () => !loaded() && !agentsView.problem(),
+  problem: () => failures() > 0 || backendUnavailable(),
   locked: () => agentIntegrationsLocked(agentsView.access(), authorizing()) || state().backendConnected === false,
 };
 

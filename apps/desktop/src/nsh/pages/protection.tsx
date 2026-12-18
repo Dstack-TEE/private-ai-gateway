@@ -39,7 +39,7 @@ export function ProtectionStatus(props: { card?: boolean }) {
   const verifying = () => protection().phase === "verifying" || protection().phase === "verifyingConfiguration";
   const statusIcon = () => active() ? icons.shieldCheck
     : protection().phase === "reconnecting" ? icons.refreshCw
-    : verifying() ? icons.loaderCircle
+    : verifying() || protection().phase === "starting" ? icons.loaderCircle
     : icons.shieldX;
   const toneColor = () => ({ success: token("success"), warning: token("warning"), danger: token("destructive"), neutral: undefined })[protection().tone];
   const setup = () => protection().action.operation === "setUpProfile" && protection().action.enabled;
