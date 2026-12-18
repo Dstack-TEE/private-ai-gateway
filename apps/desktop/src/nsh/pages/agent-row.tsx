@@ -1,6 +1,5 @@
 import { Image, signal, Text, View, type JSX } from "nsh";
-import { Dialog } from "nsh/base";
-import { Button, Icon, icons, StateLabel, Switch, PressTarget } from "../ui";
+import { Button, Icon, icons, Sheet, StateLabel, Switch, PressTarget } from "../ui";
 import claudeCodeIcon from "@lobehub/icons-static-svg/icons/claudecode-color.svg";
 import codexIcon from "@lobehub/icons-static-svg/icons/codex-color.svg";
 import deepSeekIcon from "@lobehub/icons-static-svg/icons/deepseek-color.svg";
@@ -54,11 +53,8 @@ function AgentAttention(props: { agent: AgentStatus; message: string; disabled: 
         <Text class="text-xs text-foreground">{label()}</Text>
       </PressTarget>
       <If when={open()}>
-        <Dialog open accessibilityLabel={title()} onOpenChange={({ open }) => { if (!open) close(); }}
-          class="m-auto w-[94%] max-w-md gap-4 rounded-(--radius-dialog) bg-card p-6 shadow-md" backdropClass="bg-black/40">
-          <Text role="header" class="text-base font-medium text-foreground">{title()}</Text>
-          <Text class="select-text text-sm text-muted-foreground">{props.message}</Text>
-          <View class="flex-row flex-wrap justify-end gap-2">
+        <Sheet open title={title()} onClose={close} footer={
+          <>
             <Button label={repair() ? "Cancel" : "Done"} onPress={close} />
             <If when={repair()}>
               {(action) => <Button variant="primary" label={(action() === "reconnect" ? "Reconnect " : "Disconnect ") + props.agent.name}
@@ -68,8 +64,10 @@ function AgentAttention(props: { agent: AgentStatus; message: string; disabled: 
                   void setConnection(props.agent, connect);
                 }} />}
             </If>
-          </View>
-        </Dialog>
+          </>
+        }>
+          <Text class="select-text text-sm text-muted-foreground">{props.message}</Text>
+        </Sheet>
       </If>
     </View>
   );

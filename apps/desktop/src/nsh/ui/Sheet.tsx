@@ -6,8 +6,8 @@ import { icons } from "./icons";
 /** A workspace can defer menu commands while a page owns a sheet. */
 export const PageSheets = context<(() => () => void) | undefined>(undefined);
 
-/** A modal sheet with a title, a scrolling body and a Done button. */
-export function Sheet(props: { open: boolean; title: string; description?: string; onClose: () => void; children?: JSX.Element }): JSX.Element {
+/** A modal sheet with a scrolling body and fixed actions. */
+export function Sheet(props: { open: boolean; title: string; description?: string; onClose: () => void; footer?: JSX.Element; children?: JSX.Element }): JSX.Element {
   const register = PageSheets();
   if (register) cleanup(register());
   return (
@@ -31,8 +31,8 @@ export function Sheet(props: { open: boolean; title: string; description?: strin
       <Scroll class="min-h-0 shrink">
         <View class="px-4 py-4 md:px-5">{props.children}</View>
       </Scroll>
-      <View class="flex-row justify-end border-t border-border px-4 py-3 md:px-5">
-        <Button label="Done" onPress={props.onClose} />
+      <View class="flex-row flex-wrap justify-end gap-2 border-t border-border px-4 py-3 md:px-5">
+        {props.footer ?? <Button label="Done" onPress={props.onClose} />}
       </View>
     </Dialog>
   );

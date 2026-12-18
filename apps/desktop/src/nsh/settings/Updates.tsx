@@ -1,7 +1,7 @@
 import { signal, Text, View } from "nsh";
 import type { JSX } from "nsh";
 import { Collapsible } from "nsh/base";
-import { api, applyState, capabilities, isWeb, notify, report, state } from "../session";
+import { api, applyState, capabilities, isWeb, notify, refresh, report, state } from "../session";
 import { Button, Icon, icons, Segmented, PressTarget } from "../ui";
 import type { AboutLink, CliRegistration } from "../../shared/contracts";
 
@@ -108,6 +108,10 @@ export function Advanced(): JSX.Element {
     })) return;
     try {
       await applyState(api.resetSettings());
+    } catch (error) {
+      // Login registration can fail after the service has reset its settings.
+      await refresh().catch(report);
+      throw error;
     } finally {
       afterReset();
     }

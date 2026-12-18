@@ -82,9 +82,14 @@ export function modelChartData(page: Pick<UsagePage, "modelSeries" | "series" | 
   if (models.length > 10) series.push({ key: "other", label: "Other", color: OTHER_COLOR });
   const keyOf = new Map(models.map((model, index) => [model, index < 10 ? `model${index}` : "other"]));
   const today = startOfDay(new Date());
-  const first = page.series[0]?.day;
-  const start = bounds.start ?? (first ? parseDay(first) : undefined) ?? today;
-  const end = bounds.end ?? today;
+  // SQLite groups matching requests by the service's local day. At either
+  // edge that can be a different date from the browser's date for the request.
+  const first = parseDay(page.series[0]?.day ?? "");
+  const last = parseDay(page.series.at(-1)?.day ?? "");
+  let start = bounds.start ?? first ?? today;
+  let end = bounds.end ?? today;
+  if (first && first < start) start = first;
+  if (last && last > end) end = last;
   const monthly = (end.getTime() - start.getTime()) / 86_400_000 >= 90;
   const rows = new Map<string, ChartRow>();
   const empty = () => Object.fromEntries(series.map((entry) => [entry.key, 0]));

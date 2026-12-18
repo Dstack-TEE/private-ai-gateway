@@ -17,7 +17,11 @@ export function LocalApi(): JSX.Element {
   const keyOps = operation();
   const draft = listenerForm(() => state().localApi);
   const saving = operation();
-  const frozen = () => state().status === "verifying";
+  const disconnected = () => state().backendConnected === false;
+  const frozen = () => disconnected() || state().status === "verifying";
+  const tokenHint = () => disconnected() ? "The token is available when the background service is connected."
+    : unavailable() ? "The Local API token is unavailable. Rotate it to restore access."
+    : "Stays out of clipboard history where the platform allows.";
 
   const copy = (label: string, value: string | undefined, secret = false) => {
     if (!value) return;
@@ -53,7 +57,7 @@ export function LocalApi(): JSX.Element {
         <If when={Boolean(state().proxyUrl)}><Code text={state().proxyUrl ?? ""} /></If>
         <Button label="Copy" disabled={!state().proxyUrl} onPress={() => copy("Local API endpoint", state().proxyUrl)} />
       </Row>
-      <Row title="API token" description={unavailable() ? "The Local API token is unavailable. Rotate it to restore access." : "Stays out of clipboard history where the platform allows."}>
+      <Row title="API token" description={tokenHint()}>
         <If when={Boolean(clientKey())}><Code text={visible() ? clientKey() ?? "" : maskClientKey(clientKey() ?? "")} /></If>
         <Button label={visible() ? "Hide" : "Show"} disabled={!clientKey()} onPress={toggle} />
         <Button label="Copy" disabled={!clientKey()} onPress={() => copy("Local API token", clientKey(), true)} />
@@ -65,7 +69,7 @@ export function LocalApi(): JSX.Element {
       <Card title="Listener">
         <ListenerFields disabled={frozen() || saving.busy()} value={draft()} clientHostNote="Optional host for client URLs and agent configs. Does not change the listener." onChange={(next) => draft.set(next)} />
         <Notice text={saving.error()} />
-        <Notice tone="neutral" text={frozen() ? "Settings are locked while protection verifies the service." : undefined} />
+        <Notice tone="neutral" text={state().status === "verifying" ? "Settings are locked while protection verifies the service." : undefined} />
         <View class="mt-3 flex-row flex-wrap justify-end gap-2">
           <Button label="Use Default" disabled={frozen() || saving.busy()} onPress={() => draft.set(listenerDraft(DEFAULT_LOCAL_API_CONFIG))} />
           <Button label="Revert" disabled={saving.busy()} onPress={() => draft.set(listenerDraft(state().localApi))} />

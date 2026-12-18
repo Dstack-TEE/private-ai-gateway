@@ -81,6 +81,10 @@ test("service recovery actions appear on failure and stay hidden during startup"
   await serveApp(page, UNAVAILABLE_STATE);
   await page.goto("https://pap.test/settings");
   await expect(reconnect).toBeVisible();
+  await page.getByRole("button", { name: "Local API", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Rotate" })).toBeDisabled();
+  await expect(page.getByText(/Rotate it to restore access/)).toHaveCount(0);
+  await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Overview", exact: true }).click();
   await expect(start).toBeVisible();
 });
@@ -119,6 +123,49 @@ test("changing pages resets scroll and keeps every model filter reachable on a p
   await page.keyboard.press("ControlOrMeta+,");
   await expect(example).toBeChecked();
   await page.keyboard.press("Escape");
+  await expect(page).toHaveURL("https://pap.test/settings");
+});
+
+test("Usage applies complete dates and hides old totals when a new query fails", async ({ page }) => {
+  await serveApp(page);
+  const initial = "https://pap.test/usage?from=2024-03-03&to=2024-03-04";
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  await page.setViewportSize({ width: 390, height: 600 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.goto(initial);
+  await page.getByRole("heading", { name: "Usage", exact: true }).waitFor();
+  await expect(page.getByText("0 records · kept on this device")).toBeVisible();
+  await page.getByText(/Mar 3, 2024/).first().click();
+  await expect(page.getByText("Su", { exact: true })).toBeInViewport();
+  await button("2024-03-05").click();
+  await expect(button("Apply")).toBeDisabled();
+  await expect(page).toHaveURL(initial);
+  await button("2024-03-06").click();
+  await page.route("**/api/rpc/query_usage", (route) => route.abort(), { times: 1 });
+  await button("Apply").click();
+  await expect(page).toHaveURL("https://pap.test/usage?from=2024-03-05&to=2024-03-06");
+  await expect(page.getByText("Could not load usage.")).toBeVisible();
+  await expect(page.getByText("0 records · kept on this device")).toHaveCount(0);
+  await button("Retry").click();
+  await expect(page.getByText("0 records · kept on this device")).toBeVisible();
+});
+
+test("long agent repair messages keep actions reachable and defer navigation", async ({ page }) => {
+  await serveApp(page);
+  const agent = {
+    id: "codex", name: "Codex", configPath: "", installed: true, connected: false, recorded: true, authorized: false,
+    attention: "Local settings have changed. ".repeat(65), repairAction: "reconnect",
+  };
+  await page.route("**/api/rpc/list_agents", (route) => route.fulfill({ json: { result: [agent] } }));
+  await page.setViewportSize({ width: 390, height: 600 });
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  await page.goto("https://pap.test/");
+  await button("Agents").click();
+  await button("Codex: Reconnect required").click();
+  await expect(button("Reconnect Codex")).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press("ControlOrMeta+,");
+  await expect(button("Cancel")).toBeInViewport({ ratio: 1 });
+  await button("Cancel").click();
   await expect(page).toHaveURL("https://pap.test/settings");
 });
 
