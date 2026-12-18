@@ -385,8 +385,8 @@ A conformant client:
 - seals every request with a fresh HPKE context, and never sends the same
   sealed request twice;
 - on a sealed `date` problem (§4.3), checks whether its own clock is wrong.
-  For this check, the client's clock is the request's own `Date` plus the
-  time since it sent the request, counted on a clock that never jumps:
+  Its clock here is the request's `Date` plus the time since it was sent,
+  on a clock that never jumps:
   - If the `Date` inside the sealed response is more than 301 seconds ahead
     of the client's clock (the 300-second window plus one second for
     rounding), the client's clock is behind. Its first request was already
