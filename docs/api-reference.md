@@ -575,9 +575,7 @@ verifier's result and channel binding.
 
 ## OHTTP gateway
 
-The gateway serves [OHTTP E2EE](../spec/ohttp-e2ee.md) (E2EE version `3`)
-when [`enable_e2ee`](configuration-reference.md#static-fields) is on, the
-default. Otherwise both routes return `404`.
+The gateway serves [OHTTP E2EE](../spec/ohttp-e2ee.md) (E2EE version `3`).
 
 | Method and path | Authentication | Response |
 | --- | --- | --- |

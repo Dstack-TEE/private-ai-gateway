@@ -259,8 +259,8 @@ and `usage`.
 
 ## Roll out
 
-1. Enable the gateway's v2.1 support. With `enable_e2ee` on, the reference
-   gateway already advertises `"2.1"` and lists the v2.1 key.
+1. Run a gateway that supports v2.1. The reference gateway advertises
+   `"2.1"` and lists the v2.1 key.
 2. Make your API forward v2.1 requests and responses as above. Legacy and v2
    requests keep working, so old and new clients can run side by side.
 3. Ship clients that use v2.1.
