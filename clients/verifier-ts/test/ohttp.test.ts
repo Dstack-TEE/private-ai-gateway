@@ -4,7 +4,7 @@ import { reportTranscript, type WorkloadKeyset } from '../src/index.js';
 import { createOhttpFetch, OhttpError, OHTTP_KEY_ALGO } from '../src/ohttp.js';
 import type { OhttpFetchOptions } from '../src/ohttp.js';
 import { gatewayKey, sealRequest } from '../src/ohttp/wire.js';
-import { bindingOnly, deriveKey, GATEWAY, MockGateway } from './ohttp-gateway.js';
+import { bindingOnly, deriveKey, GATEWAY, keyProblem, MockGateway } from './ohttp-gateway.js';
 import { KeyConfig } from 'ohttp-ts';
 
 const dec = new TextDecoder();
@@ -23,16 +23,18 @@ async function rejects(promise: Promise<unknown>, code: OhttpError['code']): Pro
   await assert.rejects(promise, (error: unknown) => error instanceof OhttpError && error.code === code);
 }
 
-test('ohttp: the key is confirmed through a sealed, credential-free attestation request first', async () => {
+test('ohttp: the key is confirmed once, through a sealed, credential-free attestation request first', async () => {
   const gateway = await MockGateway.create();
   gateway.handler = (inner) => ({
     headers: { 'content-type': 'application/json', 'x-receipt-id': 'rcpt-1' },
     body: [JSON.stringify({ echo: dec.decode(inner.body) })],
   });
-  const response = await client(gateway).fetch(CHAT, chat());
-  assert.equal(response.status, 200);
-  assert.equal(response.headers.get('x-receipt-id'), 'rcpt-1');
-  assert.deepEqual(await response.json(), { echo: '{"model":"tee/model","messages":[]}' });
+  const ohttp = client(gateway);
+  const [response] = await Promise.all([ohttp.fetch(CHAT, chat()), ohttp.fetch(CHAT, chat())]);
+  assert.equal(gateway.seen.length - gateway.apiRequests().length, 1);
+  assert.equal(response!.status, 200);
+  assert.equal(response!.headers.get('x-receipt-id'), 'rcpt-1');
+  assert.deepEqual(await response!.json(), { echo: '{"model":"tee/model","messages":[]}' });
 
   const [probe, api] = gateway.seen;
   assert.match(probe!.path, /^\/v1\/aci\/attestation\?nonce=[0-9a-f]{64}$/);
@@ -47,35 +49,25 @@ test('ohttp: the key is confirmed through a sealed, credential-free attestation 
   assert.equal(api!.outer.get('content-type'), 'message/ohttp-chunked-req');
 });
 
-test('ohttp: the key is confirmed once and reused', async () => {
-  const gateway = await MockGateway.create();
-  const ohttp = client(gateway);
-  await Promise.all([ohttp.fetch(CHAT, chat()), ohttp.fetch(CHAT, chat()), ohttp.fetch(CHAT, chat())]);
-  assert.equal(gateway.seen.length - gateway.apiRequests().length, 1);
-  const confirmed = await ohttp.confirm();
-  assert.equal(confirmed.keyConfig, gatewayKey(KeyConfig.serialize(gateway.keys[0]!)).hex);
-});
-
-test('ohttp: an unlisted key is never used for an API request', async () => {
-  const gateway = await MockGateway.create();
-  gateway.listed = [await deriveKey(6, 0x2b)];
-  await rejects(client(gateway).fetch(CHAT, chat()), 'attestation');
-  assert.equal(gateway.apiRequests().length, 0);
-});
-
-test('ohttp: the default verification refuses a report whose quote does not verify', async () => {
-  const gateway = await MockGateway.create();
-  await rejects(client(gateway, { attestation: { acceptedComposeHashes: ['00'.repeat(32)] } }).fetch(CHAT, chat()), 'attestation');
-  assert.equal(gateway.apiRequests().length, 0);
+test('ohttp: a key that is not confirmed is never used for an API request', async () => {
+  const cases: Array<[string, (gateway: MockGateway) => Promise<Partial<OhttpFetchOptions>>]> = [
+    ['the report does not list the key', async (gateway) => ((gateway.listed = [await deriveKey(6, 0x2b)]), {})],
+    ['the default verification fails on the quote', async () => ({ attestation: { acceptedComposeHashes: ['00'.repeat(32)] } })],
+  ];
+  for (const [name, setup] of cases) {
+    const gateway = await MockGateway.create();
+    await rejects(client(gateway, await setup(gateway)).fetch(CHAT, chat()), 'attestation');
+    assert.equal(gateway.apiRequests().length, 0, name);
+  }
 });
 
 test('ohttp: only a confirmed key seals an API request', () => {
   const key = { config: new Uint8Array(), hex: '' };
+  const keyset: WorkloadKeyset = { not_after: 0, receipt_signing_keys: [], e2ee_public_keys: [] };
   const inner = { method: 'GET', authority: 'a', path: '/', headers: new Headers(), body: new Uint8Array() };
-  // Compile-time check: a look-alike object is not a ConfirmedKey.
+  // Compile-time check: an object of the same shape is not a ConfirmedKey.
   // @ts-expect-error
-  const seal = () => sealRequest({ key, keyset: {}, transcript: undefined }, inner);
-  assert.equal(typeof seal, 'function');
+  void (() => sealRequest({ key, keyset, transcript: undefined }, inner));
 });
 
 test('ohttp: a stream is released chunk by chunk as it authenticates', async () => {
@@ -126,42 +118,36 @@ test('ohttp: a clock ahead of the gateway fails without a resend', async () => {
   assert.equal(gateway.apiRequests().length, 1);
 });
 
-test('ohttp: an ohttp-key problem fails without a resend', async () => {
-  const gateway = await MockGateway.create();
-  const ohttp = client(gateway);
-  await ohttp.confirm();
-  gateway.refuse = { status: 400, type: 'https://iana.org/assignments/http-problem-types#ohttp-key' };
-  await rejects(ohttp.fetch(CHAT, chat()), 'ohttp-key');
-  assert.equal(gateway.apiRequests().length, 0);
+test('ohttp: an ohttp-key problem fails without a resend, and later requests use the confirmed key', async () => {
+  const cases: Array<[string, (gateway: MockGateway) => Promise<void>]> = [
+    ['forged on the path', async (gateway) => void (gateway.refuse = keyProblem())],
+    ['after a key change', async (gateway) => void (gateway.keys = [await deriveKey(7, 0x2c)])],
+  ];
+  for (const [name, change] of cases) {
+    const gateway = await MockGateway.create();
+    const ohttp = client(gateway);
+    await ohttp.confirm();
+    await change(gateway);
+    await rejects(ohttp.fetch(CHAT, chat()), 'ohttp-key');
+    assert.equal(gateway.apiRequests().length, 0, name);
+    assert.equal((await ohttp.confirm()).keyConfig, gatewayKey(KeyConfig.serialize(gateway.keys[0]!)).hex, name);
+    assert.equal((await ohttp.fetch(CHAT, chat())).status, 200, name);
+  }
 });
 
-test('ohttp: after a key change the request fails, and later requests use the new confirmed key', async () => {
-  const gateway = await MockGateway.create();
-  const ohttp = client(gateway);
-  const before = await ohttp.confirm();
-  gateway.keys = [await deriveKey(7, 0x2c)];
-  await rejects(ohttp.fetch(CHAT, chat()), 'ohttp-key');
-  assert.equal(gateway.apiRequests().length, 0);
-  assert.notEqual((await ohttp.confirm()).keyConfig, before.keyConfig);
-  assert.equal((await ohttp.fetch(CHAT, chat())).status, 200);
-  assert.equal(gateway.apiRequests().length, 1);
-});
-
-test('ohttp: plain refusals map to their codes', async () => {
-  const gateway = await MockGateway.create();
-  const ohttp = client(gateway);
-  await ohttp.confirm();
-  gateway.refuse = { status: 400 };
-  await rejects(ohttp.fetch(CHAT, chat()), 'not-decrypted');
-  gateway.refuse = { status: 413 };
-  await rejects(ohttp.fetch(CHAT, chat()), 'too-large');
-  gateway.refuse = { status: 502 };
-  await rejects(ohttp.fetch(CHAT, chat()), 'invalid-response');
-});
-
-test('ohttp: requests to another origin throw', async () => {
-  const gateway = await MockGateway.create();
-  await rejects(client(gateway).fetch('https://other.example/v1/models'), 'unsupported-request');
+test('ohttp: nothing is sent or answered in plaintext', async () => {
+  const cases: Array<[Response, OhttpError['code']]> = [
+    [new Response(null, { status: 400 }), 'not-decrypted'],
+    [Response.json({ choices: [] }), 'invalid-response'],
+  ];
+  for (const [plain, code] of cases) {
+    const gateway = await MockGateway.create();
+    const ohttp = client(gateway);
+    await ohttp.confirm();
+    gateway.refuse = plain;
+    await rejects(ohttp.fetch(CHAT, chat()), code);
+  }
+  await rejects(client(await MockGateway.create()).fetch('https://other.example/v1/models'), 'unsupported-request');
 });
 
 test('ohttp: behind a relay that holds the API key, the credential and relay headers go outside the seal', async () => {

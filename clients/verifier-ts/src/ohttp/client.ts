@@ -137,6 +137,9 @@ type Post = (sealed: SealedRequest, headers: Headers, init: RequestInit, hold: H
  * an API request.
  */
 export class ConfirmedKey {
+  /** Makes the type nominal: an object of the same shape is not a ConfirmedKey. */
+  readonly #confirmed = true;
+
   private constructor(
     readonly key: GatewayKey,
     readonly keyset: WorkloadKeyset,
