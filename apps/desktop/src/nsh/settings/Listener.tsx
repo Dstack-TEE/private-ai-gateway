@@ -19,6 +19,7 @@ export function listenerForm<T extends ListenConfig>(saved: () => T) {
  */
 export function ListenerFields<Draft extends ListenerDraft>(props: {
   value: Draft;
+  disabled: boolean;
   /** Completes the network warning: "Requests use unencrypted HTTP and …". */
   access?: string;
   clientHostNote: string;
@@ -32,11 +33,12 @@ export function ListenerFields<Draft extends ListenerDraft>(props: {
   return <View class="gap-3">
     <View class="flex-row flex-wrap items-end gap-3">
       <View class="min-w-[12rem] flex-1">
-        <Field label="Listen address" value={props.value.listenAddress} placeholder="127.0.0.1" onChange={(next) => update("listenAddress", next.trim())} />
+        <Field disabled={props.disabled} label="Listen address" value={props.value.listenAddress} placeholder="127.0.0.1" onChange={(next) => update("listenAddress", next.trim())} />
       </View>
       {/* Typed addresses stay free-form; the menu offers this device's interfaces, as the original combobox did. */}
       <Select
         accessibilityLabel="Choose listen address"
+        disabled={props.disabled}
         searchable
         searchPlaceholder="Filter addresses"
         empty={<Text class="p-2 text-sm text-muted-foreground">No matching address. You can enter an IP address.</Text>}
@@ -48,14 +50,14 @@ export function ListenerFields<Draft extends ListenerDraft>(props: {
         itemClass="px-3 py-1.5 text-sm text-card-foreground hover:bg-muted"
       />
       <View class="w-28">
-        <Field label="Port" value={props.value.port} placeholder="4180" onChange={(next) => update("port", next)} />
+        <Field disabled={props.disabled} label="Port" value={props.value.port} placeholder="4180" onChange={(next) => update("port", next)} />
       </View>
     </View>
     <If when={Boolean(addresses.error())}><Muted text="Network interfaces unavailable. Enter an IP address manually." /></If>
     <If when={Boolean(kind()) && kind() !== "loopback"}>
       <Notice tone="warning" text={`Other devices can connect. Requests use unencrypted HTTP and ${props.access ?? "need the Local API token"}. Only use a trusted network, and never expose this port to the internet.`} />
     </If>
-    <Field label="Client host" value={props.value.clientHost ?? ""} placeholder="Same as listen address" onChange={(next) => update("clientHost", (next.trim() || undefined) as Draft["clientHost"])} />
+    <Field disabled={props.disabled} label="Client host" value={props.value.clientHost ?? ""} placeholder="Same as listen address" onChange={(next) => update("clientHost", (next.trim() || undefined) as Draft["clientHost"])} />
     <Muted text={kind() === "unspecified" ? "Required for all-interface listeners. Use an address reachable by your clients." : props.clientHostNote} />
   </View>;
 }

@@ -1,7 +1,7 @@
 import { UrlScheme, batch, platform, setColorScheme, signal } from "nsh";
-import { LOADING_STATE, type AppState, type DesktopApi, type DistributionCapabilities, type NavigationTarget } from "../shared/contracts";
+import { LOADING_STATE, type Appearance, type AppState, type DesktopApi, type DistributionCapabilities, type NavigationTarget } from "../shared/contracts";
 import type { WebSession } from "../shared/backends/create-api";
-import { errorMessage } from "../shared/lib/error-message";
+import { errorMessage, SessionEndedError } from "../shared/lib/error-message";
 import { newerState, readState } from "../shared/lib/app-state";
 import { returnPath } from "../shared/lib/return-path";
 import { unavailableState } from "../shared/lib/protection";
@@ -14,6 +14,8 @@ export type Panel = "profiles" | "profile-setup" | "local-api" | "web-ui" | "not
 const currentPage = signal<Page>("overview");
 const currentSection = signal("");
 const appState = signal<AppState>(LOADING_STATE);
+const currentAppearance = signal<Appearance | undefined>(undefined);
+export const appearance = () => currentAppearance();
 const currentNotice = signal("");
 const connectionStatus = signal<"loading" | "signIn" | "ready" | "failed">("loading");
 export const page = () => currentPage();
@@ -35,7 +37,7 @@ export function notify(message: string) {
 }
 
 export function report(error: unknown) {
-  notify(errorMessage(error));
+  if (!(error instanceof SessionEndedError)) notify(errorMessage(error));
 }
 
 export function webAddress() {
@@ -50,8 +52,10 @@ function readLocation() {
     address = new URL(target, address);
   }
   const route = address.pathname.slice(1);
-  currentPage.set(pages.find((candidate) => candidate === route) ?? "overview");
-  currentSection.set(address.searchParams.get("section") ?? "");
+  batch(() => {
+    currentPage.set(pages.find((candidate) => candidate === route) ?? "overview");
+    currentSection.set(address.searchParams.get("section") ?? "");
+  });
 }
 
 // A sheet belongs to the page that opened it, including its filters and scroll position.
@@ -67,6 +71,10 @@ export function setPanel(panel: Panel | "") {
 }
 
 export function navigate(next: Page) {
+  if (next === page()) {
+    setPanel("");
+    return;
+  }
   if (isWeb) {
     const path = next === "overview" ? "/" : "/" + next;
     UrlScheme.setUrl(path, { history: section() ? "replace" : "push" });
@@ -82,17 +90,35 @@ function receive(next: AppState) {
   appState.set(newerState(state(), next));
 }
 
-export async function refresh() {
+export async function applyState(request: Promise<AppState>) {
   const started = generation;
-  const next = await readState(state, api);
-  if (started !== generation) return;
+  const next = await readState(state, request);
+  if (started !== generation) throw new SessionEndedError("Your session ended. Sign in again.");
   receive(next);
+  return state();
+}
+
+export function refresh() {
+  return applyState(api.getState());
+}
+
+function applyAppearance(next: Appearance) {
+  currentAppearance.set(next);
+  setColorScheme(next);
+}
+
+export async function saveAppearance(next: Appearance) {
+  const started = generation;
+  const previous = appearance();
+  await api.setAppearance(next);
+  if (started === generation && previous === appearance()) applyAppearance(next);
 }
 
 function disconnect() {
   generation++;
   for (const remove of removeListeners) remove();
   removeListeners = [];
+  currentAppearance.set(undefined);
   appState.set(LOADING_STATE);
 }
 
@@ -107,7 +133,7 @@ async function connect() {
   }
   removeListeners = [
     api.onStateChange(receive),
-    api.onAppearanceChange(setColorScheme),
+    api.onAppearanceChange(applyAppearance),
     api.onSettingsReset(() => navigate("settings")),
   ];
   await Promise.all([
@@ -115,7 +141,7 @@ async function connect() {
       if (generation === started && state() === LOADING_STATE) appState.set(unavailableState(error));
     }),
     api.getAppearance().then((value) => {
-      if (generation === started) setColorScheme(value);
+      if (generation === started && appearance() === undefined) applyAppearance(value);
     }).catch((error) => { if (generation === started) report(error); }),
   ]);
   if (generation === started) connectionStatus.set("ready");

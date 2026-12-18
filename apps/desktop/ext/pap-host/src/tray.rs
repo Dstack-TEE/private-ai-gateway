@@ -69,5 +69,6 @@ fn missing_panel_keeps_the_window_reachable() {
         .unwrap()
         .block_on(crate::PapHost::call("tray_available".into(), "{}".into()))
         .unwrap();
-    assert_eq!(answer, "false");
+    let reply: serde_json::Value = serde_json::from_str(&answer).unwrap();
+    assert_eq!(reply["result"], false);
 }

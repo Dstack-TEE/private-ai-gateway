@@ -1,7 +1,7 @@
 import { signal, Text, View } from "nsh";
 import type { JSX } from "nsh";
 import { Collapsible } from "nsh/base";
-import { api, capabilities, isWeb, notify, refresh, report, state } from "../session";
+import { api, applyState, capabilities, isWeb, notify, report, state } from "../session";
 import { Button, Icon, icons, Segmented, PressTarget } from "../ui";
 import type { AboutLink, CliRegistration } from "../../shared/contracts";
 
@@ -107,10 +107,9 @@ export function Advanced(): JSX.Element {
       destructive: true,
     })) return;
     try {
-      await api.resetSettings();
+      await applyState(api.resetSettings());
     } finally {
       afterReset();
-      await refresh();
     }
     notify("Settings reset");
   });

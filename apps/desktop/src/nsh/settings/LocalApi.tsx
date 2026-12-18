@@ -1,6 +1,7 @@
-import { cleanup, signal, View } from "nsh";
+import { View } from "nsh";
 import type { JSX } from "nsh";
-import { api, notify, refresh, state } from "../session";
+import { api, applyState, notify, state } from "../session";
+import { clientKeyView } from "../client-key";
 import { Button, Card } from "../ui";
 import { DEFAULT_LOCAL_API_CONFIG } from "../../shared/contracts";
 import { maskClientKey } from "../../shared/lib/format";
@@ -12,14 +13,8 @@ const LOCAL_API_MIN_PORT = 1024;
 
 /** The endpoint and token agents and tools use, and the listener behind them. */
 export function LocalApi(): JSX.Element {
-  /** `""` when the backend has no token; `undefined` until read. */
-  const clientKey = signal<string | undefined>(undefined);
-  const visible = signal(false);
+  const { key: clientKey, visible, toggle, unavailable, error, rotate: rotateKey } = clientKeyView();
   const keyOps = operation();
-  const loadKey = () => api.getClientKey().then((key) => clientKey.set(key), (error: unknown) => keyOps.error.set(failure("Could not read the Local API token.", error)));
-  void loadKey();
-  cleanup(api.onClientKeyChange((available) => { if (available) void loadKey(); else clientKey.set(""); }));
-
   const draft = listenerForm(() => state().localApi);
   const saving = operation();
   const frozen = () => state().status === "verifying";
@@ -35,8 +30,7 @@ export function LocalApi(): JSX.Element {
       confirmLabel: "Rotate Token",
       destructive: true,
     })) return;
-    clientKey.set(await api.rotateClientKey());
-    visible.set(true);
+    await rotateKey();
   });
   const save = () => saving.run(async () => {
     const current = draft();
@@ -49,8 +43,7 @@ export function LocalApi(): JSX.Element {
       confirmLabel: "Allow and Save",
       destructive: true,
     })) return;
-    await api.saveLocalApiConfig({ ...current, port, allowNetworkAccess: networkAccess });
-    await refresh();
+    await applyState(api.saveLocalApiConfig({ ...current, port, allowNetworkAccess: networkAccess }));
     notify("Local API settings saved");
   });
 
@@ -60,17 +53,17 @@ export function LocalApi(): JSX.Element {
         <If when={Boolean(state().proxyUrl)}><Code text={state().proxyUrl ?? ""} /></If>
         <Button label="Copy" disabled={!state().proxyUrl} onPress={() => copy("Local API endpoint", state().proxyUrl)} />
       </Row>
-      <Row title="API token" description={clientKey() === "" ? "The Local API token is unavailable. Rotate it to restore access." : "Stays out of clipboard history where the platform allows."}>
+      <Row title="API token" description={unavailable() ? "The Local API token is unavailable. Rotate it to restore access." : "Stays out of clipboard history where the platform allows."}>
         <If when={Boolean(clientKey())}><Code text={visible() ? clientKey() ?? "" : maskClientKey(clientKey() ?? "")} /></If>
-        <Button label={visible() ? "Hide" : "Show"} disabled={!clientKey()} onPress={() => visible.set(!visible())} />
+        <Button label={visible() ? "Hide" : "Show"} disabled={!clientKey()} onPress={toggle} />
         <Button label="Copy" disabled={!clientKey()} onPress={() => copy("Local API token", clientKey(), true)} />
         <Button label="Rotate" variant="danger" disabled={frozen() || keyOps.busy()} onPress={() => void rotate()} />
       </Row>
     </List>
-    <Notice text={keyOps.error()} />
+    <Notice text={keyOps.error() ?? (error() ? failure("Could not read the Local API token.", error()) : undefined)} />
     <View class="mt-4">
       <Card title="Listener">
-        <ListenerFields value={draft()} clientHostNote="Optional host for client URLs and agent configs. Does not change the listener." onChange={(next) => draft.set(next)} />
+        <ListenerFields disabled={frozen() || saving.busy()} value={draft()} clientHostNote="Optional host for client URLs and agent configs. Does not change the listener." onChange={(next) => draft.set(next)} />
         <Notice text={saving.error()} />
         <Notice tone="neutral" text={frozen() ? "Settings are locked while protection verifies the service." : undefined} />
         <View class="mt-3 flex-row flex-wrap justify-end gap-2">

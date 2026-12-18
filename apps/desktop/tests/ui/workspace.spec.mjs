@@ -1,6 +1,6 @@
 import { resolve, sep } from "node:path";
 import { expect, test } from "@playwright/test";
-import { LOADING_STATE, UNAVAILABLE_STATE } from "../../src/shared/contracts.generated.ts";
+import { LOADING_STATE, STATE_EVENT, UNAVAILABLE_STATE } from "../../src/shared/contracts.generated.ts";
 
 async function serveApp(page, overrides = {}) {
   const site = resolve(import.meta.dirname, "../../runtime/web-dist");
@@ -52,6 +52,8 @@ test("workspace dialogs retain the originating page and its filters", async ({ p
 
   const usage = "https://pap.test/usage?range=30d&rows=50";
   await page.goto(usage);
+  await button("Usage").click();
+  await expect(page).toHaveURL(usage);
   await button("Add Profile…").click();
   await expect(button("Sign In to RedPill")).toBeVisible();
   await page.keyboard.press("Escape");
@@ -114,6 +116,101 @@ test("changing pages resets scroll and keeps every model filter reachable on a p
   await expect(example).toBeInViewport({ ratio: 1 });
   await example.click();
   await expect(example).toBeChecked();
+  await page.keyboard.press("ControlOrMeta+,");
+  await expect(example).toBeChecked();
+  await page.keyboard.press("Escape");
+  await expect(page).toHaveURL("https://pap.test/settings");
+});
+
+test("first profile starts with the saved endpoint before the event stream catches up", async ({ page }) => {
+  await serveApp(page);
+  const config = { remoteUrl: "https://provider.example.test" };
+  let saved;
+  let started;
+  await page.route("**/api/rpc/save_configuration", (route) => {
+    const { profile } = route.request().postDataJSON();
+    saved = {
+      ...LOADING_STATE, backendConnected: true, sequence: 1, config, activeProfileId: profile.id,
+      profiles: [{ ...profile, remoteUrl: config.remoteUrl, auth: { kind: "apiKey" }, credentialSaved: true }],
+    };
+    return route.fulfill({ json: { result: saved } });
+  });
+  await page.route("**/api/rpc/start", (route) => {
+    started = route.request().postDataJSON().config;
+    return route.fulfill({ json: { result: { ...saved, sequence: 2 } } });
+  });
+  await page.goto("https://pap.test/");
+  await page.getByRole("button", { name: "Add Profile…", exact: true }).click();
+  await page.getByRole("radio", { name: "API key", exact: true }).click();
+  await page.getByPlaceholder("Paste your RedPill API key").fill("test-credential");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect.poll(() => started).toEqual(config);
+  await expect(page.getByRole("button", { name: "Use RedPill" })).toBeVisible();
+});
+
+test("a replaced backend cannot leave the previous token visible or copyable", async ({ page }) => {
+  const state = { ...LOADING_STATE, backendConnected: true, backendInstance: "first", clientKeyAvailable: true };
+  await serveApp(page, state);
+  const change = Promise.withResolvers();
+  const nextRead = Promise.withResolvers();
+  let reads = 0;
+  await page.route("**/api/rpc/get_state", (route) => route.fulfill({ json: { result: state } }));
+  await page.route("**/api/events", async (route) => {
+    await change.promise;
+    state.backendInstance = "second";
+    await route.fulfill({ contentType: "text/event-stream", body: "retry: 60000\ndata: " + JSON.stringify({ event: STATE_EVENT, payload: state }) + "\n\n" });
+  });
+  await page.route("**/api/rpc/get_client_key", async (route) => {
+    const result = ++reads === 1 ? "first-test-value" : await nextRead.promise;
+    await route.fulfill({ json: { result } });
+  });
+  await page.goto("https://pap.test/");
+  const reveal = page.getByRole("button", { name: "Show Local API token" });
+  await reveal.click();
+  await expect(page.getByText("first-test-value", { exact: true })).toBeVisible();
+  change.resolve();
+  await expect(page.getByRole("button", { name: "API token unavailable" })).toBeDisabled();
+  nextRead.resolve("second-test-value");
+  await expect(reveal).toBeEnabled();
+  await expect(page.getByText("second-test-value", { exact: true })).toHaveCount(0);
+  await reveal.click();
+  await expect(page.getByText("second-test-value", { exact: true })).toBeVisible();
+});
+
+test("token rotation invalidates the underlying Overview even without a state event", async ({ page }) => {
+  await serveApp(page, { clientKeyAvailable: true });
+  let token = "before-rotation";
+  await page.route("**/api/rpc/get_client_key", (route) => route.fulfill({ json: { result: token } }));
+  await page.route("**/api/rpc/rotate_client_key", (route) => {
+    token = "after-rotation";
+    return route.fulfill({ json: { result: token } });
+  });
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  await page.goto("https://pap.test/");
+  await button("Show Local API token").click();
+  await expect(page.getByText("before-rotation", { exact: true })).toBeVisible();
+  await button("Local API settings").click();
+  await button("Rotate").click();
+  await button("Rotate Token").click();
+  await expect(page.getByRole("dialog").getByText("after-rotation", { exact: true })).toBeVisible();
+  await button("Done").click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByText("before-rotation", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("after-rotation", { exact: true })).toHaveCount(0);
+  await button("Show Local API token").click();
+  await expect(page.getByText("after-rotation", { exact: true })).toBeVisible();
+});
+
+test("the saved appearance survives a page change while the event stream is offline", async ({ page }) => {
+  await serveApp(page);
+  await page.route("**/api/rpc/set_appearance", (route) => route.fulfill({ json: { result: null } }));
+  await page.goto("https://pap.test/settings");
+  const dark = page.getByRole("radio", { name: "Dark", exact: true });
+  await dark.click();
+  await expect(dark).toBeChecked();
+  await page.getByRole("button", { name: "Overview", exact: true }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await expect(dark).toBeChecked();
 });
 
 test("closing the editor cancels delayed login and balance work", async ({ page }) => {

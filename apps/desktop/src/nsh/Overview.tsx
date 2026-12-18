@@ -1,7 +1,9 @@
 import { cleanup, computed, resource, signal, Text, View, type JSX } from "nsh";
 import type { AccountBalance, AppState, ConfidentialProfile } from "../shared/contracts";
-import { api, capabilities, navigate, refresh, report, setPanel, state } from "./session";
+import { api, applyState, capabilities, navigate, report, setPanel, state } from "./session";
 import { Button, Card, CardHeader, Divider, Empty, IconButton, icons, Muted, Stat, StateLabel, SURFACE, PressTarget } from "./ui";
+import { clientKeyView } from "./client-key";
+import { maskClientKey } from "../shared/lib/format";
 import { useCopy } from "./pages/use-copy";
 import { agentsView, followAgents } from "./pages/agents";
 import { AccessNotice, AgentRow } from "./pages/agent-row";
@@ -27,9 +29,7 @@ const CHECK_SUBJECTS: Record<string, string> = {
 export function Overview(): JSX.Element {
   followAgents();
   const receipt = receiptSheet();
-  const clientKey = resource(() => `${state().clientKeyRevision}:${state().clientKeyAvailable ?? ""}`, () => api.getClientKey());
-  cleanup(api.onClientKeyChange(() => clientKey.refetch()));
-  const tokenVisible = signal(false);
+  const client = clientKeyView();
   const examplesOpen = signal(false);
   const protectedNow = () => state().protection.phase === "protected";
   const backendDown = () => state().backendConnected === false;
@@ -63,7 +63,7 @@ export function Overview(): JSX.Element {
               }
               action={<IconButton label="Local API settings" icon={icons.settings} onPress={() => setPanel("local-api")} />}
             />
-            <LocalApiPanel visible={tokenVisible()} onToggle={() => tokenVisible.update((v) => !v)} token={clientKey() || undefined} />
+            <LocalApiPanel visible={client.visible()} onToggle={client.toggle} token={client.key() || undefined} />
           </Card>
           <Card>
             <CardHeader title="Agents" description="Use private AI in your agents." action={<Button label="View All" onPress={() => navigate("agents")} />} />
@@ -100,7 +100,7 @@ export function Overview(): JSX.Element {
       </View>
       {receipt.view()}
       <If when={examplesOpen()}>
-        <LocalApiExamples token={clientKey() || undefined} visible={tokenVisible()} onClose={() => examplesOpen.set(false)} />
+        <LocalApiExamples token={client.key() || undefined} visible={client.visible()} onClose={() => examplesOpen.set(false)} />
       </If>
     </View>
   );
@@ -129,8 +129,7 @@ function StatusCard(): JSX.Element {
     if (startingBackend()) return;
     startingBackend.set(true);
     try {
-      await api.startBackendService();
-      await refresh();
+      await applyState(api.startBackendService());
     } catch (error) {
       report(error);
     } finally {
@@ -210,11 +209,16 @@ function StatusCard(): JSX.Element {
  * distribution allows account portal links.
  */
 function AccountBalanceValue(props: { profile: ConfidentialProfile; enabled: boolean }): JSX.Element {
-  const tick = signal(0);
-  const timer = setInterval(() => tick.update((n) => n + 1), 60_000);
+  const identity = computed(() => {
+    const profile = props.profile;
+    return props.enabled ? JSON.stringify([profile.id, profile.credentialRef, profile.remoteUrl, profile.auth]) : false;
+  });
+  const balances = resource(identity, async (key) => ({
+    key, value: await api.getAccountBalance({ kind: "profile", profileId: props.profile.id }),
+  }));
+  const balance = () => balances()?.key === identity() ? balances()?.value : undefined;
+  const timer = setInterval(() => { if (props.enabled && !balances.loading()) balances.refetch(); }, 60_000);
   cleanup(() => clearInterval(timer));
-  const key = computed(() => props.enabled ? `${props.profile.id}:${tick()}` : false);
-  const balance = resource(key, () => api.getAccountBalance({ kind: "profile", profileId: props.profile.id }));
   const funding = () => props.profile.auth.kind === "oauth" ? props.profile.auth.funding : undefined;
   const scopeSlug = (value: AccountBalance) => props.profile.provider === "phala" ? value.scope.workspaceSlug : value.scope.organizationSlug;
   const openBilling = async (value: AccountBalance) => {
@@ -255,14 +259,13 @@ function LocalApiPanel(props: { token?: string; visible: boolean; onToggle: () =
   const visible = () => props.visible;
   const { copy, isCopied } = useCopy();
   const token = () => props.token;
-  const masked = (value: string) => `${value.startsWith("sk-pap-") ? "sk-pap-" : ""}${"•".repeat(12)}`;
   return (
     <View class="gap-3">
       <CopyRow title="Endpoint" value={state().proxyUrl} shown={state().proxyUrl} copied={isCopied(state().proxyUrl)} onCopy={(value) => void copy(value)} />
       <CopyRow
         title="API token"
         value={token()}
-        shown={token() ? (visible() ? token() : masked(token() ?? "")) : undefined}
+        shown={token() ? (visible() ? token() : maskClientKey(token() ?? "")) : undefined}
         copied={isCopied(token())}
         onCopy={(value) => void copy(value, true)}
       >

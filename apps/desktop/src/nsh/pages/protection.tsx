@@ -1,5 +1,5 @@
 import { cleanup, signal, Text, token, View } from "nsh";
-import { api, refresh, report, setPanel, state } from "../session";
+import { api, applyState, report, setPanel, state } from "../session";
 import { Button, Icon, icons, Muted, Switch, TONE_TEXT } from "../ui";
 import { elapsed } from "./format";
 
@@ -15,9 +15,7 @@ export async function toggleProtection() {
   }
   pending.set(true);
   try {
-    if (action.operation === "stop") await api.stop();
-    else await api.start(state().config);
-    await refresh();
+    await applyState(action.operation === "stop" ? api.stop() : api.start(state().config));
   } catch (error) {
     report(error);
   } finally {

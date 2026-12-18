@@ -5,8 +5,8 @@ import idleIcon from "../../assets/tray/unprotected.svg";
 import protectedLinuxIcon from "../../assets/tray/protected-linux.png";
 import idleLinuxIcon from "../../assets/tray/unprotected-linux.png";
 import type { AgentStatus } from "../shared/contracts";
-import { errorMessage } from "../shared/lib/error-message";
-import { api, capabilities, notify, pages, refresh, state, titles, type Destination, type Page } from "./session";
+import { AuthoredError, errorMessage } from "../shared/lib/error-message";
+import { api, applyState, capabilities, notify, pages, state, titles, type Destination, type Page } from "./session";
 import { ask } from "./confirm";
 import { SERVICE_AGENT, setServiceStopOffer } from "./pages/agents";
 import { protectionPending, toggleProtection } from "./pages/protection";
@@ -85,7 +85,7 @@ export function DesktopMenus(win: WindowRef, request: (target: Destination) => v
   }
   const openAtLogin = signal<boolean | undefined>(undefined);
   if (capabilities.launchAtLogin) {
-    api.getLaunchPreferences().then((preferences) => openAtLogin.set(preferences.openAtLogin), () => undefined);
+    api.getLaunchPreferences().then((preferences) => openAtLogin.update((current) => current ?? preferences.openAtLogin), () => undefined);
     cleanup(api.onLaunchPreferencesChange((preferences) => openAtLogin.set(preferences.openAtLogin)));
   }
   // The newer backend keeps protecting while this client waits for a restart: keep the last known icon.
@@ -112,14 +112,19 @@ export function DesktopMenus(win: WindowRef, request: (target: Destination) => v
     disabled: !state().proxyUrl,
     onSelect: () => run("Could not copy the Local API endpoint", async () => {
       const endpoint = state().proxyUrl;
-      if (!endpoint) throw new Error("The Local API is unavailable.");
+      if (!endpoint) throw new AuthoredError("The Local API is unavailable.");
       await api.copyText(endpoint);
     }),
   });
-  const copyToken: MenuItem = {
+  const copyToken = (): MenuItem => ({
     label: "Copy Local API Token",
-    onSelect: () => run("Could not copy the Local API token", async () => api.copyText(await api.getClientKey(), true)),
-  };
+    disabled: state().clientKeyAvailable === false || state().backendConnected === false,
+    onSelect: () => run("Could not copy the Local API token", async () => {
+      const key = await api.getClientKey();
+      if (!key) throw new AuthoredError("The Local API token is unavailable.");
+      await api.copyText(key, true);
+    }),
+  });
   const restart = (): MenuItem | false => {
     const version = updates.info()?.version;
     return ready() && restartable() && !!version && {
@@ -151,7 +156,7 @@ export function DesktopMenus(win: WindowRef, request: (target: Destination) => v
         { label: "Settings…", onSelect: () => show("settings") },
         { type: "separator" },
         copyEndpoint(),
-        copyToken,
+        copyToken(),
         { type: "separator" },
         {
           label: "Profiles",
@@ -161,10 +166,7 @@ export function DesktopMenus(win: WindowRef, request: (target: Destination) => v
               label: profile.name,
               checked: profile.id === current.activeProfileId,
               disabled: current.status === "verifying" || !profile.credentialSaved,
-              onSelect: () => run("Could not switch profiles", async () => {
-                await api.activateProfile(profile.id);
-                await refresh();
-              }),
+              onSelect: () => run("Could not switch profiles", () => applyState(api.activateProfile(profile.id))),
             })),
             profiles.length > 0 && { type: "separator" },
             { label: profiles.length ? "Manage Profiles…" : "Add Profile…", onSelect: () => show(profiles.length ? "profiles" : "profile-setup") },
@@ -238,7 +240,7 @@ export function DesktopMenus(win: WindowRef, request: (target: Destination) => v
           { label: "Profiles…", onSelect: () => show(state().profiles.length ? "profiles" : "profile-setup") },
           { type: "separator" },
           copyEndpoint(),
-          copyToken,
+          copyToken(),
         ],
       },
       { label: "Window", submenu: [{ role: "minimize" }, { role: "zoom" }, { type: "separator" }, { role: "close" }] },

@@ -37,16 +37,10 @@ test("a disconnected state applies whatever its sequence, and a reconnected one 
   assert.equal(newerState(disconnected, reconnected), reconnected);
 });
 
-const pendingRead = () => {
-  let resolve;
-  const reply = new Promise((settle) => { resolve = settle; });
-  return { api: { getState: () => reply }, resolve };
-};
-
 test("a newer state that arrives during a read survives the older reply", async () => {
   let current;
-  const { api, resolve } = pendingRead();
-  const read = readState(() => current, api);
+  const { promise, resolve } = Promise.withResolvers();
+  const read = readState(() => current, promise);
   const event = state("a", 6, "verifying");
   current = event;
   resolve(state("a", 5));
@@ -55,8 +49,8 @@ test("a newer state that arrives during a read survives the older reply", async 
 
 test("another backend's state that arrives during a read replaces the reply", async () => {
   let current = state("a", 3);
-  const { api, resolve } = pendingRead();
-  const read = readState(() => current, api);
+  const { promise, resolve } = Promise.withResolvers();
+  const read = readState(() => current, promise);
   const replacement = state("b", 1);
   current = replacement;
   resolve(state("a", 4));

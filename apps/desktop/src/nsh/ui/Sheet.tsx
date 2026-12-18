@@ -1,10 +1,15 @@
-import { Scroll, Text, View, type JSX } from "nsh";
+import { cleanup, context, Scroll, Text, View, type JSX } from "nsh";
 import { Dialog } from "nsh/base";
 import { Button, IconButton } from "./Button";
 import { icons } from "./icons";
 
+/** A workspace can defer menu commands while a page owns a sheet. */
+export const PageSheets = context<(() => () => void) | undefined>(undefined);
+
 /** A modal sheet with a title, a scrolling body and a Done button. */
 export function Sheet(props: { open: boolean; title: string; description?: string; onClose: () => void; children?: JSX.Element }): JSX.Element {
+  const register = PageSheets();
+  if (register) cleanup(register());
   return (
     <Dialog
       open={props.open}

@@ -1,10 +1,10 @@
 import { cleanup, computed, effect, linkedSignal, resource, signal, Text, untracked, View } from "nsh";
 import type { JSX } from "nsh";
-import { api, capabilities, isWeb, notify, refresh, section, state } from "../session";
+import { api, applyState, capabilities, isWeb, notify, refresh, report, section, state } from "../session";
 import { Button, Card, Field, Muted, Segmented, Select, PressTarget } from "../ui";
 import {
   DEFAULT_SERVICE_PROVIDER, SERVICE_PROVIDERS,
-  type AccountBalanceTarget, type AccountFunding, type AccountLoginDetails, type ConfidentialProfile,
+  type AccountBalanceTarget, type AccountFunding, type AccountLoginDetails, type AppState, type ConfidentialProfile,
   type ConfidentialProfileInput, type LoginPresentation, type ServiceProvider,
 } from "../../shared/contracts";
 import { AuthoredError } from "../../shared/lib/error-message";
@@ -57,8 +57,7 @@ export function Profiles(): JSX.Element {
       return;
     }
     void ops.run(async () => {
-      await api.activateProfile(profile.id);
-      await refresh();
+      await applyState(api.activateProfile(profile.id));
       notify(`Using ${profile.name}`);
     });
   };
@@ -285,18 +284,21 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
     overflow.set(undefined);
   };
 
-  const finish = async (saved: Promise<unknown>) => {
-    await saved;
-    if (props.startAfterSave) await api.start(state().config);
-    await refresh();
+  const finish = async (save: Promise<AppState>) => {
+    const id = draft().id;
+    const start = props.startAfterSave;
+    const saved = await applyState(save);
     notify(props.isNew ? "Profile added" : "Profile saved");
     props.onClose();
+    // A failed start must not leave a successfully saved profile looking unsaved.
+    if (start && saved.activeProfileId === id) await applyState(api.start(saved.config)).catch(report);
   };
   const saveLogin = (login: LoginPresentation) => finish((async () => {
     const workspace = chosenWorkspace();
     const billing = draft().provider === "redpill" ? chosenFunding() : undefined;
-    await api.saveAccountLogin(login.id, draft(), workspace, billing, billing === "subscription" ? overflow() ?? savedAuth()?.overflowToCredits ?? false : undefined);
+    const saved = await api.saveAccountLogin(login.id, draft(), workspace, billing, billing === "subscription" ? overflow() ?? savedAuth()?.overflowToCredits ?? false : undefined);
     account.consume();
+    return saved;
   })());
 
   /**
@@ -360,10 +362,9 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
       confirmLabel: needsStop ? "Stop and Delete" : "Delete Profile",
       destructive: true,
     })) return;
-    if (needsStop) await api.stop();
-    await api.deleteProfile(draft().id);
+    if (needsStop) await applyState(api.stop());
+    await applyState(api.deleteProfile(draft().id));
     await account.cancel();
-    await refresh();
     notify("Profile deleted");
     props.onClose();
   });
@@ -385,9 +386,9 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
         <Text class="text-sm font-medium text-foreground">Provider</Text>
         <Segmented label="Provider" value={draft().provider} options={PROVIDERS} disabled={frozen() || working()} onChange={(next) => { void chooseProvider(next); }} />
       </View>
-      <Field label="Profile name" value={draft().name} onChange={(name) => draft.set({ ...draft(), name })} />
+      <Field disabled={working() || frozen()} label="Profile name" value={draft().name} onChange={(name) => draft.set({ ...draft(), name })} />
       <If when={!provider().presetUrl}>
-        <Field label="Endpoint URL" value={draft().remoteUrl} placeholder="https://" onChange={(remoteUrl) => draft.set({ ...draft(), remoteUrl })} />
+        <Field disabled={working() || frozen()} label="Endpoint URL" value={draft().remoteUrl} placeholder="https://" onChange={(remoteUrl) => draft.set({ ...draft(), remoteUrl })} />
         <Muted text="Requires Attested Confidential Inference (ACI) support." />
       </If>
       <If when={provider().accountLogin}>
@@ -395,7 +396,7 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
           onChange={(next) => { void account.cancel().then(() => method.set(next)); }} />
       </If>
       <If when={method() === "account" && provider().accountLogin} else={<View class="gap-1.5">
-        <Field label={provider().keyLabel} secret value={apiKey()} placeholder={savedCredentialApplies() ? "Leave blank to keep the saved key" : `Paste your ${provider().keyLabel}`} onChange={(next) => apiKey.set(next)} />
+        <Field disabled={working() || frozen()} label={provider().keyLabel} secret value={apiKey()} placeholder={savedCredentialApplies() ? "Leave blank to keep the saved key" : `Paste your ${provider().keyLabel}`} onChange={(next) => apiKey.set(next)} />
         <Muted text={savedCredentialApplies() ? "Leave blank to keep the saved key." : "Stored securely on this device."} />
         <If when={capabilities.accountPortalLinks && provider().accountLogin}>
           <View class="flex-row">

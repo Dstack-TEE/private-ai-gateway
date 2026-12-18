@@ -8,6 +8,7 @@ interface FieldProps {
   onChange: (value: string) => void;
   placeholder?: string;
   secret?: boolean;
+  disabled?: boolean;
   autoFocus?: boolean;
   onSubmit?: () => void;
 }
@@ -22,6 +23,7 @@ export function Field(props: FieldProps) {
         placeholder={props.placeholder}
         value={props.value}
         masked={props.secret}
+        disabled={props.disabled}
         autoFocus={props.autoFocus}
         autoCapitalize="none"
         autoCorrect={false}

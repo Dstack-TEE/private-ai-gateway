@@ -44,6 +44,12 @@ export function createBackend(): Backend {
     desktopApi: createDesktopApi(transport, platform),
     distributionCapabilities: WEB_DISTRIBUTION,
     session,
+    dispose() {
+      events?.close();
+      events = undefined;
+      signedIn = false;
+      sessionId++;
+    },
   };
 }
 
@@ -122,10 +128,11 @@ const platform: UiPlatform = {
 async function check(): Promise<boolean> {
   // Confirmed sessions are remembered until they end, so navigating costs no request.
   if (signedIn) return true;
+  const started = sessionId;
   const response = await send("/api/bootstrap");
   // Signed-in requests are never throttled, so 429 also means there is no session.
   if (response.status === 401 || response.status === 429) return false;
-  await read<WebBootstrap>(response);
+  await read<WebBootstrap>(response, started);
   sessionId++;
   signedIn = true;
   events ??= readEvents();
@@ -163,22 +170,28 @@ async function rpc<M extends UiMethod>(method: M, ...[params]: UiParams<M>): Pro
 /** Answers are `{"result": …}` in the shapes the generated contracts declare. */
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const started = sessionId;
-  return read(await send(path, init), started);
+  return read<T>(await send(path, init), started);
 }
 
 /** Requests carry the session cookie and are never cached. */
 function send(path: string, init?: RequestInit): Promise<Response> {
-  return fetch(path, { ...init, cache: "no-store", credentials: "same-origin" });
+  // Bound startup reads like the native client's management requests. A hung
+  // response must eventually reach the retry UI, even if the stream is down.
+  const startup = path === "/api/bootstrap" || path === "/api/rpc/get_state" || path === "/api/rpc/get_appearance";
+  return fetch(path, { signal: startup ? AbortSignal.timeout(120_000) : undefined, ...init, cache: "no-store", credentials: "same-origin" });
 }
 
-async function read<T>(response: Response, started = sessionId): Promise<T> {
-  return (await answer(response, started)).json();
+async function read<T>(response: Response, started: number): Promise<T> {
+  const value = await (await answer(response, started)).json();
+  if (started !== sessionId) throw new SessionEndedError(sessionEnded);
+  return value;
 }
 
 /** A failed answer is `{"error": {code, message}}` with the status of its code. */
 async function answer(response: Response, started: number): Promise<Response> {
+  if (started !== sessionId) throw new SessionEndedError(sessionEnded);
   if (response.status === 401) {
-    if (started === sessionId) endSession(sessionEnded);
+    endSession(sessionEnded);
     throw new SessionEndedError(sessionEnded);
   }
   if (!response.ok) throw errorFrom(await response.json().catch(() => undefined));
@@ -207,6 +220,7 @@ function subscribe<E extends UiEvent>(event: E, listener: (payload: UiEventPaylo
 /** The server sends a full state snapshot on every connection, so reconnecting loses nothing. */
 function readEvents(): EventSource {
   const source = new EventSource("/api/events");
+  let revision = 0;
   source.addEventListener("message", (message) => {
     if (events !== source) return;
     let decoded: unknown;
@@ -215,16 +229,20 @@ function readEvents(): EventSource {
     } catch {
       return;
     }
-    if (isWebEvent(decoded)) listeners.dispatchEvent(new MessageEvent(decoded.event, { data: decoded.payload }));
+    if (!isWebEvent(decoded)) return;
+    if (decoded.event === STATE_EVENT) revision++;
+    listeners.dispatchEvent(new MessageEvent(decoded.event, { data: decoded.payload }));
   });
   // EventSource retries dropped connections itself but stops at an error
   // response, such as after the session ended. Meanwhile the state is read
   // again, so a backend that stopped doesn't keep showing its last state.
   source.addEventListener("error", () => {
     if (events !== source) return;
-    rpc("get_state").then(publishState, () => {
-      if (signedIn) publishState(UNAVAILABLE_STATE);
-    });
+    const started = ++revision;
+    const publish = (state: AppState) => {
+      if (events === source && started === revision) publishState(state);
+    };
+    rpc("get_state").then(publish, () => publish(UNAVAILABLE_STATE));
     if (source.readyState === EventSource.CLOSED) window.setTimeout(() => void resumeEvents(source), 1_000);
   });
   return source;

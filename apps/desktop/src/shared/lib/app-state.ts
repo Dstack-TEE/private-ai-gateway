@@ -1,4 +1,4 @@
-import type { DesktopApi, AppState } from "../contracts";
+import type { AppState } from "../contracts";
 
 /**
  * The newer of two states. Reads, events and command results arrive in any
@@ -17,9 +17,9 @@ export function newerState(current: AppState | undefined, next: AppState): AppSt
  * means that backend replaced the one that replied; it is kept, and its
  * events carry later changes.
  */
-export async function readState(snapshot: () => AppState, api: Pick<DesktopApi, "getState">): Promise<AppState> {
+export async function readState(snapshot: () => AppState, request: Promise<AppState>): Promise<AppState> {
   const before = snapshot();
-  const reply = await api.getState();
+  const reply = await request;
   const current = snapshot();
   if (current && current !== before && current.backendInstance !== reply.backendInstance) return current;
   return newerState(current, reply);

@@ -1,6 +1,6 @@
 import { signal, View } from "nsh";
 import type { JSX } from "nsh";
-import { api, isWeb, notify, refresh, state } from "../session";
+import { api, applyState, isWeb, notify, state } from "../session";
 import { Button, Card, Field } from "../ui";
 import { DEFAULT_WEB_UI_CONFIG, WEB_UI_PASSWORD_MIN_LENGTH, type WebUiConfig, type WebUiStatus } from "../../shared/contracts";
 import { AuthoredError } from "../../shared/lib/error-message";
@@ -41,7 +41,8 @@ export function WebUi(): JSX.Element {
   const passwordShown = signal(false);
   const saving = operation();
   const passwordOps = operation();
-  if (!isWeb) void api.getWebUiPassword().then((value) => savedPassword.set(value), (error: unknown) => passwordOps.error.set(failure("Could not read the web UI password.", error)));
+  const busy = () => saving.busy() || passwordOps.busy();
+  if (!isWeb) void api.getWebUiPassword().then((value) => savedPassword.update((current) => current === undefined ? value : current), (error: unknown) => passwordOps.error.set(failure("Could not read the web UI password.", error)));
   const password = () => passwordDraft() ?? savedPassword() ?? "";
 
   const generate = () => passwordOps.run(async () => {
@@ -79,12 +80,11 @@ export function WebUi(): JSX.Element {
       confirmLabel: "Turn Off",
     })) return;
     if (passwordChanged) {
-      await api.setWebUiPassword(typed);
+      await applyState(api.setWebUiPassword(typed));
       savedPassword.set(typed);
       passwordDraft.set(undefined);
     }
-    if (configChanged) await api.saveWebUi(config);
-    await refresh();
+    if (configChanged) await applyState(api.saveWebUi(config));
     notify("Web UI settings saved");
   });
 
@@ -100,15 +100,15 @@ export function WebUi(): JSX.Element {
     </List>
     <View class="mt-4 gap-4">
       <Card title="Listener">
-        <ListenerFields value={draft()} access="are protected only by the web UI password" clientHostNote="Optional host shown in the web UI address. Does not change the listener." onChange={(next) => draft.set(next)} />
+        <ListenerFields disabled={saving.busy()} value={draft()} access="are protected only by the web UI password" clientHostNote="Optional host shown in the web UI address. Does not change the listener." onChange={(next) => draft.set(next)} />
       </Card>
       <If when={!isWeb}>
         <Card title="Password">
-          <Field label="Password" secret={!passwordShown()} value={password()} placeholder={savedPassword() === null ? "Hidden" : `At least ${WEB_UI_PASSWORD_MIN_LENGTH} characters`} onChange={(next) => passwordDraft.set(next)} />
+          <Field disabled={busy()} label="Password" secret={!passwordShown()} value={password()} placeholder={savedPassword() === null ? "Hidden" : `At least ${WEB_UI_PASSWORD_MIN_LENGTH} characters`} onChange={(next) => passwordDraft.set(next)} />
           <View class="mt-2 flex-row flex-wrap justify-end gap-2">
             <Button label={passwordShown() ? "Hide" : "Show"} disabled={!password()} onPress={() => passwordShown.set(!passwordShown())} />
             <Button label="Copy" disabled={!password() || passwordOps.busy()} onPress={() => void copyPassword()} />
-            <Button label="Generate New Password" variant="danger" disabled={passwordOps.busy() || saving.busy()} onPress={() => void generate()} />
+            <Button label="Generate New Password" variant="danger" disabled={busy()} onPress={() => void generate()} />
           </View>
           <Notice text={passwordOps.error()} />
         </Card>
@@ -117,8 +117,8 @@ export function WebUi(): JSX.Element {
     <Notice text={saving.error()} />
     <View class="mt-3 flex-row flex-wrap justify-end gap-2">
       <Button label="Use Default" disabled={saving.busy()} onPress={() => draft.set({ ...listenerDraft(DEFAULT_WEB_UI_CONFIG), enabled: draft().enabled })} />
-      <Button label="Revert" disabled={saving.busy()} onPress={() => { draft.set(listenerDraft(webUiConfig(state().webUi))); passwordDraft.set(undefined); }} />
-      <Button label={saving.busy() ? "Saving…" : "Save"} variant="primary" loading={saving.busy()} disabled={saving.busy()} onPress={() => void save()} />
+      <Button label="Revert" disabled={busy()} onPress={() => { draft.set(listenerDraft(webUiConfig(state().webUi))); passwordDraft.set(undefined); }} />
+      <Button label={saving.busy() ? "Saving…" : "Save"} variant="primary" loading={saving.busy()} disabled={busy()} onPress={() => void save()} />
     </View>
   </View>;
 }

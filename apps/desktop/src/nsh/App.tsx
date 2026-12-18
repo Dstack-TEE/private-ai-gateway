@@ -2,8 +2,9 @@ import { cleanup, colorScheme, effect, Image, keymap, mount, Scroll, type JSX, s
 import { Application, currentWindow, titleBar, Window } from "nsh/desktop";
 import lightIcon from "./assets/app-icon-light.png";
 import darkIcon from "./assets/app-icon-dark.png";
-import { api, backendUnavailable, initialize, isWeb, navigate, notice, notify, page, pages, refresh, report, retryConnection, signIn, state, status, titles } from "./session";
+import { api, applyState, backendUnavailable, initialize, isWeb, navigate, notice, notify, page, pages, report, retryConnection, signIn, state, status, titles } from "./session";
 import { Button, Card, Field, Icon, icons, Muted, PressTarget } from "./ui";
+import { PageSheets } from "./ui/Sheet";
 import { ProtectionStatus } from "./pages/protection";
 import { DesktopMenus } from "./menus";
 import { cancelConfirmations } from "./confirm";
@@ -61,7 +62,7 @@ function Login() {
           <Text class="text-lg font-medium text-foreground">Sign in to Private AI Proxy</Text>
           <Muted text="Enter the web UI password." />
         </View>
-        <Field autoFocus label="Password" value={password()} onChange={password.set} onSubmit={submit} secret />
+        <Field autoFocus disabled={busy()} label="Password" value={password()} onChange={password.set} onSubmit={submit} secret />
         <Button label={busy() ? "Signing in…" : "Sign In"} variant="primary" loading={busy()} onPress={submit} disabled={busy() || !password()} />
         <Text class="text-sm text-muted-foreground">Find the password in the desktop app under Settings › Web UI, or run <Text class="font-mono text-xs">pap web-ui password show</Text>.</Text>
       </View>
@@ -94,7 +95,7 @@ function PageContent(props: { children: JSX.Element }) {
         <If when={backendUnavailable()}>
           <Card title="Background service unavailable">
             <Muted text={state().error ?? "Reconnect to refresh the proxy status."} />
-            <Button label="Reconnect" onPress={() => void api.startBackendService().then(refresh).catch(report)} />
+            <Button label="Reconnect" onPress={() => void applyState(api.startBackendService()).catch(report)} />
           </Card>
         </If>
         {props.children}
@@ -106,15 +107,11 @@ function PageContent(props: { children: JSX.Element }) {
 function Workspace() {
   cleanup(startUpdates(api, checks()));
   cleanup(cancelConfirmations);
-  const { request, resume } = createMenuNavigation();
+  const { request, resume, registerPageSheet } = createMenuNavigation();
   effect(resume);
   if (isWeb) keymap.bind("mod+,", () => request("settings"));
   if (!isWeb) {
     const win = currentWindow();
-    cleanup(Application.on("reopen", () => win.focus()));
-    cleanup(win.on("closePress", () => {
-      void api.closeWindow?.().catch(report);
-    }));
     DesktopMenus(win, request);
   }
   return (
@@ -128,11 +125,13 @@ function Workspace() {
           </View>
         </View>
         <Banner />
-        <If when={page() === "overview"}><PageContent><Overview /></PageContent></If>
-        <If when={page() === "agents"}><PageContent><Agents /></PageContent></If>
-        <If when={page() === "usage"}><PageContent><Usage /></PageContent></If>
-        <If when={page() === "models"}><PageContent><Models /></PageContent></If>
-        <If when={page() === "settings"}><PageContent><Settings /></PageContent></If>
+        <PageSheets.Provider value={registerPageSheet}>
+          <If when={page() === "overview"}><PageContent><Overview /></PageContent></If>
+          <If when={page() === "agents"}><PageContent><Agents /></PageContent></If>
+          <If when={page() === "usage"}><PageContent><Usage /></PageContent></If>
+          <If when={page() === "models"}><PageContent><Models /></PageContent></If>
+          <If when={page() === "settings"}><PageContent><Settings /></PageContent></If>
+        </PageSheets.Provider>
       </View>
       <WorkspaceDialog />
     </View>
@@ -151,6 +150,16 @@ function Banner() {
 }
 
 function App() {
+  if (!isWeb) {
+    const win = currentWindow();
+    cleanup(Application.on("reopen", () => win.focus()));
+    cleanup(win.on("closePress", () => {
+      if (status() === "ready") void api.closeWindow?.().catch(report);
+      else Application.quit();
+    }));
+    // A login launch may already have hidden the window before startup failed.
+    effect(() => { if (status() === "failed") win.focus(); });
+  }
   let dispose = initialize();
   cleanup(() => dispose());
   const retry = () => {
@@ -159,7 +168,10 @@ function App() {
   };
   return (
     <View class="flex-1 bg-background">
-      <If when={status() !== "ready"}><Banner /></If>
+      <If when={status() !== "ready"}>
+        <If when={!isWeb}><View desktop={{ windowDrag: true }} style={{ height: titleBar().height }} /></If>
+        <Banner />
+      </If>
       <If when={status() === "loading"}><View class="m-auto"><Brand /></View></If>
       <If when={status() === "failed"}><View class="m-auto"><Button label="Try again" onPress={retry} /></View></If>
       <If when={status() === "signIn"}><Login /></If>

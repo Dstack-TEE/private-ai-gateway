@@ -1,6 +1,6 @@
 import { View } from "nsh";
 import type { JSX } from "nsh";
-import { capabilities, isWeb, navigate, section, setPanel, signOut, state, type Destination } from "./session";
+import { capabilities, isWeb, navigate, page, section, setPanel, signOut, state, status, type Destination } from "./session";
 import { Button, Sheet } from "./ui";
 import { serviceHost } from "../shared/lib/format";
 import { activeProfile, profileIsAvailable } from "../shared/lib/protection";
@@ -31,20 +31,30 @@ function activeDialog() {
 /** Defer navigation until the editor closes. Both profile commands share one sheet. */
 export function createMenuNavigation() {
   let pending: Destination | undefined;
+  let pageSheetOpen = false;
+  function registerPageSheet() {
+    const origin = page();
+    pageSheetOpen = true;
+    return () => {
+      pageSheetOpen = false;
+      if (status() === "ready" && page() === origin) resume();
+      else pending = undefined;
+    };
+  }
   function request(target: Destination) {
     const dialog = activeDialog();
     const profiles = target === "profiles" || target === "profile-setup";
-    if (dialog) pending = profiles && dialog.id === "profiles" ? undefined : target;
+    if (dialog || pageSheetOpen) pending = profiles && dialog?.id === "profiles" ? undefined : target;
     else if (profiles) setPanel(target);
     else navigate(target);
   }
   function resume() {
-    if (activeDialog() || !pending) return;
+    if (activeDialog() || pageSheetOpen || !pending) return;
     const target = pending;
     pending = undefined;
     request(target);
   }
-  return { request, resume };
+  return { request, resume, registerPageSheet };
 }
 
 function profileSummary(): string {
