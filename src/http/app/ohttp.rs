@@ -28,11 +28,11 @@ use tower_http::cors::CorsLayer;
 use super::backend::generate_request_id;
 use super::rejected_body::discard_before_reply;
 use super::util::{has_e2ee_headers, normalize_host_domain, request_host_domain};
-use super::{stamp_aci_headers, AppState, MAX_REQUEST_BODY_BYTES};
+use super::{is_inference_route, stamp_aci_headers, AppState, MAX_REQUEST_BODY_BYTES};
 use crate::aci::ohttp::{OhttpGatewayKey, OHTTP_REQUEST_HEADER_LEN};
 use crate::aggregator::service::{AciService, OhttpDateOutsideWindow};
-use crate::middleware::errors::{error_response, error_type, Surface};
-use crate::middleware::{apply_request_id_header, audio, image_edits, Middleware};
+use crate::middleware::errors::{error_response, error_type, replay_detected, Surface};
+use crate::middleware::{apply_request_id_header, audio, image_edits, Middleware, SeenRequest};
 
 /// Where the gateway serves requests and its key configurations (RFC 9540).
 pub const OHTTP_GATEWAY_PATH: &str = "/.well-known/ohttp-gateway";
@@ -302,12 +302,14 @@ fn sealed_whole(
 
 impl OhttpGateway {
     /// Check the decrypted request, claim it once, and serve it through the
-    /// API. Every refusal here is a sealed response.
+    /// API. Every refusal here is a sealed response. With the middleware, an
+    /// inference request is recorded as seen by its pre-consult, and any
+    /// other request here before it is served (spec §6).
     async fn open(&self, host: Option<&str>, plain: Vec<u8>, replay_id: [u8; 32]) -> Response {
         let parsed = inner_request(&plain, host);
         // The request owns a copy of the body; free the plaintext before serving it.
         drop(plain);
-        let (request, date) = match parsed {
+        let (mut request, date) = match parsed {
             Ok(parsed) => parsed,
             Err(message) => return self.sealed_error(400, "e2ee_invalid_request", message),
         };
@@ -319,19 +321,24 @@ impl OhttpGateway {
             return self.replay_refusal();
         }
         if let Some(middleware) = &self.middleware {
-            match middleware
-                .record_seen_request(&hex::encode(replay_id), expires_at)
-                .await
-            {
-                Ok(true) => {}
-                Ok(false) => return self.replay_refusal(),
-                Err(err) => {
-                    tracing::error!(error = %err, "recording the request as seen with the control plane failed");
-                    return self.sealed_error(
-                        503,
-                        error_type(Surface::Openai, 503),
-                        "control plane unavailable",
-                    );
+            let seen = SeenRequest {
+                id: hex::encode(replay_id),
+                expires_at,
+            };
+            if is_inference_route(request.method(), request.uri().path()) {
+                request.extensions_mut().insert(seen);
+            } else {
+                match middleware.record_seen_request(&seen).await {
+                    Ok(true) => {}
+                    Ok(false) => return self.replay_refusal(),
+                    Err(err) => {
+                        tracing::error!(error = %err, "recording the request as seen with the control plane failed");
+                        return self.sealed_error(
+                            503,
+                            error_type(Surface::Openai, 503),
+                            "control plane unavailable",
+                        );
+                    }
                 }
             }
         }
@@ -362,9 +369,8 @@ impl OhttpGateway {
     }
 
     fn replay_refusal(&self) -> Response {
-        self.sealed_error(
-            400,
-            "e2ee_replay_detected",
+        self.refusal(
+            replay_detected(),
             "this sealed request was already accepted",
         )
     }

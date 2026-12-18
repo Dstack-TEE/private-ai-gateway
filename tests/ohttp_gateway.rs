@@ -196,26 +196,54 @@ fn harness() -> Harness {
     }
 }
 
+type Log = Arc<Mutex<Vec<Value>>>;
+
+/// The bodies a control plane received at `POST /seen-requests` and
+/// `POST /consult/pre`.
+#[derive(Clone, Default)]
+struct ControlLog {
+    seen: Log,
+    pre: Log,
+}
+
 /// A middleware-mode router whose control plane answers `POST /seen-requests`
-/// with `seen_status`, keeping each body it receives.
-async fn harness_with_control(seen_status: u16) -> (Harness, Arc<Mutex<Vec<Value>>>) {
-    let seen: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+/// with `seen_status`, and `POST /consult/pre` with `pre_status`, admitting
+/// the request to its model on `200`.
+async fn harness_with_control(seen_status: u16, pre_status: u16) -> (Harness, ControlLog) {
+    let log = ControlLog::default();
     let control = Router::new()
         .route(
             "/seen-requests",
             routing::post(
-                |State((status, seen)): State<(u16, Arc<Mutex<Vec<Value>>>)>,
-                 Json(body): Json<Value>| async move {
-                    seen.lock().unwrap().push(body);
-                    StatusCode::from_u16(status).unwrap()
+                move |State(log): State<ControlLog>, Json(body): Json<Value>| async move {
+                    log.seen.lock().unwrap().push(body);
+                    StatusCode::from_u16(seen_status).unwrap()
                 },
             ),
         )
-        .with_state((seen_status, seen.clone()));
+        .route(
+            "/consult/pre",
+            routing::post(
+                move |State(log): State<ControlLog>, Json(body): Json<Value>| async move {
+                    log.pre.lock().unwrap().push(body);
+                    let admit = json!({
+                        "allow": true,
+                        "candidates": [{"routeId": "tee/model", "format": "openai"}],
+                    });
+                    (StatusCode::from_u16(pre_status).unwrap(), Json(admit))
+                },
+            ),
+        )
+        .route("/consult/post", routing::post(|| async { StatusCode::OK }))
+        .with_state(log.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let control_url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, control).await.unwrap() });
+    (middleware_harness(control_url), log)
+}
 
+/// A middleware-mode router whose control plane is at `control_url`.
+fn middleware_harness(control_url: String) -> Harness {
     let (service, received, release) = service();
     let directory = tempfile::tempdir().unwrap();
     let manager = Arc::new(
@@ -242,13 +270,12 @@ async fn harness_with_control(seen_status: u16) -> (Harness, Arc<Mutex<Vec<Value
         None,
         Arc::new(middleware),
     );
-    let harness = Harness {
+    Harness {
         service,
         app,
         received,
         release,
-    };
-    (harness, seen)
+    }
 }
 
 fn runtime_options() -> UpstreamRuntimeOptions {
@@ -674,31 +701,110 @@ async fn a_replayed_request_is_refused() {
     assert_eq!(h.received.lock().unwrap().len(), 1);
 }
 
+/// The record the control plane receives for a sealed request.
+fn seen_request(sealed: &[u8]) -> Value {
+    let enc = &sealed[7..7 + 1120];
+    let id = hex::encode(sha2::Sha256::digest([&sealed[..1], enc].concat()));
+    json!({"id": id, "expiresAt": NOW + 300})
+}
+
 #[tokio::test]
 async fn the_control_plane_shares_the_replay_record() {
-    let (h, seen) = harness_with_control(200).await;
+    let (h, log) = harness_with_control(200, 200).await;
     let inner = Inner::new("GET", "/v1/aci/attestation");
     let sealed = seal(&h.app, &inner.encode()).await;
-    let enc = &sealed.bytes[7..7 + 1120];
-    let expected_id = hex::encode(sha2::Sha256::digest([&sealed.bytes[..1], enc].concat()));
+    let expected = seen_request(&sealed.bytes);
     let response = post(&h.app, HOST, CHUNKED, sealed.bytes).await;
     assert_eq!(open(&sealed.client, response).await.status, 200);
-    assert_eq!(
-        seen.lock().unwrap().as_slice(),
-        [json!({"id": expected_id, "expiresAt": NOW + 300})]
-    );
+    assert_eq!(log.seen.lock().unwrap().as_slice(), [expected]);
+    assert!(log.pre.lock().unwrap().is_empty());
 
-    let (h, _) = harness_with_control(409).await;
+    let (h, _) = harness_with_control(409, 200).await;
     let opened = exchange(&h.app, &Inner::new("GET", "/v1/aci/attestation")).await;
     assert_eq!(opened.status, 400);
     assert_eq!(opened.json()["error"]["type"], "e2ee_replay_detected");
 
     // Anything but 200 or 409 fails closed.
-    let (h, _) = harness_with_control(500).await;
-    let body = br#"{"model":"tee/model","messages":[]}"#;
-    let opened = exchange(&h.app, &Inner::post_json("/v1/chat/completions", body)).await;
+    let (h, _) = harness_with_control(500, 200).await;
+    let opened = exchange(&h.app, &Inner::new("GET", "/v1/aci/attestation")).await;
     assert_eq!(opened.status, 503);
     assert_eq!(opened.json()["error"]["type"], "service_unavailable");
+}
+
+#[tokio::test]
+async fn a_sealed_inference_request_is_recorded_by_its_pre_consult() {
+    let body = br#"{"model":"tee/model","messages":[]}"#;
+    let inner = Inner::post_json("/v1/chat/completions", body).encode();
+
+    let (h, log) = harness_with_control(200, 200).await;
+    let sealed = seal(&h.app, &inner).await;
+    let expected = seen_request(&sealed.bytes);
+    let response = post(&h.app, HOST, CHUNKED, sealed.bytes).await;
+    assert_eq!(open(&sealed.client, response).await.status, 200);
+    assert!(log.seen.lock().unwrap().is_empty());
+    let pre = log.pre.lock().unwrap().clone();
+    assert_eq!(pre.len(), 1);
+    assert_eq!(pre[0]["seenRequest"], expected);
+    assert_eq!(h.received.lock().unwrap().len(), 1);
+
+    let (h, log) = harness_with_control(200, 409).await;
+    let opened = exchange_whole(&h.app, inner.clone()).await;
+    assert_eq!(opened.status, 400);
+    assert_eq!(opened.json()["error"]["type"], "e2ee_replay_detected");
+    assert!(log.seen.lock().unwrap().is_empty());
+    assert!(h.received.lock().unwrap().is_empty());
+
+    let (h, _) = harness_with_control(200, 500).await;
+    let opened = exchange_whole(&h.app, inner).await;
+    assert_eq!(opened.status, 503);
+    assert_eq!(opened.json()["error"]["type"], "service_unavailable");
+    assert!(h.received.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_pre_consult_that_records_a_sealed_request_is_not_retried() {
+    // A control plane that closes every connection without answering, which
+    // the gateway retries once when nothing is recorded.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let control_url = format!("http://{}", listener.local_addr().unwrap());
+    let consults = Arc::new(Mutex::new(0));
+    let counted = consults.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let counted = counted.clone();
+            tokio::spawn(async move {
+                use tokio::io::AsyncReadExt as _;
+                let mut head = Vec::new();
+                let mut buf = [0; 1024];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match socket.read(&mut buf).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => head.extend_from_slice(&buf[..n]),
+                    }
+                }
+                if head.starts_with(b"POST /consult/pre ") {
+                    *counted.lock().unwrap() += 1;
+                }
+            });
+        }
+    });
+    let h = middleware_harness(control_url);
+    let body = br#"{"model":"tee/model","messages":[]}"#;
+
+    let plain = Request::post("/v1/chat/completions")
+        .header("host", HOST)
+        .header("content-type", "application/json")
+        .body(Body::from(&body[..]))
+        .unwrap();
+    let response = h.app.clone().oneshot(plain).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(*consults.lock().unwrap(), 2);
+
+    *consults.lock().unwrap() = 0;
+    let opened = exchange(&h.app, &Inner::post_json("/v1/chat/completions", body)).await;
+    assert_eq!(opened.status, 503);
+    assert_eq!(*consults.lock().unwrap(), 1);
     assert!(h.received.lock().unwrap().is_empty());
 }
 

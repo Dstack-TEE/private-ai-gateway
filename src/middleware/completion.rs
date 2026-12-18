@@ -35,7 +35,7 @@ use crate::aggregator::service::{
 use crate::aggregator::upstream_config::UpstreamProvider;
 
 use super::cache_salt::CacheSaltKey;
-use super::control::ControlClient;
+use super::control::{AlreadySeen, ControlClient, SeenRequest};
 use super::errors::{self, Surface};
 use super::reasoning;
 use super::request_features::{self, PrefixHashKey, SessionKind};
@@ -80,6 +80,8 @@ pub struct CompletionInput {
     /// so the control plane 404s a non-TEE model before any forward. Attested
     /// serving itself is enforced via `aci_required` (forced true alongside this).
     pub tee_only: bool,
+    /// A sealed OHTTP request, recorded as seen by the pre-consult.
+    pub seen_request: Option<SeenRequest>,
 }
 
 /// What response finalization needs to answer a request the gateway itself
@@ -155,6 +157,7 @@ async fn run_inner(
         user_model,
         stream,
         tee_only,
+        seen_request,
     } = input;
 
     // Capture the caller's optional sub-partition before bridges or allowlists
@@ -277,7 +280,7 @@ async fn run_inner(
         None
     };
 
-    let consult = control
+    let consult = match control
         .consult_pre(
             model,
             client_endpoint.path(),
@@ -285,8 +288,13 @@ async fn run_inner(
             provider,
             tee_only,
             request_features.as_ref(),
+            seen_request.as_ref(),
         )
-        .await;
+        .await
+    {
+        Ok(consult) => consult,
+        Err(AlreadySeen) => return errors::replay_detected(),
+    };
 
     let mut meter = Meter {
         control: control.clone(),

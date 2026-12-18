@@ -44,7 +44,11 @@ use super::util::{
 use super::{AppState, RequestId};
 use crate::middleware::errors::Surface;
 use crate::middleware::request_transform::Endpoint;
-use crate::middleware::{hash_api_key, CompletionInput};
+use crate::middleware::{hash_api_key, CompletionInput, SeenRequest};
+
+/// A sealed request the OHTTP gateway left for the pre-consult to record as
+/// seen, if any.
+type SeenExtension = Option<Extension<SeenRequest>>;
 
 #[derive(Deserialize)]
 pub(super) struct AttestationQuery {
@@ -553,27 +557,30 @@ pub(super) fn report_with_legacy_attestation_fields(
 pub(super) async fn chat_completions(
     State(state): State<AppState>,
     Extension(RequestId(id)): Extension<RequestId>,
+    seen: SeenExtension,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    openai_completion_endpoint(state, id, headers, body, CHAT_COMPLETIONS_PATH, false).await
+    openai_completion_endpoint(state, id, seen, headers, body, CHAT_COMPLETIONS_PATH, false).await
 }
 
 pub(super) async fn embeddings(
     State(state): State<AppState>,
     Extension(RequestId(id)): Extension<RequestId>,
+    seen: SeenExtension,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
     // OpenAI embeddings is buffered-only: any client-sent `stream:true`
     // is forced back to buffered so the receipt/E2EE pipeline runs the
     // single non-streaming response path.
-    openai_completion_endpoint(state, id, headers, body, EMBEDDINGS_PATH, true).await
+    openai_completion_endpoint(state, id, seen, headers, body, EMBEDDINGS_PATH, true).await
 }
 
 pub(super) async fn messages(
     State(state): State<AppState>,
     Extension(RequestId(id)): Extension<RequestId>,
+    seen: SeenExtension,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
@@ -589,12 +596,13 @@ pub(super) async fn messages(
             "E2EE v2 is not supported on /v1/messages",
         );
     }
-    openai_completion_endpoint(state, id, headers, body, MESSAGES_PATH, false).await
+    openai_completion_endpoint(state, id, seen, headers, body, MESSAGES_PATH, false).await
 }
 
 pub(super) async fn responses(
     State(state): State<AppState>,
     Extension(RequestId(id)): Extension<RequestId>,
+    seen: SeenExtension,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
@@ -611,12 +619,13 @@ pub(super) async fn responses(
             "E2EE v2 is not supported on /v1/responses",
         );
     }
-    openai_completion_endpoint(state, id, headers, body, RESPONSES_PATH, false).await
+    openai_completion_endpoint(state, id, seen, headers, body, RESPONSES_PATH, false).await
 }
 
 pub(super) async fn systemone(
     State(state): State<AppState>,
     Extension(RequestId(id)): Extension<RequestId>,
+    seen: SeenExtension,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
@@ -627,57 +636,63 @@ pub(super) async fn systemone(
             "E2EE v2 is not supported on /v1/systemone",
         );
     }
-    openai_completion_endpoint(state, id, headers, body, SYSTEMONE_PATH, true).await
+    openai_completion_endpoint(state, id, seen, headers, body, SYSTEMONE_PATH, true).await
 }
 
 pub(super) async fn rerank(
     State(state): State<AppState>,
     Extension(RequestId(id)): Extension<RequestId>,
+    seen: SeenExtension,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    buffered_native_endpoint(state, id, headers, body, Endpoint::Rerank).await
+    buffered_native_endpoint(state, id, seen, headers, body, Endpoint::Rerank).await
 }
 
 pub(super) async fn images_edits(
     State(state): State<AppState>,
     Extension(RequestId(id)): Extension<RequestId>,
+    seen: SeenExtension,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    buffered_native_endpoint(state, id, headers, body, Endpoint::ImagesEdits).await
+    buffered_native_endpoint(state, id, seen, headers, body, Endpoint::ImagesEdits).await
 }
 
 pub(super) async fn images_generations(
     State(state): State<AppState>,
     Extension(RequestId(id)): Extension<RequestId>,
+    seen: SeenExtension,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    buffered_native_endpoint(state, id, headers, body, Endpoint::ImagesGenerations).await
+    buffered_native_endpoint(state, id, seen, headers, body, Endpoint::ImagesGenerations).await
 }
 
 pub(super) async fn audio_speech(
     State(state): State<AppState>,
     Extension(RequestId(id)): Extension<RequestId>,
+    seen: SeenExtension,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    buffered_native_endpoint(state, id, headers, body, Endpoint::AudioSpeech).await
+    buffered_native_endpoint(state, id, seen, headers, body, Endpoint::AudioSpeech).await
 }
 
 pub(super) async fn audio_transcriptions(
     State(state): State<AppState>,
     Extension(RequestId(id)): Extension<RequestId>,
+    seen: SeenExtension,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    buffered_native_endpoint(state, id, headers, body, Endpoint::AudioTranscriptions).await
+    buffered_native_endpoint(state, id, seen, headers, body, Endpoint::AudioTranscriptions).await
 }
 
 async fn buffered_native_endpoint(
     state: AppState,
     request_id: String,
+    seen: SeenExtension,
     headers: HeaderMap,
     body: Body,
     endpoint: Endpoint,
@@ -784,6 +799,7 @@ async fn buffered_native_endpoint(
         endpoint,
         None,
         request_id,
+        seen,
     ) {
         Ok(input) => input,
         Err(response) => return *response,
@@ -962,6 +978,7 @@ fn body_too_large_response(
 pub(super) async fn openai_completion_endpoint(
     state: AppState,
     request_id: String,
+    seen: SeenExtension,
     headers: HeaderMap,
     body: Body,
     endpoint_path: &'static str,
@@ -1050,6 +1067,7 @@ pub(super) async fn openai_completion_endpoint(
         endpoint,
         e2ee,
         request_id,
+        seen,
     ) {
         Ok(input) => input,
         Err(response) => return *response,
@@ -1119,6 +1137,7 @@ async fn read_json_body(
     Ok(body)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn completion_input(
     state: &AppState,
     headers: &HeaderMap,
@@ -1127,6 +1146,7 @@ fn completion_input(
     endpoint: Endpoint,
     e2ee: Option<E2eeRequestContext>,
     request_id: String,
+    seen: SeenExtension,
 ) -> Result<CompletionInput, Box<Response>> {
     if headers.contains_key("x-upstream-verification") {
         return Err(Box::new(error_response(
@@ -1183,6 +1203,7 @@ fn completion_input(
         user_model,
         stream: false,
         tee_only,
+        seen_request: seen.map(|Extension(seen)| seen),
     })
 }
 
@@ -1238,10 +1259,11 @@ async fn dispatch_completion(
 pub(super) async fn completions(
     State(state): State<AppState>,
     Extension(RequestId(id)): Extension<RequestId>,
+    seen: SeenExtension,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    openai_completion_endpoint(state, id, headers, body, COMPLETIONS_PATH, false).await
+    openai_completion_endpoint(state, id, seen, headers, body, COMPLETIONS_PATH, false).await
 }
 
 /// Canonical ACI receipt — the §7.2 receipt document. `id` accepts the

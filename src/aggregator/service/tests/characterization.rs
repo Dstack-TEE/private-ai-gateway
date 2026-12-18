@@ -599,6 +599,7 @@ async fn capture_with_upstream(
                 user_model: Some("fixture-model".into()),
                 stream: !case.buffered,
                 tee_only: false,
+                seen_request: None,
             },
         )
         .await
