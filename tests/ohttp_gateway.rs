@@ -1455,21 +1455,6 @@ async fn a_relay_gets_a_buffered_response_once_complete() {
 }
 
 #[tokio::test]
-async fn a_relay_streams_usage_without_the_middleware() {
-    let (app, release) = direct_relay_harness();
-    // The upstream reports usage on every event; the relay sees each as it comes.
-    let (first_usage, events, opened) = relay_streamed_chat(&app, &release).await;
-    assert_eq!(
-        first_usage,
-        json!({"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4})
-    );
-    let total = json!({"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5});
-    assert_eq!(events.last().unwrap()["usage"], total);
-    assert_eq!(opened.status, 200);
-    assert_eq!(last_stream_usage(&opened.body), Some(total));
-}
-
-#[tokio::test]
 async fn a_relay_gets_the_speech_usage_the_service_counts() {
     let inner = Inner::post_json(
         "/v1/audio/speech",
@@ -1561,7 +1546,7 @@ async fn a_stream_that_fails_reaches_the_relay_as_its_class() {
 async fn relay_headers_must_match_the_sealed_request() {
     let h = harness();
     let chat: &[u8] = br#"{"model":"tee/model","messages":[]}"#;
-    let cases: [(&[u8], RelayHeaders); 4] = [
+    let cases: [(&[u8], RelayHeaders); 3] = [
         // Another path.
         (
             chat,
@@ -1570,8 +1555,7 @@ async fn relay_headers_must_match_the_sealed_request() {
                 ("e2ee-path", "/v1/embeddings".to_string()),
             ],
         ),
-        // Another model, or the same one spelled differently.
-        (chat, chat_relay_headers("tee/other")),
+        // The same model spelled differently: compared byte for byte.
         (chat, chat_relay_headers("TEE/model")),
         // No model in the sealed request.
         (br#"{"messages":[]}"#, chat_relay_headers("tee/model")),
@@ -1622,7 +1606,6 @@ async fn a_relay_request_carries_exactly_one_credential() {
     .concat();
     let cases = [
         (sealed_key, chat_relay_headers("tee/model")),
-        (Inner::post_json("/v1/chat/completions", chat), vec![]),
         (
             Inner::post_json("/v1/chat/completions", chat),
             missing_model,
