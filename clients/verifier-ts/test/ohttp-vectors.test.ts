@@ -11,8 +11,8 @@ import { BHttpResponseStreamEncoder } from 'bhttp-ts';
 import { ChunkedOHTTPServer, KeyConfig, frameChunk, parseFramedChunk } from 'ohttp-ts';
 import { fromHex, toHex } from '../src/index.js';
 import { OhttpError } from '../src/ohttp.js';
-import { encodeRequest, gatewayKey, openResponse, parseKeyList, relayChunks } from '../src/ohttp/wire.js';
-import { concat, deriveKey, SUITE } from './ohttp-gateway.js';
+import { concat, encodeRequest, gatewayKey, openResponse, parseKeyList, relayChunks } from '../src/ohttp/wire.js';
+import { deriveKey, SUITE } from './ohttp-gateway.js';
 
 const doc = readFileSync(new URL('../../../../spec/ohttp-e2ee-test-vectors.md', import.meta.url), 'utf8');
 const blocks = new Map(

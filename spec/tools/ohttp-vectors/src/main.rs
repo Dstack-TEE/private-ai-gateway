@@ -22,7 +22,6 @@ const SEED: [u8; 32] = [0x05; 32];
 const KEY_ID: u8 = 0x2a;
 const REQUEST_LABEL: &[u8] = b"message/bhttp chunked request";
 const RESPONSE_LABEL: &[u8] = b"message/bhttp chunked response";
-const DATE_PROBLEM: &str = "https://iana.org/assignments/http-problem-types#date";
 
 const INTRO: &str = "# OHTTP E2EE test vectors
 
@@ -117,10 +116,11 @@ fn main() {
         let writer = opened.response(sink.clone()).unwrap();
         block_on(seal_response(writer, sink, inner))
     };
-    let json = seal(&JSON);
-    let stream = seal(&STREAM);
-    let date = seal(&DATE);
-    assert!(DATE.body[0].contains(DATE_PROBLEM));
+    let responses = [
+        ("response_json", &JSON, seal(&JSON)),
+        ("response_stream", &STREAM, seal(&STREAM)),
+        ("response_date", &DATE, seal(&DATE)),
+    ];
 
     let mut doc = String::new();
     write_doc(
@@ -129,9 +129,7 @@ fn main() {
         &request,
         &sealed,
         &secret,
-        &json,
-        &stream,
-        &date,
+        &responses,
     )
     .unwrap();
     print!("{doc}");
@@ -244,42 +242,25 @@ fn relay_events(pieces: &[Vec<u8>]) -> String {
 
 /// Hex in lines of 128 digits.
 fn hex_block(bytes: &[u8]) -> String {
-    let hex = hex::encode(bytes);
-    let lines: Vec<&str> = hex
-        .as_bytes()
-        .chunks(128)
-        .map(|l| std::str::from_utf8(l).unwrap())
-        .collect();
-    lines.join("\n")
+    bytes
+        .chunks(64)
+        .map(hex::encode)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
-fn block(out: &mut String, name: &str, kind: &str, text: &str) -> std::fmt::Result {
-    write!(
-        out,
-        "**`{name}`**\n\n```{kind}\n{}\n```\n\n",
-        text.trim_end()
-    )
+fn block(out: &mut String, name: &str, text: &str) -> std::fmt::Result {
+    write!(out, "**`{name}`**\n\n```text\n{}\n```\n\n", text.trim_end())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn write_doc(
     out: &mut String,
     key_config: &[u8],
     request: &[u8],
     sealed: &[u8],
     secret: &[u8],
-    json: &[Vec<u8>],
-    stream: &[Vec<u8>],
-    date: &[Vec<u8>],
+    responses: &[(&str, &Inner, Vec<Vec<u8>>)],
 ) -> std::fmt::Result {
-    let inner = |inner: &Inner| {
-        let headers: Vec<String> = inner
-            .headers
-            .iter()
-            .map(|(n, v)| format!("`{n}: {v}`"))
-            .collect();
-        format!("Status {}, {}", inner.status, headers.join(", "))
-    };
     out.push_str(INTRO);
     write!(out, "## 1. Key configuration\n\n")?;
     write!(
@@ -292,45 +273,43 @@ fn write_doc(
         key_config.len(),
         key_config.len()
     )?;
-    block(out, "key_config", "text", &hex_block(key_config))?;
+    block(out, "key_config", &hex_block(key_config))?;
 
     write!(out, "## 2. Request\n\n")?;
     write!(
         out,
         "`POST https://api.example.com/v1/chat/completions` with the fields `authorization: Bearer sk-test`, `content-type: application/json`, and `date: Fri, 18 Dec 2026 00:00:00 GMT`, and the body `{{\"model\":\"tee/model\",\"messages\":[{{\"role\":\"user\",\"content\":\"hi\"}}]}}`, as indeterminate-length Binary HTTP:\n\n"
     )?;
-    block(out, "request_bhttp", "text", &hex_block(request))?;
+    block(out, "request_bhttp", &hex_block(request))?;
     write!(
         out,
         "Sealed to the key as a `message/ohttp-chunked-req` body: the 7-byte header, the 1120-byte `enc`, then the chunks.\n\n"
     )?;
-    block(out, "request_sealed", "text", &hex_block(sealed))?;
+    block(out, "request_sealed", &hex_block(sealed))?;
     write!(
         out,
         "The response secret this request's HPKE context exports:\n\n"
     )?;
-    block(out, "response_secret", "text", &hex::encode(secret))?;
+    block(out, "response_secret", &hex::encode(secret))?;
 
     write!(
         out,
         "## 3. Responses\n\nEach is a `message/ohttp-chunked-res` body for the request in §2: the 32-byte response nonce, a chunk for the status and header section, one per body piece, one for the end of the message, and an empty final chunk.\n\n"
     )?;
-    for (name, response, fields) in [
-        ("response_json", json, inner(&JSON)),
-        ("response_stream", stream, inner(&STREAM)),
-        ("response_date", date, inner(&DATE)),
-    ] {
-        let body = match name {
-            "response_json" => JSON.body.concat(),
-            "response_stream" => STREAM.body.concat(),
-            _ => DATE.body.concat(),
-        };
+    for (name, inner, response) in responses {
+        let headers: Vec<String> = inner
+            .headers
+            .iter()
+            .map(|(n, v)| format!("`{n}: {v}`"))
+            .collect();
         write!(
             out,
-            "{fields}, and the body:\n\n```text\n{}\n```\n\n",
-            body.trim_end()
+            "Status {}, {}, and the body:\n\n```text\n{}\n```\n\n",
+            inner.status,
+            headers.join(", "),
+            inner.body.concat().trim_end()
         )?;
-        block(out, name, "text", &hex_block(&response.concat()))?;
+        block(out, name, &hex_block(&response.concat()))?;
     }
     write!(
         out,
@@ -341,7 +320,7 @@ fn write_doc(
         out,
         "## 4. Relay event stream\n\nThe [§5.2](ohttp-e2ee.md#52-response-stream) events a relay that holds the API key receives for `response_stream`. The decoded `chunk` values, concatenated, are `response_stream`.\n\n"
     )?;
-    block(out, "relay_events", "text", &relay_events(stream))
+    block(out, "relay_events", &relay_events(&responses[1].2))
 }
 
 /// An in-memory writer the caller drains.
