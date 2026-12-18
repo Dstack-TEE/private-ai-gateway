@@ -6,7 +6,7 @@ workload keyset (ACI §3.1), the attestation binding (§3.2) and the client's
 identity checks (§9.1). The model is written from the two specs alone. Every
 rule and lemma cites the section it stands for: "OE §x" for the OHTTP E2EE
 spec, "ACI §x" for ACI. [Spec findings](#spec-findings) lists the spec text
-this model led to and what is still open.
+this model led to.
 
 Two files:
 
@@ -204,9 +204,9 @@ genuine roots would behave alike.
    uses.
 2. **One service clock** for all replicas.
 3. **The client measures its clock at arrival as the request's `Date` plus
-   monotonic elapsed time**, and that clock runs at the service clock's rate.
-   OE §7 says only "its own clock"; see
-   [the open finding](#open-the-clock-at-arrival-must-not-jump).
+   monotonic elapsed time**, as OE §7 states, and that clock runs at the
+   service clock's rate. See
+   [why the clock must not jump](#why-the-clock-at-arrival-must-not-jump).
 4. **The relay-to-service channel is authentic and confidential**, as OE
    §5.2 describes for the response direction; the model also uses it for the
    request that carries the relay's key.
@@ -318,6 +318,7 @@ what is proved:
 | Finding | Spec | In the model |
 | --- | --- | --- |
 | A date-problem re-seal let an on-path adversary run one request twice | OE §7: re-seal only when the response's `Date` is more than 301 s ahead of the client's clock | `prompt_runs_at_most_once_one_sided_rule`; the attacks below |
+| Setting the client's clock back could make a re-seal run a request twice | OE §7: the client's clock is the request's `Date` plus the time since it was sent, on a clock that never jumps | assumption 3; [the counterexample below](#why-the-clock-at-arrival-must-not-jump) |
 | Behaviour without the shared record was unspecified | OE §6: the replica refuses (sealed `503`) | every accept writes the shared record; `no_replay_across_replicas_honest_cp` |
 | The exported secret also lets its holder forge responses | OE §4, §9 Authenticity | assumption 5 |
 | No replay rests on the KEM binding its ciphertext | OE §6 (X-Wing does) | built into the symbolic KEM |
@@ -353,12 +354,9 @@ attack, before it entered in the second), and the client's check passes for
 the reasons given. The one-sided rule rules out both: a client ahead of the
 service, or within the window, never re-seals.
 
-### Open: the clock at arrival must not jump
+### Why the clock at arrival must not jump
 
-**Spec (OE §7).** "re-seals the request once ... only when that `Date` is
-more than 301 seconds ahead of its own clock as the response arrives".
-
-**Counterexample (by hand), if "its own clock" is the wall clock.** The
+**Counterexample (by hand), if the client's clock is the wall clock.** The
 client's clock is right when it sends request R1, and R1 runs. The adversary
 drops the response, replays R1 after its `Date` leaves the window, and holds
 the sealed date problem. Before the problem arrives, the client's clock is
@@ -366,13 +364,13 @@ set back by more than 301 s, for instance by a time-sync correction or by
 the user. The response's `Date` is now more than 301 s ahead of the client's
 clock, so the client re-seals, and the request runs a second time.
 
-**Fix.** Measure "its own clock as the response arrives" as the `Date` the
-client put on the request plus the time elapsed since it sent it, on a clock
-that never jumps (a monotonic clock). If the response's `Date` is then more
-than 301 s ahead, the service's clock was more than 301 s past the request's
-`Date` when the request was sent, so the request was outside the window from
-the start and can never run, whatever happens to the wall clock. The model
-assumes this measurement (assumption 3).
+**Fix (OE §7).** The client's clock as the response arrives is the `Date`
+the client put on the request plus the time elapsed since it sent it, on a
+clock that never jumps (a monotonic clock). If the response's `Date` is then
+more than 301 s ahead, the service's clock was more than 301 s past the
+request's `Date` when the request was sent, so the request was outside the
+window from the start and can never run, whatever happens to the wall clock.
+The model assumes this measurement (assumption 3).
 
 ## Out of scope
 
