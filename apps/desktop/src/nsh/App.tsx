@@ -1,8 +1,8 @@
-import { cleanup, colorScheme, Image, mount, Scroll, type JSX, signal, Text, View, windowSize } from "nsh";
-import { Application, currentWindow, Window } from "nsh/desktop";
+import { cleanup, colorScheme, effect, Image, keymap, mount, Scroll, type JSX, signal, Text, untracked, View, windowSize } from "nsh";
+import { Application, currentWindow, titleBar, Window } from "nsh/desktop";
 import lightIcon from "./assets/app-icon-light.png";
 import darkIcon from "./assets/app-icon-dark.png";
-import { api, backendUnavailable, initialize, isWeb, navigate, notice, notify, page, pages, refresh, report, retryConnection, signIn, state, status, titles } from "./session";
+import { api, backendUnavailable, initialize, isWeb, navigate, notice, notify, page, pages, refresh, report, retryConnection, setPanel, signIn, state, status, titles, type Destination } from "./session";
 import { Button, Card, Field, Icon, icons, Muted, PressTarget } from "./ui";
 import { ProtectionStatus } from "./pages/protection";
 import { DesktopMenus } from "./menus";
@@ -12,14 +12,14 @@ import { Models } from "./Models";
 import { Agents } from "./Agents";
 import { Usage } from "./Usage";
 import { checks, startUpdates } from "./settings/update-state";
-import { Settings } from "./Settings";
+import { activeDialog, Settings, WorkspaceDialog } from "./Settings";
 
 const compact = () => windowSize().width <= 620;
 const sidebarWidth = () => {
   const width = windowSize().width;
   if (width <= 440) return 56;
   if (width <= 620) return 68;
-  return width <= 780 ? 164 : 200;
+  return width <= 780 ? 184 : 200;
 };
 
 const navigationIcons = { overview: icons.layoutGrid, agents: icons.bot, usage: icons.chartNoAxesColumn, models: icons.boxes, settings: icons.settings };
@@ -71,8 +71,10 @@ function Login() {
 
 function Navigation() {
   return (
-    <View style={{ width: sidebarWidth() }} class="gap-0.5 border-r border-sidebar-border bg-sidebar px-2 pt-3">
-      <View class="mb-3 mx-1.5"><Brand /></View>
+    <View style={{ width: sidebarWidth() }} class="gap-0.5 border-r border-sidebar-border bg-sidebar px-2">
+      <View desktop={{ windowDrag: true }} class="mb-3 px-1.5" style={{ paddingTop: titleBar().left > 0 ? titleBar().height : 12 }}>
+        <Brand />
+      </View>
       <Each of={pages}>{(item) => (
         <PressTarget onPress={() => navigate(item())} selected={page() === item()} accessibilityLabel={titles[item()]}
           class="h-(--height-nav) flex-row items-center gap-2.5 rounded-(--radius-nav) px-2.5 hover:bg-sidebar-accent"
@@ -104,20 +106,35 @@ function PageContent(props: { children: JSX.Element }) {
 function Workspace() {
   cleanup(startUpdates(api, checks()));
   cleanup(cancelConfirmations);
+  // Preserve an editor's draft until it closes, then honor the last menu request.
+  let pending: Destination | undefined;
+  function request(target: Destination) {
+    if (activeDialog()) pending = target;
+    else if (target === "profiles" || target === "profile-setup") setPanel(target);
+    else navigate(target);
+  }
+  effect(() => {
+    if (activeDialog() || !pending) return;
+    const target = pending;
+    pending = undefined;
+    untracked(() => request(target));
+  });
+  if (isWeb) keymap.bind("mod+,", () => request("settings"));
   if (!isWeb) {
     const win = currentWindow();
     cleanup(Application.on("reopen", () => win.focus()));
     cleanup(win.on("closePress", () => {
       void api.closeWindow?.().catch(report);
     }));
-    DesktopMenus();
+    DesktopMenus(request);
   }
   return (
     <View class="flex-1 flex-row">
       <Navigation />
       <View class="flex-1 bg-background">
-        <View class="h-12 flex-row items-center justify-between gap-2 border-b border-border px-3 md:px-5">
-          <Text class="text-(length:--text-title) font-semibold text-foreground">{titles[page()]}</Text>
+        <View desktop={{ windowDrag: true }} class="flex-row items-center justify-between gap-2 border-b border-border px-3 md:px-5"
+          style={{ height: titleBar().height || 48, marginRight: titleBar().right }}>
+          <Text role="header" class="text-(length:--text-title) font-semibold text-foreground">{titles[page()]}</Text>
           <If when={page() !== "overview"}><ProtectionStatus /></If>
         </View>
         <Banner />
@@ -127,6 +144,7 @@ function Workspace() {
         <If when={page() === "models"}><PageContent><Models /></PageContent></If>
         <If when={page() === "settings"}><PageContent><Settings /></PageContent></If>
       </View>
+      <WorkspaceDialog />
     </View>
   );
 }
@@ -153,7 +171,7 @@ function App() {
     <View class="flex-1 bg-background">
       <If when={status() !== "ready"}><Banner /></If>
       <If when={status() === "loading"}><View class="m-auto"><Brand /></View></If>
-      <If when={status() === "failed"}><Button label="Try again" onPress={retry} /></If>
+      <If when={status() === "failed"}><View class="m-auto"><Button label="Try again" onPress={retry} /></View></If>
       <If when={status() === "signIn"}><Login /></If>
       <If when={status() === "ready"}><Workspace /></If>
     </View>

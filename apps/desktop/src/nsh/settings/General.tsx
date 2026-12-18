@@ -1,6 +1,6 @@
 import { cleanup, signal, View } from "nsh";
 import type { JSX } from "nsh";
-import { api, capabilities, navigate, report } from "../session";
+import { api, capabilities, report, setPanel } from "../session";
 import type { Appearance, LaunchPreference, LaunchPreferences } from "../../shared/contracts";
 import { icons, Segmented, type IconSource } from "../ui";
 import { confirm, Link, List, Notice, operation, Row, SectionTitle, Toggle } from "./controls";
@@ -39,7 +39,7 @@ export function General(): JSX.Element {
       <Toggle title="Protect on launch" description="Turns protection on whenever the background service starts." checked={preferences()?.connectOnLaunch ?? false} disabled={unavailable()} onToggle={() => void change("connectOnLaunch", !preferences()?.connectOnLaunch)} />
       <AppearanceRow />
       <If when={capabilities.notifications}>
-        <Link title="Notifications" onPress={() => navigate("settings", "notifications")} />
+        <Link title="Notifications" onPress={() => setPanel("notifications")} />
       </If>
     </List>
     <Notice text={saving.error() && `Could not change the preference. ${saving.error()}`} />

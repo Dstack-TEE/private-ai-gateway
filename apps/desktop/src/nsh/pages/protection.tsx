@@ -1,5 +1,5 @@
 import { cleanup, signal, Text, token, View } from "nsh";
-import { api, navigate, refresh, report, state } from "../session";
+import { api, refresh, report, setPanel, state } from "../session";
 import { Button, Icon, icons, Muted, Switch, TONE_TEXT } from "../ui";
 import { elapsed } from "./format";
 
@@ -10,7 +10,7 @@ export async function toggleProtection() {
   const { action } = state().protection;
   if (!action.enabled || protectionPending()) return;
   if (action.operation === "setUpProfile") {
-    navigate("settings", "profile-setup");
+    setPanel("profile-setup");
     return;
   }
   pending.set(true);

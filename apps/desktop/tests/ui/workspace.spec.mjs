@@ -15,7 +15,7 @@ async function serveApp(page, overrides = {}) {
     if (pathname === "/api/bootstrap") return route.fulfill({ json: { version: "0.15.0" } });
     if (pathname === "/api/events") return route.fulfill({ contentType: "text/event-stream", body: "retry: 60000\n\n" });
     if (!pathname.startsWith("/api/rpc/")) {
-      const path = resolve(site, pathname === "/settings" ? "index.html" : pathname.slice(1));
+      const path = resolve(site, ["/", "/settings", "/usage"].includes(pathname) ? "index.html" : pathname.slice(1));
       return path.startsWith(site + sep) ? route.fulfill({ path }) : route.abort();
     }
     const method = pathname.split("/").at(-1);
@@ -23,6 +23,7 @@ async function serveApp(page, overrides = {}) {
     switch (method) {
       case "get_state": return reply(state);
       case "list_agents": return reply([]);
+      case "query_usage": return reply({ items: [], nextCursor: null, summary: state.sessionUsage, series: [], modelSeries: [], agents: [], models: [] });
       case "get_client_key": return reply("");
       case "get_appearance": return reply("system");
       case "get_launch_preferences": return reply({});
@@ -31,6 +32,38 @@ async function serveApp(page, overrides = {}) {
     }
   });
 }
+
+test("workspace dialogs retain the originating page and its filters", async ({ page }) => {
+  await serveApp(page);
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  await page.goto("https://pap.test/");
+  await button("Privacy verification").click();
+  await expect(dialog).toHaveAccessibleName("Privacy verification");
+  await expect(page).toHaveURL("https://pap.test/?section=privacy");
+  await button("Done").click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page).toHaveURL("https://pap.test/");
+  await button("Local API settings").click();
+  await expect(dialog).toHaveAccessibleName("Local API settings");
+  await page.goBack();
+  await expect(dialog).toHaveCount(0);
+  await expect(button("Privacy verification")).toBeVisible();
+
+  const usage = "https://pap.test/usage?range=30d&rows=50";
+  await page.goto(usage);
+  await button("Add Profile…").click();
+  await expect(button("Sign In to RedPill")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(page).toHaveURL(usage);
+  await expect(page.getByText("Last 30 days", { exact: true })).toBeVisible();
+  await button("Add Profile…").click();
+  await page.keyboard.press("ControlOrMeta+,");
+  await expect(button("Sign In to RedPill")).toBeVisible();
+  await button("Close").click();
+  await expect(page).toHaveURL("https://pap.test/settings");
+});
 
 test("service recovery actions appear on failure and stay hidden during startup", async ({ page }) => {
   await serveApp(page, LOADING_STATE);

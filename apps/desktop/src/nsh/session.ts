@@ -1,5 +1,5 @@
 import { UrlScheme, batch, platform, setColorScheme, signal } from "nsh";
-import { LOADING_STATE, type AppState, type DesktopApi, type DistributionCapabilities } from "../shared/contracts";
+import { LOADING_STATE, type AppState, type DesktopApi, type DistributionCapabilities, type NavigationTarget } from "../shared/contracts";
 import type { WebSession } from "../shared/backends/create-api";
 import { errorMessage } from "../shared/lib/error-message";
 import { newerState, readState } from "../shared/lib/app-state";
@@ -9,6 +9,8 @@ import { unavailableState } from "../shared/lib/protection";
 export const isWeb = platform.os === "web";
 export const pages = ["overview", "agents", "usage", "models", "settings"] as const;
 export type Page = typeof pages[number];
+export type Destination = Exclude<NavigationTarget, "confirm-stop-all" | "confirm-codex-service-stop">;
+export type Panel = "profiles" | "profile-setup" | "local-api" | "web-ui" | "notifications" | "privacy";
 const currentPage = signal<Page>("overview");
 const currentSection = signal("");
 const appState = signal<AppState>(LOADING_STATE);
@@ -52,14 +54,25 @@ function readLocation() {
   currentSection.set(address.searchParams.get("section") ?? "");
 }
 
-export function navigate(next: Page, panel = "") {
+// A sheet belongs to the page that opened it, including its filters and scroll position.
+export function setPanel(panel: Panel | "") {
+  if (panel === section()) return;
+  if (isWeb) {
+    const address = webAddress();
+    if (panel) address.searchParams.set("section", panel);
+    else address.searchParams.delete("section");
+    UrlScheme.setUrl(address.pathname + address.search + address.hash, { history: panel ? "push" : "replace" });
+  }
+  currentSection.set(panel);
+}
+
+export function navigate(next: Page) {
   if (isWeb) {
     const path = next === "overview" ? "/" : "/" + next;
-    const query = panel ? "?section=" + encodeURIComponent(panel) : "";
-    UrlScheme.setUrl(path + query, { history: "push" });
+    UrlScheme.setUrl(path, { history: section() ? "replace" : "push" });
   }
   batch(() => {
-    currentSection.set(panel);
+    currentSection.set("");
     currentPage.set(next);
     currentNotice.set("");
   });

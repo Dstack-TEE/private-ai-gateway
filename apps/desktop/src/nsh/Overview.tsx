@@ -1,6 +1,6 @@
 import { cleanup, computed, resource, signal, Text, View, type JSX } from "nsh";
 import type { AccountBalance, AppState, ConfidentialProfile } from "../shared/contracts";
-import { api, capabilities, navigate, refresh, report, state } from "./session";
+import { api, capabilities, navigate, refresh, report, setPanel, state } from "./session";
 import { Button, Card, CardHeader, Divider, Empty, IconButton, icons, Muted, Stat, StateLabel, SURFACE, PressTarget } from "./ui";
 import { useCopy } from "./pages/use-copy";
 import { agentsView, followAgents } from "./pages/agents";
@@ -42,15 +42,15 @@ export function Overview(): JSX.Element {
   return (
     <View class="@container/overview w-full max-w-[960px] self-center gap-4">
       <View class="flex-row gap-4 @max-[600px]/overview:flex-col">
-        <View class="min-w-0 flex-1"><StatusCard /></View>
-        <View class="min-w-0 flex-1">
+        <View class="min-w-0 flex-1 @max-[600px]/overview:flex-none"><StatusCard /></View>
+        <View class="min-w-0 flex-1 @max-[600px]/overview:flex-none">
           <If when={state().profiles.length === 0 && !backendDown()} else={<SessionSummary active={sessionShown()} />}>
             <GettingStarted />
           </If>
         </View>
       </View>
       <View class="flex-row items-stretch gap-4 @max-[600px]/overview:flex-col">
-        <View class="min-w-0 flex-1 gap-4">
+        <View class="min-w-0 flex-1 gap-4 @max-[600px]/overview:flex-none">
           <Card>
             <CardHeader
               title="Local API"
@@ -61,13 +61,13 @@ export function Overview(): JSX.Element {
                   <StateLabel tone={protectedNow() && state().proxyUrl ? "success" : "neutral"} text={protectedNow() && state().proxyUrl ? "Available" : "Unavailable"} />
                 </View>
               }
-              action={<IconButton label="Local API settings" icon={icons.settings} onPress={() => navigate("settings", "local-api")} />}
+              action={<IconButton label="Local API settings" icon={icons.settings} onPress={() => setPanel("local-api")} />}
             />
             <LocalApiPanel visible={tokenVisible()} onToggle={() => tokenVisible.update((v) => !v)} token={clientKey() || undefined} />
           </Card>
           <Card>
             <CardHeader title="Agents" description="Use private AI in your agents." action={<Button label="View All" onPress={() => navigate("agents")} />} />
-            <View class="min-h-[252px] justify-center">
+            <View class="min-h-[252px] justify-center @max-[600px]/overview:min-h-0">
             <If when={agentsView.access() === "authorized"} else={<AccessNotice />}>
               <If when={previewAgents().length > 0} else={<Empty text={agentsView.problem() ? "Agent detection unavailable" : agentsView.detecting() ? "Detecting agents…" : "No agents detected"} />}>
                 <View class="gap-3">
@@ -80,7 +80,7 @@ export function Overview(): JSX.Element {
             </View>
           </Card>
         </View>
-        <View class="min-w-0 flex-1">
+        <View class="min-w-0 flex-1 @max-[600px]/overview:flex-none">
           <Card stretch>
             <CardHeader title="Recent usage" description="Latest requests in this session." action={<Button label="View All" onPress={() => navigate("usage")} />} />
             <If when={recent().length > 0} else={<Empty text={recentEmpty()} />}>
@@ -183,13 +183,13 @@ function StatusCard(): JSX.Element {
                   accessibilityLabel={profile() ? `Profiles: ${profile()?.name ?? ""}` : "Add Profile…"}
                   icon={profile() ? undefined : icons.plus}
                   trailingIcon={profile() ? icons.chevronDown : undefined}
-                  onPress={() => navigate("settings", "profiles")}
+                  onPress={() => setPanel(profile() ? "profiles" : "profile-setup")}
                 />
               </View>
               <If when={balanceProfile()}>
                 {(shown) => <AccountBalanceValue profile={shown()} enabled={protectedNow()} />}
               </If>
-              <IconButton size="sm" label="Privacy verification" icon={icons.info} onPress={() => navigate("settings", "privacy")} />
+              <IconButton size="sm" label="Privacy verification" icon={icons.info} onPress={() => setPanel("privacy")} />
             </>
           }>
             <If when={protection().phase !== "starting"}>

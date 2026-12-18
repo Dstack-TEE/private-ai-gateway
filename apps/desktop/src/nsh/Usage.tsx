@@ -101,11 +101,11 @@ export function Usage(): JSX.Element {
   return (
     <View class="@container/usage w-full max-w-[920px] self-center gap-4">
       <View role="group" accessibilityLabel="Usage filters" class="flex-row flex-wrap items-end gap-2.5">
-        <View class="min-w-[150px] flex-[0.8]">
+        <View class="min-w-[150px] flex-[0.8] @max-[390px]/usage:min-w-full">
           <Select label="Agent" value={agentFilter()} onChange={(value) => update({ agent: value })} searchable={agentOptions().length >= 8}
             options={[{ value: "", label: "All agents" }, ...agentOptions().map((entry) => ({ value: entry, label: agentName(entry) }))]} />
         </View>
-        <View class="min-w-[210px] flex-[1.25]">
+        <View class="min-w-[210px] flex-[1.25] @max-[390px]/usage:min-w-full">
           <Select label="Model" value={modelFilter()} onChange={(value) => update({ model: value })} searchable={modelOptions().length >= 8}
             options={[{ value: "", label: "All models" }, ...modelOptions().map((entry) => ({ value: entry, label: entry }))]} />
         </View>
@@ -207,7 +207,7 @@ function UsageStats(props: { page?: UsagePage }): JSX.Element {
     <View class="flex-row flex-wrap gap-4">
       <Each of={stats()} key={(stat) => stat.label}>
         {(stat) => (
-          <View class={`min-w-40 flex-1 ${SURFACE}`}>
+          <View class={`min-w-40 flex-1 @max-[688px]/usage:min-w-[45%] @max-[350px]/usage:min-w-full ${SURFACE}`}>
             <Stat label={stat().label} value={stat().value} detail={stat().detail} />
           </View>
         )}

@@ -1,7 +1,7 @@
 import { Text, View } from "nsh";
 import type { JSX } from "nsh";
 import { navigate, state } from "../session";
-import { Button, Card } from "../ui";
+import { Button, Section } from "../ui";
 import type { AppState, VerificationCheck } from "../../shared/contracts";
 import { checkTitle, detailWithoutWarning, hasLiveVerification } from "../../shared/lib/protection";
 import { formatTimestamp, hardwareName, shorten, trustName } from "../../shared/lib/format";
@@ -83,39 +83,35 @@ export function Privacy(): JSX.Element {
     </View>
     <If when={identity()}>
       {(current) => <View class="mt-4">
-        <Card title={verified() ? "Current service identity" : "Last reported identity"}>
-          <List>
-            <Row title="Hardware" description={hardwareName(current().teeType)} />
-            <Row title="Trust" description={trustName(current().trustLevel)} />
-            <Row title="Reported source commit" description={current().source.repoCommit ?? "Unknown"} />
-            <Row title="Valid until" description={formatTimestamp(current().keysetNotAfter * 1_000, true)} />
-            <Row title="Serving mode" description={current().serving} />
-            <Row title="Channel" description={verified() && passed("id-6") ? "SPKI-pinned attested TLS" : "Not established"} />
-            <Row title="Keyset digest" description={current().keysetDigest} />
-            <If when={current().tlsSpki}>{(spki) => <Row title="TLS public key" description={spki()} />}</If>
-            <If when={current().source.repoUrl}>{(url) => <Row title="Reported repository" description={url()} />}</If>
-            <If when={current().source.imageDigest}>{(digest) => <Row title="Reported image digest" description={digest()} />}</If>
-          </List>
-        </Card>
+        <Section title={verified() ? "Current service identity" : "Last reported identity"}>
+          <Row title="Hardware" description={hardwareName(current().teeType)} />
+          <Row title="Trust" description={trustName(current().trustLevel)} />
+          <Row title="Reported source commit" description={current().source.repoCommit ?? "Unknown"} />
+          <Row title="Valid until" description={formatTimestamp(current().keysetNotAfter * 1_000, true)} />
+          <Row title="Serving mode" description={current().serving} />
+          <Row title="Channel" description={verified() && passed("id-6") ? "SPKI-pinned attested TLS" : "Not established"} />
+          <Row title="Keyset digest" description={current().keysetDigest} />
+          <If when={current().tlsSpki}>{(spki) => <Row title="TLS public key" description={spki()} />}</If>
+          <If when={current().source.repoUrl}>{(url) => <Row title="Reported repository" description={url()} />}</If>
+          <If when={current().source.imageDigest}>{(digest) => <Row title="Reported image digest" description={digest()} />}</If>
+        </Section>
       </View>}
     </If>
     <If when={state().checks.length > 0}>
       <View class="mt-4">
-        <Card title={`Verification checks · ${state().checks.filter((check) => check.status === "pass").length}/${state().checks.length} passed`}>
-          <List>
-            <Each of={state().checks} key={(check) => check.id}>
-              {(check) => <Row
-                title={checkTitle(check())}
-                description={[
-                  check().status === "pass" && check().warning ? `Warning: ${check().warning}` : "",
-                  check().status === "pass" && check().warning ? detailWithoutWarning(check().detail, check().warning ?? "") : check().detail,
-                ].filter(Boolean).join("\n")}
-              >
-                <Text class={`text-xs font-semibold ${STATUS_CLASS[checkTone(check())]}`}>{check().status === "pass" && check().warning ? "Pass with warning" : STATUS_LABEL[check().status]}</Text>
-              </Row>}
-            </Each>
-          </List>
-        </Card>
+        <Section title="Verification checks" detail={`${state().checks.filter((check) => check.status === "pass").length}/${state().checks.length} passed`}>
+          <Each of={state().checks} key={(check) => check.id}>
+            {(check) => <Row
+              title={checkTitle(check())}
+              description={[
+                check().status === "pass" && check().warning ? `Warning: ${check().warning}` : "",
+                check().status === "pass" && check().warning ? detailWithoutWarning(check().detail, check().warning ?? "") : check().detail,
+              ].filter(Boolean).join("\n")}
+            >
+              <Text class={`text-xs font-semibold ${STATUS_CLASS[checkTone(check())]}`}>{check().status === "pass" && check().warning ? "Pass with warning" : STATUS_LABEL[check().status]}</Text>
+            </Row>}
+          </Each>
+        </Section>
       </View>
     </If>
   </View>;

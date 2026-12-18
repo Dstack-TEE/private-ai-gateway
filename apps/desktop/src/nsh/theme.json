@@ -20,7 +20,7 @@
       "chart-other": "#808080",
       "radius-control": "999px",
       "radius-group": "16px",
-      "radius-dialog": "32px",
+      "radius-dialog": "20px",
       "height-button": "32px",
       "height-input": "36px",
       "height-row": "52px",
