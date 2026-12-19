@@ -306,6 +306,44 @@ async fn relays_caller_key_hash_to_control() {
     }
 }
 
+// A host is TEE-only unless configured otherwise, so a catalog requested there
+// must reach the control plane with `tee=true`, whatever the client asked for.
+#[tokio::test]
+async fn forces_the_tee_filter_on_a_tee_only_host() {
+    let control_url = spawn_stub_control().await;
+    let middleware = Arc::new(
+        new_middleware(&MiddlewareConfig {
+            control_url,
+            control_token: None,
+            control_timeout_ms: Some(2_000),
+            control_post_timeout_ms: Some(2_000),
+            sse_keepalive_ms: None,
+            send_request_features: None,
+            provider_names: Default::default(),
+        })
+        .unwrap(),
+    );
+    let (_directory, service, manager) = build_service();
+    let app = build_router_with_admin_and_middleware(service, manager, None, middleware);
+
+    for path in [
+        "/v1/models",
+        "/v1/embeddings/models",
+        "/v1/providers",
+        "/v1/endpoints/zdr",
+    ] {
+        let request = Request::builder()
+            .uri(format!("{path}?tee=false"))
+            .header("host", "tee.example")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["query"], "tee=true", "{path}");
+    }
+}
+
 #[tokio::test]
 async fn relays_usage_status_and_cache_control() {
     for status in [StatusCode::UNAUTHORIZED, StatusCode::SERVICE_UNAVAILABLE] {
