@@ -242,8 +242,11 @@ test("Overview aligns the controls above recent usage and keeps narrow session c
   detected.resolve();
   await expect(page.getByRole("switch", { name: "Codex connection" })).toBeVisible();
   const reveal = page.getByRole("button", { name: "Show Local API token" });
+  const examples = page.getByRole("button", { name: "Local API examples" });
+  const examplesBefore = await examples.boundingBox();
   await reveal.click();
   await expect(page.getByText(token, { exact: true })).toBeVisible();
+  expect(await examples.boundingBox()).toEqual(examplesBefore);
   expect(await heading("Recent usage").boundingBox()).toEqual(usage);
   await page.getByRole("button", { name: "Hide Local API token" }).click();
 
@@ -261,6 +264,11 @@ test("Overview aligns the controls above recent usage and keeps narrow session c
   }).toBe(0);
   await expect(cost).toBeInViewport({ ratio: 1 });
   expect(await cost.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  await reveal.click();
+  const key = await page.getByText(token, { exact: true }).boundingBox();
+  const hide = await page.getByRole("button", { name: "Hide Local API token" }).boundingBox();
+  expect(key.x + key.width).toBeLessThanOrEqual(hide.x);
+  expect(key.y + key.height).toBeLessThanOrEqual((await examples.boundingBox()).y);
 });
 
 test("the example model mark follows the selected model and generated code", async ({ page }) => {

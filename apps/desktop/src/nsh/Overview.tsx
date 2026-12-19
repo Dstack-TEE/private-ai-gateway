@@ -50,7 +50,7 @@ export function Overview(): JSX.Element {
         <If when={state().profiles.length === 0 && !backendDown()} else={<SessionSummary active={sessionShown()} />}>
           <GettingStarted />
         </If>
-        <Card>
+        <View class={`@container/local ${SURFACE}`}>
           <CardHeader
             title="Local API"
             adornment={
@@ -58,15 +58,10 @@ export function Overview(): JSX.Element {
                 <StateLabel tone={available() ? "success" : "neutral"} text={available() ? "Available" : "Unavailable"} />
               </View>
             }
-            action={
-              <View class="flex-row gap-1">
-                <IconButton ghost size="sm" label="Local API examples" icon={icons.circleHelp} onPress={() => examplesOpen.set(true)} />
-                <IconButton ghost size="sm" label="Local API settings" icon={icons.settings} onPress={() => setPanel("local-api")} />
-              </View>
-            }
+            action={<IconButton ghost size="sm" label="Local API settings" icon={icons.settings} onPress={() => setPanel("local-api")} />}
           />
-          <LocalApiPanel visible={client.visible()} onToggle={client.toggle} token={client.key() || undefined} />
-        </Card>
+          <LocalApiPanel visible={client.visible()} onToggle={client.toggle} token={client.key() || undefined} onExamples={() => examplesOpen.set(true)} />
+        </View>
         <View class={`@container/agents ${SURFACE}`}>
           <CardHeader title="Agents" action={
             <Button label="View all" accessibilityLabel="View all agents" variant="ghost" trailingIcon={icons.chevronRight} onPress={() => navigate("agents")} />
@@ -248,11 +243,15 @@ function AccountBalanceValue(props: { profile: ConfidentialProfile; enabled: boo
   );
 }
 
-/** The Local API endpoint and token, each copied with a press; the token stays masked until shown. */
-function LocalApiPanel(props: { token?: string; visible: boolean; onToggle: () => void }): JSX.Element {
+const LOCAL_ROW = "flex-row items-center min-h-12 rounded-lg hover:bg-accent/60 active:bg-accent";
+const LOCAL_FIELDS = "min-w-0 flex-1 flex-row items-center gap-2 @max-[340px]/local:flex-col @max-[340px]/local:items-stretch @max-[340px]/local:gap-1";
+const LOCAL_LABEL = "w-20 text-sm text-muted-foreground @max-[340px]/local:text-xs";
+
+/** Keep the labels and trailing copy actions aligned with the examples link. */
+function LocalApiPanel(props: { token?: string; visible: boolean; onToggle: () => void; onExamples: () => void }): JSX.Element {
   const { copy, isCopied } = useCopy();
   return (
-    <View class="@container/local grow justify-center gap-2">
+    <View class="grow min-h-40 @max-[340px]/local:min-h-52">
       <CopyRow title="Endpoint" value={state().proxyUrl} copied={isCopied(state().proxyUrl)} onCopy={(value) => void copy(value)} />
       <Divider />
       <CopyRow
@@ -264,6 +263,14 @@ function LocalApiPanel(props: { token?: string; visible: boolean; onToggle: () =
       >
         <IconButton ghost size="sm" label={props.visible ? "Hide Local API token" : "Show Local API token"} icon={props.visible ? icons.eyeOff : icons.eye} disabled={!props.token} onPress={props.onToggle} />
       </CopyRow>
+      <Divider />
+      <PressTarget class={`flex-1 ${LOCAL_ROW}`} accessibilityLabel="Local API examples" onPress={props.onExamples}>
+        <View class={LOCAL_FIELDS}>
+          <Text class={LOCAL_LABEL}>Examples</Text>
+          <Text class="min-w-0 shrink text-sm text-foreground">JavaScript · Python · cURL</Text>
+        </View>
+        <View class="size-8 items-center justify-center"><Icon source={icons.chevronRight} size={16} muted /></View>
+      </PressTarget>
     </View>
   );
 }
@@ -271,27 +278,29 @@ function LocalApiPanel(props: { token?: string; visible: boolean; onToggle: () =
 function CopyRow(props: { title: string; value?: string; masked?: boolean; copied: boolean; onCopy: (value: string) => void; children?: JSX.Element }): JSX.Element {
   const shown = () => props.masked && props.value ? maskClientKey(props.value) : props.value;
   return (
-    <View class={`flex-row items-center gap-1 ${props.masked === undefined ? "min-h-16" : "min-h-20 @max-[256px]/local:min-h-24"}`}>
+    <View class="min-h-12 flex-1 justify-center" classList={{ "@max-[256px]/local:min-h-[88px]": props.masked !== undefined }}>
       <PressTarget
         accessibilityLabel={props.value ? `Copy ${props.title}` : `${props.title} unavailable`}
         disabled={!props.value}
         onPress={() => { if (props.value) props.onCopy(props.value); }}
-        class="min-w-0 flex-1 flex-row items-center gap-2 rounded-lg py-1 hover:bg-accent/60 active:bg-accent"
+        class={`grow ${LOCAL_ROW}`}
       >
-        <View class="min-w-0 flex-1 gap-1">
-          <View class="flex-row items-center gap-2">
-            <Text class="text-xs text-muted-foreground">{props.title}</Text>
-            <If when={props.copied}><Text role="status" class="text-xs text-success">Copied</Text></If>
-          </View>
-          <Text class={`font-mono text-foreground ${props.masked === false ? "text-xs" : "text-sm"}`}>{shown() ?? "Unavailable"}</Text>
+        <View class={LOCAL_FIELDS} classList={{ "pr-9": props.masked !== undefined }}>
+          <If when={props.copied} else={<Text class={LOCAL_LABEL}>{props.title}</Text>}>
+            <Text role="status" class="w-20 text-sm text-success @max-[340px]/local:text-xs">Copied</Text>
+          </If>
+          <Text class={`min-w-0 shrink font-mono text-foreground ${props.masked === false ? "text-xs" : "text-sm"}`}>{shown() ?? "Unavailable"}</Text>
         </View>
-        <If when={props.value}>
-          <View class="size-8 items-center justify-center">
+        <View class="size-8 items-center justify-center">
+          <If when={props.value}>
             <Icon source={props.copied ? icons.check : icons.copy} size={16} muted />
-          </View>
-        </If>
+          </If>
+        </View>
       </PressTarget>
-      {props.children}
+      {/* The eye has its own focus target in the space reserved before Copy. */}
+      <If when={props.masked !== undefined}>
+        <View class="absolute right-9">{props.children}</View>
+      </If>
     </View>
   );
 }
