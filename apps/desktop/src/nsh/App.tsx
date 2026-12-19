@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, effect, Image, keymap, mount, platform, Scroll, type JSX, signal, Text, untracked, View, windowSize } from "nsh";
+import { cleanup, colorScheme, effect, Image, keymap, mount, platform, Scroll, type JSX, signal, Text, untracked, UrlScheme, View, windowSize } from "nsh";
 import { Head } from "nsh/web";
 import { Application, currentWindow, titleBar, Window } from "nsh/desktop";
 import lightIcon from "./assets/app-icon-light.png";
@@ -8,6 +8,7 @@ import { Button, Card, Field, Icon, IconButton, icons, Muted, PressTarget } from
 import { errorMessage } from "../shared/lib/error-message";
 import { PageSheets } from "./ui/Sheet";
 import { ProtectionStatus } from "./pages/protection";
+import { mainWindow } from "./main-window";
 import { DesktopMenus } from "./menus";
 import { followAgents } from "./pages/agents";
 import { cancelConfirmations } from "./confirm";
@@ -124,7 +125,7 @@ function PageContent(props: { children: JSX.Element }) {
   );
 }
 
-function Workspace() {
+function Workspace(props: { focus: () => void }) {
   cleanup(startUpdates(api, checks()));
   effect(() => {
     if (backendConnected()) untracked(() => void checkForUpdates());
@@ -134,10 +135,7 @@ function Workspace() {
   const { request, resume, registerPageSheet } = createMenuNavigation();
   effect(resume);
   if (isWeb) keymap.bind("mod+,", () => request("settings"));
-  if (!isWeb) {
-    const win = currentWindow();
-    DesktopMenus(win, request);
-  }
+  if (!isWeb) DesktopMenus(props.focus, request);
   return (
     <View class="flex-1 flex-row">
       <Head title={`${titles[page()]} · Private AI Proxy`} />
@@ -175,15 +173,19 @@ function Banner() {
 }
 
 function App() {
+  const win = currentWindow();
+  const focus = () => void mainWindow.focus(win).catch(report);
   if (!isWeb) {
-    const win = currentWindow();
-    cleanup(Application.on("reopen", () => win.focus()));
+    cleanup(Application.on("reopen", focus));
+    cleanup(UrlScheme.on("open", ({ url }) => {
+      if (url === "org.dstack.private-ai-proxy://oauth/return") focus();
+    }));
     cleanup(win.on("closePress", () => {
       if (status() === "ready") void api.closeWindow?.().catch(report);
       else Application.quit();
     }));
     // A login launch may already have hidden the window before startup failed.
-    effect(() => { if (status() === "failed") win.focus(); });
+    effect(() => { if (status() === "failed") focus(); });
   }
   let dispose = initialize();
   cleanup(() => dispose());
@@ -200,7 +202,7 @@ function App() {
       <If when={status() === "loading"}><View class="m-auto"><Brand /></View></If>
       <If when={status() === "failed"}><View class="m-auto"><Button label="Try again" onPress={retry} /></View></If>
       <If when={status() === "signIn"}><Login /></If>
-      <If when={status() === "ready"}><Workspace /></If>
+      <If when={status() === "ready"}><Workspace focus={focus} /></If>
     </View>
   );
 }

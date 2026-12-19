@@ -1,5 +1,5 @@
 import { cleanup, effect, keymap, platform, signal } from "nsh";
-import { Menu, Tray, type MenuItem, type WindowRef } from "nsh/desktop";
+import { Menu, Tray, type MenuItem } from "nsh/desktop";
 import protectedIcon from "../../assets/tray/protected.svg";
 import idleIcon from "../../assets/tray/unprotected.svg";
 import protectedLinuxIcon from "../../assets/tray/protected-linux.png";
@@ -19,10 +19,10 @@ function trayIcon(protectedNow: boolean) {
 }
 
 /** Install the desktop tray and macOS application menus for this workspace. */
-export function DesktopMenus(win: WindowRef, request: (target: Destination) => void) {
+export function DesktopMenus(focus: () => void, request: (target: Destination) => void) {
   /** A tray or menu action that failed shows the window, which reports it. */
   function fail(title: string, error: unknown) {
-    win.focus();
+    focus();
     notify(`${title} · ${errorMessage(error)}`);
   }
 
@@ -32,7 +32,7 @@ export function DesktopMenus(win: WindowRef, request: (target: Destination) => v
 
   let stopping = false;
   async function confirmStopAll() {
-    win.focus();
+    focus();
     if (stopping) return;
     stopping = true;
     try {
@@ -52,7 +52,7 @@ export function DesktopMenus(win: WindowRef, request: (target: Destination) => v
   }
 
   function show(target: Destination) {
-    win.focus();
+    focus();
     request(target);
   }
   const openAtLogin = signal<boolean | undefined>(undefined);
@@ -117,14 +117,14 @@ export function DesktopMenus(win: WindowRef, request: (target: Destination) => v
       icon: trayIcon(protectedShown),
       tooltip: `${PRODUCT} – ${protection.title}`,
       // Windows opens a notification area app's window on a left click; macOS and Linux show the menu.
-      ...(platform.os === "windows" ? { onClick: () => win.focus() } : {}),
+      ...(platform.os === "windows" ? { onClick: focus } : {}),
       menu: [
         update,
         update && { type: "separator" },
         { label: protection.title, disabled: true },
         protectionItem(),
         { type: "separator" },
-        { label: `Open ${PRODUCT}`, onSelect: () => win.focus() },
+        { label: `Open ${PRODUCT}`, onSelect: focus },
         { label: "Settings…", onSelect: () => show("settings") },
         { type: "separator" },
         copyEndpoint(),
@@ -152,7 +152,7 @@ export function DesktopMenus(win: WindowRef, request: (target: Destination) => v
               label: agent.name + (agent.attention || agent.error ? " – Needs Attention" : ""),
               checked: agent.recorded,
               disabled: agentsView.locked() || agent.id in agentsView.pending() || (!agent.recorded && !!agent.error),
-              onSelect: () => void setConnection(agent, !agent.recorded, () => win.focus()),
+              onSelect: () => void setConnection(agent, !agent.recorded, focus),
             })),
             listedAgents.length > 0 && { type: "separator" },
             { label: "Manage Agents…", onSelect: () => show("agents") },

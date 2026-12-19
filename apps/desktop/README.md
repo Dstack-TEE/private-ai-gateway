@@ -10,6 +10,12 @@ supported coding agents without giving those agents the provider credential.
 It ships as a desktop app and the `pap` CLI, which both manage one per-user
 background service. This directory holds all of them and their packaging.
 
+On macOS, closing the main window with the red button or ⌘W keeps Private AI
+Proxy in the menu bar and removes it from the app switcher and Dock. Pinned
+Dock shortcuts stay in place. Choose **Open Private AI Proxy** in the menu
+bar to restore the window and Dock icon. Minimize (⌘M) and Hide (⌘H) keep
+the Dock icon.
+
 For help with Private AI Proxy, email [support@redpill.ai](mailto:support@redpill.ai).
 
 Private AI Proxy and the remote Private AI Gateway are independent projects that
