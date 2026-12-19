@@ -125,7 +125,7 @@ function PageContent(props: { children: JSX.Element }) {
   );
 }
 
-function Workspace(props: { focus: () => void }) {
+function Workspace(props: { focus?: () => void }) {
   cleanup(startUpdates(api, checks()));
   effect(() => {
     if (backendConnected()) untracked(() => void checkForUpdates());
@@ -135,7 +135,7 @@ function Workspace(props: { focus: () => void }) {
   const { request, resume, registerPageSheet } = createMenuNavigation();
   effect(resume);
   if (isWeb) keymap.bind("mod+,", () => request("settings"));
-  if (!isWeb) DesktopMenus(props.focus, request);
+  if (props.focus) DesktopMenus(props.focus, request);
   return (
     <View class="flex-1 flex-row">
       <Head title={`${titles[page()]} · Private AI Proxy`} />
@@ -172,21 +172,24 @@ function Banner() {
   );
 }
 
-function App() {
+function setupDesktopWindow() {
   const win = currentWindow();
   const focus = () => void mainWindow.focus(win).catch(report);
-  if (!isWeb) {
-    cleanup(Application.on("reopen", focus));
-    cleanup(UrlScheme.on("open", ({ url }) => {
-      if (url === "org.dstack.private-ai-proxy://oauth/return") focus();
-    }));
-    cleanup(win.on("closePress", () => {
-      if (status() === "ready") void api.closeWindow?.().catch(report);
-      else Application.quit();
-    }));
-    // A login launch may already have hidden the window before startup failed.
-    effect(() => { if (status() === "failed") focus(); });
-  }
+  cleanup(Application.on("reopen", focus));
+  cleanup(UrlScheme.on("open", ({ url }) => {
+    if (url === "org.dstack.private-ai-proxy://oauth/return") focus();
+  }));
+  cleanup(win.on("closePress", () => {
+    if (status() === "ready") void api.closeWindow?.().catch(report);
+    else Application.quit();
+  }));
+  // A login launch may already have hidden the window before startup failed.
+  effect(() => { if (status() === "failed") focus(); });
+  return focus;
+}
+
+function App() {
+  const focus = isWeb ? undefined : setupDesktopWindow();
   let dispose = initialize();
   cleanup(() => dispose());
   const retry = () => {
