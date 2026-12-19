@@ -215,8 +215,15 @@ test("changing pages resets scroll and keeps every model filter reachable on a p
 test("Overview aligns the controls above recent usage and keeps narrow session costs readable", async ({ page }) => {
   const profile = { id: "work", name: "Work", provider: "phala", remoteUrl: "https://example.test", auth: { kind: "apiKey" } };
   await serveApp(page, {
-    profiles: [profile], activeProfileId: profile.id, sessionActive: true,
-    sessionUsage: { ...LOADING_STATE.sessionUsage, requests: 6, costUsd: 0.05865 },
+    profiles: [profile], activeProfileId: profile.id, sessionActive: true, clientKeyAvailable: true,
+    sessionUsage: { ...LOADING_STATE.sessionUsage, requests: 6, costUsd: 0.000001237 },
+  });
+  const token = "t".repeat(71);
+  await page.route("**/api/rpc/get_client_key", (route) => route.fulfill({ json: { result: token } }));
+  const detected = Promise.withResolvers();
+  await page.route("**/api/rpc/list_agents", async (route) => {
+    await detected.promise;
+    return route.fulfill({ json: { result: [{ id: "codex", name: "Codex", installed: true }] } });
   });
   await page.setViewportSize({ width: 1052, height: 844 });
   await page.goto("https://pap.test/");
@@ -232,6 +239,19 @@ test("Overview aligns the controls above recent usage and keeps narrow session c
   const figures = await session.boundingBox();
   const picker = await page.getByRole("button", { name: "Profiles: Work" }).boundingBox();
   expect(figures.y + figures.height).toBe(picker.y + picker.height);
+  detected.resolve();
+  await expect(page.getByRole("switch", { name: "Codex connection" })).toBeVisible();
+  const reveal = page.getByRole("button", { name: "Show Local API token" });
+  await reveal.click();
+  await expect(page.getByText(token, { exact: true })).toBeVisible();
+  expect(await heading("Recent usage").boundingBox()).toEqual(usage);
+  await page.getByRole("button", { name: "Hide Local API token" }).click();
+
+  const cost = session.getByText("$0.000001237", { exact: true });
+  await page.setViewportSize({ width: 948, height: 844 });
+  await expect.poll(async () => (await heading("Agents").boundingBox()).x).toBeLessThan(agents.x);
+  const requests = session.getByText("6", { exact: true });
+  expect((await cost.boundingBox()).height).toBe((await requests.boundingBox()).height);
 
   await page.setViewportSize({ width: 320, height: 700 });
   await expect.poll(async () => {
@@ -239,7 +259,6 @@ test("Overview aligns the controls above recent usage and keeps narrow session c
     const right = await heading("Agents").boundingBox();
     return right.x - left.x;
   }).toBe(0);
-  const cost = session.getByText("$0.05865", { exact: true });
   await expect(cost).toBeInViewport({ ratio: 1 });
   expect(await cost.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
 });

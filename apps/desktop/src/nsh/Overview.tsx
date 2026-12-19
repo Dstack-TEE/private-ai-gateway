@@ -1,4 +1,4 @@
-import { computed, resource, signal, Text, View, type JSX } from "nsh";
+import { computed, resource, Scroll, signal, Text, View, type JSX } from "nsh";
 import type { AccountBalance, AppState, ConfidentialProfile } from "../shared/contracts";
 import { api, startBackend, startingBackend, capabilities, navigate, report, setPanel, state } from "./session";
 import { Button, providerMark, Card, CardHeader, Divider, Empty, Icon, IconButton, icons, Muted, StateLabel, SURFACE, PressTarget } from "./ui";
@@ -9,7 +9,7 @@ import { followBalance, weeklyUsage } from "./pages/account-balance";
 import { agentsView } from "./pages/agents";
 import { AccessNotice, AgentRow } from "./pages/agent-row";
 import { LocalApiExamples } from "./pages/local-api-examples";
-import { ProtectionStatus } from "./pages/protection";
+import { ProtectionStatus, SessionTime } from "./pages/protection";
 import { formatMediaUsage, formatMoney, formatTokens } from "./pages/format";
 import { receiptSheet, UsageList } from "./pages/receipt";
 
@@ -25,6 +25,9 @@ const CHECK_SUBJECTS: Record<string, string> = {
   "id-5": "Key custody",
   "id-6": "Attested connection",
 };
+
+// Reserve the space for a wrapping balance and media totals before they arrive.
+const SUMMARY_CARD = `${SURFACE} min-h-[200px]`;
 
 /** Protection, the current session, the Local API, agents and the latest requests at a glance. */
 export function Overview(): JSX.Element {
@@ -50,7 +53,11 @@ export function Overview(): JSX.Element {
         <Card>
           <CardHeader
             title="Local API"
-            adornment={<StateLabel tone={available() ? "success" : "neutral"} text={available() ? "Available" : "Unavailable"} />}
+            adornment={
+              <View class="min-w-24">
+                <StateLabel tone={available() ? "success" : "neutral"} text={available() ? "Available" : "Unavailable"} />
+              </View>
+            }
             action={
               <View class="flex-row gap-1">
                 <IconButton ghost size="sm" label="Local API examples" icon={icons.circleHelp} onPress={() => examplesOpen.set(true)} />
@@ -60,38 +67,43 @@ export function Overview(): JSX.Element {
           />
           <LocalApiPanel visible={client.visible()} onToggle={client.toggle} token={client.key() || undefined} />
         </Card>
-        <Card>
+        <View class={`@container/agents ${SURFACE}`}>
           <CardHeader title="Agents" action={
             <Button label="View all" accessibilityLabel="View all agents" variant="ghost" trailingIcon={icons.chevronRight} onPress={() => navigate("agents")} />
           } />
-          <If when={agentsView.access() === "authorized"} else={<AccessNotice />}>
-            <If when={previewAgents().length > 0} else={
-              <View class="grow justify-center">
-                <Empty text={agentsView.problem() ? "Agent detection unavailable" : agentsView.detecting() ? "Detecting agents…" : "No agents detected"} />
-              </View>
-            }>
-              <View class="@container/agents">
+          <View class="min-h-40 grow @max-[340px]/agents:min-h-52">
+            <If when={agentsView.access() === "authorized"} else={<AccessNotice />}>
+              <If when={previewAgents().length > 0} else={
+                <View class="grow justify-center">
+                  <Empty text={agentsView.problem() ? "Agent detection unavailable" : agentsView.detecting() ? "Detecting agents…" : "No agents detected"} />
+                </View>
+              }>
                 <Each of={previewAgents()} key={(agent) => agent.id}>
                   {(agent, index) => (
-                    <View>
+                    <View class="grow max-h-20">
                       <If when={index() > 0}><Divider /></If>
                       <AgentRow compact agent={agent()} detectionLabel={agentsView.detectionLabel()} disabled={agentsView.locked() || Boolean(agentsView.detectionLabel())} />
                     </View>
                   )}
                 </Each>
-              </View>
+              </If>
             </If>
-          </If>
-        </Card>
+          </View>
+        </View>
       </View>
-      <Card>
+      <View class={`@container/history ${SURFACE}`}>
         <CardHeader title="Recent usage" action={
           <Button label="View all" accessibilityLabel="View all usage" variant="ghost" trailingIcon={icons.chevronRight} onPress={() => navigate("usage")} />
         } />
-        <If when={recent().length > 0} else={<Empty text={recentEmpty()} />}>
-          <UsageList items={recent()} onOpen={receipt.open} />
-        </If>
-      </Card>
+        {/* Keep the card steady as records arrive. Compact rows need more lines. */}
+        <Scroll class="h-[212px] @max-[720px]/history:h-[252px] @max-[480px]/history:h-[284px]" contentClass="grow">
+          <If when={recent().length > 0} else={
+            <View class="grow justify-center"><Empty text={recentEmpty()} /></View>
+          }>
+            <UsageList items={recent()} onOpen={receipt.open} />
+          </If>
+        </Scroll>
+      </View>
       {receipt.view()}
       <If when={examplesOpen()}>
         <LocalApiExamples token={client.key() || undefined} visible={client.visible()} onClose={() => examplesOpen.set(false)} />
@@ -126,7 +138,7 @@ function StatusCard(): JSX.Element {
     <View
       role="region"
       accessibilityLabel="Protection status"
-      class={`min-h-32 ${SURFACE}`}
+      class={SUMMARY_CARD}
     >
       <ProtectionStatus card />
       <If when={failedCheck()}>
@@ -154,7 +166,7 @@ function StatusCard(): JSX.Element {
           </View>
         </If>
       </If>
-      <View class="mt-auto flex-row flex-wrap items-center gap-2">
+      <View class="mt-auto flex-row flex-wrap items-center justify-between gap-2">
         <If when={appUpdated() && api.relaunch} else={
           <If when={backendDown()} else={
             <>
@@ -238,42 +250,46 @@ function AccountBalanceValue(props: { profile: ConfidentialProfile; enabled: boo
 
 /** The Local API endpoint and token, each copied with a press; the token stays masked until shown. */
 function LocalApiPanel(props: { token?: string; visible: boolean; onToggle: () => void }): JSX.Element {
-  const visible = () => props.visible;
   const { copy, isCopied } = useCopy();
-  const token = () => props.token;
   return (
-    <View class="grow gap-3">
-      <CopyRow title="Endpoint" value={state().proxyUrl} shown={state().proxyUrl} copied={isCopied(state().proxyUrl)} onCopy={(value) => void copy(value)} />
+    <View class="@container/local grow justify-center gap-2">
+      <CopyRow title="Endpoint" value={state().proxyUrl} copied={isCopied(state().proxyUrl)} onCopy={(value) => void copy(value)} />
+      <Divider />
       <CopyRow
         title="API token"
-        value={token()}
-        shown={token() ? (visible() ? token() : maskClientKey(token() ?? "")) : undefined}
-        copied={isCopied(token())}
+        value={props.token}
+        masked={!props.visible}
+        copied={isCopied(props.token)}
         onCopy={(value) => void copy(value, true)}
       >
-        <IconButton ghost size="sm" label={visible() ? "Hide Local API token" : "Show Local API token"} icon={visible() ? icons.eyeOff : icons.eye} disabled={!token()} onPress={props.onToggle} />
+        <IconButton ghost size="sm" label={props.visible ? "Hide Local API token" : "Show Local API token"} icon={props.visible ? icons.eyeOff : icons.eye} disabled={!props.token} onPress={props.onToggle} />
       </CopyRow>
     </View>
   );
 }
 
-function CopyRow(props: { title: string; value?: string; shown?: string; copied: boolean; onCopy: (value: string) => void; children?: JSX.Element }): JSX.Element {
+function CopyRow(props: { title: string; value?: string; masked?: boolean; copied: boolean; onCopy: (value: string) => void; children?: JSX.Element }): JSX.Element {
+  const shown = () => props.masked && props.value ? maskClientKey(props.value) : props.value;
   return (
-    <View class="min-h-14 grow flex-row items-center gap-2 rounded-xl bg-muted/70 px-3 py-2">
+    <View class={`flex-row items-center gap-1 ${props.masked === undefined ? "min-h-16" : "min-h-20 @max-[256px]/local:min-h-24"}`}>
       <PressTarget
         accessibilityLabel={props.value ? `Copy ${props.title}` : `${props.title} unavailable`}
         disabled={!props.value}
         onPress={() => { if (props.value) props.onCopy(props.value); }}
-        class="min-w-0 flex-1 gap-0.5 rounded-lg"
+        class="min-w-0 flex-1 flex-row items-center gap-2 rounded-lg py-1 hover:bg-accent/60 active:bg-accent"
       >
-        <View class="flex-row items-center gap-1.5">
-          <Text class="text-xs text-muted-foreground">{props.title}</Text>
-          <If when={props.value}>
-            <Icon source={props.copied ? icons.check : icons.copy} size={12} muted />
-            <If when={props.copied}><Text role="status" class="text-xs text-muted-foreground">Copied</Text></If>
-          </If>
+        <View class="min-w-0 flex-1 gap-1">
+          <View class="flex-row items-center gap-2">
+            <Text class="text-xs text-muted-foreground">{props.title}</Text>
+            <If when={props.copied}><Text role="status" class="text-xs text-success">Copied</Text></If>
+          </View>
+          <Text class={`font-mono text-foreground ${props.masked === false ? "text-xs" : "text-sm"}`}>{shown() ?? "Unavailable"}</Text>
         </View>
-        <Text class="font-mono text-sm text-foreground">{props.shown ?? "Unavailable"}</Text>
+        <If when={props.value}>
+          <View class="size-8 items-center justify-center">
+            <Icon source={props.copied ? icons.check : icons.copy} size={16} muted />
+          </View>
+        </If>
       </PressTarget>
       {props.children}
     </View>
@@ -313,26 +329,35 @@ function SessionSummary(props: { active: boolean }): JSX.Element {
   const summary = () => state().sessionUsage;
   const media = () => props.active ? formatMediaUsage(summary()) : "";
   return (
-    <Card title="Current session">
-      <View role="group" accessibilityLabel="Usage in this session" class="@container/session mt-auto gap-2">
+    <View class={`@container/session ${SUMMARY_CARD}`}>
+      <View class="gap-3 @max-[340px]/session:flex-row @max-[340px]/session:items-center @max-[340px]/session:justify-between">
+        <View class="min-h-8 shrink flex-row items-center gap-2">
+          <View class="@max-[256px]/session:hidden"><Icon source={icons.chartNoAxesColumn} size={18} muted /></View>
+          <Text class="shrink text-base font-semibold text-foreground">Current session</Text>
+        </View>
+        <If when={state().protection.phase === "protected" ? state().protectedSince : undefined}>
+          {(since) => <SessionTime since={since()} prominent />}
+        </If>
+      </View>
+      <View role="group" accessibilityLabel="Usage in this session" class="mt-auto gap-2">
         <If when={media()}>{(text) => <Text class="text-xs text-muted-foreground">{text()}</Text>}</If>
-        <View class="flex-row gap-3 @max-[312px]/session:flex-col @max-[312px]/session:gap-2">
+        <View class="grid grid-cols-[1fr_1px_1fr_1px_1.65fr] gap-2 @max-[340px]/session:grid-cols-1 @max-[340px]/session:gap-1">
           <SessionFigure label="Requests" value={props.active ? summary().requests.toLocaleString() : "—"} />
-          <View class="w-px bg-border @max-[312px]/session:hidden" />
+          <View class="w-px bg-border @max-[340px]/session:hidden" />
           <SessionFigure label="Tokens" value={props.active ? formatTokens(summary().inputTokens + summary().outputTokens) : "—"} />
-          <View class="w-px bg-border @max-[312px]/session:hidden" />
+          <View class="w-px bg-border @max-[340px]/session:hidden" />
           <SessionFigure label="Cost" value={props.active ? formatMoney(summary().costUsd) : "—"} />
         </View>
       </View>
-    </Card>
+    </View>
   );
 }
 
 function SessionFigure(props: { label: string; value: string }) {
   return (
-    <View class="min-w-0 flex-auto justify-end gap-1 @max-[312px]/session:flex-none @max-[312px]/session:flex-row @max-[312px]/session:items-center @max-[312px]/session:justify-between">
+    <View class="min-w-0 justify-end gap-1 @max-[340px]/session:flex-row @max-[340px]/session:items-center @max-[340px]/session:justify-between">
       <Text class="text-xs text-muted-foreground">{props.label}</Text>
-      <Text class="shrink text-xl font-semibold text-foreground @max-[312px]/session:text-base" style={{ fontVariant: ["tabular-nums"] }}>{props.value}</Text>
+      <Text class="shrink text-2xl font-semibold text-foreground @max-[388px]/session:text-xl @max-[340px]/session:text-base" style={{ fontVariant: ["tabular-nums"] }}>{props.value}</Text>
     </View>
   );
 }
