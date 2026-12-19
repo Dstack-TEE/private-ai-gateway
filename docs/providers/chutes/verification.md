@@ -121,10 +121,12 @@ The claim could be asserted if measured code in the VM bound the GPU evidence to
 - A passing NRAS result shows the attested VM relayed genuine confidential-computing GPU evidence for the nonce, not which machine's GPUs produced it or that they served the request.
 - Measurement matching does not prove which model weights are loaded.
 - Instance discovery and evidence endpoints are provider-controlled and rate-limited. `/e2e/instances` limits aggressively: the default three discovery rounds can trigger a `429` on a cold chute, and `chutes_e2ee_discovery_rounds: "1"` is gentler.
+- HTTP and connection errors when fetching `/chutes/{chute_id}/evidence` or `/e2e/instances/{chute_id}` produce `evidence_unavailable`. With no current verified entry, the gateway caches the failure for up to 60 seconds per verification key, capped by the background verification refresh lead when enabled. Session refresh skips cold targets and uses the cached binding to refresh nonces for warm targets. See the [verification lifecycle](../../upstream-verification-lifecycle.md#chutes-provider-sessions).
 
 ## Reproduce
 
 Run the hermetic checks with `uv run --locked python tests/provider_verifier/session_material_soundness.py`.
+Run the fetch failure and backoff checks with `uv run --locked python -m unittest scripts.live_e2e.tests.test_chutes_verifier` and `cargo test chutes_caches_unavailable_evidence_across_requests_and_refresh`.
 
 Set `PROVIDER_API_KEY` to your Chutes API key, then run this command in Bash
 from the repository root.

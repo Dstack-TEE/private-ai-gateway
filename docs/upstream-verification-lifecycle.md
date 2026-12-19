@@ -55,10 +55,13 @@ NEAR AI includes the upstream model ID because it checks model selection as
 part of verifying the router channel. Per-model and per-instance providers
 also include the model in the verification key.
 
-The verifier caches successful events for reuse. NEAR AI also caches failures
-per upstream model. A model name mismatch is cached for 60 seconds.
-Unavailable evidence is cached for up to 10 seconds, capped by the refresh lead
-when background refresh is enabled.
+The verifier caches successful events for reuse. NEAR AI caches a model name
+mismatch for 60 seconds per verification key. NEAR AI and Chutes cache
+unavailable evidence for up to 10 and 60 seconds respectively, capped by the
+refresh lead when background refresh is enabled. Chutes requests and background
+refreshes reuse the same unavailable-evidence event, including callers queued
+behind an in-flight verification. A required request with that failure receives
+HTTP 503 `upstream_verification_failed` without forwarding the prompt.
 
 ## Cache and background refresh
 
@@ -89,8 +92,8 @@ TTL, so a long verifier timeout cannot make refresh continuous while leaving
 half the TTL for a replacement verification to finish before expiry. Zero
 disables refresh. The lead is `max(TTL - p, 0)`,
 and warm entries become due at expiry minus lead. Successful external and
-ACI-service cache TTLs begin at verification start. The NEAR AI failure TTL
-begins when verification reports the failure. ACI-service caps expiry at keyset `not_after`,
+ACI-service cache TTLs begin at verification start. NEAR AI and Chutes failure
+TTLs begin when verification reports the failure. ACI-service caps expiry at keyset `not_after`,
 rechecked when verification completes; appraisal uses the wall clock after the
 response. Cold requests and background refresh share its single-flight lock.
 
@@ -102,9 +105,11 @@ A failed refresh with a valid cache entry can retry once before expiry. It sampl
 a delay uniformly from one-quarter to one-half of the remaining validity, subject
 to the normal refresh lead. A delay under one second or another failure defers
 the retry to expiry while the entry is valid. Success resets the allowance.
-If there is no valid entry, it retries at start plus p. NEAR AI preserves a
-current verification when evidence is unavailable. An explicit model name mismatch
-replaces it immediately because the upstream returned a different model identity.
+If there is no valid entry, it retries at start plus p. For Chutes, a retry
+within the unavailable-evidence TTL reuses the cached failure. NEAR AI and
+Chutes preserve a current verification when evidence is unavailable. NEAR AI
+replaces its cached verification immediately on an explicit model name mismatch
+because the upstream returned a different model identity.
 On Unix, cancellation or timeout kills an external verifier's process group,
 including bridge subprocesses, and reaps the child.
 
@@ -153,7 +158,14 @@ For a request with an explicit session allowlist, the allowlist is applied again
 
 Chutes has a second lifecycle because its router discovers a changing set of attested instances. `session_refresh_seconds` sets the proactive provider-session refresh cadence; see [Upstream fields](configuration-reference.md#upstream-fields) for its default.
 
-The refresh job obtains the verified provider event, refreshes model session nonces through the Chutes backend, and logs one `upstream provider session refresh finished` line per model. If the backend finds a channel-binding mismatch, the manager forces a verifier refresh before it counts the session as refreshed. That result is `refreshed_via_verifier`, and it always reports `refreshed_nonces: 0`, even when the verifier recorded fresh nonces.
+The session refresh job uses the current cached verified event to refresh model
+session nonces through the Chutes backend. It logs one `upstream provider
+session refresh finished` line per model. Without a current verification it
+reports `failed` with reason `no current verification` and leaves attestation
+to requests and background verification. If the backend finds a channel-binding
+mismatch, the manager forces a verifier refresh before it counts the session as
+refreshed. That result is `refreshed_via_verifier`, and it always reports
+`refreshed_nonces: 0`, even when the verifier recorded fresh nonces.
 
 This provider-session refresh is separate from the general verifier cache refresh. One maintains instance discovery and nonces; the other renews the attestation result used to authorize those instances.
 
