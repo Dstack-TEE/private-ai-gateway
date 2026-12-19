@@ -4,7 +4,7 @@ import { computed, resource, Scroll, signal, Text, View, type JSX } from "nsh";
 import type { RequestActivity } from "../../shared/contracts";
 import { api } from "../session";
 import { agentName, currency, formatAudioDuration, formatDay, formatMoney, formatTimestamp, hasMediaUsage, isStreamCancelled, outcomeOf, usageParts, usageTokens } from "./format";
-import { Detail, Icon, IconButton, icons, ModelMark, Sheet, StateLabel, TONE_TEXT, Value, PressTarget } from "../ui";
+import { AgentMark, Detail, Icon, IconButton, icons, ModelMark, Sheet, StateLabel, TONE_TEXT, Value, PressTarget } from "../ui";
 import { useCopy } from "./use-copy";
 
 function usageRows(activity: RequestActivity) {
@@ -26,54 +26,53 @@ function usageRows(activity: RequestActivity) {
   return rows;
 }
 
-/** One request: client, outcome, model, usage, cost and time. Pressing it opens the receipt. */
+/** A request is attributed to its client. The model describes what it called. */
 export function UsageRow(props: { activity: RequestActivity; onOpen: () => void }): JSX.Element {
+  const client = () => agentName(props.activity.agent);
+  const target = () => props.activity.model || props.activity.path;
   const outcome = () => outcomeOf(props.activity);
   const usage = computed(() => usageParts(props.activity));
+  const cost = () => props.activity.costUsd === undefined ? "—" : formatMoney(props.activity.costUsd);
   const at = () => props.activity.at * 1_000;
+  const summary = () => usage().map(({ value, unit }) => [value, unit].join(" ")).join(", ");
   return (
     <PressTarget
-      accessibilityLabel={`${agentName(props.activity.agent)}, ${outcome().label}, ${props.activity.model ?? props.activity.path}. View receipt`}
+      accessibilityLabel={[client(), outcome().label, target(), summary(), cost(), formatTimestamp(at(), true)].filter(Boolean).join(", ") + ". View receipt"}
       onPress={props.onOpen}
-      class="flex-row flex-wrap items-center gap-x-3 gap-y-2 rounded-lg px-2 py-2.5 hover:bg-accent/60 active:bg-accent"
+      class="@container/record rounded-lg px-2 py-3 hover:bg-accent/60 active:bg-accent"
     >
-      <View class="min-w-44 max-w-full flex-1 flex-row items-center gap-2">
-        <If when={props.activity.model}>{(id) => <ModelMark id={id()} />}</If>
-        <View class="min-w-0 flex-1 gap-0.5">
-          <View class="flex-row flex-wrap items-center gap-x-2 gap-y-0.5">
-            <Text class="text-sm font-medium text-foreground">{agentName(props.activity.agent)}</Text>
-            <StateLabel tone={outcome().tone} text={outcome().label} />
+      <View class="flex-row items-center gap-4 @max-[500px]/record:flex-col @max-[500px]/record:items-stretch @max-[500px]/record:gap-2">
+        <View class="min-w-0 flex-1 flex-row items-center gap-3 @max-[500px]/record:flex-none @max-[320px]/record:gap-2">
+          <AgentMark id={props.activity.agent} name={client()} />
+          <View class="min-w-0 flex-1 gap-1">
+            <View class="flex-row flex-wrap items-center gap-x-2 gap-y-1">
+              <Text class="max-w-full text-sm font-semibold text-foreground">{client()}</Text>
+              <StateLabel tone={outcome().tone} text={outcome().label} />
+            </View>
+            <View class="flex-row items-center gap-1.5">
+              <If when={props.activity.model}>{(id) => <ModelMark small id={id()} />}</If>
+              <Text class="min-w-0 flex-1 truncate text-xs text-muted-foreground" tooltip={target()}>{target()}</Text>
+            </View>
           </View>
-          <Text class="truncate font-mono text-xs text-muted-foreground" tooltip={props.activity.model ?? props.activity.path}>{props.activity.model ?? props.activity.path}</Text>
         </View>
-      </View>
-      <View class="ml-auto max-w-full flex-row flex-wrap items-center justify-end gap-3">
-        <View class="items-end gap-1" tooltip={usageRows(props.activity).map(([label, value]) => `${label}: ${value}`).join("\n")}>
-          <If when={!usage().length}><Figure value="—" unit="tokens" /></If>
-          <Each of={usage()} key={(part) => part.unit}>
-            {(part) => <If when={usage().length > 1} else={<Figure value={part().value} unit={part().unit} />}>
-              <Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>
+        <View class="flex-row flex-wrap items-center gap-x-4 gap-y-1 @max-[500px]/record:gap-x-3 @max-[500px]/record:pl-11 @max-[320px]/record:pl-0 @max-[245px]/record:gap-x-1.5">
+          <View class="min-w-24 items-end gap-0.5 @max-[500px]/record:min-w-0 @max-[500px]/record:items-start"
+            tooltip={usageRows(props.activity).map(([label, value]) => `${label}: ${value}`).join("\n")}>
+            <If when={!usage().length}><Text class="text-xs text-muted-foreground">—</Text></If>
+            <Each of={usage()} key={(part) => part.unit}>
+              {(part) => <Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>
                 <Text class="font-medium text-foreground">{part().value}</Text>{` ${part().unit}`}
-              </Text>
-            </If>}
-          </Each>
-        </View>
-        <Figure value={props.activity.costUsd === undefined ? "—" : formatMoney(props.activity.costUsd)} unit="cost" />
-        <View class="w-16 items-end">
-          <Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>{formatDay(at())}</Text>
-          <Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>{formatTimestamp(at())}</Text>
+              </Text>}
+            </Each>
+          </View>
+          <Text class="min-w-20 text-right text-sm font-medium text-foreground @max-[500px]/record:min-w-0 @max-[500px]/record:text-xs" style={{ fontVariant: ["tabular-nums"] }}>{cost()}</Text>
+          <View class="min-w-16 items-end @max-[500px]/record:ml-auto @max-[500px]/record:flex-row @max-[500px]/record:gap-1 @max-[245px]/record:flex-col @max-[245px]/record:min-w-0 @max-[245px]/record:gap-0">
+            <Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>{formatDay(at())}</Text>
+            <Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>{formatTimestamp(at())}</Text>
+          </View>
         </View>
       </View>
     </PressTarget>
-  );
-}
-
-function Figure(props: { value: string; unit: string }): JSX.Element {
-  return (
-    <View class="min-w-18 items-end">
-      <Text class="text-sm font-medium text-foreground" style={{ fontVariant: ["tabular-nums"] }}>{props.value}</Text>
-      <Text class="text-xs text-muted-foreground">{props.unit}</Text>
-    </View>
   );
 }
 
@@ -145,7 +144,13 @@ function Evidence(props: { activity: RequestActivity }): JSX.Element {
         <Text class="select-text text-xs text-muted-foreground">{result().detail}</Text>
       </View>
       <View class="gap-3">
-        <Detail term="Request"><Value text={`${agentName(a().agent)} · ${a().method} ${a().path}`} /></Detail>
+        <Detail term="Agent">
+          <View class="flex-row items-center gap-2">
+            <AgentMark compact id={a().agent} name={agentName(a().agent)} />
+            <View class="min-w-0 flex-1"><Value text={agentName(a().agent)} /></View>
+          </View>
+        </Detail>
+        <Detail term="Request"><Value mono text={a().method + " " + a().path} /></Detail>
         <If when={a().model}>{(id) => <Detail term="Model">
           <View class="flex-row items-center gap-2">
             <ModelMark id={id()} />

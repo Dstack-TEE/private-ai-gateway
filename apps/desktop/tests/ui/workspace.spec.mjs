@@ -212,10 +212,34 @@ test("changing pages resets scroll and keeps every model filter reachable on a p
   await expect(page).toHaveURL("https://pap.test/settings");
 });
 
+test("the example model mark follows the selected model and generated code", async ({ page }) => {
+  const chat = { kind: "chat", supportedEndpoints: ["/v1/chat/completions"], inputModalities: ["text"], outputModalities: ["text"], capabilities: [] };
+  const models = [
+    { ...chat, id: "deepseek/chat", name: "DeepSeek Chat" },
+    { ...chat, id: "qwen/coder", name: "Qwen Coder" },
+  ];
+  await serveApp(page, { catalog: { revision: "one", fetchedAt: 1, models, removed: [] }, clientKeyAvailable: true });
+  await page.route("**/api/rpc/get_client_key", (route) => route.fulfill({ json: { result: "example" } }));
+  await page.goto("https://pap.test/");
+  await page.getByRole("button", { name: "Local API examples" }).click();
+  const sheet = page.getByRole("dialog");
+  const picker = sheet.getByRole("combobox", { name: "Model" });
+  for (const model of [models[1], models[0]]) {
+    await picker.click();
+    const option = page.getByRole("option", { name: model.name });
+    await expect(option.locator("img")).toBeVisible();
+    const mark = await option.locator("img").getAttribute("src");
+    await option.click();
+    await expect(picker).toHaveText(model.name);
+    await expect(picker.locator("img").first()).toHaveAttribute("src", mark);
+    await expect(sheet).toContainText(model.id);
+  }
+});
+
 test("narrow usage rows show media, tokens and cost together", async ({ page }) => {
   await serveApp(page);
   const item = {
-    id: "mixed", agent: "codex", model: "example/mixed", path: "/v1/chat/completions", method: "POST",
+    id: "mixed", agent: "codex", model: "deepseek/mixed", path: "/v1/chat/completions", method: "POST",
     at: 1797418581, leftDevice: true, status: 200, imageCount: 2, inputTokens: 60, outputTokens: 30, costUsd: 0.29,
   };
   await page.route("**/api/rpc/query_usage", (route) => route.fulfill({ json: { result: {
@@ -225,6 +249,9 @@ test("narrow usage rows show media, tokens and cost together", async ({ page }) 
   await page.goto("https://pap.test/usage");
   const row = page.getByRole("button", { name: /View receipt/ });
   await row.scrollIntoViewIfNeeded();
+  await expect(row).toHaveAccessibleName(/^Codex, .*deepseek\/mixed/);
+  await expect(row.locator("img").first()).toHaveAttribute("src", /codex-color/);
+  await expect(row.locator("img").last()).toHaveAttribute("src", /deepseek-color/);
   for (const text of ["2", "images", "90", "tokens", "$0.29"]) {
     await expect(row.getByText(text, { exact: true })).toBeInViewport({ ratio: 1 });
   }

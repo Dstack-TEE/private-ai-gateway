@@ -1,39 +1,7 @@
-import { Image, signal, Text, View, windowSize, type JSX } from "nsh";
-import { Button, Icon, IconButton, icons, Sheet, StateLabel, Switch, PressTarget } from "../ui";
-import claudeCodeIcon from "@lobehub/icons-static-svg/icons/claudecode-color.svg";
-import codexIcon from "@lobehub/icons-static-svg/icons/codex-color.svg";
-import deepSeekIcon from "@lobehub/icons-static-svg/icons/deepseek-color.svg";
-import hermesIcon from "@lobehub/icons-static-svg/icons/hermesagent.svg";
-import openCodeIcon from "@lobehub/icons-static-svg/icons/opencode.svg";
-import openClawIcon from "@lobehub/icons-static-svg/icons/openclaw-color.svg";
-import piIcon from "@lobehub/icons-static-svg/icons/pi.svg";
-import ohMyPiIcon from "../assets/oh-my-pi.svg";
+import { signal, Text, View, windowSize, type JSX } from "nsh";
+import { AgentMark, Button, Icon, IconButton, icons, Sheet, StateLabel, Switch, PressTarget } from "../ui";
 import type { AgentStatus } from "../../shared/contracts";
 import { agentsView, openWebsite, presence, requestAccess, setConnection } from "./agents";
-
-// The React renderer's marks: the same local files, shipped as imported assets.
-const AGENT_ICONS: Record<string, typeof codexIcon> = {
-  codex: codexIcon,
-  "claude-code": claudeCodeIcon,
-  dsh: deepSeekIcon,
-  opencode: openCodeIcon,
-  pi: piIcon,
-  "oh-my-pi": ohMyPiIcon,
-  hermes: hermesIcon,
-  openclaw: openClawIcon,
-};
-
-/** The agent's icon on a white tile (Oh My Pi's on black, as its mark needs), or its initials. */
-function AgentMark(props: { id: string; name: string }): JSX.Element {
-  const icon = () => AGENT_ICONS[props.id];
-  return (
-    <View class={`size-8 items-center justify-center overflow-hidden rounded-full border border-border ${props.id === "oh-my-pi" ? "bg-neutral-950" : "bg-white"}`}>
-      <If when={icon()} else={<Text class="text-xs font-bold text-neutral-500">{props.name.slice(0, 2).toUpperCase()}</Text>}>
-        {(source) => <Image src={source()} accessibilityElementsHidden class="size-5" style={{ objectFit: "contain" }} />}
-      </If>
-    </View>
-  );
-}
 
 function AgentAttention(props: { agent: AgentStatus; message: string; disabled: boolean }) {
   const open = signal(false);

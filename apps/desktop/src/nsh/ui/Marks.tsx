@@ -1,7 +1,14 @@
-import { Image, token, View, type ImageAsset } from "nsh";
+import { Image, Text, token, View, type ImageAsset } from "nsh";
+import claudeCodeIcon from "@lobehub/icons-static-svg/icons/claudecode-color.svg";
+import codexIcon from "@lobehub/icons-static-svg/icons/codex-color.svg";
+import deepSeekIcon from "@lobehub/icons-static-svg/icons/deepseek-color.svg";
+import hermesIcon from "@lobehub/icons-static-svg/icons/hermesagent.svg";
+import openCodeIcon from "@lobehub/icons-static-svg/icons/opencode.svg";
+import openClawIcon from "@lobehub/icons-static-svg/icons/openclaw-color.svg";
+import piIcon from "@lobehub/icons-static-svg/icons/pi.svg";
+import ohMyPiIcon from "../assets/oh-my-pi.svg";
 import anthropic from "@lobehub/icons-static-svg/icons/anthropic.svg";
 import bfl from "@lobehub/icons-static-svg/icons/bfl.svg";
-import deepseek from "@lobehub/icons-static-svg/icons/deepseek-color.svg";
 import google from "@lobehub/icons-static-svg/icons/google-color.svg";
 import huggingface from "@lobehub/icons-static-svg/icons/huggingface-color.svg";
 import meta from "@lobehub/icons-static-svg/icons/meta-color.svg";
@@ -21,6 +28,32 @@ import type { ServiceProvider } from "../../shared/contracts";
 import { Icon } from "./Icon";
 import { icons } from "./icons";
 
+const agentIcons = new Map<string, ImageAsset>([
+  ["codex", codexIcon],
+  ["claude-code", claudeCodeIcon],
+  ["dsh", deepSeekIcon],
+  ["opencode", openCodeIcon],
+  ["pi", piIcon],
+  ["oh-my-pi", ohMyPiIcon],
+  ["hermes", hermesIcon],
+  ["openclaw", openClawIcon],
+]);
+
+/** History can include the Local API and clients absent from the current installation. */
+export function AgentMark(props: { id?: string; name: string; compact?: boolean }) {
+  const source = () => agentIcons.get(props.id ?? "");
+  return <View class="shrink-0 items-center justify-center overflow-hidden rounded-full border border-border"
+    classList={{ "size-6": !!props.compact, "size-8": !props.compact, "bg-neutral-950": props.id === "oh-my-pi", "bg-white": !!source() && props.id !== "oh-my-pi" }}>
+    <If when={source()} else={
+      <If when={props.id && props.id !== "local-tools"} else={<Icon source={props.id ? icons.monitor : icons.bot} muted />}>
+        <Text class="text-xs font-semibold text-muted-foreground">{props.name.slice(0, 2).toUpperCase()}</Text>
+      </If>
+    }>
+      {(icon) => <Image src={icon()} accessibilityElementsHidden class={props.compact ? "size-4" : "size-5"} style={{ objectFit: "contain" }} />}
+    </If>
+  </View>;
+}
+
 const providerMarks: Record<ServiceProvider, ImageAsset> = {
   phala, redpill, custom: icons.network,
 };
@@ -34,7 +67,7 @@ const publishers = new Map<string, ImageAsset>([
   ["anthropic", anthropic],
   ["ath-maas", athMaas],
   ["black-forest-labs", bfl],
-  ["deepseek", deepseek],
+  ["deepseek", deepSeekIcon],
   ["google", google],
   ["meta-llama", meta],
   ["minimax", minimax],
@@ -58,14 +91,14 @@ export function BrandMark(props: { source: ImageAsset; large?: boolean; selected
   </If>;
 }
 
-export function ModelMark(props: { id: string }) {
+export function ModelMark(props: { id: string; small?: boolean }) {
   const source = () => {
     const slash = props.id.indexOf("/");
     return slash > 0 ? publishers.get(props.id.slice(0, slash).toLowerCase()) : undefined;
   };
-  return <View class="size-6 shrink-0 items-center justify-center overflow-hidden rounded-full" classList={{ "bg-white": Boolean(source()) }}>
-    <If when={source()} else={<Icon source={icons.boxes} muted />}>
-      {(logo) => <BrandMark source={logo()} />}
+  return <View class="shrink-0 items-center justify-center overflow-hidden rounded-full" classList={{ "bg-white": Boolean(source()), "size-6": !props.small, "size-4": !!props.small }}>
+    <If when={source()} else={<Icon source={icons.boxes} size={props.small ? 12 : 16} muted />}>
+      {(logo) => <Image src={logo()} accessibilityElementsHidden class={props.small ? "size-3" : "size-4"} style={{ objectFit: "contain" }} />}
     </If>
   </View>;
 }

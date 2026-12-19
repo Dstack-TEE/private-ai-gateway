@@ -41,7 +41,7 @@ export function UsageChart(props: { page: UsagePage; metric: UsageMetric; bounds
         accessibilityLabel={`${props.metric} usage by model${chart().monthly ? " per month" : " per day"}`}
         accessibilityValue={{ text: summary() }}
         onHoverChange={({ index }) => hover.set(index)}
-        class="mb-5 ml-12 h-[250px]"
+        class="mb-5 ml-12 h-52 @max-[480px]/usage:h-40"
       >
         <Grid ticks={4} class="stroke-muted" />
         <Each of={chart().series} key={(entry) => entry.key}>
@@ -57,14 +57,14 @@ export function UsageChart(props: { page: UsagePage; metric: UsageMetric; bounds
         <PlotAxis placement="left" ticks={4} format={(value) => yLabel(value)} labelClass="w-12 pr-2 text-right text-xs text-muted-foreground" />
         <PlotAxis ticks={windowSize().width < 520 ? 4 : 7} format={(index) => axisLabel(chart().rows[index]?.period ?? "", chart().monthly)} labelClass="pt-2 text-xs text-muted-foreground" />
       </Plot>
-      <If when={chart().series.length > 0}><View class="flex-row flex-wrap gap-x-4 gap-y-1.5">
+      <If when={chart().series.length > 0}><View class="flex-row flex-wrap gap-x-4 gap-y-2 @max-[480px]/usage:flex-col">
         <Each of={chart().series} key={(entry) => entry.key}>
           {(entry) => (
             <View class="max-w-full flex-row items-center gap-1.5">
               <View class="size-2 rounded-full" style={{ backgroundColor: token(entry().color) }} />
-              <Text class="min-w-0 shrink truncate text-xs text-muted-foreground">{entry().label}</Text>
+              <Text class="min-w-0 shrink truncate text-xs text-muted-foreground" tooltip={entry().label}>{entry().label}</Text>
               <If when={shown()}>
-                <Text class="text-xs text-foreground" style={{ fontVariant: ["tabular-nums"] }}>{formatUsageValue(props.metric, Number(shown()?.[entry().key] ?? 0))}</Text>
+                <Text class="text-xs text-foreground @max-[480px]/usage:ml-auto" style={{ fontVariant: ["tabular-nums"] }}>{formatUsageValue(props.metric, Number(shown()?.[entry().key] ?? 0))}</Text>
               </If>
             </View>
           )}

@@ -13,6 +13,10 @@ const example: ModelSummary = {
   outputModalities: ["text"], capabilities: [], inputPricePerMillion: 1, outputPricePerMillion: 2,
 };
 
+function providerLogo(id: string) {
+  return id === "phala" || id === "redpill" || id === "custom" ? providerMark(id) : undefined;
+}
+
 // Separate NSH entry point. All interactions are local to this preview.
 function Preview() {
   const name = signal("Personal");
@@ -54,10 +58,9 @@ function Preview() {
         <Card>
           <CardHeader title="Connection" action={<Switch label="Enable connection" checked={enabled()} onToggle={enabled.set} />} />
           <Field label="Profile name" value={name()} onChange={name.set} placeholder="Enter a name" />
-          <Select label="Provider" value={provider()} renderMark={(id) => {
-            const mark = id === "phala" || id === "redpill" || id === "custom" ? providerMark(id) : undefined;
-            return mark && <BrandMark source={mark} />;
-          }} options={[
+          <Select label="Provider" value={provider()} renderMark={(id) => (
+            <If when={providerLogo(id())}>{(mark) => <BrandMark source={mark()} />}</If>
+          )} options={[
             { value: "redpill", label: "RedPill" }, { value: "phala", label: "Phala" }, { value: "custom", label: "Custom" },
           ]} onChange={provider.set} />
           <Divider />

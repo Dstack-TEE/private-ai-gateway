@@ -2,7 +2,7 @@ import { cleanup, computed, linkedSignal, resource, Scroll, signal, Text, UrlSch
 import { Calendar, Popover, type CalendarEntry, type CalendarValue } from "nsh/base";
 import type { UsagePage, UsageQuery } from "../shared/contracts";
 import { api, isWeb, state, webAddress } from "./session";
-import { Button, Card, CardHeader, Divider, Empty, Icon, IconButton, icons, ModelMark, Segmented, Select, Stat, SURFACE } from "./ui";
+import { AgentMark, Button, Card, CardHeader, Divider, Empty, Icon, IconButton, icons, ModelMark, Segmented, Select, Stat, SURFACE } from "./ui";
 import { agentName, countOf, formatMediaUsage, formatMoney, formatTokens } from "./pages/format";
 import { agentsView } from "./pages/agents";
 import { receiptSheet, UsageRow } from "./pages/receipt";
@@ -120,15 +120,15 @@ export function Usage(): JSX.Element {
   return (
     <View class="@container/usage gap-4">
       <View role="group" accessibilityLabel="Usage filters" class="flex-row flex-wrap items-end gap-2.5">
-        <View class="min-w-[150px] flex-[0.8] @max-[390px]/usage:min-w-full">
-          <Select label="Agent" value={agentFilter()} onChange={(value) => update({ agent: value })} searchable={agentOptions().length >= 8}
+        <View class="min-w-[144px] flex-[0.9] @max-[390px]/usage:min-w-full">
+          <Select label="Agent" renderMark={(id) => <AgentMark compact id={id()} name={agentName(id())} />} value={agentFilter()} onChange={(value) => update({ agent: value })} searchable={agentOptions().length >= 8}
             options={[{ value: "", label: "All agents" }, ...agentOptions().map((entry) => ({ value: entry, label: agentName(entry) }))]} />
         </View>
-        <View class="min-w-[210px] flex-[1.25] @max-[390px]/usage:min-w-full">
-          <Select label="Model" renderMark={(id) => <ModelMark id={id} />} value={modelFilter()} onChange={(value) => update({ model: value })} searchable={modelOptions().length >= 8}
+        <View class="min-w-[180px] flex-[1.25] @max-[390px]/usage:min-w-full">
+          <Select label="Model" renderMark={(id) => <ModelMark id={id()} />} value={modelFilter()} onChange={(value) => update({ model: value })} searchable={modelOptions().length >= 8}
             options={[{ value: "", label: "All models" }, ...modelOptions().map((entry) => ({ value: entry, label: entry }))]} />
         </View>
-        <View class="gap-3">
+        <View class="gap-3 @max-[500px]/usage:w-full">
           <Text class="text-sm font-medium text-foreground">Time</Text>
           <Popover open={calendarOpen()} align="end" offset={6}
             onOpenChange={({ open }) => {
@@ -138,9 +138,10 @@ export function Usage(): JSX.Element {
             onPosition={({ available }) => calendarHeight.set(available.height)}
             popupStyle={{ maxHeight: calendarHeight() }}
             popupClass="w-[312px] rounded-(--radius-group) border border-border bg-card p-3 shadow-lg md:w-[560px]"
-            trigger={<View class="h-(--height-input) flex-row items-center gap-2 rounded-(--radius-control) border border-input px-3" accessibilityLabel={"Date range: " + usageDateLabel(range())}>
+            trigger={<View class="h-(--height-input) flex-row items-center gap-2 rounded-(--radius-control) border border-input bg-muted px-3 hover:bg-border" accessibilityLabel={"Date range: " + usageDateLabel(range())}>
               <Icon source={icons.calendarRange} />
-              <Text class="text-sm text-foreground">{usageDateLabel(range())}</Text>
+              <Text class="min-w-0 shrink truncate text-sm text-foreground">{usageDateLabel(range())}</Text>
+              <View class="ml-auto"><Icon source={icons.chevronDown} muted /></View>
             </View>}>
             <Scroll class="min-h-0 shrink">
               <View class="gap-3">
@@ -172,7 +173,7 @@ export function Usage(): JSX.Element {
         {(usage) => (
           <Card>
             <View class="flex-row flex-wrap items-center justify-between gap-3">
-              <Text role="header" class="text-base font-semibold text-foreground">Usage over time</Text>
+              <Text role="header" class="text-base font-semibold text-foreground">Usage by model</Text>
               <Segmented<UsageMetric>
                 label="Chart metric"
                 value={metric()}

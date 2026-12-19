@@ -47,7 +47,7 @@ export function LocalApiExamples(props: { token?: string; visible: boolean; onCl
       <View class="gap-4">
         <Segmented<ExampleKind> label="Example" value={kind()} options={kinds()} onChange={(value) => tab.set(value)} />
         <Select
-          label="Model" renderMark={(id) => <ModelMark id={id} />}
+          label="Model" renderMark={(id) => <ModelMark id={id()} />}
           value={model()}
           disabled={models().length === 0}
           searchable={models().length > 8}

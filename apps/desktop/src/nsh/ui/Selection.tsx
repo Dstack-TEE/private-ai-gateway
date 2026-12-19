@@ -54,7 +54,8 @@ export function Segmented<T extends string>(props: SelectionProps<T> & { iconOnl
 interface SelectProps extends SelectionProps<string> {
   searchable?: boolean;
   placeholder?: string;
-  renderMark?: (value: string) => JSX.Element;
+  // The trigger stays mounted between selections. Read its current value in the mark's binding.
+  renderMark?: (value: () => string) => JSX.Element;
 }
 
 export function Select(props: SelectProps): JSX.Element {
@@ -72,14 +73,14 @@ export function Select(props: SelectProps): JSX.Element {
         offset={4}
         trigger={
           <View class="h-(--height-input) flex-row items-center gap-2 rounded-(--radius-control) border border-input bg-muted px-3 hover:bg-border" classList={{ "opacity-50": !!props.disabled }}>
-            <If when={props.value}>{(value) => props.renderMark?.(value())}</If>
+            <If when={props.value}>{(value) => props.renderMark?.(value)}</If>
             <Text class="min-w-0 flex-1 truncate text-sm text-foreground">{selected()?.label ?? props.placeholder ?? props.value ?? ""}</Text>
             <Icon source={icons.chevronDown} muted />
           </View>
         }
         popupClass="rounded-lg border border-border bg-popover shadow-lg"
         renderItem={props.renderMark ? (item) => <View class="flex-row items-center gap-2">
-          <If when={item.value}>{props.renderMark?.(item.value)}</If>
+          <If when={item.value}>{props.renderMark?.(() => item.value)}</If>
           <Text class="min-w-0 flex-1 truncate text-sm text-popover-foreground">{item.title}</Text>
         </View> : undefined}
         itemClass="px-3 py-1.5 text-sm text-popover-foreground hover:bg-accent focus:bg-accent"
