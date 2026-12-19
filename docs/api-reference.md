@@ -580,7 +580,7 @@ The gateway serves [OHTTP E2EE](../spec/ohttp-e2ee.md) (E2EE version `3`).
 | Method and path | Authentication | Response |
 | --- | --- | --- |
 | `GET /.well-known/ohttp-gateway` | Public | The gateway key configuration as `application/ohttp-keys`. The keyset lists the same key with `algo` `ohttp-mlkem768-x25519-hkdf-sha256-aes-256-gcm`. |
-| `POST /.well-known/ohttp-gateway` | The sealed request's own credential | A request sealed as `message/ohttp-chunked-req` gets `200` with `message/ohttp-chunked-res` and `Incremental: ?1`, streamed as the API produces it. A request sealed as `message/ohttp-req` gets `200` with `message/ohttp-res` once the response is complete. Any other content type gets `415`. |
+| `POST /.well-known/ohttp-gateway` | The sealed request's own credential, or a relay's outer `Authorization` | A request sealed as `message/ohttp-chunked-req` gets `200` with `message/ohttp-chunked-res` and `Incremental: ?1`, streamed as the API produces it. A request sealed as `message/ohttp-req` gets `200` with `message/ohttp-res` once the response is complete. A relay's request gets `200` with `text/event-stream` ([below](#relays-that-hold-the-api-key)). Any other content type gets `415`. |
 
 The sealed request is served by the API above, exactly as the same request in
 plaintext, except that every inference request is
@@ -591,10 +591,10 @@ the seal.
 
 A request that does not decrypt under the gateway key gets a plain `400` with
 the `ohttp-key` problem type; one shorter than the 7-byte OHTTP header gets a
-plain `400` with no body. A request with an outer `Authorization` header also
-gets a plain `400`: the gateway does not serve relays that hold the API key. A
-sealed request larger than the largest plaintext body limit plus sealing
-overhead, about 68 MiB, gets a plain `413`.
+plain `400` with no body. A `message/ohttp-req` request with an outer
+`Authorization` also gets a plain `400`, before it is read. A sealed request
+larger than the largest plaintext body limit plus sealing overhead, about 68
+MiB, gets a plain `413`.
 
 Refusals after decryption are sealed, and each carries a request id header:
 
@@ -604,6 +604,35 @@ Refusals after decryption are sealed, and each carries a request id header:
 | The authority is not the outer `Host`, the scheme is not `https`, the target is the gateway itself, a header is `X-E2EE-*`, `X-Client-Pub-Key`, `X-Model-Pub-Key`, or `X-Signing-Algo`, or the message is not Binary HTTP | `400 e2ee_invalid_request` |
 | The same sealed request was already accepted | `400 e2ee_replay_detected` |
 | In middleware mode, the gateway cannot [record the request as seen](control-plane-contract.md#sealed-requests) with the control plane | `503 control plane unavailable` |
+
+### Relays that hold the API key
+
+A relay can pay for its users' requests with its own API key
+([spec §5](../spec/ohttp-e2ee.md#5-relays-that-hold-the-api-key)). It sends
+the sealed request in the chunked form with its key as the outer
+`Authorization`, and names the request's model and path in `E2EE-Model` and
+`E2EE-Path`. The sealed request carries no `Authorization`. The relay's key
+becomes the request's credential: it owns the receipt and, in middleware
+mode, is consulted and billed.
+
+After the `Date` and replay checks, the gateway refuses a relay's request,
+sealed, when:
+
+| Condition | Sealed response |
+| --- | --- |
+| The outer request lacks `E2EE-Model` or `E2EE-Path`, repeats one of them or `Authorization`, or the sealed request also carries `Authorization` | `400 e2ee_credential_conflict` |
+| The sealed request is not a `POST` to `/v1/chat/completions`, `/v1/completions`, `/v1/responses`, `/v1/messages`, `/v1/systemone`, `/v1/embeddings`, `/v1/rerank`, `/v1/images/generations`, `/v1/images/edits`, `/v1/audio/speech`, or `/v1/audio/transcriptions`, or has a query string | `403 e2ee_endpoint_not_allowed` |
+| `E2EE-Path` is not the sealed path byte for byte, or `E2EE-Model` is not the sealed `model` (the JSON member, or the multipart form field), or the sealed request has no `model` | `400 e2ee_relay_header_mismatch` |
+
+The response is the event stream of
+[spec §5.2](../spec/ohttp-e2ee.md#52-response-stream), with
+`Cache-Control: no-cache`. On this gateway:
+
+| Member | Meaning |
+| --- | --- |
+| `request_id` | The sealed response's [request id](#error-handling), the id the gateway logs and bills the request under. |
+| `usage` | The cumulative usage the client has received so far, read from the stream's events or, once complete, the JSON body. A Messages stream's usage combines its `message_start` and latest `message_delta`. In middleware mode token usage includes `cost` when the route is priced, and it is what the control plane bills. Audio speech reports the characters the service counts in the input, `{"type": "characters", "characters": 5}`, once the response succeeds. |
+| `error` | An error response gives its own error's `type` and `code`, and the `date` problem its problem type. In middleware mode, a failure inside a `200` response, such as a broken stream, gives the error type of the recorded status and the failure class as `code`, for example `{"type": "upstream_error", "code": "upstream_transport"}`. |
 
 ## Legacy compatibility endpoints
 

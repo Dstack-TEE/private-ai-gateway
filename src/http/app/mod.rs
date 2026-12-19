@@ -326,12 +326,15 @@ fn api_router(state: AppState) -> Router {
 #[derive(Clone)]
 struct RequestId(String);
 
-/// Mint the request id before an inference handler runs and name it on every
-/// response, refusals included, in the header the surface's SDK reads.
+/// Give an inference request its id before the handler runs (the OHTTP
+/// gateway sets a relay request's id first) and name it on every response,
+/// refusals included, in the header the surface's SDK reads.
 async fn request_id_middleware(mut req: Request, next: Next) -> Response {
-    let request_id = backend::generate_request_id();
+    let RequestId(request_id) = req
+        .extensions_mut()
+        .get_or_insert_with(|| RequestId(backend::generate_request_id()))
+        .clone();
     let path = req.uri().path().to_owned();
-    req.extensions_mut().insert(RequestId(request_id.clone()));
     let mut resp = next.run(req).await;
     let status = resp.status();
     if status.is_server_error() {

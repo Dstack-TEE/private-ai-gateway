@@ -1,7 +1,7 @@
 # OHTTP E2EE: Oblivious HTTP for attested inference
 
 > **Version:** E2EE `3`
-> **Status:** draft; the reference gateway serves all of it except relays that hold the API key (§5)
+> **Status:** draft; served by the reference gateway
 > **Audience:** client, relay, and service implementers
 > **Conformance language:** MUST, SHOULD, and MAY are used in the RFC 2119 sense
 
@@ -273,6 +273,7 @@ are the standard RFC 9458 ones.
 | Problem | Response |
 | --- | --- |
 | The content type is not one of the two request media types (§3.1) | Plain `415` |
+| The request is `message/ohttp-req` and has an outer `Authorization` (§5.1) | Plain `400` with no detail |
 | The sealed request is larger than the largest body any endpoint accepts, plus sealing overhead | Plain `413` |
 | The body is shorter than the 7-byte OHTTP request header | Plain `400` with no detail |
 | The request does not decrypt under any gateway key the service accepts | Plain `400`, `application/problem+json`, type `https://iana.org/assignments/http-problem-types#ohttp-key` |
@@ -284,6 +285,9 @@ A relay can do more than forward bytes: it can serve its own users and pay for
 their requests with its own API key, while its users' content stays sealed end
 to end. In this section, "relay" means a relay that holds the API key; a relay
 that only forwards needs nothing from this section.
+
+A relay serves `/.well-known/ohttp-gateway` on its own origin, as the gateway
+does: `GET` returns the key configuration and `POST` takes requests.
 
 ### 5.1 Forwarding
 
@@ -314,11 +318,17 @@ So the relay knows what it forwards, and can apply its own policy from the
 relay headers: which models and endpoints its users may call, and what each
 costs.
 
+These checks run after the `Date` check and after the replica enters the
+request in its own record (§6). A refused relay request is used up on that
+replica, so it cannot be retried there with other relay headers.
+
 A request carries at most one credential. The gateway rejects a request that
 has both an outer `Authorization` and a sealed one, an outer `Authorization`
 without both relay headers, and an outer `Authorization` on a non-chunked
-(`message/ohttp-req`) request. A request refused before it decrypts gets the
-plain response of §4.3; everything after uses the stream of §5.2.
+(`message/ohttp-req`) request. Relay headers without an outer `Authorization`
+are ignored: the request is an ordinary sealed request. A request refused
+before it decrypts gets the plain response of §4.3; everything after uses the
+stream of §5.2.
 
 The relay adds its key only to inference requests. Other requests, such as
 fetching the attestation report (§2.2), it forwards as they are.
@@ -340,17 +350,17 @@ data: {"chunk":"<base64>","usage":{...},"final":true}
 | --- | --- | --- |
 | `chunk` | every | Base64 of the next bytes of the sealed chunked response. The first event's chunk begins with the response nonce. Each event carries one sealed chunk with its length prefix. |
 | `status` | first | The sealed response's HTTP status. |
-| `request_id` | first | The service's request id, for reconciliation and support. |
-| `usage` | once known | The latest cumulative usage the service has for the request, updated as the upstream reports it: what the service bills if the exchange ends at this event. It is the endpoint's own `usage` object (Chat Completions, Responses, or Messages format). |
-| `error` | when the request fails | `{"type": ..., "code": ...}` from the service's error classification. The message stays sealed. |
-| `final` | last | `true` on the event that carries the final chunk. |
+| `request_id` | first | The request id the sealed response carries (§4), for reconciliation and support. |
+| `usage` | once known | The usage the client receives: the endpoint's own cumulative `usage` object (Chat Completions, Responses, or Messages format), as the response last reported it. Its token counts are the ones the service bills, and it carries `cost` when the request is priced. An endpoint whose response carries no usage gives the usage the service counts for the request: for speech, the input's characters. |
+| `error` | when the request fails | `{"type": ..., "code": ...}` from the service's error classification. The message stays sealed. An error response (status 400 or above) always gives one. A failure inside a `200`, such as a stream that breaks or a Responses `status: "failed"`, gives one only on a gateway with a control plane. |
+| `final` | last | `true` on the event that carries the final chunk. A stream that ends without it has failed. |
 
 For a buffered response, the events arrive together once the response is
 complete: the first carries the status, and the last carries the request's
-total usage. While a long buffered request runs, such as an image generation,
-the gateway sends an SSE comment line (`: keep-alive`) every 15 seconds so
-that idle timeouts do not close the connection. Relays and clients ignore
-comment lines.
+total usage. Whenever the stream has been silent for 15 seconds, including
+before its first event, the gateway sends an SSE comment line
+(`: keep-alive`) so that idle timeouts do not close the connection. Relays
+and clients ignore comment lines.
 
 The decoded `chunk` values, concatenated in order, are exactly the
 `message/ohttp-chunked-res` body of §4. The relay passes the events to its
@@ -469,7 +479,7 @@ its error shape:
 | --- | --- | --- |
 | `e2ee_invalid_request` | 400 | The sealed message is not a valid Binary HTTP request under §3.2. |
 | `e2ee_replay_detected` | 400 | The request was already accepted (§6). |
-| `e2ee_credential_conflict` | 400 | The request carries both an outer and a sealed credential, or an outer credential without both relay headers or on a non-chunked request (§5.1). |
+| `e2ee_credential_conflict` | 400 | The request carries both an outer and a sealed credential, or an outer credential without both relay headers (§5.1). |
 | `e2ee_relay_header_mismatch` | 400 | `E2EE-Model` or `E2EE-Path` differs from the sealed request (§5.1). |
 | `e2ee_endpoint_not_allowed` | 403 | A relay's API key was used for a path other than an inference endpoint (§3.3). |
 
