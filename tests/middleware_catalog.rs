@@ -114,6 +114,18 @@ async fn spawn_stub_control() -> String {
             }),
         )
         .route(
+            "/providers",
+            get(|headers: HeaderMap, RawQuery(q): RawQuery| async move {
+                Json(json!({ "data": ["p1"], "source": "control-providers", "query": q, "keyHash": key_hash(&headers) }))
+            }),
+        )
+        .route(
+            "/endpoints/zdr",
+            get(|headers: HeaderMap, RawQuery(q): RawQuery| async move {
+                Json(json!({ "data": ["z1"], "source": "control-zdr-endpoints", "query": q, "keyHash": key_hash(&headers) }))
+            }),
+        )
+        .route(
             "/usage",
             get(|headers: HeaderMap| async move {
                 Json(json!({ "keyHash": key_hash(&headers) }))
@@ -190,9 +202,18 @@ async fn relays_catalogs_from_control() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["source"], "control-sub");
 
-    let (status, body) = get_json(app, "/v1/embeddings/models").await;
+    let (status, body) = get_json(app.clone(), "/v1/embeddings/models").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["source"], "control-embeddings");
+
+    let (status, body) = get_json(app.clone(), "/v1/providers").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["source"], "control-providers");
+
+    let (status, body) = get_json(app, "/v1/endpoints/zdr?zdr=true").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["source"], "control-zdr-endpoints");
+    assert_eq!(body["query"], "zdr=true");
 }
 
 // Catalog filters live in the control plane (`?zdr=true` restricts the catalog
@@ -266,6 +287,8 @@ async fn relays_caller_key_hash_to_control() {
         "/v1/models",
         "/v1/models/my-namespace",
         "/v1/embeddings/models",
+        "/v1/providers",
+        "/v1/endpoints/zdr",
         "/v1/usage",
     ] {
         let request = Request::builder()
@@ -384,6 +407,8 @@ async fn direct_mode_sub_catalogs_remain_not_found() {
     let (status, _) = get_json(app.clone(), "/v1/embeddings/models").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
-    let (status, _) = get_json(app, "/v1/usage").await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    for uri in ["/v1/providers", "/v1/endpoints/zdr", "/v1/usage"] {
+        let (status, _) = get_json(app.clone(), uri).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+    }
 }

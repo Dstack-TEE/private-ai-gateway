@@ -24,6 +24,8 @@
 //!   middleware only.
 //! * `GET  /v1/embeddings/models` - embedding model catalog (control-plane
 //!   middleware only).
+//! * `GET  /v1/providers`, `GET /v1/endpoints/zdr` - provider and
+//!   zero-data-retention endpoint catalogs (control-plane middleware only).
 //! * `GET  /v1/usage` - relay usage for the caller's key to the control plane
 //!   (control-plane middleware only).
 //! * `GET  /health` - unauthenticated liveness probe for load balancers and
@@ -107,8 +109,8 @@ use handlers::{
     accepted_releases, aci_attestation_report, aci_list_sessions, aci_receipt, admin_get_upstreams,
     admin_put_upstreams, attestation_report, attested_session, audio_speech, audio_transcriptions,
     chat_completions, completions, embeddings, embeddings_models, health, images_edits,
-    images_generations, messages, metrics, models, models_subpath, receipt_by_chat_id, rerank,
-    responses, root, systemone, usage,
+    images_generations, messages, metrics, models, models_subpath, providers, receipt_by_chat_id,
+    rerank, responses, root, systemone, usage, zdr_endpoints,
 };
 
 /// Serve the public entry, wrapping each connection's IO with a write-idle
@@ -286,6 +288,8 @@ fn api_router(state: AppState) -> Router {
         .route("/v1/models", get(models))
         .route("/v1/models/*rest", get(models_subpath))
         .route("/v1/embeddings/models", get(embeddings_models))
+        .route("/v1/providers", get(providers))
+        .route("/v1/endpoints/zdr", get(zdr_endpoints))
         .route("/v1/usage", get(usage))
         // Gateway operations.
         .route("/v1/metrics", get(metrics))

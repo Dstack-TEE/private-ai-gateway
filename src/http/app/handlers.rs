@@ -225,6 +225,49 @@ pub(super) async fn embeddings_models(
         .await
 }
 
+// Provider catalog. Only meaningful in the control-plane middleware topology.
+pub(super) async fn providers(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response {
+    relay_catalog(&state, &headers, "/v1/providers", query).await
+}
+
+// Catalog of zero-data-retention endpoints. Only meaningful in the
+// control-plane middleware topology.
+pub(super) async fn zdr_endpoints(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response {
+    relay_catalog(&state, &headers, "/v1/endpoints/zdr", query).await
+}
+
+/// Relay a catalog the control plane owns, as the model catalogs are relayed:
+/// with the caller's key hash, and `tee=true` forced on a TEE-only host.
+async fn relay_catalog(
+    state: &AppState,
+    headers: &HeaderMap,
+    path: &str,
+    query: Option<String>,
+) -> Response {
+    let Some(middleware) = state.middleware.clone() else {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "this catalog is not available in direct-upstream mode",
+        );
+    };
+    let query = tee_only_catalog_query(state, headers, query);
+    middleware
+        .handle_catalog(
+            &catalog_path(path, query),
+            caller_key_hash(headers).as_deref(),
+        )
+        .await
+}
+
 // Usage is owned by the control plane and is relayed for the caller's key.
 // Only meaningful in the control-plane middleware topology.
 pub(super) async fn usage(
