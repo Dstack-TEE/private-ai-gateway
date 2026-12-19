@@ -812,7 +812,6 @@ async fn buffered_native_endpoint(
         )
         .await;
     }
-    let relay = relay.map(|Extension(relay)| relay);
     use crate::middleware::media::{IMAGE_EDIT, TRANSCRIPTION};
     let media = match endpoint {
         Endpoint::AudioTranscriptions => Some(&TRANSCRIPTION),
@@ -1076,7 +1075,6 @@ pub(super) async fn openai_completion_endpoint(
     // The surface exists before the body is read so an oversize body is
     // refused with a proper envelope rather than the extractor-level 413 (an
     // unread upload hyper turns into a connection reset).
-    let relay = relay.map(|Extension(relay)| relay);
     let surface = if endpoint_path == MESSAGES_PATH {
         Surface::Anthropic
     } else {
@@ -1238,11 +1236,11 @@ fn completion_input(
     e2ee: Option<E2eeRequestContext>,
     request_id: String,
     seen: SeenExtension,
-    relay: Option<Relay>,
+    relay: RelayExtension,
 ) -> Result<CompletionInput, Box<Response>> {
     // OHTTP E2EE §5.1: the relay's `E2EE-Model` names the model this
     // endpoint routes and bills on.
-    if let Some(relay) = &relay {
+    if let Some(Extension(relay)) = &relay {
         let model = parsed.get("model").and_then(Value::as_str);
         if !model.is_some_and(|model| relay.declares_model(model)) {
             return Err(Box::new(error_response(
@@ -1318,7 +1316,7 @@ fn completion_input(
         stream: false,
         tee_only,
         seen_request: seen.map(|Extension(seen)| seen),
-        relay,
+        relay: relay.map(|Extension(relay)| relay),
     })
 }
 

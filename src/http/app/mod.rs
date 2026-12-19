@@ -334,14 +334,10 @@ struct RequestId(String);
 /// gateway sets a relay request's id first) and name it on every response,
 /// refusals included, in the header the surface's SDK reads.
 async fn request_id_middleware(mut req: Request, next: Next) -> Response {
-    let request_id = match req.extensions().get::<RequestId>() {
-        Some(RequestId(id)) => id.clone(),
-        None => {
-            let id = backend::generate_request_id();
-            req.extensions_mut().insert(RequestId(id.clone()));
-            id
-        }
-    };
+    let RequestId(request_id) = req
+        .extensions_mut()
+        .get_or_insert_with(|| RequestId(backend::generate_request_id()))
+        .clone();
     let path = req.uri().path().to_owned();
     let mut resp = next.run(req).await;
     let status = resp.status();

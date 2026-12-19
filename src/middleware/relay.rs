@@ -6,31 +6,24 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use axum::http::HeaderValue;
 use serde_json::{json, Value};
 
-/// A relayed request's id, declared model, request usage, and failure, shared
+/// A relayed request's declared model, request usage, and failure, shared
 /// between the gateway and the endpoint that serves it.
 #[derive(Clone)]
 pub struct Relay(Arc<RelayInner>);
 
 struct RelayInner {
-    request_id: String,
     model: HeaderValue,
     request_usage: OnceLock<Value>,
     error: Mutex<Option<Value>>,
 }
 
 impl Relay {
-    pub(crate) fn new(request_id: String, model: HeaderValue) -> Self {
+    pub(crate) fn new(model: HeaderValue) -> Self {
         Self(Arc::new(RelayInner {
-            request_id,
             model,
             request_usage: OnceLock::new(),
             error: Mutex::default(),
         }))
-    }
-
-    /// The id the service logs and bills the request under.
-    pub fn request_id(&self) -> &str {
-        &self.0.request_id
     }
 
     /// Whether `model` is the decoded value the relay declared, byte for byte.
