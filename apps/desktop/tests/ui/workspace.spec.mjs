@@ -269,20 +269,27 @@ test("the example model mark follows the selected model and generated code", asy
 });
 
 test("usage separates agent and model and keeps media, tokens and cost visible on narrow screens", async ({ page }) => {
-  await serveApp(page);
+  const models = [{ id: "qwen/coder", name: "Qwen Coder" }];
+  await serveApp(page, { catalog: { revision: "one", fetchedAt: 1, models, removed: [] } });
+  const midnight = await page.evaluate(() => new Date(2026, 11, 15).getTime() / 1000);
   const item = {
     id: "mixed", agent: "codex", model: "deepseek/mixed", path: "/v1/chat/completions", method: "POST",
-    at: 1797418581, leftDevice: true, status: 200, imageCount: 2, inputTokens: 60, outputTokens: 30, costUsd: 0.29,
+    at: midnight + 60, leftDevice: true, status: 200, verified: true, imageCount: 2, inputTokens: 60, outputTokens: 30, costUsd: 0.29,
   };
+  const items = [item, { ...item, id: "known", at: midnight, model: "qwen/coder" }, { ...item, id: "previous", at: midnight - 1 }];
   await page.route("**/api/rpc/query_usage", (route) => route.fulfill({ json: { result: {
-    items: [item], nextCursor: null, summary: { ...LOADING_STATE.sessionUsage, requests: 1 }, series: [], modelSeries: [], agents: [], models: [],
+    items, nextCursor: null, summary: { ...LOADING_STATE.sessionUsage, requests: items.length }, series: [], modelSeries: [], agents: [], models: [],
   } } }));
   await page.setViewportSize({ width: 1052, height: 844 });
   await page.goto("https://pap.test/usage");
-  const row = page.getByRole("button", { name: /View receipt/ });
+  await expect(page.getByText("Dec 15, 2026", { exact: true })).toBeVisible();
+  await expect(page.getByText("Dec 14, 2026", { exact: true })).toBeVisible();
+  const known = page.getByRole("button", { name: /qwen\/coder.*View receipt/ });
+  await expect(known.getByText("Qwen Coder")).toBeVisible();
+  const row = page.getByRole("button", { name: /View receipt/ }).first();
   await expect(row).toHaveAccessibleName(/^Codex, .*deepseek\/mixed/);
-  await expect(row.locator("img").first()).toHaveAttribute("src", /codex-color/);
-  await expect(row.locator("img").last()).toHaveAttribute("src", /deepseek-color/);
+  await expect(row.locator('img[src*="codex-color"]')).toBeVisible();
+  await expect(row.locator('img[src*="deepseek-color"]')).toBeVisible();
   const agent = row.getByText("Codex", { exact: true });
   const model = row.getByText(item.model, { exact: true });
   const name = await agent.boundingBox();
