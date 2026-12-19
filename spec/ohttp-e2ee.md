@@ -273,6 +273,7 @@ are the standard RFC 9458 ones.
 | Problem | Response |
 | --- | --- |
 | The content type is not one of the two request media types (§3.1) | Plain `415` |
+| The request is `message/ohttp-req` and has an outer `Authorization` (§5.1) | Plain `400` with no detail |
 | The sealed request is larger than the largest body any endpoint accepts, plus sealing overhead | Plain `413` |
 | The body is shorter than the 7-byte OHTTP request header | Plain `400` with no detail |
 | The request does not decrypt under any gateway key the service accepts | Plain `400`, `application/problem+json`, type `https://iana.org/assignments/http-problem-types#ohttp-key` |
