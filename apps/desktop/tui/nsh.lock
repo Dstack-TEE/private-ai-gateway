@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "packages": [
+    {
+      "name": "pap-tui",
+      "version": "0.0.0",
+      "path": "./ext/pap-tui",
+      "module": "pap-tui"
+    }
+  ]
+}

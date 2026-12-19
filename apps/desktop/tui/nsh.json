@@ -1,0 +1,8 @@
+{
+  "name": "Private AI Proxy",
+  "id": "org.dstack.private-ai-proxy.tui",
+  "entry": "App.tsx",
+  "dependencies": {
+    "pap-tui": { "path": "./ext/pap-tui" }
+  }
+}
