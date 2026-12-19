@@ -244,27 +244,31 @@ async fn harness_with_control(seen_status: u16, pre_status: u16) -> (Harness, Co
         )
         .route("/consult/post", routing::post(|| async { StatusCode::OK }))
         .with_state(log.clone());
-    let (service, received, release) = service();
-    let harness = Harness {
-        app: middleware_router(service.clone(), control).await,
-        service,
-        received,
-        release,
-    };
-    (harness, log)
+    (middleware_harness(serve_control(control).await), log)
 }
 
-/// A middleware-mode router for `service`, whose control plane is `control`.
-async fn middleware_router(service: Arc<AciService>, control: Router) -> Router {
+/// Serve `control` as a control plane; returns its URL.
+async fn serve_control(control: Router) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let control_url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, control).await.unwrap() });
-    middleware_router_at(service, control_url)
+    control_url
+}
+
+/// A middleware-mode router whose control plane is at `control_url`.
+fn middleware_harness(control_url: String) -> Harness {
+    let (service, received, release) = service();
+    Harness {
+        app: middleware_router(service.clone(), control_url),
+        service,
+        received,
+        release,
+    }
 }
 
 /// A middleware-mode router for `service`, whose control plane is at
 /// `control_url`.
-fn middleware_router_at(service: Arc<AciService>, control_url: String) -> Router {
+fn middleware_router(service: Arc<AciService>, control_url: String) -> Router {
     let directory = tempfile::tempdir().unwrap();
     let manager = Arc::new(
         UpstreamConfigManager::load(directory.path().join("upstreams.json"), runtime_options())
@@ -798,8 +802,7 @@ async fn a_pre_consult_that_records_a_sealed_request_is_not_retried() {
             });
         }
     });
-    let (service, received, _) = service();
-    let app = middleware_router_at(service, control_url);
+    let h = middleware_harness(control_url);
     let body = br#"{"model":"tee/model","messages":[]}"#;
 
     let plain = Request::post("/v1/chat/completions")
@@ -807,15 +810,15 @@ async fn a_pre_consult_that_records_a_sealed_request_is_not_retried() {
         .header("content-type", "application/json")
         .body(Body::from(&body[..]))
         .unwrap();
-    let response = app.clone().oneshot(plain).await.unwrap();
+    let response = h.app.clone().oneshot(plain).await.unwrap();
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(*consults.lock().unwrap(), 2);
 
     *consults.lock().unwrap() = 0;
-    let opened = exchange(&app, &Inner::post_json("/v1/chat/completions", body)).await;
+    let opened = exchange(&h.app, &Inner::post_json("/v1/chat/completions", body)).await;
     assert_eq!(opened.status, 503);
     assert_eq!(*consults.lock().unwrap(), 1);
-    assert!(received.lock().unwrap().is_empty());
+    assert!(h.received.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -861,8 +864,30 @@ async fn requests_that_do_not_open_get_plain_errors() {
         .is_empty());
 
     let sealed = seal(&h.app, &inner).await.bytes;
-    let response = post(&h.app, HOST, "application/octet-stream", sealed).await;
+    let response = post(&h.app, HOST, "application/octet-stream", sealed.clone()).await;
     assert_eq!(response.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+    // The non-chunked form cannot carry a relay's event stream.
+    let response = h
+        .app
+        .clone()
+        .oneshot(
+            Request::post(GATEWAY)
+                .header("host", HOST)
+                .header("content-type", WHOLE)
+                .header("authorization", "Bearer relay-key")
+                .header("e2ee-model", "tee/model")
+                .header("e2ee-path", "/v1/chat/completions")
+                .body(Body::from(sealed))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap()
+        .is_empty());
 }
 
 #[tokio::test]
@@ -1030,11 +1055,15 @@ const NONCE_LEN: usize = 32;
 /// Outer headers a relay sends beside its credential.
 type RelayHeaders = Vec<(&'static str, String)>;
 
-fn chat_relay_headers(model: &str) -> RelayHeaders {
+fn relay_headers(model: &str, path: &str) -> RelayHeaders {
     vec![
         ("e2ee-model", model.to_string()),
-        ("e2ee-path", "/v1/chat/completions".to_string()),
+        ("e2ee-path", path.to_string()),
     ]
+}
+
+fn chat_relay_headers(model: &str) -> RelayHeaders {
+    relay_headers(model, "/v1/chat/completions")
 }
 
 /// Post `sealed` as a relay that holds the API key, with `headers` beside
@@ -1307,7 +1336,7 @@ async fn relay_harness() -> RelayHarness {
         release: release.clone(),
     }));
     RelayHarness {
-        app: middleware_router(service, control).await,
+        app: middleware_router(service, serve_control(control).await),
         release,
         consults,
         reports,
@@ -1429,10 +1458,7 @@ async fn a_relay_gets_a_buffered_response_once_complete() {
         "/v1/embeddings",
         br#"{"model":"tee/model","input":"hello"}"#,
     );
-    let headers = [
-        ("e2ee-model", "tee/model".to_string()),
-        ("e2ee-path", "/v1/embeddings".to_string()),
-    ];
+    let headers = relay_headers("tee/model", "/v1/embeddings");
     let (direct, _) = direct_relay_harness();
     // The body's own usage, priced by the middleware, from the event that
     // completes the body.
@@ -1460,10 +1486,7 @@ async fn a_relay_gets_the_speech_usage_the_service_counts() {
         "/v1/audio/speech",
         br#"{"model":"tee/model","input":"hello","voice":"ryan"}"#,
     );
-    let headers = [
-        ("e2ee-model", "tee/model".to_string()),
-        ("e2ee-path", "/v1/audio/speech".to_string()),
-    ];
+    let headers = relay_headers("tee/model", "/v1/audio/speech");
     let (direct, _) = direct_relay_harness();
     for app in [relay_harness().await.app, direct] {
         let (events, opened) = relay_exchange(&app, &inner, &headers).await;
@@ -1548,13 +1571,7 @@ async fn relay_headers_must_match_the_sealed_request() {
     let chat: &[u8] = br#"{"model":"tee/model","messages":[]}"#;
     let cases: [(&[u8], RelayHeaders); 3] = [
         // Another path.
-        (
-            chat,
-            vec![
-                ("e2ee-model", "tee/model".to_string()),
-                ("e2ee-path", "/v1/embeddings".to_string()),
-            ],
-        ),
+        (chat, relay_headers("tee/model", "/v1/embeddings")),
         // The same model spelled differently: compared byte for byte.
         (chat, chat_relay_headers("TEE/model")),
         // No model in the sealed request.
@@ -1579,10 +1596,7 @@ async fn relay_headers_must_match_the_sealed_request() {
         "multipart/form-data; boundary=upload".to_string(),
     ));
     inner.body = upload;
-    let headers = [
-        ("e2ee-model", "tee/other".to_string()),
-        ("e2ee-path", "/v1/audio/transcriptions".to_string()),
-    ];
+    let headers = relay_headers("tee/other", "/v1/audio/transcriptions");
     let (_, opened) = relay_exchange(&h.app, &inner, &headers).await;
     assert_eq!(opened.status, 400);
     assert_eq!(opened.json()["error"]["type"], "e2ee_relay_header_mismatch");
@@ -1627,34 +1641,6 @@ async fn a_relay_request_carries_exactly_one_credential() {
         );
     }
     assert!(h.received.lock().unwrap().is_empty());
-
-    // The non-chunked form cannot carry the relay's stream: refused before
-    // it decrypts.
-    let inner = Inner::post_json("/v1/chat/completions", chat).encode();
-    let (sealed, _) = ohttp::ClientRequest::from_encoded_config_list(&key_list(&h.app).await)
-        .unwrap()
-        .encapsulate(&inner)
-        .unwrap();
-    let response = h
-        .app
-        .clone()
-        .oneshot(
-            Request::post(GATEWAY)
-                .header("host", HOST)
-                .header("content-type", WHOLE)
-                .header("authorization", format!("Bearer {RELAY_KEY}"))
-                .header("e2ee-model", "tee/model")
-                .header("e2ee-path", "/v1/chat/completions")
-                .body(Body::from(sealed))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert!(to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap()
-        .is_empty());
 }
 
 #[tokio::test]
@@ -1699,23 +1685,20 @@ async fn relay_headers_without_an_outer_credential_are_ignored() {
 async fn a_relay_key_reaches_only_the_inference_endpoints() {
     let h = harness();
     let chat = br#"{"model":"tee/model","messages":[]}"#;
-    let relay_path = |path: &str| {
-        vec![
-            ("e2ee-model", "tee/model".to_string()),
-            ("e2ee-path", path.to_string()),
-        ]
-    };
     let cases = [
-        (Inner::new("GET", "/v1/models"), relay_path("/v1/models")),
+        (
+            Inner::new("GET", "/v1/models"),
+            relay_headers("tee/model", "/v1/models"),
+        ),
         // An inference path, but not as a POST.
         (
             Inner::new("GET", "/v1/chat/completions"),
-            relay_path("/v1/chat/completions"),
+            relay_headers("tee/model", "/v1/chat/completions"),
         ),
         // Any query string, even an empty one.
         (
             Inner::post_json("/v1/chat/completions?", chat),
-            relay_path("/v1/chat/completions?"),
+            relay_headers("tee/model", "/v1/chat/completions?"),
         ),
     ];
     for (inner, headers) in cases {
