@@ -1,4 +1,4 @@
-import { Image, View, type ImageAsset } from "nsh";
+import { Image, token, View, type ImageAsset } from "nsh";
 import anthropic from "@lobehub/icons-static-svg/icons/anthropic.svg";
 import bfl from "@lobehub/icons-static-svg/icons/bfl.svg";
 import deepseek from "@lobehub/icons-static-svg/icons/deepseek-color.svg";
@@ -21,9 +21,13 @@ import type { ServiceProvider } from "../../shared/contracts";
 import { Icon } from "./Icon";
 import { icons } from "./icons";
 
-export const providerMarks: Record<ServiceProvider, ImageAsset | undefined> = {
-  phala, redpill, custom: undefined,
+const providerMarks: Record<ServiceProvider, ImageAsset> = {
+  phala, redpill, custom: icons.network,
 };
+
+export function providerMark(provider?: ServiceProvider) {
+  return provider ? providerMarks[provider] : undefined;
+}
 
 /** Use the publisher before the slash, even when a fine-tune names another model. */
 const publishers = new Map<string, ImageAsset>([
@@ -46,8 +50,12 @@ const publishers = new Map<string, ImageAsset>([
   ["z-ai", zai],
 ]);
 
-export function BrandMark(props: { source: ImageAsset }) {
-  return <Image src={props.source} accessibilityElementsHidden class="size-4 shrink-0" style={{ objectFit: "contain" }} />;
+export function BrandMark(props: { source: ImageAsset; large?: boolean; selected?: boolean }) {
+  return <If when={props.source === icons.network} else={
+    <Image src={props.source} accessibilityElementsHidden class={props.large ? "size-6 shrink-0" : "size-4 shrink-0"} style={{ objectFit: "contain" }} />
+  }>
+    <Icon source={icons.network} muted color={props.selected ? token("primary-foreground") : undefined} />
+  </If>;
 }
 
 export function ModelMark(props: { id: string }) {

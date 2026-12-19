@@ -204,19 +204,23 @@ export function Usage(): JSX.Element {
             </Each>
           </View>
         </If>
-        <View class="flex-row flex-wrap items-center justify-center gap-3 pt-1">
-          <View class="w-36">
-            <Select label="Rows per page" value={String(pageSize())} disabled={loading()}
-              options={USAGE_PAGE_SIZES.map((size) => ({ value: String(size), label: String(size) }))}
-              onChange={(value) => { const size = USAGE_PAGE_SIZES.find((entry) => String(entry) === value); if (size) update({ rows: size }); }} />
+        <If when={page()?.items.length || cursors().length > 1}>
+          <View class="flex-row flex-wrap items-center justify-center gap-3 pt-1">
+            <View class="w-36">
+              <Select label="Rows per page" value={String(pageSize())} disabled={loading()}
+                options={USAGE_PAGE_SIZES.map((size) => ({ value: String(size), label: String(size) }))}
+                onChange={(value) => { const size = USAGE_PAGE_SIZES.find((entry) => String(entry) === value); if (size) update({ rows: size }); }} />
+            </View>
+            <View class="flex-row items-center gap-2">
+              <IconButton label="Previous usage page" icon={icons.chevronLeft} disabled={loading() || cursors().length === 1} onPress={() => cursors.update((stack) => stack.slice(0, -1))} />
+              <Text role="status" class="min-w-32 text-center text-sm text-muted-foreground">{position()}</Text>
+              <IconButton label="Next usage page" icon={icons.chevronRight} disabled={loading() || !page()?.nextCursor} onPress={() => {
+                const next = page()?.nextCursor;
+                if (next) cursors.update((stack) => [...stack, next]);
+              }} />
+            </View>
           </View>
-          <IconButton label="Previous usage page" icon={icons.chevronLeft} disabled={loading() || cursors().length === 1} onPress={() => cursors.update((stack) => stack.slice(0, -1))} />
-          <Text role="status" class="min-w-32 text-center text-sm text-muted-foreground">{position()}</Text>
-          <IconButton label="Next usage page" icon={icons.chevronRight} disabled={loading() || !page()?.nextCursor} onPress={() => {
-            const next = page()?.nextCursor;
-            if (next) cursors.update((stack) => [...stack, next]);
-          }} />
-        </View>
+        </If>
       </Card>
       {receipt.view()}
     </View>

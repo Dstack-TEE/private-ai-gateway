@@ -2,15 +2,39 @@ import { signal, Text, View } from "nsh";
 import type { JSX } from "nsh";
 import { Collapsible } from "nsh/base";
 import { api, applyState, capabilities, isWeb, notify, refresh, report, state } from "../session";
-import { Button, Icon, icons, Segmented, PressTarget } from "../ui";
+import { Button, Icon, IconButton, icons, Segmented, PressTarget } from "../ui";
 import type { AboutLink, CliRegistration } from "../../shared/contracts";
-
-/** The product name the desktop shell is packaged with (`src-tauri/tauri.conf.json`). */
-const PRODUCT_NAME = "Private AI Proxy";
 import { parentDirectory } from "../../shared/lib/format";
 import { afterReset, changeChannel, checkForUpdates, checks, ready, restartable, restartToUpdate, statusLabel, updates } from "./update-state";
 import { Code, confirm, failure, Link, List, Notice, operation, Row, SectionTitle } from "./controls";
 
+const PRODUCT_NAME = "Private AI Proxy";
+const confirmingRestart = signal(false);
+
+export function RestartButton(props: { sidebar?: boolean; compact?: boolean }): JSX.Element {
+  async function restart() {
+    const version = updates.info()?.version;
+    if (confirmingRestart() || !restartable() || !version) return;
+    confirmingRestart.set(true);
+    try {
+      if (await confirm({
+        title: "Restart to update?",
+        message: `Version ${version} is ready. Protection will pause during the restart and resume only after fresh verification. In-flight requests may be interrupted.`,
+        confirmLabel: "Restart to Update",
+      })) await restartToUpdate(version);
+    } finally {
+      confirmingRestart.set(false);
+    }
+  }
+  const onPress = () => void restart().catch(report);
+  return <If when={restartable()}>
+    <If when={props.compact} else={
+      <Button label="Restart to Update" variant={props.sidebar ? "outline" : "primary"} icon={props.sidebar ? icons.rotateCw : undefined} disabled={confirmingRestart()} onPress={onPress} />
+    }>
+      <IconButton label="Restart to Update" icon={icons.rotateCw} disabled={confirmingRestart()} onPress={onPress} />
+    </If>
+  </If>;
+}
 
 /** About: the installed version with Check for Updates or Restart to Update, and the project links. */
 export function About(): JSX.Element {
@@ -24,12 +48,6 @@ export function About(): JSX.Element {
     if (!info || info.packageUrl) return undefined;
     return info.upgradeCommands.length ? info.upgradeCommands.join("\n") : info.downloadUrl ?? undefined;
   };
-  const restart = () => ops.run(async () => {
-    const version = updates.info()?.version;
-    if (!restartable() || !version) return;
-    if (!await confirm({ title: "Restart to update?", message: `Version ${version} is ready. Protection will pause during the restart and resume only after fresh verification. In-flight requests may be interrupted.`, confirmLabel: "Restart to Update" })) return;
-    await restartToUpdate(version);
-  });
   const linkError = signal<string | undefined>(undefined);
   return <View>
     <SectionTitle title="About" />
@@ -39,9 +57,7 @@ export function About(): JSX.Element {
         <If when={!restartable() || Boolean(updates.activity())}>
           <Text class="select-text text-sm text-muted-foreground" role="status">{statusLabel()}</Text>
         </If>
-        <If when={restartable()}>
-          <Button label="Restart to Update" variant="primary" disabled={ops.busy()} onPress={() => void restart()} />
-        </If>
+        <RestartButton />
         <If when={!ready() && checks()}>
           <Button label="Check for Updates" disabled={Boolean(updates.activity())} onPress={() => void checkForUpdates()} />
         </If>

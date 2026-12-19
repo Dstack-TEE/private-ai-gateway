@@ -22,6 +22,8 @@ import layoutGrid from "./icons/layout-grid.svg";
 import loaderCircle from "./icons/loader-circle.svg";
 import monitor from "./icons/monitor.svg";
 import moon from "./icons/moon.svg";
+import network from "./icons/network.svg";
+import pencil from "./icons/pencil.svg";
 import plus from "./icons/plus.svg";
 import refreshCw from "./icons/refresh-cw.svg";
 import rotateCw from "./icons/rotate-cw.svg";
@@ -56,6 +58,8 @@ export const icons = {
   loaderCircle,
   monitor,
   moon,
+  network,
+  pencil,
   plus,
   refreshCw,
   rotateCw,

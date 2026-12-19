@@ -1,7 +1,7 @@
 import { View } from "nsh";
 import type { JSX } from "nsh";
 import { capabilities, isWeb, navigate, page, section, setPanel, signOut, state, status, type Destination } from "./session";
-import { Button, providerMarks, SheetContent, SheetFrame } from "./ui";
+import { Button, providerMark, SheetContent, SheetFrame } from "./ui";
 import { serviceHost } from "../shared/lib/format";
 import { activeProfile, profileIsAvailable } from "../shared/lib/protection";
 import { Link, List, Notice, Row, SectionTitle } from "./settings/controls";
@@ -74,7 +74,7 @@ export function Settings(): JSX.Element {
 
     <SectionTitle title="Connections" />
     <List>
-      <Link title="Profiles" mark={providerMarks[activeProfile(state())?.provider ?? "custom"]} description={profileSummary()} disabled={state().protection.phase === "starting"} onPress={() => setPanel("profiles")} />
+      <Link title="Profiles" mark={providerMark(activeProfile(state())?.provider)} description={profileSummary()} disabled={state().protection.phase === "starting"} onPress={() => setPanel("profiles")} />
       <Link title="Local API" description="Listener and client access" onPress={() => setPanel("local-api")} />
       <If when={capabilities.webUi}>
         <Link title="Web UI" description={webUiSummary(state().webUi)} onPress={() => setPanel("web-ui")} />

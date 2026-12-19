@@ -1,16 +1,35 @@
 // A usage record's row and its receipt: the evidence the verifier recorded and
 // the signed receipt document, as the React renderer's `UsageProofDialog`.
-import { resource, Scroll, signal, Text, View, type JSX } from "nsh";
+import { computed, resource, Scroll, signal, Text, View, type JSX } from "nsh";
 import type { RequestActivity } from "../../shared/contracts";
 import { api } from "../session";
 import { agentName, currency, formatAudioDuration, formatDay, formatMoney, formatTimestamp, hasMediaUsage, isStreamCancelled, outcomeOf, usageParts, usageTokens } from "./format";
 import { Detail, IconButton, icons, ModelMark, Sheet, StateLabel, TONE_TEXT, Value, PressTarget } from "../ui";
 import { useCopy } from "./use-copy";
 
+function usageRows(activity: RequestActivity) {
+  const showTokens = !hasMediaUsage(activity) || Boolean(usageTokens(activity));
+  const missing = !activity.leftDevice || activity.path === "/v1/messages/count_tokens" ? "Not applicable" : "Unavailable";
+  const { imageCount, audioSeconds, speechCharacters, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd } = activity;
+  const rows: [string, string][] = [];
+  if (imageCount !== undefined) rows.push(["Images", imageCount.toLocaleString()]);
+  if (audioSeconds !== undefined) rows.push(["Audio", formatAudioDuration(audioSeconds)]);
+  if (speechCharacters !== undefined) rows.push(["Characters", speechCharacters.toLocaleString()]);
+  // A media request's zero token counts are left out, as on the RedPill web.
+  if (showTokens) {
+    rows.push(["Input tokens", inputTokens?.toLocaleString() ?? missing]);
+    rows.push(["Output tokens", outputTokens?.toLocaleString() ?? missing]);
+  }
+  if (cacheReadTokens !== undefined) rows.push(["Cache read", cacheReadTokens.toLocaleString()]);
+  if (cacheWriteTokens !== undefined) rows.push(["Cache write", cacheWriteTokens.toLocaleString()]);
+  if (costUsd !== undefined) rows.push(["Cost", currency(costUsd)]);
+  return rows;
+}
+
 /** One request: client, outcome, model, usage, cost and time. Pressing it opens the receipt. */
 export function UsageRow(props: { activity: RequestActivity; onOpen: () => void }): JSX.Element {
   const outcome = () => outcomeOf(props.activity);
-  const usage = () => usageParts(props.activity)[0];
+  const usage = computed(() => usageParts(props.activity));
   const at = () => props.activity.at * 1_000;
   return (
     <PressTarget
@@ -25,12 +44,21 @@ export function UsageRow(props: { activity: RequestActivity; onOpen: () => void 
             <Text class="text-sm font-medium text-foreground">{agentName(props.activity.agent)}</Text>
             <StateLabel tone={outcome().tone} text={outcome().label} />
           </View>
-          <Text class="truncate font-mono text-xs text-muted-foreground">{props.activity.model ?? props.activity.path}</Text>
+          <Text class="truncate font-mono text-xs text-muted-foreground" tooltip={props.activity.model ?? props.activity.path}>{props.activity.model ?? props.activity.path}</Text>
         </View>
       </View>
-      <View class="ml-auto flex-row items-center gap-3">
-        <Figure value={usage()?.value ?? "—"} unit={usage()?.unit ?? "tokens"} />
-        <View class="max-sm:hidden"><Figure value={props.activity.costUsd === undefined ? "—" : formatMoney(props.activity.costUsd)} unit="cost" /></View>
+      <View class="ml-auto max-w-full flex-row flex-wrap items-center justify-end gap-3">
+        <View class="items-end gap-1" tooltip={usageRows(props.activity).map(([label, value]) => `${label}: ${value}`).join("\n")}>
+          <If when={!usage().length}><Figure value="—" unit="tokens" /></If>
+          <Each of={usage()} key={(part) => part.unit}>
+            {(part) => <If when={usage().length > 1} else={<Figure value={part().value} unit={part().unit} />}>
+              <Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>
+                <Text class="font-medium text-foreground">{part().value}</Text>{` ${part().unit}`}
+              </Text>
+            </If>}
+          </Each>
+        </View>
+        <Figure value={props.activity.costUsd === undefined ? "—" : formatMoney(props.activity.costUsd)} unit="cost" />
         <View class="w-16 items-end">
           <Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>{formatDay(at())}</Text>
           <Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>{formatTimestamp(at())}</Text>
@@ -42,8 +70,8 @@ export function UsageRow(props: { activity: RequestActivity; onOpen: () => void 
 
 function Figure(props: { value: string; unit: string }): JSX.Element {
   return (
-    <View class="w-18 items-end">
-      <Text class="truncate text-sm font-medium text-foreground" style={{ fontVariant: ["tabular-nums"] }}>{props.value}</Text>
+    <View class="min-w-18 items-end">
+      <Text class="text-sm font-medium text-foreground" style={{ fontVariant: ["tabular-nums"] }}>{props.value}</Text>
       <Text class="text-xs text-muted-foreground">{props.unit}</Text>
     </View>
   );
@@ -104,24 +132,6 @@ function Evidence(props: { activity: RequestActivity }): JSX.Element {
     a().localPolicyApplied ? "The verifier applied its routing policy before sending; the receipt binds those bytes." : undefined,
     a().rewritten ? "The service rewrote the request before inference; the receipt records it." : undefined,
   ].filter(Boolean).join(" ");
-  const showTokens = () => !hasMediaUsage(a()) || Boolean(usageTokens(a()));
-  const missing = () => !a().leftDevice || a().path === "/v1/messages/count_tokens" ? "Not applicable" : "Unavailable";
-  const usageRows = () => {
-    const { imageCount, audioSeconds, speechCharacters, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd } = a();
-    const rows: [string, string][] = [];
-    if (imageCount !== undefined) rows.push(["Images", imageCount.toLocaleString()]);
-    if (audioSeconds !== undefined) rows.push(["Audio", formatAudioDuration(audioSeconds)]);
-    if (speechCharacters !== undefined) rows.push(["Characters", speechCharacters.toLocaleString()]);
-    // A media request's zero token counts are left out, as on the RedPill web.
-    if (showTokens()) {
-      rows.push(["Input tokens", inputTokens?.toLocaleString() ?? missing()]);
-      rows.push(["Output tokens", outputTokens?.toLocaleString() ?? missing()]);
-    }
-    if (cacheReadTokens !== undefined) rows.push(["Cache read", cacheReadTokens.toLocaleString()]);
-    if (cacheWriteTokens !== undefined) rows.push(["Cache write", cacheWriteTokens.toLocaleString()]);
-    if (costUsd !== undefined) rows.push(["Cost", currency(costUsd)]);
-    return rows;
-  };
   const detailIsPlain = () => a().leftDevice && [402, 403, 429].includes(a().status);
   return (
     <View class="gap-4">
@@ -150,7 +160,7 @@ function Evidence(props: { activity: RequestActivity }): JSX.Element {
         </Detail>
         <Detail term="Usage">
           <View class="gap-1.5">
-            <Each of={usageRows()} key="index">
+            <Each of={usageRows(a())} key="index">
               {(row) => (
                 <View class="flex-row justify-between gap-4">
                   <Text class="text-sm text-muted-foreground">{row()[0]}</Text>

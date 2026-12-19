@@ -1,7 +1,7 @@
 import { cleanup, computed, effect, linkedSignal, resource, signal, Text, untracked, View } from "nsh";
 import type { JSX } from "nsh";
 import { api, applyState, capabilities, isWeb, notify, refresh, report, section, state } from "../session";
-import { BrandMark, providerMarks, Button, SheetContent, SheetFrame, Field, Muted, Segmented, Select, PressTarget } from "../ui";
+import { BrandMark, providerMark, Button, Icon, IconButton, icons, SheetContent, SheetFrame, Field, Muted, Segmented, Select, PressTarget } from "../ui";
 import {
   DEFAULT_SERVICE_PROVIDER, SERVICE_PROVIDERS,
   type AccountBalanceTarget, type AccountFunding, type AccountLoginDetails, type AppState, type ConfidentialProfile,
@@ -12,7 +12,7 @@ import { countOf, formatMoney, serviceHost } from "../../shared/lib/format";
 import { activeProfile, profileIsAvailable } from "../../shared/lib/protection";
 import { confirm, failure, Notice, operation, Row, Toggle } from "./controls";
 
-const PROVIDERS = Object.values(SERVICE_PROVIDERS).map((provider) => ({ value: provider.id, label: provider.label, mark: providerMarks[provider.id] }));
+const PROVIDERS = Object.values(SERVICE_PROVIDERS).map((provider) => ({ value: provider.id, label: provider.label, mark: providerMark(provider.id) }));
 
 function connectionRequirement(profile: Pick<ConfidentialProfile, "provider">): string {
   const provider = SERVICE_PROVIDERS[profile.provider];
@@ -49,8 +49,12 @@ export function Profiles(props: { onClose: () => void }): JSX.Element {
   const message = signal<string | undefined>(undefined);
   const busy = () => state().status === "verifying" || ops.busy();
 
+  // A delayed activation or save must not dismiss a sheet opened afterwards.
+  let disposed = false;
+  cleanup(() => { disposed = true; });
+  const close = () => { if (!disposed) props.onClose(); };
   const select = (profile: ConfidentialProfile) => {
-    if (profile.id === state().activeProfileId) return;
+    if (profile.id === state().activeProfileId) return close();
     // Protection restarts on the profile it switches to, which needs a credential first.
     if (state().sessionActive && !profile.credentialSaved) {
       editing.set({ profileId: profile.id });
@@ -59,6 +63,7 @@ export function Profiles(props: { onClose: () => void }): JSX.Element {
     void ops.run(async () => {
       await applyState(api.activateProfile(profile.id));
       notify(`Using ${profile.name}`);
+      close();
     });
   };
   const importProfiles = () => ops.run(async () => {
@@ -104,13 +109,14 @@ export function Profiles(props: { onClose: () => void }): JSX.Element {
                 disabled={busy()}
                 onPress={() => select(profile())}
               >
-                <If when={providerMarks[profile().provider]}>{(mark) => <BrandMark source={mark()} />}</If>
+                <If when={providerMark(profile().provider)}>{(mark) => <BrandMark large source={mark()} />}</If>
                 <View class="min-w-0 flex-1 gap-0.5">
-                  <Text class="text-sm font-semibold text-card-foreground">{`${profile().id === state().activeProfileId ? "● " : ""}${profile().name}`}</Text>
-                  <Text class="text-xs text-muted-foreground">{`${SERVICE_PROVIDERS[profile().provider].label} · ${serviceHost(profile().remoteUrl)} · ${profileIsAvailable(profile(), state()) ? "Ready" : connectionRequirement(profile())}`}</Text>
+                  <Text class="text-sm font-semibold text-card-foreground">{profile().name}</Text>
+                  <Text class="text-xs text-muted-foreground">{`${serviceHost(profile().remoteUrl)} · ${profileIsAvailable(profile(), state()) ? "Ready" : connectionRequirement(profile())}`}</Text>
                 </View>
+                <If when={profile().id === state().activeProfileId}><Icon source={icons.check} /></If>
               </PressTarget>
-              <Button label="Edit" disabled={busy()} onPress={() => editing.set({ profileId: profile().id })} />
+              <IconButton ghost size="sm" icon={icons.pencil} label={`Edit ${profile().name}`} disabled={busy()} onPress={() => editing.set({ profileId: profile().id })} />
             </View>}
           </Each>
         </View>
@@ -122,7 +128,10 @@ export function Profiles(props: { onClose: () => void }): JSX.Element {
         profile={state().profiles.find((profile) => profile.id === open().profileId)}
         isNew={open().profileId === undefined}
         startAfterSave={open().startAfterSave ?? false}
-        onClose={() => editing.set(null)}
+        onClose={() => {
+          if (section() === "profile-setup" && open().startAfterSave) close();
+          else editing.set(null);
+        }}
       />}
     </If>
   </SheetFrame>;
@@ -238,6 +247,7 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
   };
   const savedAuth = () => original?.auth.kind === "oauth" ? original.auth : undefined;
   const authorized = () => account.details()?.auth.kind === "oauth" ? account.details() : undefined;
+  const hasCredential = () => Boolean(authorized() || savedCredentialApplies() || (method() === "apiKey" && apiKey().trim()));
   const redpillLogin = () => draft().provider === "redpill" && Boolean(authorized());
   const chosenFunding = () => funding() ?? savedAuth()?.funding ?? (balance()?.usedPercent != null ? "subscription" : "credits");
   /** The saved account's workspaces, to choose another one, which needs a new sign-in. */
@@ -396,7 +406,7 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
         <Button label="Cancel" disabled={ops.busy()} onPress={() => void close()} />
         <If when={!(method() === "account" && provider().accountLogin && !authorized() && !(savedCredentialApplies() && savedAuth()))}>
           <Button label={ops.busy() || frozen() ? "Saving…" : "Save"} variant="primary"
-            disabled={working() || frozen() || !draft().name.trim() || !draft().remoteUrl.trim() || needsWorkspace()}
+            disabled={working() || frozen() || !draft().name.trim() || !draft().remoteUrl.trim() || needsWorkspace() || !hasCredential()}
             onPress={() => void save()} />
         </If>
       </View>
@@ -444,7 +454,7 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
   /** The signed-in or saved account, with its workspace, balance and billing method; or the sign-in button. */
   function AccountSummary(): JSX.Element {
     return <If when={accountName()} else={
-      <Button label={`Sign In to ${provider().label}`} variant="primary" disabled={working() || frozen() || !draft().name.trim()} onPress={() => void signIn()} />
+      <Button label={`Sign In to ${provider().label}`} mark={providerMark(draft().provider)} variant="primary" disabled={working() || frozen() || !draft().name.trim()} onPress={() => void signIn()} />
     }>
       {(name) => <View class="gap-2">
         <View>

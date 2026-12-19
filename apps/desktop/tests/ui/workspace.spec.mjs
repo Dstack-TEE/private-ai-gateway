@@ -38,6 +38,7 @@ test("workspace dialogs retain the originating page and its filters", async ({ p
   const button = (name) => page.getByRole("button", { name, exact: true });
   const dialog = page.getByRole("dialog");
   await page.goto("https://pap.test/");
+  await expect(page).toHaveTitle("Overview · Private AI Proxy");
   await button("Privacy verification").click();
   await expect(dialog).toHaveAccessibleName("Privacy verification");
   await expect(page).toHaveURL("https://pap.test/?section=privacy");
@@ -62,8 +63,10 @@ test("workspace dialogs retain the originating page and its filters", async ({ p
   await page.goBack();
   await expect(page).toHaveURL("https://pap.test/settings");
   await expect(dialog).toHaveCount(0);
+  await expect(page).toHaveTitle("Settings · Private AI Proxy");
   await page.goForward();
   await expect(page).toHaveURL("https://pap.test/usage");
+  await expect(page).toHaveTitle("Usage · Private AI Proxy");
 
   const usage = "https://pap.test/usage?range=30d&rows=50";
   await page.goto(usage);
@@ -188,6 +191,24 @@ test("changing pages resets scroll and keeps every model filter reachable on a p
   await expect(page).toHaveURL("https://pap.test/settings");
 });
 
+test("narrow usage rows show media, tokens and cost together", async ({ page }) => {
+  await serveApp(page);
+  const item = {
+    id: "mixed", agent: "codex", model: "example/mixed", path: "/v1/chat/completions", method: "POST",
+    at: 1797418581, leftDevice: true, status: 200, imageCount: 2, inputTokens: 60, outputTokens: 30, costUsd: 0.29,
+  };
+  await page.route("**/api/rpc/query_usage", (route) => route.fulfill({ json: { result: {
+    items: [item], nextCursor: null, summary: { ...LOADING_STATE.sessionUsage, requests: 1 }, series: [], modelSeries: [], agents: [], models: [],
+  } } }));
+  await page.setViewportSize({ width: 390, height: 650 });
+  await page.goto("https://pap.test/usage");
+  const row = page.getByRole("button", { name: /View receipt/ });
+  await row.scrollIntoViewIfNeeded();
+  for (const text of ["2", "images", "90", "tokens", "$0.29"]) {
+    await expect(row.getByText(text, { exact: true })).toBeInViewport({ ratio: 1 });
+  }
+});
+
 test("Usage applies complete dates and hides old totals when a new query fails", async ({ page }) => {
   await serveApp(page);
   const initial = "https://pap.test/usage?from=2024-03-03&to=2024-03-04";
@@ -268,7 +289,7 @@ test("profile editing uses one sheet with its own title and actions", async ({ p
   const sheet = page.getByRole("dialog");
   const button = (name) => sheet.getByRole("button", { name, exact: true });
   await page.getByRole("button", { name: "Profiles", exact: true }).click();
-  await button("Edit").click();
+  await button("Edit Work").click();
   await expect(sheet).toHaveAccessibleName("Edit profile");
   await expect(sheet.getByRole("heading")).toHaveCount(1);
   await expect(button("Done")).toHaveCount(0);
@@ -276,12 +297,37 @@ test("profile editing uses one sheet with its own title and actions", async ({ p
   await expect(sheet.getByRole("radio", { name: "Phala" })).toBeChecked();
   await button("Cancel").click();
   await expect(sheet).toHaveAccessibleName("Profiles");
+  await button("Use Work").click();
+  await expect(sheet).toHaveCount(0);
+  await page.getByRole("button", { name: "Profiles", exact: true }).click();
   await button("Add Profile…").click();
   await expect(sheet).toHaveAccessibleName("New profile");
   await expect(button("Delete Profile")).toHaveCount(0);
   await page.goBack();
   await expect(sheet).toHaveCount(0);
   await expect(page).toHaveURL("https://pap.test/settings");
+});
+
+test("a delayed profile switch cannot close the next sheet", async ({ page }) => {
+  const profiles = ["Work", "Home"].map((name) => ({
+    id: name, name, provider: "phala", remoteUrl: "https://example.test", auth: { kind: "apiKey" }, credentialSaved: true,
+  }));
+  await serveApp(page, { profiles, activeProfileId: "Work" });
+  const activation = Promise.withResolvers();
+  await page.route("**/api/rpc/activate_profile", async (route) => {
+    await activation.promise;
+    await route.fulfill({ json: { result: { ...LOADING_STATE, backendConnected: true, sequence: 1, profiles, activeProfileId: "Home" } } });
+  });
+  await page.goto("https://pap.test/settings?section=profiles");
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  await button("Use Home").click();
+  await button("Close").click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await button("Local API").click();
+  await expect(page.getByRole("dialog")).toHaveAccessibleName("Local API settings");
+  activation.resolve();
+  await expect(page.getByText("Using Home", { exact: true })).toBeAttached();
+  await expect(page.getByRole("dialog")).toHaveAccessibleName("Local API settings");
 });
 
 test("profile imports reject unexpected fields before offering to send them to the service", async ({ page }) => {
@@ -315,12 +361,18 @@ test("first profile starts with the saved endpoint before the event stream catch
     return route.fulfill({ json: { result: { ...saved, sequence: 2 } } });
   });
   await page.goto("https://pap.test/");
-  await page.getByRole("button", { name: "Add Profile…", exact: true }).click();
+  const addProfile = page.getByRole("button", { name: "Add Profile…", exact: true });
+  await addProfile.click();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await addProfile.click();
   await page.getByRole("radio", { name: "API key", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
   await page.getByPlaceholder("Paste your RedPill API key").fill("test-credential");
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect.poll(() => started).toEqual(config);
-  await expect(page.getByRole("button", { name: "Use RedPill" })).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Profiles: RedPill" })).toBeVisible();
 });
 
 test("copy writes the token to the focused browser clipboard while keeping it masked", async ({ browserName, context, page }) => {

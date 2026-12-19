@@ -1,4 +1,5 @@
-import { cleanup, colorScheme, effect, Image, keymap, mount, Scroll, type JSX, signal, Text, untracked, View, windowSize } from "nsh";
+import { cleanup, colorScheme, effect, Image, keymap, mount, platform, Scroll, type JSX, signal, Text, untracked, View, windowSize } from "nsh";
+import { Head } from "nsh/web";
 import { Application, currentWindow, titleBar, Window } from "nsh/desktop";
 import lightIcon from "./assets/app-icon-light.png";
 import darkIcon from "./assets/app-icon-dark.png";
@@ -13,6 +14,7 @@ import { Overview } from "./Overview";
 import { Models } from "./Models";
 import { Agents } from "./Agents";
 import { Usage } from "./Usage";
+import { RestartButton } from "./settings/Updates";
 import { checkForUpdates, checks, startUpdates } from "./settings/update-state";
 import { createMenuNavigation, Settings, WorkspaceDialog } from "./Settings";
 
@@ -21,18 +23,20 @@ const sidebarWidth = () => {
   const width = windowSize().width;
   if (width <= 440) return 56;
   if (width <= 620) return 68;
-  return width <= 780 ? 184 : 200;
+  return width <= 780 ? 154 : 196;
 };
 
 const navigationIcons = { overview: icons.layoutGrid, agents: icons.bot, usage: icons.chartNoAxesColumn, models: icons.boxes, settings: icons.settings };
 
+const appIcon = () => platform.os === "macos" && colorScheme() === "dark" ? darkIcon : lightIcon;
+
 function Brand() {
   return (
-    <View class="h-[38px] flex-row items-center gap-2" classList={{ "justify-center": compact() }}>
-      <Image src={colorScheme() === "dark" ? darkIcon : lightIcon} class="size-8" />
+    <View class="min-h-[38px] flex-row items-center gap-2" classList={{ "justify-center": compact() }}>
+      <Image src={appIcon()} class="size-9" />
       <If when={!compact()}>
         <View class="flex-1 gap-0.5">
-          <Text class="text-sm font-semibold text-foreground">Private AI Proxy</Text>
+          <Text class="text-sm font-semibold text-foreground max-[780px]:text-xs">Private AI Proxy</Text>
           <Text class="text-xs text-muted-foreground">by dstack TEE</Text>
         </View>
       </If>
@@ -59,7 +63,7 @@ function Login() {
     <View class="flex-1 items-center justify-center px-5">
       <View class="w-full max-w-sm gap-7 rounded-(--radius-card) border border-border bg-card p-6 shadow-sm">
         <View class="gap-3">
-          <Image src={colorScheme() === "dark" ? darkIcon : lightIcon} class="size-10" />
+          <Image src={appIcon()} class="size-10" />
           <Text class="text-lg font-medium text-foreground">Sign in to Private AI Proxy</Text>
           <Muted text="Enter the web UI password." />
         </View>
@@ -74,7 +78,7 @@ function Login() {
 function Navigation() {
   return (
     <View style={{ width: sidebarWidth() }} class="gap-0.5 border-r border-sidebar-border bg-sidebar px-2">
-      <View desktop={{ windowDrag: true }} class="mb-3 px-1.5" style={{ paddingTop: titleBar().left > 0 ? titleBar().height : 12 }}>
+      <View desktop={{ windowDrag: true }} class="mb-5 px-1.5" style={{ paddingTop: titleBar().left > 0 ? titleBar().height : 12 }}>
         <Brand />
       </View>
       <Each of={pages}>{(item) => (
@@ -85,6 +89,9 @@ function Navigation() {
           <If when={!compact()}><Text class="text-sm text-foreground" classList={{ "font-semibold": page() === item() }}>{titles[item()]}</Text></If>
         </PressTarget>
       )}</Each>
+      <View class="mt-auto items-center pb-3">
+        <RestartButton sidebar compact={windowSize().width <= 780} />
+      </View>
     </View>
   );
 }
@@ -92,7 +99,7 @@ function Navigation() {
 function PageContent(props: { children: JSX.Element }) {
   return (
     <Scroll class="flex-1">
-      <View class="gap-4 px-3 py-4 md:px-5">
+      <View class="gap-4 px-3 py-4 md:px-6">
         <If when={backendUnavailable()}>
           <Card title="Background service unavailable">
             <Muted text={state().error ?? "Reconnect to refresh the proxy status."} />
@@ -121,10 +128,11 @@ function Workspace() {
   }
   return (
     <View class="flex-1 flex-row">
+      <Head title={`${titles[page()]} · Private AI Proxy`} />
       <Navigation />
       <View class="flex-1 bg-background">
-        <View desktop={{ windowDrag: true }} class="border-b border-border" style={{ height: titleBar().height || 48, paddingRight: titleBar().right }}>
-          <View class="flex-1 flex-row items-center justify-between gap-2 px-3 md:px-5">
+        <View desktop={{ windowDrag: true }} class="pt-2" style={{ height: Math.max(56, titleBar().height), paddingRight: titleBar().right }}>
+          <View class="flex-1 flex-row items-center justify-between gap-2 px-3 md:px-6">
             <Text role="header" class="text-(length:--text-title) font-semibold text-foreground">{titles[page()]}</Text>
             <If when={page() !== "overview"}><ProtectionStatus /></If>
           </View>

@@ -71,18 +71,20 @@ function ModelRow(props: { model: ModelSummary; columns: ModelColumn[]; copied: 
                   : <View tooltip={`Will be deprecated on ${formatCalendarDate(state().date)}`}><StateLabel tone="warning" text="Deprecating" /></View>}
               </If>
             </View>
-            <Text class="truncate font-mono text-xs text-muted-foreground">{props.model.id}</Text>
+            <Text class="truncate font-mono text-xs text-muted-foreground" tooltip={props.model.id}>{props.model.id}</Text>
           </View>
         </PressTarget>
         <IconButton ghost size="xs" label={`Copy ${props.model.id}`} icon={props.copied ? icons.check : icons.copy} onPress={props.onCopy} />
       </TableCell>
       <Each of={props.columns} key={(column) => column.label}>
         {(column) => (
-          <TableCell class={`${FIGURE} items-end @max-[420px]/models:flex-row @max-[420px]/models:items-center @max-[420px]/models:gap-1 ${column().secondary ? SECONDARY : ""}`}>
-            <Text class="hidden text-xs text-muted-foreground @max-[420px]/models:flex">{column().label}</Text>
-            <Text class={column().value(props.model) ? "text-right text-sm text-foreground" : "text-right text-sm text-muted-foreground/60"} style={{ fontVariant: ["tabular-nums"] }}>
-              {column().value(props.model) ?? "—"}
-            </Text>
+          <TableCell class={`${FIGURE} ${column().secondary ? SECONDARY : ""}`}>
+            <View onPress={props.onOpen} focusable={false} class="items-end @max-[420px]/models:flex-row @max-[420px]/models:items-center @max-[420px]/models:gap-1">
+              <Text class="hidden text-xs text-muted-foreground @max-[420px]/models:flex">{column().label}</Text>
+              <Text class={column().value(props.model) ? "text-right text-sm text-foreground" : "text-right text-sm text-muted-foreground/60"} style={{ fontVariant: ["tabular-nums"] }}>
+                {column().value(props.model) ?? "—"}
+              </Text>
+            </View>
           </TableCell>
         )}
       </Each>

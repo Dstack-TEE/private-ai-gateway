@@ -32,9 +32,10 @@ export function Segmented<T extends string>(props: SelectionProps<T>): JSX.Eleme
             onChange={() => {
               if (props.value !== option().value) props.onChange(option().value);
             }}
-            class="min-h-7 flex-row items-center gap-1.5 justify-center rounded-(--radius-control) px-3 hover:bg-border checked:bg-primary checked:shadow-sm focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+            class="min-h-7 flex-row items-center gap-1.5 justify-center rounded-(--radius-control) px-3 checked:bg-primary checked:shadow-sm focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+            classList={{ "hover:bg-border": props.value !== option().value }}
           >
-            <If when={option().mark}>{(mark) => <BrandMark source={mark()} />}</If>
+            <If when={option().mark}>{(mark) => <BrandMark source={mark()} selected={props.value === option().value} />}</If>
             <If when={option().icon} else={
               <Text class="text-sm text-muted-foreground" classList={{ "text-primary-foreground": props.value === option().value }}>{option().label}</Text>
             }>

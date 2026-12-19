@@ -5,7 +5,7 @@ import { modelColumns } from "./pages/models";
 import { Window } from "nsh/desktop";
 import {
   Badge, BrandMark, Button, Card, CardHeader, Detail, Divider, Empty, Field, IconButton, icons, Label,
-  Muted, providerMarks, Section, Segmented, Select, Sheet, StateLabel, Stat, Switch, Value,
+  Muted, providerMark, Section, Segmented, Select, Sheet, StateLabel, Stat, Switch, Value,
 } from "./ui";
 
 const example: ModelSummary = {
@@ -55,7 +55,7 @@ function Preview() {
           <CardHeader title="Connection" action={<Switch label="Enable connection" checked={enabled()} onToggle={enabled.set} />} />
           <Field label="Profile name" value={name()} onChange={name.set} placeholder="Enter a name" />
           <Select label="Provider" value={provider()} renderMark={(id) => {
-            const mark = id === "phala" || id === "redpill" ? providerMarks[id] : undefined;
+            const mark = id === "phala" || id === "redpill" || id === "custom" ? providerMark(id) : undefined;
             return mark && <BrandMark source={mark} />;
           }} options={[
             { value: "redpill", label: "RedPill" }, { value: "phala", label: "Phala" }, { value: "custom", label: "Custom" },

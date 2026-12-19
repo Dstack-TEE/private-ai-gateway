@@ -1,7 +1,7 @@
 import { cleanup, computed, resource, signal, Text, View, type JSX } from "nsh";
 import type { AccountBalance, AppState, ConfidentialProfile } from "../shared/contracts";
 import { api, startBackend, startingBackend, capabilities, navigate, report, setPanel, state } from "./session";
-import { Button, providerMarks, Card, CardHeader, Divider, Empty, IconButton, icons, Muted, Stat, StateLabel, SURFACE, PressTarget } from "./ui";
+import { Button, providerMark, Card, CardHeader, Divider, Empty, Icon, IconButton, icons, Muted, Stat, StateLabel, SURFACE, PressTarget } from "./ui";
 import { clientKeyView } from "./client-key";
 import { maskClientKey } from "../shared/lib/format";
 import { useCopy } from "./pages/use-copy";
@@ -167,7 +167,7 @@ function StatusCard(): JSX.Element {
                 <Button
                   label={profile()?.name ?? "Add Profile…"}
                   accessibilityLabel={profile() ? `Profiles: ${profile()?.name ?? ""}` : "Add Profile…"}
-                  mark={providerMarks[profile()?.provider ?? "custom"]}
+                  mark={providerMark(profile()?.provider)}
                   icon={profile() ? undefined : icons.plus}
                   trailingIcon={profile() ? icons.chevronDown : undefined}
                   onPress={() => setPanel(profile() ? "profiles" : "profile-setup")}
@@ -272,7 +272,13 @@ function CopyRow(props: { title: string; value?: string; shown?: string; copied:
         onPress={() => { if (props.value) props.onCopy(props.value); }}
         class="min-w-0 flex-1 gap-0.5 rounded-lg"
       >
-        <Text class="text-xs text-muted-foreground">{props.copied ? `${props.title} · Copied` : props.title}</Text>
+        <View class="flex-row items-center gap-1.5">
+          <Text class="text-xs text-muted-foreground">{props.title}</Text>
+          <If when={props.value}>
+            <Icon source={props.copied ? icons.check : icons.copy} size={12} muted />
+            <If when={props.copied}><Text role="status" class="text-xs text-muted-foreground">Copied</Text></If>
+          </If>
+        </View>
         <Text class="font-mono text-sm text-foreground">{props.shown ?? "Unavailable"}</Text>
       </PressTarget>
       {props.children}
