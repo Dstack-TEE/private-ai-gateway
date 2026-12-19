@@ -631,7 +631,7 @@ The response is the event stream of
 | Member | Meaning |
 | --- | --- |
 | `request_id` | The sealed response's [request id](#error-handling), the id the gateway logs and bills the request under. |
-| `usage` | The cumulative usage the client has received so far, read from the stream's events or, once complete, the JSON body. A Messages stream's usage combines its `message_start` and latest `message_delta`. Audio speech gives the input's characters, `{"type": "characters", "characters": 5}`, once the response succeeds. In middleware mode it includes `cost` when the route is priced, and it is what the control plane bills. |
+| `usage` | The cumulative usage the client has received so far, read from the stream's events or, once complete, the JSON body. A Messages stream's usage combines its `message_start` and latest `message_delta`. In middleware mode token usage includes `cost` when the route is priced, and it is what the control plane bills. Audio speech reports the characters the service counts in the input, `{"type": "characters", "characters": 5}`, once the response succeeds. |
 | `error` | An error response gives its own error's `type` and `code`, and the `date` problem its problem type. In middleware mode, a failure inside a `200` response, such as a broken stream, gives the error type of the recorded status and the failure class as `code`, for example `{"type": "upstream_error", "code": "upstream_transport"}`. |
 
 ## Legacy compatibility endpoints
