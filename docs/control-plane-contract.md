@@ -621,6 +621,8 @@ path and query string:
 | `GET /v1/models` | `GET /models` |
 | `GET /v1/models/providers/acme?zdr=true` | `GET /models/providers/acme?zdr=true` |
 | `GET /v1/embeddings/models` | `GET /embeddings/models` |
+| `GET /v1/providers` | `GET /providers` |
+| `GET /v1/endpoints/zdr` | `GET /endpoints/zdr` |
 
 When the request carries a bearer key, the gateway sends its lowercase
 SHA-256 hex, the same value as the consult's `apiKeyHash`, in the

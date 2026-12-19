@@ -519,6 +519,8 @@ See [Tinfoil verification](providers/tinfoil/verification.md#channel-binding-and
 | `GET /v1/models` | Returns the configured model-router catalog. | Relays `/models` and the query string to the control plane. |
 | `GET /v1/models/{subpath}` | `404` | Relays `/models/{subpath}` and the query string to the control plane. |
 | `GET /v1/embeddings/models` | `404` | Relays `/embeddings/models` and the query string to the control plane. |
+| `GET /v1/providers` | `404` | Relays `/providers` and the query string to the control plane. |
+| `GET /v1/endpoints/zdr` | `404` | Relays `/endpoints/zdr` and the query string to the control plane. |
 
 On a [TEE-only hostname](configuration-reference.md#tee-only-hostnames), the
 catalog lists only TEE models. Direct mode keeps the models whose configured
