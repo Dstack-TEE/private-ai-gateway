@@ -350,7 +350,7 @@ data: {"chunk":"<base64>","usage":{...},"final":true}
 | `chunk` | every | Base64 of the next bytes of the sealed chunked response. The first event's chunk begins with the response nonce. Each event carries one sealed chunk with its length prefix. |
 | `status` | first | The sealed response's HTTP status. |
 | `request_id` | first | The request id the sealed response carries (§4), for reconciliation and support. |
-| `usage` | once known | The usage the client receives, with `cost` when the request is priced: the endpoint's own cumulative `usage` object (Chat Completions, Responses, or Messages format), as the response last reported it. Its token counts are the ones the service bills. An endpoint whose response carries no usage gives the usage the service records for the request: for speech, the input's characters. |
+| `usage` | once known | The usage the client receives: the endpoint's own cumulative `usage` object (Chat Completions, Responses, or Messages format), as the response last reported it. Its token counts are the ones the service bills, and it carries `cost` when the request is priced. An endpoint whose response carries no usage gives the usage the service counts for the request: for speech, the input's characters. |
 | `error` | when the request fails | `{"type": ..., "code": ...}` from the service's error classification. The message stays sealed. An error response (status 400 or above) always gives one. A failure inside a `200`, such as a stream that breaks or a Responses `status: "failed"`, gives one only on a gateway with a control plane. |
 | `final` | last | `true` on the event that carries the final chunk. |
 
