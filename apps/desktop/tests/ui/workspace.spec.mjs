@@ -598,3 +598,96 @@ test("closing the editor cancels delayed login and balance work", async ({ page 
   expect(polls).toBe(1);
   expect(saves).toBe(0);
 });
+
+test("a narrow window keeps the profile, protection and agent actions separate", async ({ page }) => {
+  const name = "Production workspace with a very long profile name";
+  await serveApp(page, {
+    profiles: [{ id: "work", name, provider: "phala", remoteUrl: "https://example.test", auth: { kind: "apiKey" } }],
+    activeProfileId: "work",
+    protection: { phase: "stopped", title: "Not protected", tone: "neutral", action: { operation: "setUpProfile", enabled: true, label: "Edit Profile…" } },
+  });
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto("https://pap.test/");
+  const profile = button("Profiles: " + name);
+  await expect(profile).toBeInViewport({ ratio: 1 });
+  await expect(profile.getByText(/^Production/)).toBeInViewport({ ratio: 1 });
+  await button("Privacy verification").click();
+  await button("Done").click();
+  await button("Agents").click();
+  await expect(button("Edit Profile…")).toBeInViewport({ ratio: 1 });
+  const website = await button("DeepSeek Harness website").boundingBox();
+  const agent = await page.getByText("DeepSeek Harness", { exact: true }).boundingBox();
+  expect(agent.x + agent.width).toBeLessThanOrEqual(website.x);
+  await button("Settings").click();
+  await expect(button("Edit Profile…")).toBeInViewport({ ratio: 1 });
+  await button("Edit Profile…").click();
+  await expect(page.getByRole("textbox", { name: "Profile name" })).toHaveValue(name);
+});
+
+test("reset warns about web access and excludes agent changes across navigation", async ({ page }) => {
+  await serveApp(page, { webUi: { ...LOADING_STATE.webUi, enabled: true } });
+  const agent = { id: "codex", name: "Codex", installed: true, recorded: false, connected: false, authorized: false, configPath: "" };
+  const change = Promise.withResolvers();
+  const reset = Promise.withResolvers();
+  let resets = 0;
+  await page.route("**/api/rpc/list_agents", (route) => route.fulfill({ json: { result: [agent] } }));
+  await page.route("**/api/rpc/set_agent_connection", async (route) => {
+    await change.promise;
+    await route.fulfill({ json: { result: { ...agent, recorded: true } } });
+  });
+  await page.route("**/api/rpc/agent_service_running", (route) => route.fulfill({ json: { result: false } }));
+  await page.route("**/api/rpc/reset_settings", async (route) => {
+    resets++;
+    await reset.promise;
+    await route.fulfill({ status: 409, json: { error: { message: "Reset failed" } } });
+  });
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const toggle = page.getByRole("switch", { name: "Codex connection" });
+  await page.goto("https://pap.test/");
+  await toggle.click();
+  await button("Settings").click();
+  await button("Advanced").click();
+  await expect(button("Reset settings")).toBeDisabled();
+  change.resolve();
+  await button("Reset settings").click();
+  await expect(page.getByText(/web UI turns off and its password is removed/)).toBeVisible();
+  await button("Cancel").click();
+  expect(resets).toBe(0);
+  await button("Reset settings").click();
+  await button("Reset Settings").click();
+  await expect(button("Resetting settings…")).toBeDisabled();
+  await expect(button("Export diagnostics")).toBeDisabled();
+  await button("Agents").click();
+  await expect(toggle).toBeDisabled();
+  reset.resolve();
+  await expect(page.getByText("Reset failed")).toBeVisible();
+  await expect(toggle).toBeEnabled();
+  expect(resets).toBe(1);
+});
+
+test("the Web UI shows an unambiguous IPv6 listener and confirms a network change before saving", async ({ page }) => {
+  const webUi = { ...LOADING_STATE.webUi, enabled: true, listenAddress: "::1", url: "http://[::1]:4182" };
+  await serveApp(page, { webUi });
+  const saved = [];
+  await page.route("**/api/rpc/list_listen_addresses", (route) => route.fulfill({ json: { result: [] } }));
+  await page.route("**/api/rpc/save_web_ui", (route) => {
+    const { config } = route.request().postDataJSON();
+    saved.push(config);
+    return route.fulfill({ json: { result: { ...LOADING_STATE, backendConnected: true, sequence: 2, webUi: config } } });
+  });
+  await page.setViewportSize({ width: 390, height: 650 });
+  await page.goto("https://pap.test/settings");
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  await expect(button("Web UI")).toContainText("[::1]:4182");
+  await button("Web UI").click();
+  await page.getByRole("textbox", { name: "Listen address" }).fill("2001:db8::2");
+  await button("Save").click();
+  await expect(page.getByText("Listen on [2001:db8::2]:4182?", { exact: false })).toBeVisible();
+  await button("Cancel").click();
+  expect(saved).toHaveLength(0);
+  await button("Save").click();
+  await button("Allow and Save").click();
+  await expect(button("Done")).toBeVisible();
+  expect(saved).toEqual([{ enabled: true, listenAddress: "2001:db8::2", allowNetworkAccess: true, port: 4182 }]);
+});

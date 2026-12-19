@@ -66,7 +66,7 @@ function profileSummary(): string {
 }
 
 export function Settings(): JSX.Element {
-  return <View class="mx-auto w-full max-w-230">
+  return <View>
     <Notice text={state().configFiles.error && `Settings file not applied\n${state().configFiles.error}\nThe previous settings stay in effect until the file is fixed.`} />
     <Notice tone="warning" text={state().configFiles.warnings.length ? `Check your settings\n${state().configFiles.warnings.join("\n")}` : undefined} />
 

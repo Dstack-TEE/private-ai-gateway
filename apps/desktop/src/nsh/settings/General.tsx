@@ -1,6 +1,7 @@
 import { cleanup, effect, signal, View } from "nsh";
 import type { JSX } from "nsh";
-import { api, appearance, backendConnected, capabilities, report, saveAppearance, setPanel } from "../session";
+import { api, appearance, backendConnected, capabilities, report, resettingSettings, saveAppearance, setPanel } from "../session";
+import { agentsView } from "../pages/agents";
 import type { Appearance, LaunchPreference, LaunchPreferences } from "../../shared/contracts";
 import { icons, Segmented, type IconSource } from "../ui";
 import { confirm, Link, List, Notice, operation, Row, SectionTitle, Toggle } from "./controls";
@@ -35,7 +36,7 @@ export function General(): JSX.Element {
       destructive: true,
     })) await change("backgroundAtLogin", enabled);
   };
-  const unavailable = () => !preferences() || saving.busy();
+  const unavailable = () => !preferences() || saving.busy() || resettingSettings();
 
   return <View>
     <SectionTitle title="General" />
@@ -44,7 +45,7 @@ export function General(): JSX.Element {
         <Toggle title="Open at login" description="Opens the app in the menu bar or tray when you log in." checked={preferences()?.openAtLogin ?? false} disabled={unavailable()} onToggle={() => void change("openAtLogin", !preferences()?.openAtLogin)} />
       </If>
       <If when={capabilities.backgroundAtLogin}>
-        <Toggle title="Start background service at login" description="Starts the background service when you log in and restarts it after a crash, without opening the app." checked={preferences()?.backgroundAtLogin ?? false} disabled={unavailable()} onToggle={() => void toggleBackground()} />
+        <Toggle title="Start background service at login" description="Starts the background service when you log in and restarts it after a crash, without opening the app." checked={preferences()?.backgroundAtLogin ?? false} disabled={unavailable() || agentsView.changing()} onToggle={() => void toggleBackground()} />
       </If>
       <Toggle title="Protect on launch" description="Turns protection on whenever the background service starts." checked={preferences()?.connectOnLaunch ?? false} disabled={unavailable()} onToggle={() => void change("connectOnLaunch", !preferences()?.connectOnLaunch)} />
       <AppearanceRow />
@@ -68,7 +69,7 @@ function AppearanceRow(): JSX.Element {
   const saving = operation();
   return <>
     <Row title="Appearance">
-      <Segmented iconOnly label="Appearance" value={appearance()} options={APPEARANCES} disabled={!backendConnected() || saving.busy()}
+      <Segmented iconOnly label="Appearance" value={appearance()} options={APPEARANCES} disabled={!backendConnected() || resettingSettings() || saving.busy()}
         onChange={(next) => void saving.run(() => saveAppearance(next))} />
     </Row>
     <Notice text={saving.error() && `Could not change the appearance. ${saving.error()}`} />

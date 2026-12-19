@@ -7,7 +7,7 @@ import { DEFAULT_LOCAL_API_CONFIG } from "../../shared/contracts";
 import { maskClientKey } from "../../shared/lib/format";
 import { listenerDraft, listenerPort, localAddressKind } from "../../shared/lib/local-api-config";
 import { Code, confirm, failure, Notice, SectionTitle, operation, Row } from "./controls";
-import { ListenerFields, listenerChanged, listenerForm } from "./Listener";
+import { ListenerFields, listenerAddress, listenerChanged, listenerForm } from "./Listener";
 
 const LOCAL_API_MIN_PORT = 1024;
 
@@ -43,7 +43,7 @@ export function LocalApi(props: { onClose: () => void }): JSX.Element {
     const networkAccess = Boolean(kind && kind !== "loopback");
     if (networkAccess && !await confirm({
       title: "Allow network access?",
-      message: `Listen on ${current.listenAddress}:${port}? The local API uses unencrypted HTTP. Only use a trusted network, and never expose this port to the internet.`,
+      message: `Listen on ${listenerAddress(current.listenAddress, port)}? The local API uses unencrypted HTTP. Only use a trusted network, and never expose this port to the internet.`,
       confirmLabel: "Allow and Save",
       destructive: true,
     })) return;

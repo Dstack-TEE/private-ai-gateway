@@ -1,7 +1,8 @@
 import { signal, Text, View } from "nsh";
 import type { JSX } from "nsh";
 import { Collapsible } from "nsh/base";
-import { api, applyState, capabilities, isWeb, notify, refresh, report, state } from "../session";
+import { api, backendConnected, capabilities, isWeb, notify, protectionPending, report, resetSettings, resettingSettings, state } from "../session";
+import { agentsView } from "../pages/agents";
 import { Button, Icon, IconButton, icons, Segmented, PressTarget } from "../ui";
 import type { AboutLink, CliRegistration } from "../../shared/contracts";
 import { parentDirectory } from "../../shared/lib/format";
@@ -109,30 +110,22 @@ const ABOUT: ReadonlyArray<{ target: AboutLink; label: string }> = [
 /** The pap command, the settings file, diagnostics and reset. */
 export function Advanced(): JSX.Element {
   const ops = operation();
-  const locked = () => state().status === "verifying";
-  const resetSettings = () => ops.run(async () => {
+  const locked = () => !backendConnected() || protectionPending() || state().status === "verifying" || agentsView.changing();
+  const confirmReset = async () => {
     const kept = [
-      "Profiles", "credentials", "the Local API token", "usage history",
+      "Profiles and their credentials", "the Local API token", "usage history",
       ...capabilities.notifications ? ["system notification permission"] : [],
       ...capabilities.cliRegistration ? ["the pap command"] : [],
     ];
-    if (!await confirm({
+    const web = capabilities.webUi ? " The web UI turns off and its password is removed." : "";
+    const confirmed = await confirm({
       title: "Reset settings?",
-      message: `Protection stops, agents disconnect and their configurations are restored, and settings return to their defaults. ${kept.slice(0, -1).join(", ")}, and ${kept.at(-1)} are unchanged.`,
+      message: `Protection stops, managed agents disconnect and settings return to their defaults.${web} ${kept.slice(0, -1).join(", ")}, and ${kept.at(-1)} are kept.`,
       confirmLabel: "Reset Settings",
       destructive: true,
-    })) return;
-    try {
-      await applyState(api.resetSettings());
-    } catch (error) {
-      // Login registration can fail after the service has reset its settings.
-      await refresh().catch(report);
-      throw error;
-    } finally {
-      afterReset();
-    }
-    notify("Settings reset");
-  });
+    });
+    if (confirmed && !locked()) await resetSettings(afterReset);
+  };
   const open = signal(false);
   return <View class="mt-5">
     <Collapsible open={open()} content={
@@ -147,8 +140,8 @@ export function Advanced(): JSX.Element {
             </If>
           </Row>}
         </If>
-        <Link action title={ops.busy() ? "Exporting diagnostics" : "Export diagnostics"} disabled={ops.busy()} onPress={() => void ops.run(() => api.saveDiagnosticsExport())} />
-        <Link action title="Reset settings" disabled={locked() || ops.busy()} onPress={() => void resetSettings()} />
+        <Link action title={ops.busy() ? "Exporting diagnostics" : "Export diagnostics"} disabled={ops.busy() || resettingSettings()} onPress={() => void ops.run(() => api.saveDiagnosticsExport())} />
+        <Link action title={resettingSettings() ? "Resetting settings…" : "Reset settings"} disabled={locked() || ops.busy()} onPress={() => void confirmReset()} />
       </List>
     }>
       <PressTarget expanded={open()} onPress={() => open.set(!open())}

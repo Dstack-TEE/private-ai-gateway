@@ -29,7 +29,7 @@ export function Models(): JSX.Element {
     ? `${countOf(models().length, "model", "models")} · ${state().status === "verified" ? "verified service" : "last verified catalog"}`
     : "Unavailable";
   return (
-    <View class="@container/models w-full max-w-[920px] self-center gap-4">
+    <View class="@container/models gap-4">
       <Card>
         <CardHeader title="Catalog" description={description()} />
         <If when={models().length > 0}>

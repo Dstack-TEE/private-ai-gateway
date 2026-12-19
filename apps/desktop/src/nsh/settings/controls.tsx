@@ -51,9 +51,9 @@ export function List(props: { children?: JSX.Element }): JSX.Element {
 
 /** A row of a `List`: title and description, controls at the end (`SettingsItem`). */
 export function Row(props: { title: string; leading?: JSX.Element; description?: string; children?: JSX.Element }): JSX.Element {
-  return <View class="min-h-(--height-row) flex-row flex-wrap items-center gap-3.5 border-b border-border py-2.5 last:border-b-0">
+  return <View class="min-h-(--height-row) flex-row flex-wrap items-center gap-x-3 gap-y-2 border-b border-border py-2.5 last:border-b-0">
     {props.leading}
-    <View class="min-w-40 flex-1 gap-1">
+    <View class="min-w-32 flex-1 gap-1">
       <Text class="text-sm font-medium text-card-foreground">{props.title}</Text>
       <If when={Boolean(props.description)}><Text class="select-text text-sm text-muted-foreground">{props.description ?? ""}</Text></If>
     </View>

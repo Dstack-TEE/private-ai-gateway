@@ -118,7 +118,7 @@ export function Usage(): JSX.Element {
     return start && end ? [dayKey(start), dayKey(end)] : null;
   };
   return (
-    <View class="@container/usage w-full max-w-[920px] self-center gap-4">
+    <View class="@container/usage gap-4">
       <View role="group" accessibilityLabel="Usage filters" class="flex-row flex-wrap items-end gap-2.5">
         <View class="min-w-[150px] flex-[0.8] @max-[390px]/usage:min-w-full">
           <Select label="Agent" value={agentFilter()} onChange={(value) => update({ agent: value })} searchable={agentOptions().length >= 8}
@@ -168,18 +168,22 @@ export function Usage(): JSX.Element {
         </View>
       </View>
       <UsageStats page={page()} />
-      <Card>
-        <View class="flex-row items-start justify-between gap-3 @max-[400px]/usage:flex-col">
-          <Text role="header" class="text-base font-medium text-foreground">Usage over time</Text>
-          <Segmented<UsageMetric>
-            label="Chart metric"
-            value={metric()}
-            options={[{ value: "tokens", label: "Tokens" }, { value: "cost", label: "Cost" }, { value: "requests", label: "Requests" }]}
-            onChange={(value) => metric.set(value)}
-          />
-        </View>
-        <UsageChart page={page()} loading={loading()} metric={metric()} bounds={bounds()} />
-      </Card>
+      <If when={page()?.summary.requests ? page() : undefined}>
+        {(usage) => (
+          <Card>
+            <View class="flex-row flex-wrap items-center justify-between gap-3">
+              <Text role="header" class="text-base font-semibold text-foreground">Usage over time</Text>
+              <Segmented<UsageMetric>
+                label="Chart metric"
+                value={metric()}
+                options={[{ value: "tokens", label: "Tokens" }, { value: "cost", label: "Cost" }, { value: "requests", label: "Requests" }]}
+                onChange={(value) => metric.set(value)}
+              />
+            </View>
+            <UsageChart page={usage()} metric={metric()} bounds={bounds()} />
+          </Card>
+        )}
+      </If>
       <Card>
         <CardHeader title="Usage history" description={loading() && !page() ? "Loading" : page() ? `${countOf(page()?.summary.requests ?? 0, "record", "records")} · kept on this device` : undefined} />
         <If when={result.error() && !loading()}>
@@ -245,7 +249,7 @@ function UsageStats(props: { page?: UsagePage }): JSX.Element {
     <View class="flex-row flex-wrap gap-4">
       <Each of={stats()} key={(stat) => stat.label}>
         {(stat) => (
-          <View class={`min-w-40 flex-1 @max-[688px]/usage:min-w-[45%] @max-[350px]/usage:min-w-full ${SURFACE}`}>
+          <View class={`min-w-40 flex-1 @max-[688px]/usage:min-w-[45%] @max-[300px]/usage:min-w-full ${SURFACE}`}>
             <Stat label={stat().label} value={stat().value} detail={stat().detail} />
           </View>
         )}

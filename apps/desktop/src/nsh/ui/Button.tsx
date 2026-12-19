@@ -68,7 +68,7 @@ export function Button(props: {
       disabled={props.disabled || props.loading}
       busy={props.loading}
       onPress={() => props.onPress()}
-      class={`group min-w-0 shrink-0 flex-row items-center justify-center rounded-(--radius-control) border border-transparent disabled:opacity-50 ${FOCUS} ${SIZE[size()]} ${VARIANT[variant()]}`}
+      class={`group min-w-0 max-w-full shrink-0 flex-row items-center justify-center rounded-(--radius-control) border border-transparent disabled:opacity-50 ${FOCUS} ${SIZE[size()]} ${VARIANT[variant()]}`}
     >
       <If when={props.loading} else={<>
         <If when={props.mark}>{(mark) => <BrandMark source={mark()} />}</If>
@@ -78,7 +78,7 @@ export function Button(props: {
           <Icon source={icons.loaderCircle} size={iconSize()} color={iconColor()} />
         </View>
       </If>
-      <Text class={`min-w-0 truncate font-medium ${size() === "xs" ? "text-xs" : "text-sm"} ${LABEL[variant()]}`}>{props.label}</Text>
+      <Text class={`min-w-0 shrink truncate font-medium ${size() === "xs" ? "text-xs" : "text-sm"} ${LABEL[variant()]}`}>{props.label}</Text>
       <If when={props.trailingIcon}>{(icon) => <Icon source={icon()} size={size() === "xs" ? 12 : 14} color={iconColor()} />}</If>
     </BaseButton>
   );

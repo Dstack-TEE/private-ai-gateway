@@ -13,7 +13,7 @@ export function Agents(): JSX.Element {
   const listed = () => !label() && !agentsView.detecting();
   const connected = () => installed().filter((agent) => agent.connected).length;
   return (
-    <View class="w-full max-w-[920px] self-center gap-5">
+    <View class="gap-5">
       <AccessNotice />
       <Section title={label() ? "Agents" : "Detected"} detail={listed() ? `${connected()} connected` : undefined}>
         <If when={label()} else={

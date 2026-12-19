@@ -7,6 +7,12 @@ import type { ListenConfig } from "../../shared/contracts";
 import { listenerDraft, localAddressKind, type ListenerDraft } from "../../shared/lib/local-api-config";
 import { Notice } from "./controls";
 
+/** Bracket IPv6 literals so the port is unambiguous. */
+export function listenerAddress(address: string, port: number): string {
+  const host = address.includes(":") ? "[" + address + "]" : address;
+  return host + ":" + port;
+}
+
 /** Keep edits until the saved listener itself changes, including changes from the CLI. */
 export function listenerForm<T extends ListenConfig>(saved: () => T) {
   const config = computed(saved, { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
@@ -35,9 +41,9 @@ export function ListenerFields<Draft extends ListenerDraft>(props: {
   const kind = () => localAddressKind(props.value.listenAddress);
   const suggestions = () => [...new Set(["127.0.0.1", "::1", ...(addresses() ?? []).map((item) => item.address), "0.0.0.0", "::"])];
   const nameOf = (address: string) => address === "0.0.0.0" || address === "::" ? "All interfaces" : addresses()?.find((item) => item.address === address)?.name;
-  return <View class="gap-3">
+  return <View class="@container/listener gap-3">
     <View class="flex-row flex-wrap items-end gap-3">
-      <View class="min-w-[12rem] flex-1">
+      <View class="min-w-36 flex-1">
         <Field disabled={props.disabled} label="Listen address" value={props.value.listenAddress} placeholder="127.0.0.1" onChange={(next) => update("listenAddress", next.trim())} />
       </View>
       {/* Typed addresses stay free-form; the menu offers this device's interfaces, as the original combobox did. */}
@@ -55,7 +61,7 @@ export function ListenerFields<Draft extends ListenerDraft>(props: {
         searchClass="h-9 px-3 text-sm text-popover-foreground"
         itemClass="px-3 py-1.5 text-sm text-popover-foreground hover:bg-accent focus:bg-accent"
       />
-      <View class="w-28">
+      <View class="w-28 @max-[440px]/listener:grow">
         <Field disabled={props.disabled} label="Port" value={props.value.port} placeholder="4180" onChange={(next) => update("port", next)} />
       </View>
     </View>

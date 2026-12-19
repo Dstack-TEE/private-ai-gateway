@@ -25,7 +25,7 @@ const sidebarWidth = () => {
   const width = windowSize().width;
   if (width <= 440) return 56;
   if (width <= 620) return 68;
-  return width <= 780 ? 154 : 196;
+  return width <= 780 ? 172 : 196;
 };
 
 const navigationIcons = { overview: icons.layoutGrid, agents: icons.bot, usage: icons.chartNoAxesColumn, models: icons.boxes, settings: icons.settings };
@@ -65,8 +65,8 @@ function Login() {
     }
   }
   return (
-    <View class="flex-1 items-center justify-center px-5">
-      <View class="w-full max-w-sm gap-7 rounded-(--radius-card) border border-border bg-card p-6 shadow-sm">
+    <Scroll class="flex-1" contentClass="grow items-center justify-center p-5">
+      <View class="w-full max-w-sm gap-5 rounded-(--radius-card) border border-border bg-card p-6 shadow-sm">
         <View class="gap-3">
           <Image src={appIcon()} class="size-10" />
           <Text class="text-lg font-medium text-foreground">Sign in to Private AI Proxy</Text>
@@ -84,7 +84,7 @@ function Login() {
         <Button label={busy() ? "Signing in…" : "Sign In"} variant="primary" loading={busy()} onPress={submit} disabled={busy() || !password()} />
         <Text class="text-sm text-muted-foreground">Find the password in the desktop app under Settings › Web UI, or run <Text class="font-mono text-xs">pap web-ui password show</Text>.</Text>
       </View>
-    </View>
+    </Scroll>
   );
 }
 
@@ -111,8 +111,8 @@ function Navigation() {
 
 function PageContent(props: { children: JSX.Element }) {
   return (
-    <Scroll class="flex-1">
-      <View class="gap-4 px-3 py-4 md:px-6">
+    <Scroll class="flex-1" contentClass="px-3 py-4 md:px-6">
+      <View class="w-full max-w-[960px] self-center gap-4">
         <If when={page() !== "overview" && backendUnavailable()}>
           <Card title="Background service unavailable">
             <Muted text={state().error ?? "Reconnect to refresh the proxy status."} />
@@ -141,10 +141,12 @@ function Workspace(props: { focus?: () => void }) {
       <Head title={`${titles[page()]} · Private AI Proxy`} />
       <Navigation />
       <View class="flex-1 bg-background">
-        <View desktop={{ windowDrag: true }} class="pt-2" style={{ height: Math.max(56, titleBar().height), paddingRight: titleBar().right }}>
-          <View class="flex-1 flex-row items-center justify-between gap-2 px-3 md:px-6">
-            <Text role="header" class="text-(length:--text-title) font-semibold text-foreground">{titles[page()]}</Text>
-            <If when={page() !== "overview"}><ProtectionStatus /></If>
+        <View desktop={{ windowDrag: true }} class="justify-center pt-2" style={{ minHeight: Math.max(56, titleBar().height), paddingRight: titleBar().right }}>
+          <View class="px-3 md:px-6">
+            <View class="w-full max-w-[960px] self-center flex-row flex-wrap items-center justify-between gap-x-2 gap-y-1">
+              <Text role="header" class="text-xl font-semibold text-foreground">{titles[page()]}</Text>
+              <If when={page() !== "overview"}><ProtectionStatus /></If>
+            </View>
           </View>
         </View>
         <Banner />

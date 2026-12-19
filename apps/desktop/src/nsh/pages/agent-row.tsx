@@ -1,5 +1,5 @@
-import { Image, signal, Text, View, type JSX } from "nsh";
-import { Button, Icon, icons, Sheet, StateLabel, Switch, PressTarget } from "../ui";
+import { Image, signal, Text, View, windowSize, type JSX } from "nsh";
+import { Button, Icon, IconButton, icons, Sheet, StateLabel, Switch, PressTarget } from "../ui";
 import claudeCodeIcon from "@lobehub/icons-static-svg/icons/claudecode-color.svg";
 import codexIcon from "@lobehub/icons-static-svg/icons/codex-color.svg";
 import deepSeekIcon from "@lobehub/icons-static-svg/icons/deepseek-color.svg";
@@ -47,10 +47,10 @@ function AgentAttention(props: { agent: AgentStatus; message: string; disabled: 
   };
   const title = () => props.agent.name + ": " + label();
   return (
-    <View>
-      <PressTarget accessibilityLabel={title()} class="h-6 flex-row items-center gap-1.5 rounded-full border border-border px-2 hover:bg-accent" onPress={() => open.set(true)}>
+    <View class="max-w-full">
+      <PressTarget accessibilityLabel={title()} class="min-h-6 max-w-full flex-row items-center gap-1.5 rounded-full border border-border px-2 hover:bg-accent" onPress={() => open.set(true)}>
         <View class="size-1.5 rounded-full bg-warning" />
-        <Text class="text-xs text-foreground">{label()}</Text>
+        <Text class="shrink text-xs text-foreground">{label()}</Text>
       </PressTarget>
       <If when={open()}>
         <Sheet open title={title()} onClose={close} footer={
@@ -91,13 +91,23 @@ export function AgentRow(props: { agent: AgentStatus; disabled: boolean; detecti
       <AgentMark id={props.agent.id} name={props.agent.name} />
       <View class="min-w-0 flex-1 gap-1">
         <View class="flex-row flex-wrap items-center gap-x-2 gap-y-1">
-          <Text class="text-sm font-medium text-foreground">{props.agent.name}</Text>
-          <If when={note()} else={<StateLabel tone={state().tone} text={state().label} />}>
+          <Text class="max-w-full text-sm font-medium text-foreground">{props.agent.name}</Text>
+          <If when={note()} else={
+            <If when={props.agent.installed || props.detectionLabel}>
+              <StateLabel tone={state().tone} text={state().label} />
+            </If>
+          }>
             {(message) => <AgentAttention agent={props.agent} message={message()} disabled={props.disabled} />}
           </If>
         </View>
       </View>
-      <If when={props.agent.installed || props.detectionLabel} else={<Button label="Website" trailingIcon={icons.externalLink} onPress={() => void openWebsite(props.agent)} />}>
+      <If when={props.agent.installed || props.detectionLabel} else={
+        <If when={windowSize().width <= 440} else={
+          <Button label="Website" accessibilityLabel={props.agent.name + " website"} trailingIcon={icons.externalLink} onPress={() => void openWebsite(props.agent)} />
+        }>
+          <IconButton label={props.agent.name + " website"} icon={icons.externalLink} onPress={() => void openWebsite(props.agent)} />
+        </If>
+      }>
         <Switch
           label={`${props.agent.name} connection`}
           checked={on()}

@@ -3,7 +3,7 @@ import { cleanup, computed, effect, signal, untracked } from "nsh";
 import { agentIntegrationsLocked, completeAgentStatuses, readAgentIntegrations, supportedAgentStatuses } from "../../shared/lib/agent-integrations";
 import type { AgentAccessStatus, AgentStatus } from "../../shared/contracts";
 import { ask } from "../confirm";
-import { api, backendUnavailable, capabilities, notify, report, state } from "../session";
+import { api, backendUnavailable, capabilities, notify, report, resettingSettings, state } from "../session";
 
 /** The agent whose background service keeps the settings it started with. */
 const SERVICE_AGENT = "codex";
@@ -76,6 +76,7 @@ export const agentsView = {
   access: () => (requiresAuthorization() ? access() : "authorized") as AgentAccessStatus | undefined,
   authorizing: () => authorizing(),
   pending: () => pending(),
+  changing: () => Object.keys(pending()).length > 0,
   /** Why the agents can't be listed yet: access is being checked, required or granted. */
   detectionLabel: (): string | undefined => {
     const status = agentsView.access();
@@ -84,7 +85,7 @@ export const agentsView = {
   /** No detection result has arrived yet, and none has failed. */
   detecting: () => !loaded() && !agentsView.problem(),
   problem: () => failures() > 0 || backendUnavailable(),
-  locked: () => agentIntegrationsLocked(agentsView.access(), authorizing()) || state().backendConnected === false,
+  locked: () => resettingSettings() || agentIntegrationsLocked(agentsView.access(), authorizing()) || state().backendConnected === false,
 };
 
 /** The only action that requests Home access. */

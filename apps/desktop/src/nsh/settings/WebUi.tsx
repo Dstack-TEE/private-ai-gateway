@@ -6,7 +6,7 @@ import { DEFAULT_WEB_UI_CONFIG, WEB_UI_PASSWORD_MIN_LENGTH, type WebUiConfig, ty
 import { AuthoredError } from "../../shared/lib/error-message";
 import { listenerDraft, listenerPort, localAddressKind } from "../../shared/lib/local-api-config";
 import { Code, confirm, failure, Notice, SectionTitle, operation, Row, Toggle } from "./controls";
-import { ListenerFields, listenerChanged, listenerForm } from "./Listener";
+import { ListenerFields, listenerAddress, listenerChanged, listenerForm } from "./Listener";
 
 const WEB_UI_MIN_PORT = 1;
 
@@ -25,7 +25,7 @@ export function webUiSummary(status: WebUiStatus): string {
   if (!status.enabled) return "Off";
   if (!status.url) return status.error ?? "Starting…";
   const network = localAddressKind(status.listenAddress) !== "loopback";
-  return `${status.listenAddress}:${status.port} · ${network ? "Network access over unencrypted HTTP" : "This device only"}`;
+  return `${listenerAddress(status.listenAddress, status.port)} · ${network ? "Network access over unencrypted HTTP" : "This device only"}`;
 }
 
 /**
@@ -70,7 +70,7 @@ export function WebUi(props: { onClose: () => void }): JSX.Element {
     const configChanged = !sameConfig(config, webUiConfig(status));
     if (configChanged && networkAccess && !await confirm({
       title: "Allow network access?",
-      message: `Listen on ${current.listenAddress}:${port}? The web UI uses unencrypted HTTP, and a signed-in browser can change every setting and read the client key. Only use a trusted network, and never expose this port to the internet. An SSH tunnel or Tailscale is safer.`,
+      message: `Listen on ${listenerAddress(current.listenAddress, port)}? The web UI uses unencrypted HTTP, and a signed-in browser can change every setting and read the client key. Only use a trusted network, and never expose this port to the internet. An SSH tunnel or Tailscale is safer.`,
       confirmLabel: "Allow and Save",
       destructive: true,
     })) return;

@@ -40,7 +40,7 @@ export function Overview(): JSX.Element {
     ? "Requests appear here once the background service is running."
     : state().protection.action.operation === "stop" || state().sessionActive ? "No requests in this session yet." : "Start protection to begin a new session.";
   return (
-    <View class="@container/overview w-full max-w-[960px] self-center gap-4">
+    <View class="@container/overview gap-4">
       <View class="flex-row gap-4 @max-[600px]/overview:flex-col">
         <View class="min-w-0 flex-1 @max-[600px]/overview:flex-none"><StatusCard /></View>
         <View class="min-w-0 flex-1 @max-[600px]/overview:flex-none">
@@ -67,7 +67,6 @@ export function Overview(): JSX.Element {
           </Card>
           <Card>
             <CardHeader title="Agents" description="Use private AI in your agents." action={<Button label="View All" onPress={() => navigate("agents")} />} />
-            <View class="min-h-[252px] justify-center @max-[600px]/overview:min-h-0">
             <If when={agentsView.access() === "authorized"} else={<AccessNotice />}>
               <If when={previewAgents().length > 0} else={<Empty text={agentsView.problem() ? "Agent detection unavailable" : agentsView.detecting() ? "Detecting agents…" : "No agents detected"} />}>
                 <View class="gap-3">
@@ -77,13 +76,12 @@ export function Overview(): JSX.Element {
                 </View>
               </If>
             </If>
-            </View>
           </Card>
         </View>
         <View class="min-w-0 flex-1 @max-[600px]/overview:flex-none">
           <Card stretch>
             <CardHeader title="Recent usage" description="Latest requests in this session." action={<Button label="View All" onPress={() => navigate("usage")} />} />
-            <If when={recent().length > 0} else={<Empty text={recentEmpty()} />}>
+            <If when={recent().length > 0} else={<View class="grow justify-center"><Empty text={recentEmpty()} /></View>}>
               <View>
                 <Each of={recent()} key={(item) => item.id}>
                   {(item, index) => (
@@ -132,7 +130,7 @@ function StatusCard(): JSX.Element {
     <View
       role="region"
       accessibilityLabel="Protection status"
-      class={`min-h-36 flex-1 ${SURFACE} ${protectedNow() ? "ring-primary shadow-primary/10" : ""}`}
+      class={`min-h-32 flex-1 ${SURFACE} ${protectedNow() ? "ring-primary shadow-primary/10" : ""}`}
     >
       <ProtectionStatus card />
       <If when={failedCheck()}>
@@ -164,20 +162,22 @@ function StatusCard(): JSX.Element {
         <If when={appUpdated() && api.relaunch} else={
           <If when={backendDown()} else={
             <>
-              <View class="w-[140px] min-w-0">
-                <Button
-                  label={profile()?.name ?? "Add Profile…"}
-                  accessibilityLabel={profile() ? `Profiles: ${profile()?.name ?? ""}` : "Add Profile…"}
-                  mark={providerMark(profile()?.provider)}
-                  icon={profile() ? undefined : icons.plus}
-                  trailingIcon={profile() ? icons.chevronDown : undefined}
-                  onPress={() => setPanel(profile() ? "profiles" : "profile-setup")}
-                />
+              <View class="max-w-full flex-row items-center gap-2">
+                <View class="shrink">
+                  <Button
+                    label={profile()?.name ?? "Add Profile…"}
+                    accessibilityLabel={profile() ? `Profiles: ${profile()?.name ?? ""}` : "Add Profile…"}
+                    mark={providerMark(profile()?.provider)}
+                    icon={profile() ? undefined : icons.plus}
+                    trailingIcon={profile() ? icons.chevronDown : undefined}
+                    onPress={() => setPanel(profile() ? "profiles" : "profile-setup")}
+                  />
+                </View>
+                <IconButton size="sm" label="Privacy verification" icon={icons.info} onPress={() => setPanel("privacy")} />
               </View>
               <If when={balanceProfile()}>
                 {(shown) => <AccountBalanceValue profile={shown()} enabled={protectedNow()} />}
               </If>
-              <IconButton size="sm" label="Privacy verification" icon={icons.info} onPress={() => setPanel("privacy")} />
             </>
           }>
             <If when={protection().phase !== "starting"}>
@@ -231,7 +231,7 @@ function AccountBalanceValue(props: { profile: ConfidentialProfile; enabled: boo
           </View>
         }>
           <If when={value().subscriptionInactive || value().usedPercent != null}>
-            <Text class="min-w-0 flex-1 text-xs text-muted-foreground">{weeklyUsage(value()) ?? ""}</Text>
+            <Text class="min-w-32 flex-1 text-xs text-muted-foreground">{weeklyUsage(value()) ?? ""}</Text>
           </If>
         </If>
       )}
@@ -299,8 +299,8 @@ function GettingStarted(): JSX.Element {
         <Each of={steps} key="index">
           {(step, index) => (
             <View class="flex-row gap-1.5">
-              <Text class="w-5 text-xs font-semibold text-muted-foreground">{`${index() + 1}.`}</Text>
-              <Text class="min-w-0 flex-1 text-xs text-muted-foreground">
+              <Text class="w-5 text-sm font-semibold text-muted-foreground">{`${index() + 1}.`}</Text>
+              <Text class="min-w-0 flex-1 text-sm text-muted-foreground">
                 <Text class="font-medium text-foreground">{`${step()[0]}. `}</Text>
                 {step()[1]}
               </Text>

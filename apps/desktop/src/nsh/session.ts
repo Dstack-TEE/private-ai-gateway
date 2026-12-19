@@ -107,8 +107,10 @@ export async function applyState(request: Promise<AppState>) {
 // The header, Overview and tray share the same operation for this session.
 const reconnecting = signal(false);
 const changingProtection = signal(false);
+const resetting = signal(false);
+export const resettingSettings = () => resetting();
 export const startingBackend = () => reconnecting();
-export const protectionPending = () => changingProtection() || reconnecting();
+export const protectionPending = () => changingProtection() || reconnecting() || resetting();
 
 async function runServiceAction(pending: typeof reconnecting, request: () => Promise<AppState>) {
   if (pending()) return;
@@ -135,6 +137,27 @@ export async function toggleProtection() {
     return;
   }
   await runServiceAction(changingProtection, () => action.operation === "stop" ? api.stop() : api.start(state().config));
+}
+
+/** A reset outlives the Settings page, but never the session that requested it. */
+export async function resetSettings(onSettled: () => void) {
+  if (protectionPending() || !backendConnected()) return;
+  const started = generation;
+  resetting.set(true);
+  try {
+    await applyState(api.resetSettings());
+    if (started === generation) notify("Settings reset");
+  } catch (error) {
+    if (started !== generation) return;
+    // Login registration can fail after the service has reset its settings.
+    await refresh().catch(report);
+    if (started === generation) report(error);
+  } finally {
+    if (started === generation) {
+      resetting.set(false);
+      onSettled();
+    }
+  }
 }
 
 export function refresh() {
@@ -170,6 +193,7 @@ function disconnect() {
   generation++;
   reconnecting.set(false);
   changingProtection.set(false);
+  resetting.set(false);
   for (const remove of removeListeners) remove();
   removeListeners = [];
   currentAppearance.set(undefined);

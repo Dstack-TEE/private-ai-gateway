@@ -26,11 +26,11 @@ export function ProtectionStatus(props: { card?: boolean }) {
   const toneColor = () => ({ success: token("success"), warning: token("warning"), danger: token("destructive"), neutral: undefined })[protection().tone];
   const setup = () => protection().action.operation === "setUpProfile" && protection().action.enabled;
   return (
-    <View class={props.card ? "flex-row items-start justify-between gap-3" : "min-w-0 flex-row items-center gap-2"}>
-      <View class={props.card ? "min-w-0 flex-1 gap-1" : "min-w-0 items-end"}>
+    <View class={props.card ? "flex-row items-start justify-between gap-3" : "max-w-full flex-row items-center gap-2"}>
+      <View class={props.card ? "min-w-0 flex-1 gap-1" : "min-w-0 shrink items-end"}>
         <View class="flex-row items-center gap-1.5">
           <Icon source={statusIcon()} size={props.card ? 24 : 14} muted={protection().tone === "neutral"} color={toneColor()} />
-          <Text accessibilityLiveRegion="polite" class={`min-w-0 font-semibold ${props.card ? "flex-1 text-2xl" : "text-xs"} ${TONE_TEXT[protection().tone]}`}>{protection().title}</Text>
+          <Text accessibilityLiveRegion="polite" class={`min-w-0 font-semibold ${props.card ? "flex-1 text-xl" : "shrink text-xs"} ${TONE_TEXT[protection().tone]}`}>{protection().title}</Text>
         </View>
         <If when={props.card && protection().phase === "verificationFailed" && state().reconnecting}><Muted text="Retrying…" /></If>
         <If when={props.card && verifying() && state().progress}><Muted text={`${state().progress ?? ""}…`} /></If>

@@ -1,4 +1,4 @@
-import { signal, View } from "nsh";
+import { lifecycle, resource, signal, View } from "nsh";
 import type { JSX } from "nsh";
 import { api, capabilities, refresh, report } from "../session";
 import { Button } from "../ui";
@@ -37,10 +37,10 @@ export function Permissions(): JSX.Element {
 }
 
 function Notifications(): JSX.Element {
-  const config = signal<NotificationConfiguration | undefined>(undefined);
+  // The user can change permission in system settings while this sheet stays open.
+  const config = resource(() => lifecycle() === "active", () => api.getNotificationSettings());
   const saving = operation();
-  const load = () => api.getNotificationSettings().then((next) => config.set(next), (error: unknown) => saving.error.set(failure("Could not read notification settings.", error)));
-  void load();
+  const busy = () => saving.busy() || config.loading();
   // The shell asks for the system permission when notifications are turned on.
   const change = (key: keyof NotificationPreferences, enabled: boolean) => saving.run(async () => {
     const current = config();
@@ -53,7 +53,7 @@ function Notifications(): JSX.Element {
         });
       }
     } finally {
-      await load();
+      config.refetch();
     }
   });
   const permissionAction = () => saving.run(async () => {
@@ -61,23 +61,29 @@ function Notifications(): JSX.Element {
       if (config()?.permission === "notDetermined") await api.requestNotificationPermission();
       else await api.openNotificationSettings();
     } finally {
-      await load();
+      config.refetch();
     }
   });
   return <View>
     <Notice tone="warning" text={permissionNotice(config())} />
     <If when={Boolean(permissionNotice(config())) && config()?.permission !== "unsupported"}>
       <View class="mb-2 flex-row justify-end">
-        <Button label={config()?.permission === "notDetermined" ? "Allow Notifications" : "Open System Settings"} disabled={saving.busy()} onPress={() => void permissionAction()} />
+        <Button label={config()?.permission === "notDetermined" ? "Allow Notifications" : "Open System Settings"} disabled={busy()} onPress={() => void permissionAction()} />
       </View>
     </If>
     <View>
-      <Toggle title="Allow notifications" checked={config()?.preferences.enabled ?? false} disabled={!config() || saving.busy()} onToggle={() => void change("enabled", !config()?.preferences.enabled)} />
+      <Toggle title="Allow notifications" checked={config()?.preferences.enabled ?? false} disabled={!config() || busy()} onToggle={() => void change("enabled", !config()?.preferences.enabled)} />
       <Each of={NOTIFICATION_KINDS} key={(kind) => kind[0]}>
-        {(kind) => <Toggle title={kind()[1]} description={kind()[2]} checked={config()?.preferences[kind()[0]] ?? false} disabled={!config()?.preferences.enabled || saving.busy()} onToggle={() => void change(kind()[0], !config()?.preferences[kind()[0]])} />}
+        {(kind) => <Toggle title={kind()[1]} description={kind()[2]} checked={config()?.preferences[kind()[0]] ?? false} disabled={!config()?.preferences.enabled || busy()} onToggle={() => void change(kind()[0], !config()?.preferences[kind()[0]])} />}
       </Each>
     </View>
     <Notice text={saving.error()} />
+    <If when={config.error()}>
+      {(error) => <View class="items-start">
+        <Notice text={failure("Could not read notification settings.", error())} />
+        <Button label="Retry" disabled={busy()} onPress={config.refetch} />
+      </View>}
+    </If>
   </View>;
 }
 
