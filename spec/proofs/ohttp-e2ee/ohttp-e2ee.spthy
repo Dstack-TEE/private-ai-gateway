@@ -83,10 +83,11 @@ restriction KeysetMembership:
   "All cfg ks #i. InKeyset(cfg, ks) @ #i ==>
        (Ex y. ks = <'ks', cfg, y>) | (Ex y. ks = <'ks', y, cfg>)"
 
-/* Clock and replay records (OE §3.2 Date, §6: the gateway decrypts, then
- * checks Date, then records; it keeps a shared record in its control plane
- * and each replica keeps its own; a replica that cannot reach the shared
- * record refuses the request).
+/* Clock and replay records (OE §3.2 Date, §6: the gateway decrypts, checks
+ * Date and enters the request in the replica's own record; it enters it in
+ * the shared record, kept in its control plane, before the request has any
+ * effect; a replica that cannot reach the shared record refuses the
+ * request).
  *
  * These are trace conditions, not global restrictions. Lemmas about replay
  * state them as hypotheses. Every other lemma holds over all traces, with or
@@ -112,9 +113,10 @@ restriction KeysetMembership:
  *  ClockOff(enc, d). How the client's clock relates to the service's is
  *  modelled in ohttp-e2ee-reduced.spthy, where the replay lemmas are.
  *
- *  Records: a request is accepted only if the replica's own record and the
- *  shared record have not seen its enc. Records are sets; the shared record
- *  is honest unless the control plane is corrupted.
+ *  Records: a request passes the Date check only if the replica's own record
+ *  has not seen its enc, and is served only if the shared record has not
+ *  either. Records are sets; the shared record is honest unless the control
+ *  plane is corrupted.
  *    All r e #i #j. ReplicaRecord(r, e) @ #i & ReplicaRecord(r, e) @ #j ==> #i = #j
  *    All e #i #j. SharedRecord(e) @ #i & SharedRecord(e) @ #j ==> #i = #j
  *  The spec keeps a record until its Date leaves the window. The Date is
@@ -428,18 +430,16 @@ rule Gateway_Open_From_Relay:
   --[ GatewayOpen(enc, req) ]->
     [ GatewayOpened($r, <'relay', relay>, outer, cfg, ss, req) ]
 
-// OE §3.2 Date, §6: Date inside the window, then the replay records: the
-// shared record and this replica's own record each accept enc once.
-// OE §6 fixes the order: decrypt, then check Date, then record. A replica
-// that cannot reach the shared record refuses the request, so every accept
-// goes through the shared record.
+// OE §3.2 Date, §6: decrypt, then check Date, then enter enc in this
+// replica's own record. The shared record comes later, in the rules that
+// serve the request (see Gateway_Serve_Direct).
 rule Gateway_Accept:
     let cfg = <kid, pk>
         enc = kenc(ss, pk)
         req = <path, d, cred, model, body>
     in
     [ GatewayOpened(r, chan, outer, cfg, ss, req) ]
-  --[ DateOK(d), SharedRecord(enc), ReplicaRecord(r, enc) ]->
+  --[ DateOK(d), ReplicaRecord(r, enc) ]->
     [ GatewayFresh(r, chan, outer, cfg, ss, req) ]
 
 // OE §4.3 row 3, §6: Date outside the window: a sealed date problem with the
@@ -460,6 +460,14 @@ rule Gateway_Date_Problem:
 // OE §3.3 paragraph 1, §1 table row 1: no outer credential; the request is
 // served as if it had arrived in plaintext, the API checking the sealed
 // credential. Response: status and first output, then the rest and usage.
+// OE §6: each Gateway_Serve_* rule enters enc in the shared record as it
+// admits the request, so for an inference request the record comes after
+// the relay checks of Gateway_Serve_Relay. A request that fails before that
+// gets a sealed error (Gateway_API_Error), the 503 of a replica that cannot
+// reach the shared record included. ABSTRACTION: OE §6 records any other
+// request right after the Date check; the only step in between is a sealed
+// error, which records nothing here. Recording less only makes an honest
+// shared record easier to assume.
 rule Gateway_Serve_Direct:
     let cfg = <kid, pk>
         enc = kenc(ss, pk)
@@ -470,7 +478,8 @@ rule Gateway_Serve_Direct:
     in
     [ GatewayFresh(r, chan, 'none', cfg, ss, req), !ApiKey(O, cred),
       Fr(~o1), Fr(~o2), Fr(~u), Fr(~rn) ]
-  --[ GatewayServes(r, enc, cred, path, body),
+  --[ SharedRecord(enc),
+      GatewayServes(r, enc, cred, path, body),
       GatewayCredentials('none', cred),
       GatewayOutput(enc, res(~o1), res(~o2)),
       GatewaySent(enc, ~rn, req, hd, tl) ]->
@@ -488,7 +497,7 @@ rule Gateway_Serve_Attestation:
     in
     [ GatewayFresh(r, chan, 'none', cfg, ss, req), !KeysetOf(cfg, ks), !HW(hw),
       Fr(~rn) ]
-  --[ Quoted(ks, n),
+  --[ SharedRecord(enc), Quoted(ks, n),
       GatewayServes(r, enc, 'noauth', 'p_attest', n),
       GatewayCredentials('none', 'noauth'),
       GatewaySent(enc, ~rn, req, hd, 'end') ]->
@@ -510,7 +519,7 @@ rule Gateway_Serve_Relay:
     [ GatewayFresh(r, chan, <'bearer', rk, hm, hp>, cfg, ss, req), !ApiKey(O, rk),
       Fr(~o1), Fr(~o2), Fr(~u), Fr(~rn) ]
   --[ Eq(cred, 'noauth'), Eq(hp, path), Eq(hm, model), NotEq(model, 'nomodel'),
-      Eq(path, 'p_inf'),
+      Eq(path, 'p_inf'), SharedRecord(enc),
       GatewayServes(r, enc, rk, path, body),
       GatewayServesRelay(r, enc, rk, hm, hp, model, path),
       GatewayCredentials(<'bearer', rk>, cred),
@@ -961,7 +970,7 @@ lemma final_chunk_origin_relay [reuse, heuristic={resp_final}]:
 // client sealed (non-injective agreement on request and response). Both
 // chunks come from one GatewaySent, so a stream cut short, reordered or mixed
 // across responses is never accepted.
-lemma response_authenticity [heuristic={combine}, hide_lemma=relay_api_key_secrecy, hide_lemma=quote_origin]:
+lemma response_authenticity [reuse, heuristic={combine}, hide_lemma=relay_api_key_secrecy, hide_lemma=quote_origin]:
   "All U kind cfg enc req rn hd tl #i #a.
        ClientAccepts(U, kind, cfg, enc, req, hd, tl) @ #i
      & ClientAcceptsResponse(U, enc, rn, hd, tl) @ #i

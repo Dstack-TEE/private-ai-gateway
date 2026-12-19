@@ -282,17 +282,18 @@ rule Gateway_Key_Problem:
   --[ GatewayKeyProblem(enc) ]->
     [ Out('ohttp-key') ]
 
-// OE §6: decrypt, check Date, record.
+// OE §6: decrypt, check Date, enter enc in this replica's own record.
 rule Gateway_Accept:
     let cfg = <kid, pk>
         enc = kenc(ss, pk)
         req = <path, d, cred, model, body>
     in
     [ GatewayOpened(r, chan, outer, cfg, ss, req) ]
-  --[ DateOK(d), SharedRecord(enc), ReplicaRecord(r, enc) ]->
+  --[ DateOK(d), ReplicaRecord(r, enc) ]->
     [ GatewayFresh(r, chan, outer, cfg, ss, req) ]
 
-// OE §3.3 paragraph 1.
+// OE §3.3 paragraph 1. OE §6: each Gateway_Serve_* rule enters enc in the
+// shared record as it admits the request (as in the full model).
 rule Gateway_Serve_Direct:
     let cfg = <kid, pk>
         enc = kenc(ss, pk)
@@ -303,7 +304,8 @@ rule Gateway_Serve_Direct:
     in
     [ GatewayFresh(r, chan, 'none', cfg, ss, req), !ApiKey(O, cred),
       Fr(~o1), Fr(~o2), Fr(~u), Fr(~rn) ]
-  --[ GatewayServes(r, enc, cred, path, body),
+  --[ SharedRecord(enc),
+      GatewayServes(r, enc, cred, path, body),
       GatewayOutput(enc, res(~o1), res(~o2)) ]->
     [ Out(<~rn, aenc(hd, k, 'c0'), aenc(tl, k, 'c1-final')>) ]
 
@@ -319,7 +321,7 @@ rule Gateway_Serve_Relay:
     [ GatewayFresh(r, chan, <'bearer', rk, hm, hp>, cfg, ss, req), !ApiKey(O, rk),
       Fr(~o1), Fr(~o2), Fr(~u), Fr(~rn) ]
   --[ Eq(cred, 'noauth'), Eq(hp, path), Eq(hm, model), NotEq(model, 'nomodel'),
-      Eq(path, 'p_inf'),
+      Eq(path, 'p_inf'), SharedRecord(enc),
       GatewayServes(r, enc, rk, path, body),
       GatewayOutput(enc, res(~o1), res(~o2)) ]->
     [ Out(<~rn, aenc(hd, k, 'c0'), aenc(tl, k, 'c1-final')>) ]

@@ -53,34 +53,34 @@ model" are in `ohttp-e2ee-reduced.spthy`.
 | OE §2.2, §7, ACI §3.2, §9.1: key confirmation, including a report fetched through the gateway with an unconfirmed key | `key_confirmation` | verified, 22 s, 0.8 GB, 139 steps |
 |  | `quote_after_nonce` | verified, 10 s, 0.6 GB, 12 steps |
 |  | `secrets_only_to_confirmed_workload_keys` | verified, 15 s, 0.7 GB, 66 steps |
-| OE §2.2: an adversary holding the unconfirmed key can answer the report fetch, but the key is never confirmed | `exec_adversary_answers_unconfirmed_fetch` | trace found, 18 s, 1.0 GB, 16 steps |
+| OE §2.2: an adversary holding the unconfirmed key can answer the report fetch, but the key is never confirmed | `exec_adversary_answers_unconfirmed_fetch` | trace found, 21 s, 1.1 GB, 16 steps |
 | OE §9 Confidentiality: the relay and the network never see request content or API keys | `request_prompt_secrecy` | verified, 59 s, 1.1 GB, 396 steps |
 |  | `request_api_key_secrecy` | verified, 37 s, 0.9 GB, 199 steps |
 |  | `relay_api_key_secrecy` | verified, 10 s, 0.6 GB, 3 steps |
 | OE §9 Confidentiality: responses | `response_secrecy` | verified, 99 s, 1.1 GB, 812 steps (reduced model) |
 | OE §9 Integrity: the workload opens exactly the request the client sealed | `request_integrity` | verified, 73 s, 2.4 GB, 1936 steps |
 |  | `request_integrity_timed` | verified, 10 s, 0.5 GB, 130 steps (reduced model) |
-| OE §4, §4.1, §9 Authenticity, Integrity, Completeness: the accepted response is what the workload sent for that request, both chunks from one response (agreement), accepted once (injectivity) | `response_authenticity` | verified, 310 s, 6.0 GB, 3316 steps |
-|  | `response_accepted_once` | verified, 12 s, 0.7 GB, 96 steps |
-|  | `exec_truncated_stream` | trace found, 146 s, 3.3 GB, 28 steps |
-| OE §4.2, §4.3: sealed errors and sealed date problems (`Date` inside the seal) are authentic | `sealed_error_authenticity` | verified, 30 s, 1.2 GB, 498 steps |
-|  | `date_problem_authenticity` | verified, 30 s, 1.2 GB, 498 steps |
-| OE §6, §9 No replay: a sealed request reaches the API once across replicas (honest shared record; a replica without it refuses) | `no_replay_across_replicas_honest_cp` | verified, 14 s, 0.7 GB, 350 steps |
-| OE §6: once per replica with a dishonest control plane, and no better | `no_replay_per_replica` | verified, 16 s, 0.8 GB, 350 steps |
-|  | `exec_dishonest_cp_two_replicas` | trace found, 27 s, 1.7 GB, 16 steps |
-| OE §6, §7 date and `ohttp-key` rules, §2.1 key change, §9 "Each request runs at most once": a prompt runs at most once, re-seal, key change and real or forged `ohttp-key` problems included | `prompt_runs_at_most_once` | verified, 72 s, 3.0 GB, 3944 steps (reduced model) |
-|  | `exec_reseal_clock_behind` | trace found, 8 s, 0.4 GB, 15 steps (reduced model) |
-| OE §7: without the one-sided condition, a request runs twice ([finding](#why-the-re-seal-condition-is-one-sided)) | `two_sided_rule_attack_clock_within` | **attack** trace found, 12 s, 0.6 GB, 24 steps (reduced model) |
-|  | `two_sided_rule_attack_clock_ahead` | **attack** trace found, 9 s, 0.5 GB, 25 steps (reduced model) |
-| OE §7 `ohttp-key` rule, §4.3, §2.1: a key change, and a forged `ohttp-key` problem for a request that ran | `exec_key_change` | trace found, 18 s, 0.7 GB, 20 steps (reduced model) |
-|  | `exec_forged_key_problem` | trace found, 8 s, 0.4 GB, 12 steps (reduced model) |
-| OE §7: the superseded `ohttp-key` rule runs a request twice ([finding](#why-the-client-never-resends-after-ohttp-key)) | `superseded_key_rule_attack` | **attack** trace found, 22 s, 0.9 GB, 25 steps (reduced model, `-D=SUPERSEDED_KEY_RULE`) |
-| OE §5.1, §9 Integrity: relay headers equal the served and the sealed model and path | `relay_headers_equal_served` | verified, 1 s, memory not sampled, 2 steps |
-|  | `relay_headers_from_relay` | verified, 10 s, 0.6 GB, 11 steps |
-|  | `relay_served_equals_client_sealed` | verified, 12 s, 0.7 GB, 283 steps |
-| OE §5.2: the relay bills on the status and usage the client receives | `relay_view_matches_client` | verified, 16 s, 0.7 GB, 88 steps |
-| OE §3.3, §5.1: relay key reaches inference endpoints only; at most one credential | `relay_key_inference_only` | verified, 10 s, 0.6 GB, 12 steps |
-|  | `at_most_one_credential` | verified, 10 s, 0.6 GB, 5 steps |
+| OE §4, §4.1, §9 Authenticity, Integrity, Completeness: the accepted response is what the workload sent for that request, both chunks from one response (agreement), accepted once (injectivity) | `response_authenticity` | verified, 315 s, 5.9 GB, 3316 steps |
+|  | `response_accepted_once` | verified, 18 s, 0.8 GB, 96 steps |
+|  | `exec_truncated_stream` | trace found, 154 s, 3.4 GB, 28 steps |
+| OE §4.2, §4.3: sealed errors and sealed date problems (`Date` inside the seal) are authentic | `sealed_error_authenticity` | verified, 14 s, 0.7 GB, 8 steps |
+|  | `date_problem_authenticity` | verified, 14 s, 0.7 GB, 8 steps |
+| OE §6, §9 No replay: a sealed request runs at most once across replicas (honest shared record; a replica without it refuses) | `no_replay_across_replicas_honest_cp` | verified, 15 s, 0.7 GB, 182 steps |
+| OE §6: once per replica with a dishonest control plane, and no better | `no_replay_per_replica` | verified, 18 s, 0.8 GB, 350 steps |
+|  | `exec_dishonest_cp_two_replicas` | trace found, 30 s, 1.8 GB, 16 steps |
+| OE §6, §7 date and `ohttp-key` rules, §2.1 key change, §9 "Each request runs at most once": a prompt runs at most once, re-seal, key change and real or forged `ohttp-key` problems included | `prompt_runs_at_most_once` | verified, 85 s, 3.0 GB, 3944 steps (reduced model) |
+|  | `exec_reseal_clock_behind` | trace found, 12 s, 0.4 GB, 15 steps (reduced model) |
+| OE §7: without the one-sided condition, a request runs twice ([finding](#why-the-re-seal-condition-is-one-sided)) | `two_sided_rule_attack_clock_within` | **attack** trace found, 26 s, 0.6 GB, 24 steps (reduced model) |
+|  | `two_sided_rule_attack_clock_ahead` | **attack** trace found, 13 s, 0.5 GB, 25 steps (reduced model) |
+| OE §7 `ohttp-key` rule, §4.3, §2.1: a key change, and a forged `ohttp-key` problem for a request that ran | `exec_key_change` | trace found, 19 s, 0.7 GB, 20 steps (reduced model) |
+|  | `exec_forged_key_problem` | trace found, 24 s, 0.4 GB, 12 steps (reduced model) |
+| OE §7: the superseded `ohttp-key` rule runs a request twice ([finding](#why-the-client-never-resends-after-ohttp-key)) | `superseded_key_rule_attack` | **attack** trace found, 24 s, 0.9 GB, 25 steps (reduced model, `-D=SUPERSEDED_KEY_RULE`) |
+| OE §5.1, §9 Integrity: relay headers equal the served and the sealed model and path | `relay_headers_equal_served` | verified, 5 s, 0.2 GB, 2 steps |
+|  | `relay_headers_from_relay` | verified, 14 s, 0.7 GB, 11 steps |
+|  | `relay_served_equals_client_sealed` | verified, 17 s, 0.8 GB, 283 steps |
+| OE §5.2: the relay bills on the status and usage the client receives | `relay_view_matches_client` | verified, 14 s, 0.7 GB, 24 steps |
+| OE §3.3, §5.1: relay key reaches inference endpoints only; at most one credential | `relay_key_inference_only` | verified, 14 s, 0.7 GB, 12 steps |
+|  | `at_most_one_credential` | verified, 14 s, 0.7 GB, 5 steps |
 | Helpers | `retry_typing` | verified, 31 s, 0.7 GB, 36 steps |
 |  | `retry_typing` | verified, 7 s, 0.4 GB, 32 steps (reduced model) |
 |  | `kem_secret_secrecy` | verified, 132 s, 0.9 GB, 217 steps |
@@ -92,11 +92,11 @@ model" are in `ohttp-e2ee-reduced.spthy`.
 |  | `final_chunk_origin_own` | verified, 227 s, 5.4 GB, 2041 steps |
 |  | `final_chunk_origin_relay` | verified, 376 s, 5.9 GB, 2585 steps |
 |  | `prompt_origin` | verified, 13 s, 0.5 GB, 174 steps (reduced model) |
-| Sanity: honest flows complete | `exec_own_key` | trace found, 254 s, 7.2 GB, 28 steps |
-|  | `exec_confirm_through_gateway` | trace found, 155 s, 3.7 GB, 23 steps |
+| Sanity: honest flows complete | `exec_own_key` | trace found, 263 s, 7.1 GB, 28 steps |
+|  | `exec_confirm_through_gateway` | trace found, 159 s, 3.7 GB, 23 steps |
 |  | `exec_relay` | trace found, 206 s, 7.2 GB, 28 steps |
-|  | `exec_sealed_error` | trace found, 137 s, 5.7 GB, 32 steps |
-|  | `exec_date_problem_reseal` | trace found, 204 s, 4.1 GB, 21 steps |
+|  | `exec_sealed_error` | trace found, 145 s, 5.8 GB, 32 steps |
+|  | `exec_date_problem_reseal` | trace found, 208 s, 4.1 GB, 21 steps |
 
 OE §9 No downgrade holds by construction: the model has one suite, and no
 client rule sends plaintext or an older version after an error. Nor does any
@@ -115,6 +115,9 @@ What the lemmas do not say:
   `error` member a relay receives for a failed request is not modelled.
 - `prompt_runs_at_most_once` assumes that no gateway key is revealed, not
   only the key the request was sealed to.
+- A request that fails the relay checks on one replica is not in the shared
+  record, so a relay can send it again with other relay headers to another
+  replica, once per replica. It is still served at most once.
 
 ## What the model covers
 
@@ -132,14 +135,18 @@ What the lemmas do not say:
 | OE §4.3 sealed date problem, `Date` inside the seal | `Gateway_Date_Problem` |
 | OE §5.1 relay key, relay headers, one credential; requests without a credential forwarded without the relay's key | `Relay_Forward`, `Gateway_Serve_Relay`; a key-less forward is plain forwarding, which the network adversary already does |
 | OE §5.2 status and usage to the relay | `RelayStream` fact, `Relay_Read_Stream` |
-| OE §6 decrypt, check `Date`, record; shared and per-replica records; a replica without the shared record refuses | `Gateway_Open_*`, then `Gateway_Accept` (every accept writes both records); `Clock_Enter`, `Clock_Expire`; record honesty is a lemma hypothesis |
+| OE §6 decrypt, check `Date`, enter the replica's own record; enter the shared record before the request has any effect, for an inference request after the relay checks; a replica without the shared record refuses | `Gateway_Open_*`, then `Gateway_Accept` (own record), then a `Gateway_Serve_*` rule (shared record, in the step that serves the request); `Clock_Enter`, `Clock_Expire`; record honesty is a lemma hypothesis |
 | OE §7 client behaviour | confirm before any credential or prompt; fresh HPKE context per request; the date rule (`Client_Date_Retry_*`, with its clock condition in the reduced model); accept only up to the final chunk; no rule ever sends plaintext or an older version |
 | OE §2.2, §7 `ohttp-key` rule | reduced model: `Client_Key_Problem` ends the exchange and never resends it; `Client_Reconfirm_Key` marks the re-confirmation for later requests. The superseded rule is `Client_Resend_After_Key_Problem` |
 | ACI §3.1, §3.2, §9.1 | the quote signs `h(<h(keyset), nonce, 'aci.report_data.v1'>)` under the hardware key; the client checks the signature, the nonce, and that the keyset lists the key |
 
 The sealed `503` a replica sends when it cannot reach the shared record is a
-refusal with no other effect, so it is not modelled: in the model a request
-is accepted only through both records.
+sealed error with no other effect (`Gateway_API_Error`): in the model a
+request is served only through both records. OE §6 enters a request other
+than an inference request in the shared record right after the `Date` check;
+the model enters it when it is served. The only step in between is a sealed
+error, so the model records less, which only makes an honest shared record
+easier to assume.
 
 ## Threat model
 
@@ -321,7 +328,8 @@ what is proved:
   split by kind of request (report fetch, own key, via a relay) so that
   each fits the time limit; in the reduced model `request_integrity_timed`
   and `prompt_origin`. `response_authenticity` hides two it does not need
-  (`hide_lemma`), which keeps it under the memory cap.
+  (`hide_lemma`), which keeps it under the memory cap, and is itself reused
+  by the lemmas after it, `relay_view_matches_client` among them.
 - **Record honesty** is a hypothesis of the replay lemmas rather than a
   restriction, so every other lemma holds with a dishonest control plane.
 - **Injective agreement** is split in two lemmas: `response_authenticity`
@@ -340,10 +348,10 @@ what is proved:
 | A date-problem re-seal let an on-path adversary run one request twice | OE §7: re-seal only when the response's `Date` is more than 301 s ahead of the client's clock | `prompt_runs_at_most_once`; the attacks below |
 | Setting the client's clock back could make a re-seal run a request twice | OE §7: the client's clock is the request's `Date` plus the time since it was sent, on a clock that never jumps | assumption 3; [the counterexample below](#why-the-clock-at-arrival-must-not-jump) |
 | A resend after an `ohttp-key` problem let an on-path adversary run one request twice during a key change | OE §7: on an `ohttp-key` problem the client never resends; OE §2.1, §2.2: it re-confirms the key for later requests | `prompt_runs_at_most_once`; [the attack below](#why-the-client-never-resends-after-ohttp-key) |
-| Behaviour without the shared record was unspecified | OE §6: the replica refuses (sealed `503`) | every accept writes the shared record; `no_replay_across_replicas_honest_cp` |
+| Behaviour without the shared record was unspecified | OE §6: the replica refuses (sealed `503`) | every served request is in the shared record; `no_replay_across_replicas_honest_cp` |
 | The exported secret also lets its holder forge responses | OE §4, §9 Authenticity | assumption 5 |
 | No replay rests on the KEM binding its ciphertext | OE §6 (X-Wing does) | built into the symbolic KEM |
-| Order of decryption, `Date` check and recording was unspecified | OE §6: decrypt, check `Date`, record | `Gateway_Open_*` then `Gateway_Accept` |
+| Order of decryption, `Date` check and recording was unspecified | OE §6: decrypt, check `Date`, enter the replica's own record; enter the shared record before the request has any effect | `Gateway_Open_*`, `Gateway_Accept`, then the shared record in `Gateway_Serve_*` |
 | Where the date problem's `Date` sits was unclear | OE §4.3: inside the sealed response | `Gateway_Date_Problem`; `date_problem_authenticity` |
 | Report fetch behind a key-holding relay; IP privacy wording | OE §5.1, §9 | [What the model covers](#what-the-model-covers) |
 | ACI said replicas share no keys, while OE §2.1 has them share the gateway key | ACI §3.3: replicas share a key when the custody rules release it to each | `Workload_Keyset`, any replica `$r` |
