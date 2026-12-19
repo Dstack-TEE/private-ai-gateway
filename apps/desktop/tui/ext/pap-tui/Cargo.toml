@@ -1,0 +1,22 @@
+[package]
+name = "pap-tui"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+private-ai-proxy-core = { path = "../../../core" }
+nsh-core = "=0.10.0"
+# Not used directly. nsh-testing 0.10.0, which the terminal development host
+# links, takes nsh-dev ^0.10.0, and nsh-dev 0.10.1 added a test step that
+# nsh-testing 0.10.0 does not handle, so the host fails to build. Holding
+# nsh-dev at the release of the pinned nsh keeps the host building.
+nsh-dev = "=0.10.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# The nsh-dev pin above is intentionally unused.
+[lints.cargo]
+unused_dependencies = "allow"
