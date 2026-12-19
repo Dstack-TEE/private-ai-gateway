@@ -85,6 +85,26 @@ test("workspace dialogs retain the originating page and its filters", async ({ p
   await expect(page).toHaveURL("https://pap.test/settings");
 });
 
+test("settings links respond across both side gutters of the group", async ({ page }) => {
+  await serveApp(page);
+  await page.goto("https://pap.test/settings");
+  const link = page.getByRole("button", { name: "Local API", exact: true });
+  await expect(link).toBeInViewport({ ratio: 1 });
+  const label = await link.getByText("Local API", { exact: true }).boundingBox();
+  const signOut = await page.getByRole("button", { name: "Sign Out" }).boundingBox();
+  const y = label.y + label.height / 2;
+  const background = () => link.evaluate((row) => getComputedStyle(row).backgroundColor);
+  const resting = await background();
+  for (const x of [label.x - 8, signOut.x + signOut.width + 8]) {
+    await page.mouse.move(x, y);
+    await expect.poll(background).not.toBe(resting);
+    await page.mouse.move(x, 0);
+    await expect.poll(background).toBe(resting);
+  }
+  await page.mouse.click(label.x - 8, y);
+  await expect(page.getByRole("dialog")).toHaveAccessibleName("Local API settings");
+});
+
 test("service recovery actions appear on failure and stay hidden during startup", async ({ page }) => {
   await serveApp(page, LOADING_STATE);
   await page.goto("https://pap.test/settings");

@@ -1,4 +1,4 @@
-import { signal, Text, View } from "nsh";
+import { context, signal, Text, View } from "nsh";
 import type { ImageAsset, JSX } from "nsh";
 import { BrandMark, Icon, icons, type IconSource, Switch, PressTarget } from "../ui";
 import { errorMessage } from "../../shared/lib/error-message";
@@ -44,14 +44,19 @@ export function SectionTitle(props: { title: string; detail?: string }): JSX.Ele
   </View>;
 }
 
-/** A card of rows divided by separators, as the original `SettingsList`. */
+// Sheets already inset their content. Inside a list, each row owns its padding
+// so the entire width inside the rounded border responds to a press.
+const InList = context(false);
+
 export function List(props: { children?: JSX.Element }): JSX.Element {
-  return <View class="w-full overflow-hidden rounded-(--radius-group) border border-border bg-card px-4">{props.children}</View>;
+  return <View class="w-full overflow-hidden rounded-(--radius-group) border border-border bg-card">
+    <InList.Provider value={true}>{props.children}</InList.Provider>
+  </View>;
 }
 
 /** A row of a `List`: title and description, controls at the end (`SettingsItem`). */
 export function Row(props: { title: string; leading?: JSX.Element; description?: string; children?: JSX.Element }): JSX.Element {
-  return <View class="min-h-(--height-row) flex-row flex-wrap items-center gap-x-3 gap-y-2 border-b border-border py-2.5 last:border-b-0">
+  return <View class="min-h-(--height-row) flex-row flex-wrap items-center gap-x-3 gap-y-2 border-b border-border py-2.5 last:border-b-0" classList={{ "px-4": InList() }}>
     {props.leading}
     <View class="min-w-32 flex-1 gap-1">
       <Text class="text-sm font-medium text-card-foreground">{props.title}</Text>
@@ -68,7 +73,7 @@ export function Link(props: { title: string; description?: string; mark?: ImageA
     accessibilityLabel={props.title}
     disabled={props.disabled}
     onPress={() => props.onPress()}
-    class="min-h-(--height-row) flex-row items-center gap-3.5 border-b border-border py-2.5 last:border-b-0 hover:bg-muted focus-visible:bg-muted disabled:opacity-50"
+    class="min-h-(--height-row) flex-row items-center gap-3.5 border-b border-border px-4 py-2.5 last:border-b-0 first:rounded-t-(--radius-group) last:rounded-b-(--radius-group) hover:bg-muted focus-visible:bg-muted disabled:opacity-50"
   >
     <If when={props.mark}>{(mark) => <BrandMark source={mark()} />}</If>
     <View class="min-w-0 flex-1 gap-1">
