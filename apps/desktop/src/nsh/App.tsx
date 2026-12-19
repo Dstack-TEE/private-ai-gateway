@@ -28,6 +28,13 @@ const sidebarWidth = () => {
   return width <= 780 ? 172 : 196;
 };
 
+// Keep the page and its heading on the same 960-point column. Only the
+// header's trailing edge needs clearance for native window controls.
+function pageInset() {
+  const width = windowSize().width;
+  return Math.max(width < 768 ? 12 : 24, (width - sidebarWidth() - 960) / 2);
+}
+
 const navigationIcons = { overview: icons.layoutGrid, agents: icons.bot, usage: icons.chartNoAxesColumn, models: icons.boxes, settings: icons.settings };
 
 const appIcon = () => platform.os === "macos" && colorScheme() === "dark" ? darkIcon : lightIcon;
@@ -111,8 +118,8 @@ function Navigation() {
 
 function PageContent(props: { children: JSX.Element }) {
   return (
-    <Scroll class="flex-1" contentClass="px-3 py-4 md:px-6">
-      <View class="w-full max-w-[960px] self-center gap-4">
+    <Scroll class="flex-1">
+      <View class="gap-4 py-4" style={{ paddingLeft: pageInset(), paddingRight: pageInset() }}>
         <If when={page() !== "overview" && backendUnavailable()}>
           <Card title="Background service unavailable">
             <Muted text={state().error ?? "Reconnect to refresh the proxy status."} />
@@ -141,12 +148,14 @@ function Workspace(props: { focus?: () => void }) {
       <Head title={`${titles[page()]} · Private AI Proxy`} />
       <Navigation />
       <View class="flex-1 bg-background">
-        <View desktop={{ windowDrag: true }} class="justify-center pt-2" style={{ minHeight: Math.max(56, titleBar().height), paddingRight: titleBar().right }}>
-          <View class="px-3 md:px-6">
-            <View class="w-full max-w-[960px] self-center flex-row flex-wrap items-center justify-between gap-x-2 gap-y-1">
-              <Text role="header" class="text-xl font-semibold text-foreground">{titles[page()]}</Text>
-              <If when={page() !== "overview"}><ProtectionStatus /></If>
-            </View>
+        <View desktop={{ windowDrag: true }} class="justify-center pt-2" style={{
+          minHeight: Math.max(56, titleBar().height),
+          paddingLeft: pageInset(),
+          paddingRight: Math.max(pageInset(), titleBar().right + 12),
+        }}>
+          <View class="flex-row flex-wrap items-center justify-between gap-x-2 gap-y-1">
+            <Text role="header" class="text-xl font-semibold text-foreground">{titles[page()]}</Text>
+            <If when={page() !== "overview"}><ProtectionStatus /></If>
           </View>
         </View>
         <Banner />

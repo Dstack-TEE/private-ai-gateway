@@ -26,7 +26,7 @@ export function ProtectionStatus(props: { card?: boolean }) {
   const toneColor = () => ({ success: token("success"), warning: token("warning"), danger: token("destructive"), neutral: undefined })[protection().tone];
   const setup = () => protection().action.operation === "setUpProfile" && protection().action.enabled;
   return (
-    <View class={props.card ? "flex-row items-start justify-between gap-3" : "max-w-full flex-row items-center gap-2"}>
+    <View class={props.card ? "flex-row items-center justify-between gap-3" : "max-w-full flex-row items-center gap-2"}>
       <View class={props.card ? "min-w-0 flex-1 gap-1" : "min-w-0 shrink items-end"}>
         <View class="flex-row items-center gap-1.5">
           <Icon source={statusIcon()} size={props.card ? 24 : 14} muted={protection().tone === "neutral"} color={toneColor()} />
