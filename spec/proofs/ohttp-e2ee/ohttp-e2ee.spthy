@@ -464,10 +464,11 @@ rule Gateway_Date_Problem:
 // admits the request, so for an inference request the record comes after
 // the relay checks of Gateway_Serve_Relay. A request that fails before that
 // gets a sealed error (Gateway_API_Error), the 503 of a replica that cannot
-// reach the shared record included. ABSTRACTION: OE §6 records any other
-// request right after the Date check; the only step in between is a sealed
-// error, which records nothing here. Recording less only makes an honest
-// shared record easier to assume.
+// reach the shared record included. ABSTRACTION: a request the gateway
+// records and then refuses (a sealed error after the Date check, or an
+// inference request the control plane denies) records nothing here. A
+// gateway trace with those records dropped is a model trace whose shared
+// record is still honest, so the replay lemmas cover it.
 rule Gateway_Serve_Direct:
     let cfg = <kid, pk>
         enc = kenc(ss, pk)

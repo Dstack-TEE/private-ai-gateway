@@ -117,7 +117,8 @@ What the lemmas do not say:
   only the key the request was sealed to.
 - A request that fails the relay checks on one replica is not in the shared
   record, so a relay can send it again with other relay headers to another
-  replica, once per replica. It is still served at most once.
+  replica, once per replica. With an honest control plane it is still
+  served at most once.
 
 ## What the model covers
 
@@ -142,11 +143,12 @@ What the lemmas do not say:
 
 The sealed `503` a replica sends when it cannot reach the shared record is a
 sealed error with no other effect (`Gateway_API_Error`): in the model a
-request is served only through both records. OE §6 enters a request other
-than an inference request in the shared record right after the `Date` check;
-the model enters it when it is served. The only step in between is a sealed
-error, so the model records less, which only makes an honest shared record
-easier to assume.
+request is served only through both records. The model enters a request in
+the shared record only when it serves it. A request the gateway records and
+then refuses (a sealed error after the `Date` check, or an inference request
+the control plane denies) records nothing in the model. A gateway trace with
+those records dropped is a model trace whose shared record is still honest,
+so the replay lemmas cover it.
 
 ## Threat model
 
@@ -279,8 +281,8 @@ its reduced counterpart.
   consumed stay unconsumed, which is allowed.
 - A client's report fetch goes with its send. Only removed rules answer it
   (it has no credential and is not an inference request), so the gateway's
-  open and accept of it are deleted too. That removes replay records, which
-  only makes the record-honesty hypothesis easier to meet.
+  open and accept of it are deleted too. A trace with those replay records
+  dropped still has an honest shared record, so the replay lemmas cover it.
 - The adversary loses nothing it needs. The removed rules output public
   values (public keys, nonces, Dates, statuses, error types), quote
   signatures, and ciphertexts of public content or under keys used for
