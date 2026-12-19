@@ -1,4 +1,5 @@
 import { Clipboard } from "nsh";
+import { openAllowed } from "./web-links";
 import {
   ABOUT_LINKS,
   AGENTS,
@@ -331,11 +332,4 @@ function download(name: string, content: string): void {
   link.click();
   link.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
-}
-
-function openAllowed(url: string | undefined): void {
-  if (!url) throw new AuthoredError("This link is unavailable");
-  const parsed = new URL(url);
-  if (parsed.protocol !== "https:") throw new AuthoredError("Only secure external links are allowed");
-  window.open(parsed.href, "_blank", "noopener,noreferrer");
 }

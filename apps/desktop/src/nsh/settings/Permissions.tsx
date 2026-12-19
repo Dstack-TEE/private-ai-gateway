@@ -1,10 +1,10 @@
-import { signal, View } from "nsh";
+import { lifecycle, resource, signal, View } from "nsh";
 import type { JSX } from "nsh";
 import { api, capabilities, refresh, report } from "../session";
 import { Button } from "../ui";
 import { AuthoredError } from "../../shared/lib/error-message";
 import type { AgentAccessStatus, NotificationConfiguration, NotificationPreferences } from "../../shared/contracts";
-import { failure, List, Notice, operation, Row, Toggle } from "./controls";
+import { failure, Notice, operation, Row, Toggle } from "./controls";
 
 const NOTIFICATION_KINDS: ReadonlyArray<readonly [Exclude<keyof NotificationPreferences, "enabled">, string, string]> = [
   ["gateway", "Protection problems", "Protection, connection and agent configuration errors."],
@@ -37,10 +37,10 @@ export function Permissions(): JSX.Element {
 }
 
 function Notifications(): JSX.Element {
-  const config = signal<NotificationConfiguration | undefined>(undefined);
+  // The user can change permission in system settings while this sheet stays open.
+  const config = resource(() => lifecycle() === "active", () => api.getNotificationSettings());
   const saving = operation();
-  const load = () => api.getNotificationSettings().then((next) => config.set(next), (error: unknown) => saving.error.set(failure("Could not read notification settings.", error)));
-  void load();
+  const busy = () => saving.busy() || config.loading();
   // The shell asks for the system permission when notifications are turned on.
   const change = (key: keyof NotificationPreferences, enabled: boolean) => saving.run(async () => {
     const current = config();
@@ -53,7 +53,7 @@ function Notifications(): JSX.Element {
         });
       }
     } finally {
-      await load();
+      config.refetch();
     }
   });
   const permissionAction = () => saving.run(async () => {
@@ -61,23 +61,29 @@ function Notifications(): JSX.Element {
       if (config()?.permission === "notDetermined") await api.requestNotificationPermission();
       else await api.openNotificationSettings();
     } finally {
-      await load();
+      config.refetch();
     }
   });
   return <View>
     <Notice tone="warning" text={permissionNotice(config())} />
     <If when={Boolean(permissionNotice(config())) && config()?.permission !== "unsupported"}>
       <View class="mb-2 flex-row justify-end">
-        <Button label={config()?.permission === "notDetermined" ? "Allow Notifications" : "Open System Settings"} disabled={saving.busy()} onPress={() => void permissionAction()} />
+        <Button label={config()?.permission === "notDetermined" ? "Allow Notifications" : "Open System Settings"} disabled={busy()} onPress={() => void permissionAction()} />
       </View>
     </If>
-    <List>
-      <Toggle title="Allow notifications" checked={config()?.preferences.enabled ?? false} disabled={!config() || saving.busy()} onToggle={() => void change("enabled", !config()?.preferences.enabled)} />
+    <View>
+      <Toggle title="Allow notifications" checked={config()?.preferences.enabled ?? false} disabled={!config() || busy()} onToggle={() => void change("enabled", !config()?.preferences.enabled)} />
       <Each of={NOTIFICATION_KINDS} key={(kind) => kind[0]}>
-        {(kind) => <Toggle title={kind()[1]} description={kind()[2]} checked={config()?.preferences[kind()[0]] ?? false} disabled={!config()?.preferences.enabled || saving.busy()} onToggle={() => void change(kind()[0], !config()?.preferences[kind()[0]])} />}
+        {(kind) => <Toggle title={kind()[1]} description={kind()[2]} checked={config()?.preferences[kind()[0]] ?? false} disabled={!config()?.preferences.enabled || busy()} onToggle={() => void change(kind()[0], !config()?.preferences[kind()[0]])} />}
       </Each>
-    </List>
+    </View>
     <Notice text={saving.error()} />
+    <If when={config.error()}>
+      {(error) => <View class="items-start">
+        <Notice text={failure("Could not read notification settings.", error())} />
+        <Button label="Retry" disabled={busy()} onPress={config.refetch} />
+      </View>}
+    </If>
   </View>;
 }
 
@@ -89,7 +95,7 @@ function HomeAccess(): JSX.Element {
   const describe = (value: AgentAccessStatus | undefined) => value === "authorized" ? "Allowed. Installed agents are detected and the connections you choose are managed."
     : value === "reauthorizationRequired" ? "Access was lost. Allow it again to manage agent connections."
     : "Allow it to detect installed agents and manage the connections you choose. Workspace files are not read.";
-  return <List>
+  return <View>
     <Row title="Home folder access" description={describe(status())}>
       <If when={status() !== undefined && status() !== "authorized"}>
         <Button label={requesting.busy() ? "Waiting…" : status() === "reauthorizationRequired" ? "Re-enable" : "Enable"} variant="primary" loading={requesting.busy()} disabled={requesting.busy()} onPress={() => void requesting.run(async () => {
@@ -99,5 +105,5 @@ function HomeAccess(): JSX.Element {
       </If>
     </Row>
     <Notice text={requesting.error() && `Could not request access. ${requesting.error()}`} />
-  </List>;
+  </View>;
 }

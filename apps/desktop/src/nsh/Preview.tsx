@@ -4,14 +4,18 @@ import { ModelTable } from "./pages/ModelTable";
 import { modelColumns } from "./pages/models";
 import { Window } from "nsh/desktop";
 import {
-  Badge, Button, Card, CardHeader, Detail, Divider, Empty, Field, IconButton, icons, Label,
-  Muted, Section, Segmented, Select, Sheet, StateLabel, Stat, Switch, Value,
+  Badge, BrandMark, Button, Card, CardHeader, Detail, Divider, Empty, Field, IconButton, icons, Label,
+  Muted, providerMark, Section, Segmented, Select, Sheet, StateLabel, Stat, Switch, Value,
 } from "./ui";
 
 const example: ModelSummary = {
-  id: "example/chat", name: "Example", kind: "chat", inputModalities: ["text"],
+  id: "phala/chat", name: "Example", kind: "chat", inputModalities: ["text"],
   outputModalities: ["text"], capabilities: [], inputPricePerMillion: 1, outputPricePerMillion: 2,
 };
+
+function providerLogo(id: string) {
+  return id === "phala" || id === "redpill" || id === "custom" ? providerMark(id) : undefined;
+}
 
 // Separate NSH entry point. All interactions are local to this preview.
 function Preview() {
@@ -31,8 +35,8 @@ function Preview() {
     <Scroll class="flex-1 bg-background">
       <View class="mx-auto w-full max-w-3xl gap-4 p-4">
         <View class="flex-row flex-wrap items-center justify-between gap-3">
-          <Text role="header" class="text-(length:--text-title) font-semibold text-foreground">PAP components</Text>
-          <Segmented label="Appearance" value={colorScheme()} onChange={setColorScheme} options={[
+          <Text role="header" class="text-xl font-semibold text-foreground">PAP components</Text>
+          <Segmented iconOnly label="Appearance" value={colorScheme()} onChange={setColorScheme} options={[
             { value: "light", label: "Light", icon: icons.sun },
             { value: "dark", label: "Dark", icon: icons.moon },
           ]} />
@@ -54,7 +58,9 @@ function Preview() {
         <Card>
           <CardHeader title="Connection" action={<Switch label="Enable connection" checked={enabled()} onToggle={enabled.set} />} />
           <Field label="Profile name" value={name()} onChange={name.set} placeholder="Enter a name" />
-          <Select label="Provider" value={provider()} options={[
+          <Select label="Provider" value={provider()} renderMark={(id) => (
+            <If when={providerLogo(id())}>{(mark) => <BrandMark source={mark()} />}</If>
+          )} options={[
             { value: "redpill", label: "RedPill" }, { value: "phala", label: "Phala" }, { value: "custom", label: "Custom" },
           ]} onChange={provider.set} />
           <Divider />

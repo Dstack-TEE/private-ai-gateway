@@ -2,10 +2,10 @@ import { cleanup, computed, linkedSignal, resource, Scroll, signal, Text, UrlSch
 import { Calendar, Popover, type CalendarEntry, type CalendarValue } from "nsh/base";
 import type { UsagePage, UsageQuery } from "../shared/contracts";
 import { api, isWeb, state, webAddress } from "./session";
-import { Button, Card, CardHeader, Divider, Empty, Icon, IconButton, icons, Segmented, Select, Stat, SURFACE } from "./ui";
+import { AgentMark, Button, Card, CardHeader, Empty, Icon, IconButton, icons, ModelMark, Segmented, Select, Stat, SURFACE } from "./ui";
 import { agentName, countOf, formatMediaUsage, formatMoney, formatTokens } from "./pages/format";
 import { agentsView } from "./pages/agents";
-import { receiptSheet, UsageRow } from "./pages/receipt";
+import { receiptSheet, UsageList } from "./pages/receipt";
 import { UsageChart } from "./pages/usage-chart";
 import { DATE_PRESETS, USAGE_PAGE_SIZES, dayKey, usageDateBounds, usageDateLabel, type UsageMetric } from "./pages/usage-data";
 import { DEFAULT_FILTERS, formatUsageSearch, parseUsageSearch, USAGE_PATH, type UsageFilters } from "./pages/usage-search";
@@ -118,17 +118,17 @@ export function Usage(): JSX.Element {
     return start && end ? [dayKey(start), dayKey(end)] : null;
   };
   return (
-    <View class="@container/usage w-full max-w-[920px] self-center gap-4">
+    <View class="@container/usage gap-4">
       <View role="group" accessibilityLabel="Usage filters" class="flex-row flex-wrap items-end gap-2.5">
-        <View class="min-w-[150px] flex-[0.8] @max-[390px]/usage:min-w-full">
-          <Select label="Agent" value={agentFilter()} onChange={(value) => update({ agent: value })} searchable={agentOptions().length >= 8}
+        <View class="min-w-[144px] flex-[0.9] @max-[390px]/usage:min-w-full">
+          <Select label="Agent" renderMark={(id) => <AgentMark compact id={id()} name={agentName(id())} />} value={agentFilter()} onChange={(value) => update({ agent: value })} searchable={agentOptions().length >= 8}
             options={[{ value: "", label: "All agents" }, ...agentOptions().map((entry) => ({ value: entry, label: agentName(entry) }))]} />
         </View>
-        <View class="min-w-[210px] flex-[1.25] @max-[390px]/usage:min-w-full">
-          <Select label="Model" value={modelFilter()} onChange={(value) => update({ model: value })} searchable={modelOptions().length >= 8}
+        <View class="min-w-[180px] flex-[1.25] @max-[390px]/usage:min-w-full">
+          <Select label="Model" renderMark={(id) => <ModelMark id={id()} />} value={modelFilter()} onChange={(value) => update({ model: value })} searchable={modelOptions().length >= 8}
             options={[{ value: "", label: "All models" }, ...modelOptions().map((entry) => ({ value: entry, label: entry }))]} />
         </View>
-        <View class="gap-3">
+        <View class="gap-3 @max-[500px]/usage:w-full">
           <Text class="text-sm font-medium text-foreground">Time</Text>
           <Popover open={calendarOpen()} align="end" offset={6}
             onOpenChange={({ open }) => {
@@ -138,9 +138,10 @@ export function Usage(): JSX.Element {
             onPosition={({ available }) => calendarHeight.set(available.height)}
             popupStyle={{ maxHeight: calendarHeight() }}
             popupClass="w-[312px] rounded-(--radius-group) border border-border bg-card p-3 shadow-lg md:w-[560px]"
-            trigger={<View class="h-(--height-input) flex-row items-center gap-2 rounded-(--radius-control) border border-input px-3" accessibilityLabel={"Date range: " + usageDateLabel(range())}>
+            trigger={<View class="h-(--height-input) flex-row items-center gap-2 rounded-(--radius-control) border border-input bg-muted px-3 hover:bg-border" accessibilityLabel={"Date range: " + usageDateLabel(range())}>
               <Icon source={icons.calendarRange} />
-              <Text class="text-sm text-foreground">{usageDateLabel(range())}</Text>
+              <Text class="min-w-0 shrink truncate text-sm text-foreground">{usageDateLabel(range())}</Text>
+              <View class="ml-auto"><Icon source={icons.chevronDown} muted /></View>
             </View>}>
             <Scroll class="min-h-0 shrink">
               <View class="gap-3">
@@ -168,18 +169,22 @@ export function Usage(): JSX.Element {
         </View>
       </View>
       <UsageStats page={page()} />
-      <Card>
-        <View class="flex-row items-start justify-between gap-3 @max-[400px]/usage:flex-col">
-          <Text role="header" class="text-base font-medium text-foreground">Usage over time</Text>
-          <Segmented<UsageMetric>
-            label="Chart metric"
-            value={metric()}
-            options={[{ value: "tokens", label: "Tokens" }, { value: "cost", label: "Cost" }, { value: "requests", label: "Requests" }]}
-            onChange={(value) => metric.set(value)}
-          />
-        </View>
-        <UsageChart page={page()} loading={loading()} metric={metric()} bounds={bounds()} />
-      </Card>
+      <If when={page()?.summary.requests ? page() : undefined}>
+        {(usage) => (
+          <Card>
+            <View class="flex-row flex-wrap items-center justify-between gap-3">
+              <Text role="header" class="text-base font-semibold text-foreground">Usage by model</Text>
+              <Segmented<UsageMetric>
+                label="Chart metric"
+                value={metric()}
+                options={[{ value: "tokens", label: "Tokens" }, { value: "cost", label: "Cost" }, { value: "requests", label: "Requests" }]}
+                onChange={(value) => metric.set(value)}
+              />
+            </View>
+            <UsageChart page={usage()} metric={metric()} bounds={bounds()} />
+          </Card>
+        )}
+      </If>
       <Card>
         <CardHeader title="Usage history" description={loading() && !page() ? "Loading" : page() ? `${countOf(page()?.summary.requests ?? 0, "record", "records")} · kept on this device` : undefined} />
         <If when={result.error() && !loading()}>
@@ -193,30 +198,25 @@ export function Usage(): JSX.Element {
           </If>
         </If>
         <If when={(page()?.items.length ?? 0) > 0}>
-          <View>
-            <Each of={page()?.items ?? []} key={(item) => item.id}>
-              {(item, index) => (
-                <View>
-                  <If when={index() > 0}><Divider /></If>
-                  <UsageRow activity={item()} onOpen={() => receipt.open(item())} />
-                </View>
-              )}
-            </Each>
+          <UsageList items={page()?.items ?? []} onOpen={receipt.open} />
+        </If>
+        <If when={page()?.items.length || cursors().length > 1}>
+          <View class="flex-row flex-wrap items-center justify-center gap-3 pt-1">
+            <View class="w-36">
+              <Select label="Rows per page" value={String(pageSize())} disabled={loading()}
+                options={USAGE_PAGE_SIZES.map((size) => ({ value: String(size), label: String(size) }))}
+                onChange={(value) => { const size = USAGE_PAGE_SIZES.find((entry) => String(entry) === value); if (size) update({ rows: size }); }} />
+            </View>
+            <View class="flex-row items-center gap-2">
+              <IconButton label="Previous usage page" icon={icons.chevronLeft} disabled={loading() || cursors().length === 1} onPress={() => cursors.update((stack) => stack.slice(0, -1))} />
+              <Text role="status" class="min-w-32 text-center text-sm text-muted-foreground">{position()}</Text>
+              <IconButton label="Next usage page" icon={icons.chevronRight} disabled={loading() || !page()?.nextCursor} onPress={() => {
+                const next = page()?.nextCursor;
+                if (next) cursors.update((stack) => [...stack, next]);
+              }} />
+            </View>
           </View>
         </If>
-        <View class="flex-row flex-wrap items-center justify-center gap-3 pt-1">
-          <View class="w-36">
-            <Select label="Rows per page" value={String(pageSize())} disabled={loading()}
-              options={USAGE_PAGE_SIZES.map((size) => ({ value: String(size), label: String(size) }))}
-              onChange={(value) => { const size = USAGE_PAGE_SIZES.find((entry) => String(entry) === value); if (size) update({ rows: size }); }} />
-          </View>
-          <IconButton label="Previous usage page" icon={icons.chevronLeft} disabled={loading() || cursors().length === 1} onPress={() => cursors.update((stack) => stack.slice(0, -1))} />
-          <Text role="status" class="min-w-32 text-center text-sm text-muted-foreground">{position()}</Text>
-          <IconButton label="Next usage page" icon={icons.chevronRight} disabled={loading() || !page()?.nextCursor} onPress={() => {
-            const next = page()?.nextCursor;
-            if (next) cursors.update((stack) => [...stack, next]);
-          }} />
-        </View>
       </Card>
       {receipt.view()}
     </View>
@@ -241,7 +241,7 @@ function UsageStats(props: { page?: UsagePage }): JSX.Element {
     <View class="flex-row flex-wrap gap-4">
       <Each of={stats()} key={(stat) => stat.label}>
         {(stat) => (
-          <View class={`min-w-40 flex-1 @max-[688px]/usage:min-w-[45%] @max-[350px]/usage:min-w-full ${SURFACE}`}>
+          <View class={`min-w-40 flex-1 @max-[688px]/usage:min-w-[45%] @max-[300px]/usage:min-w-full ${SURFACE}`}>
             <Stat label={stat().label} value={stat().value} detail={stat().detail} />
           </View>
         )}

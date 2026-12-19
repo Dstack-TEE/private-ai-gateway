@@ -1,6 +1,7 @@
-import { cleanup, signal, View } from "nsh";
+import { cleanup, effect, signal, View } from "nsh";
 import type { JSX } from "nsh";
-import { api, appearance, capabilities, report, saveAppearance, setPanel } from "../session";
+import { api, appearance, backendConnected, capabilities, report, resettingSettings, saveAppearance, setPanel } from "../session";
+import { agentsView } from "../pages/agents";
 import type { Appearance, LaunchPreference, LaunchPreferences } from "../../shared/contracts";
 import { icons, Segmented, type IconSource } from "../ui";
 import { confirm, Link, List, Notice, operation, Row, SectionTitle, Toggle } from "./controls";
@@ -9,7 +10,17 @@ import { confirm, Link, List, Notice, operation, Row, SectionTitle, Toggle } fro
 export function General(): JSX.Element {
   const preferences = signal<LaunchPreferences | undefined>(undefined);
   const saving = operation();
-  void api.getLaunchPreferences().then((next) => preferences.update((current) => current ?? next), report);
+  effect(() => {
+    if (!backendConnected()) {
+      preferences.set(undefined);
+      return;
+    }
+    let active = true;
+    void api.getLaunchPreferences().then((next) => {
+      if (active) preferences.update((current) => current ?? next);
+    }, (error) => { if (active) report(error); });
+    return () => { active = false; };
+  });
   // The tray, the CLI and another window may change them too.
   cleanup(api.onLaunchPreferencesChange((next) => preferences.set(next)));
 
@@ -25,7 +36,7 @@ export function General(): JSX.Element {
       destructive: true,
     })) await change("backgroundAtLogin", enabled);
   };
-  const unavailable = () => !preferences() || saving.busy();
+  const unavailable = () => !preferences() || saving.busy() || resettingSettings();
 
   return <View>
     <SectionTitle title="General" />
@@ -34,7 +45,7 @@ export function General(): JSX.Element {
         <Toggle title="Open at login" description="Opens the app in the menu bar or tray when you log in." checked={preferences()?.openAtLogin ?? false} disabled={unavailable()} onToggle={() => void change("openAtLogin", !preferences()?.openAtLogin)} />
       </If>
       <If when={capabilities.backgroundAtLogin}>
-        <Toggle title="Start background service at login" description="Starts the background service when you log in and restarts it after a crash, without opening the app." checked={preferences()?.backgroundAtLogin ?? false} disabled={unavailable()} onToggle={() => void toggleBackground()} />
+        <Toggle title="Start background service at login" description="Starts the background service when you log in and restarts it after a crash, without opening the app." checked={preferences()?.backgroundAtLogin ?? false} disabled={unavailable() || agentsView.changing()} onToggle={() => void toggleBackground()} />
       </If>
       <Toggle title="Protect on launch" description="Turns protection on whenever the background service starts." checked={preferences()?.connectOnLaunch ?? false} disabled={unavailable()} onToggle={() => void change("connectOnLaunch", !preferences()?.connectOnLaunch)} />
       <AppearanceRow />
@@ -56,11 +67,11 @@ const APPEARANCES: ReadonlyArray<{ value: Appearance; label: string; icon: IconS
 /** The saved appearance as icon toggles; the shell applies it to the window natively. */
 function AppearanceRow(): JSX.Element {
   const saving = operation();
-  return <View>
+  return <>
     <Row title="Appearance">
-      <Segmented label="Appearance" value={appearance()} options={APPEARANCES} disabled={saving.busy()}
+      <Segmented iconOnly label="Appearance" value={appearance()} options={APPEARANCES} disabled={!backendConnected() || resettingSettings() || saving.busy()}
         onChange={(next) => void saving.run(() => saveAppearance(next))} />
     </Row>
     <Notice text={saving.error() && `Could not change the appearance. ${saving.error()}`} />
-  </View>;
+  </>;
 }

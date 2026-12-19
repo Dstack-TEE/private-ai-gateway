@@ -1,46 +1,114 @@
 // A usage record's row and its receipt: the evidence the verifier recorded and
 // the signed receipt document, as the React renderer's `UsageProofDialog`.
-import { resource, Scroll, signal, Text, View, type JSX } from "nsh";
+import { computed, resource, Scroll, signal, Text, token, View, type JSX } from "nsh";
 import type { RequestActivity } from "../../shared/contracts";
-import { api } from "../session";
+import { api, state } from "../session";
 import { agentName, currency, formatAudioDuration, formatDay, formatMoney, formatTimestamp, hasMediaUsage, isStreamCancelled, outcomeOf, usageParts, usageTokens } from "./format";
-import { Detail, IconButton, icons, Sheet, StateLabel, TONE_TEXT, Value, PressTarget } from "../ui";
+import { AgentMark, Detail, Icon, IconButton, icons, ModelMark, Sheet, StateLabel, TONE_TEXT, Value, PressTarget } from "../ui";
+import { dayKey } from "./usage-data";
+import { displayName } from "./models";
 import { useCopy } from "./use-copy";
 
-/** One request: client, outcome, model, usage, cost and time. Pressing it opens the receipt. */
-export function UsageRow(props: { activity: RequestActivity; onOpen: () => void }): JSX.Element {
-  const outcome = () => outcomeOf(props.activity);
-  const usage = () => usageParts(props.activity)[0];
-  const at = () => props.activity.at * 1_000;
+function usageRows(activity: RequestActivity) {
+  const showTokens = !hasMediaUsage(activity) || Boolean(usageTokens(activity));
+  const missing = !activity.leftDevice || activity.path === "/v1/messages/count_tokens" ? "Not applicable" : "Unavailable";
+  const { imageCount, audioSeconds, speechCharacters, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd } = activity;
+  const rows: [string, string][] = [];
+  if (imageCount !== undefined) rows.push(["Images", imageCount.toLocaleString()]);
+  if (audioSeconds !== undefined) rows.push(["Audio", formatAudioDuration(audioSeconds)]);
+  if (speechCharacters !== undefined) rows.push(["Characters", speechCharacters.toLocaleString()]);
+  // A media request's zero token counts are left out, as on the RedPill web.
+  if (showTokens) {
+    rows.push(["Input tokens", inputTokens?.toLocaleString() ?? missing]);
+    rows.push(["Output tokens", outputTokens?.toLocaleString() ?? missing]);
+  }
+  if (cacheReadTokens !== undefined) rows.push(["Cache read", cacheReadTokens.toLocaleString()]);
+  if (cacheWriteTokens !== undefined) rows.push(["Cache write", cacheWriteTokens.toLocaleString()]);
+  if (costUsd !== undefined) rows.push(["Cost", currency(costUsd)]);
+  return rows;
+}
+
+// The first column groups local times by calendar day. Both pages keep the
+// ordering from the service, even when a page starts halfway through a day.
+const COLUMNS = "grid grid-cols-[94px_minmax(126px,1fr)_1.4fr_114px_84px_94px] items-center gap-x-3 px-2";
+const HEADING = "text-xs font-medium text-muted-foreground @max-[720px]/records:hidden";
+
+export function UsageList(props: { items: RequestActivity[]; onOpen: (activity: RequestActivity) => void }) {
+  const names = computed(() => new Map(state().catalog?.models.map((model) => [model.id, displayName(model)])));
+  function startsDay(index: number, at: number) {
+    const previous = props.items[index - 1];
+    return !previous || dayKey(new Date(at * 1_000)) !== dayKey(new Date(previous.at * 1_000));
+  }
   return (
-    <PressTarget
-      accessibilityLabel={`${agentName(props.activity.agent)}, ${outcome().label}, ${props.activity.model ?? props.activity.path}. View receipt`}
-      onPress={props.onOpen}
-      class="flex-row items-center gap-3 rounded-lg px-2 py-2.5 hover:bg-accent/60 active:bg-accent"
-    >
-      <View class="min-w-0 flex-1 gap-0.5">
-        <View class="flex-row flex-wrap items-center gap-x-2 gap-y-0.5">
-          <Text class="text-sm font-medium text-foreground">{agentName(props.activity.agent)}</Text>
-          <StateLabel tone={outcome().tone} text={outcome().label} />
-        </View>
-        <Text class="truncate font-mono text-xs text-muted-foreground">{props.activity.model ?? props.activity.path}</Text>
-      </View>
-      <Figure value={usage()?.value ?? "—"} unit={usage()?.unit ?? "tokens"} />
-      <View class="max-sm:hidden"><Figure value={props.activity.costUsd === undefined ? "—" : formatMoney(props.activity.costUsd)} unit="cost" /></View>
-      <View class="w-16 items-end">
-        <Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>{formatDay(at())}</Text>
-        <Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>{formatTimestamp(at())}</Text>
-      </View>
-    </PressTarget>
+    <View class="@container/records">
+      <Each of={props.items} key={(item) => item.id}>
+        {(item, index) => (
+          <View>
+            <If when={startsDay(index(), item().at)} else={<View class="mx-2 h-px bg-border/50" />}>
+              <View class={`${COLUMNS} rounded-lg bg-muted/60 py-2 @max-[720px]/records:flex`} classList={{ "mt-3": index() > 0 }}>
+                <Text class="text-xs font-semibold text-foreground">{formatDay(item().at * 1_000)}</Text>
+                <Text class={HEADING}>Agent</Text>
+                <Text class={HEADING}>Model</Text>
+                <Text class={HEADING}>Status</Text>
+                <Text class={`${HEADING} text-right`}>Usage</Text>
+                <Text class={`${HEADING} text-right`}>Cost</Text>
+              </View>
+            </If>
+            <UsageRow activity={item()} modelName={names().get(item().model ?? "")} onOpen={() => props.onOpen(item())} />
+          </View>
+        )}
+      </Each>
+    </View>
   );
 }
 
-function Figure(props: { value: string; unit: string }): JSX.Element {
+function UsageRow(props: { activity: RequestActivity; modelName?: string; onOpen: () => void }): JSX.Element {
+  const client = () => agentName(props.activity.agent);
+  const target = () => props.activity.model || props.activity.path;
+  const outcome = () => outcomeOf(props.activity);
+  const usage = computed(() => usageParts(props.activity));
+  const cost = () => props.activity.costUsd === undefined ? "—" : formatMoney(props.activity.costUsd);
+  const at = () => props.activity.at * 1_000;
+  const summary = () => usage().map(({ value, unit }) => [value, unit].join(" ")).join(", ");
   return (
-    <View class="w-18 items-end">
-      <Text class="truncate text-sm font-medium text-foreground" style={{ fontVariant: ["tabular-nums"] }}>{props.value}</Text>
-      <Text class="text-xs text-muted-foreground">{props.unit}</Text>
-    </View>
+    <PressTarget
+      accessibilityLabel={[client(), outcome().label, target(), summary(), cost(), formatTimestamp(at(), true)].filter(Boolean).join(", ") + ". View receipt"}
+      onPress={props.onOpen}
+      class="rounded-lg py-2.5 hover:bg-accent/60 active:bg-accent"
+    >
+      <View class={`${COLUMNS} gap-y-2 @max-[720px]/records:grid-cols-[1fr_1.3fr_112px] @max-[480px]/records:grid-cols-[1fr_auto] @max-[480px]/records:px-0 @max-[280px]/records:gap-x-1.5`}>
+        <Text class="text-xs text-muted-foreground @max-[720px]/records:col-start-3 @max-[720px]/records:row-start-2 @max-[720px]/records:text-right @max-[480px]/records:col-start-2" style={{ fontVariant: ["tabular-nums"] }}>{formatTimestamp(at())}</Text>
+        <View class="min-w-0 flex-row items-center gap-2">
+          <AgentMark compact id={props.activity.agent} name={client()} />
+          <Text class="min-w-0 shrink text-sm font-semibold text-foreground">{client()}</Text>
+        </View>
+        <View class="min-w-0 flex-row items-center gap-2 @max-[480px]/records:col-start-1 @max-[480px]/records:row-start-2">
+          <If when={props.activity.model} else={<View class="size-6 items-center justify-center"><Icon source={icons.network} muted /></View>}>
+            {(id) => <ModelMark id={id()} />}
+          </If>
+          <Text class="min-w-0 flex-1 line-clamp-2 text-sm text-foreground" tooltip={target()}>{props.modelName || target()}</Text>
+        </View>
+        <View class="min-w-0 flex-row items-center gap-1.5 @max-[720px]/records:justify-end">
+          <If when={outcome().tone === "success"} else={
+            <Text class={`shrink text-xs font-medium @max-[720px]/records:text-right @max-[480px]/records:max-w-24 @max-[280px]/records:max-w-20 ${TONE_TEXT[outcome().tone]}`}>{outcome().label}</Text>
+          }>
+            <Icon source={icons.shieldCheck} size={14} color={token("success")} />
+            <Text class="text-xs text-muted-foreground">{outcome().label}</Text>
+          </If>
+        </View>
+        <View class="min-w-0 items-end gap-0.5 @max-[720px]/records:items-start"
+          tooltip={usageRows(props.activity).map(([label, value]) => `${label}: ${value}`).join("\n")}>
+          <If when={!usage().length}><Text class="text-xs text-muted-foreground">—</Text></If>
+          <Each of={usage()} key={(part) => part.unit}>
+            {(part) => <Text class="text-sm text-foreground" style={{ fontVariant: ["tabular-nums"] }}>
+              <Text>{part().value}</Text>
+              <Text class="text-xs text-muted-foreground">{` ${part().unit}`}</Text>
+            </Text>}
+          </Each>
+        </View>
+        <Text class="text-right text-sm font-medium text-foreground @max-[720px]/records:text-left @max-[480px]/records:text-right @max-[280px]/records:text-xs" style={{ fontVariant: ["tabular-nums"] }}>{cost()}</Text>
+      </View>
+    </PressTarget>
   );
 }
 
@@ -86,11 +154,13 @@ function verdict(activity: RequestActivity) {
     : activity.verified === false ? "Receipt audit failed. Content may already have reached the client and cannot be retracted. See the recorded reason below."
     : receiptVerified ? "The signed receipt matches the request and response bytes recorded by the verifier."
     : "No successful verification result is recorded for this request.";
-  return { tone, title, detail } as const;
+  const icon = cancelled ? icons.circleStop : !activity.leftDevice ? icons.ban : receiptVerified ? icons.shieldCheck : icons.shieldX;
+  return { icon, tone, title, detail } as const;
 }
 
 function Evidence(props: { activity: RequestActivity }): JSX.Element {
   const a = () => props.activity;
+  const result = computed(() => verdict(a()));
   const outcome = () => outcomeOf(a());
   const failed = () => a().leftDevice && (a().status < 200 || a().status >= 300);
   const deliveryUnconfirmed = () => a().leftDevice && a().verified !== false && !a().receiptId && (a().status === 502 || a().status === 504);
@@ -99,34 +169,30 @@ function Evidence(props: { activity: RequestActivity }): JSX.Element {
     a().localPolicyApplied ? "The verifier applied its routing policy before sending; the receipt binds those bytes." : undefined,
     a().rewritten ? "The service rewrote the request before inference; the receipt records it." : undefined,
   ].filter(Boolean).join(" ");
-  const showTokens = () => !hasMediaUsage(a()) || Boolean(usageTokens(a()));
-  const missing = () => !a().leftDevice || a().path === "/v1/messages/count_tokens" ? "Not applicable" : "Unavailable";
-  const usageRows = () => {
-    const { imageCount, audioSeconds, speechCharacters, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd } = a();
-    const rows: [string, string][] = [];
-    if (imageCount !== undefined) rows.push(["Images", imageCount.toLocaleString()]);
-    if (audioSeconds !== undefined) rows.push(["Audio", formatAudioDuration(audioSeconds)]);
-    if (speechCharacters !== undefined) rows.push(["Characters", speechCharacters.toLocaleString()]);
-    // A media request's zero token counts are left out, as on the RedPill web.
-    if (showTokens()) {
-      rows.push(["Input tokens", inputTokens?.toLocaleString() ?? missing()]);
-      rows.push(["Output tokens", outputTokens?.toLocaleString() ?? missing()]);
-    }
-    if (cacheReadTokens !== undefined) rows.push(["Cache read", cacheReadTokens.toLocaleString()]);
-    if (cacheWriteTokens !== undefined) rows.push(["Cache write", cacheWriteTokens.toLocaleString()]);
-    if (costUsd !== undefined) rows.push(["Cost", currency(costUsd)]);
-    return rows;
-  };
   const detailIsPlain = () => a().leftDevice && [402, 403, 429].includes(a().status);
   return (
     <View class="gap-4">
-      <View class={`gap-1 rounded-xl border p-3 ${verdict(a()).tone === "success" ? "border-success/30 bg-success/10" : verdict(a()).tone === "danger" ? "border-destructive/30 bg-destructive/10" : "border-border bg-muted/40"}`}>
-        <Text class={`text-sm font-semibold ${TONE_TEXT[verdict(a()).tone]}`}>{verdict(a()).title}</Text>
-        <Text class="select-text text-xs text-muted-foreground">{verdict(a()).detail}</Text>
+      <View class={`gap-1 rounded-xl border p-3 ${result().tone === "success" ? "border-success/30 bg-success/10" : result().tone === "danger" ? "border-destructive/30 bg-destructive/10" : "border-border bg-muted/40"}`}>
+        <View class="flex-row items-center gap-2">
+          <Icon source={result().icon} />
+          <Text class={`min-w-0 flex-1 text-sm font-semibold ${TONE_TEXT[result().tone]}`}>{result().title}</Text>
+        </View>
+        <Text class="select-text text-xs text-muted-foreground">{result().detail}</Text>
       </View>
       <View class="gap-3">
-        <Detail term="Request"><Value text={`${agentName(a().agent)} · ${a().method} ${a().path}`} /></Detail>
-        <If when={a().model}><Detail term="Model"><Value mono text={a().model ?? ""} /></Detail></If>
+        <Detail term="Agent">
+          <View class="flex-row items-center gap-2">
+            <AgentMark compact id={a().agent} name={agentName(a().agent)} />
+            <View class="min-w-0 flex-1"><Value text={agentName(a().agent)} /></View>
+          </View>
+        </Detail>
+        <Detail term="Request"><Value mono text={a().method + " " + a().path} /></Detail>
+        <If when={a().model}>{(id) => <Detail term="Model">
+          <View class="flex-row items-center gap-2">
+            <ModelMark id={id()} />
+            <View class="min-w-0 flex-1"><Value mono text={id()} /></View>
+          </View>
+        </Detail>}</If>
         <Detail term="Outcome">
           <View class="flex-row items-center gap-2">
             <StateLabel tone={outcome().tone} text={outcome().label} />
@@ -140,7 +206,7 @@ function Evidence(props: { activity: RequestActivity }): JSX.Element {
         </Detail>
         <Detail term="Usage">
           <View class="gap-1.5">
-            <Each of={usageRows()} key="index">
+            <Each of={usageRows(a())} key="index">
               {(row) => (
                 <View class="flex-row justify-between gap-4">
                   <Text class="text-sm text-muted-foreground">{row()[0]}</Text>
@@ -210,7 +276,7 @@ function SignedReceipt(props: { recordId: string }): JSX.Element {
                 </View>
                 <IconButton size="sm" label="Copy signed receipt" icon={isCopied(document()) ? icons.check : icons.copy} onPress={() => void copy(document())} />
               </View>
-              <Scroll horizontal class="rounded-xl border border-border bg-muted/50">
+              <Scroll horizontal class="rounded-xl bg-muted/50">
                 <Text class="select-text p-3 font-mono text-xs text-foreground">{readableReceipt(document())}</Text>
               </Scroll>
             </View>
