@@ -1,6 +1,6 @@
 import { signal, Text, View } from "nsh";
 import type { ImageAsset, JSX } from "nsh";
-import { BrandMark, Icon, icons, Switch, PressTarget } from "../ui";
+import { BrandMark, Icon, icons, type IconSource, Switch, PressTarget } from "../ui";
 import { errorMessage } from "../../shared/lib/error-message";
 
 export { ask as confirm } from "../confirm";
@@ -50,8 +50,9 @@ export function List(props: { children?: JSX.Element }): JSX.Element {
 }
 
 /** A row of a `List`: title and description, controls at the end (`SettingsItem`). */
-export function Row(props: { title: string; description?: string; children?: JSX.Element }): JSX.Element {
+export function Row(props: { title: string; leading?: JSX.Element; description?: string; children?: JSX.Element }): JSX.Element {
   return <View class="min-h-(--height-row) flex-row flex-wrap items-center gap-3.5 border-b border-border py-2.5 last:border-b-0">
+    {props.leading}
     <View class="min-w-40 flex-1 gap-1">
       <Text class="text-sm font-medium text-card-foreground">{props.title}</Text>
       <If when={Boolean(props.description)}><Text class="select-text text-sm text-muted-foreground">{props.description ?? ""}</Text></If>
@@ -86,7 +87,7 @@ export function Toggle(props: { title: string; description?: string; checked: bo
 }
 
 /** A status line: an error, a warning or a note. */
-export function Notice(props: { text: string | undefined; tone?: "danger" | "warning" | "success" | "neutral" }): JSX.Element {
+export function Notice(props: { icon?: IconSource; text: string | undefined; tone?: "danger" | "warning" | "success" | "neutral" }): JSX.Element {
   const tones = {
     danger: "border-destructive/40 bg-destructive/10 text-destructive",
     warning: "border-warning/40 bg-warning/10 text-warning",
@@ -94,8 +95,9 @@ export function Notice(props: { text: string | undefined; tone?: "danger" | "war
     neutral: "border-border bg-muted text-muted-foreground",
   } as const;
   return <If when={Boolean(props.text)}>
-    <View class={`my-2 rounded-lg border px-3 py-2 ${tones[props.tone ?? "danger"]}`} role={props.tone === "danger" || !props.tone ? "alert" : "status"}>
-      <Text class="select-text text-sm">{props.text ?? ""}</Text>
+    <View class={`my-2 flex-row items-start gap-2 rounded-lg border px-3 py-2 ${tones[props.tone ?? "danger"]}`} role={props.tone === "danger" || !props.tone ? "alert" : "status"}>
+      <If when={props.icon}>{(source) => <Icon source={source()} />}</If>
+      <Text class="min-w-0 flex-1 select-text text-sm">{props.text ?? ""}</Text>
     </View>
   </If>;
 }

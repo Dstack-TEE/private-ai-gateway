@@ -1,10 +1,11 @@
-import { cleanup, computed, resource, signal, Text, View, type JSX } from "nsh";
+import { computed, resource, signal, Text, View, type JSX } from "nsh";
 import type { AccountBalance, AppState, ConfidentialProfile } from "../shared/contracts";
 import { api, startBackend, startingBackend, capabilities, navigate, report, setPanel, state } from "./session";
 import { Button, providerMark, Card, CardHeader, Divider, Empty, Icon, IconButton, icons, Muted, Stat, StateLabel, SURFACE, PressTarget } from "./ui";
 import { clientKeyView } from "./client-key";
 import { maskClientKey } from "../shared/lib/format";
 import { useCopy } from "./pages/use-copy";
+import { followBalance, weeklyUsage } from "./pages/account-balance";
 import { agentsView } from "./pages/agents";
 import { AccessNotice, AgentRow } from "./pages/agent-row";
 import { LocalApiExamples } from "./pages/local-api-examples";
@@ -205,8 +206,7 @@ function AccountBalanceValue(props: { profile: ConfidentialProfile; enabled: boo
     key, value: await api.getAccountBalance({ kind: "profile", profileId: props.profile.id }),
   }));
   const balance = () => balances()?.key === identity() ? balances()?.value : undefined;
-  const timer = setInterval(() => { if (props.enabled && !balances.loading()) balances.refetch(); }, 60_000);
-  cleanup(() => clearInterval(timer));
+  followBalance(() => props.enabled, balances);
   const funding = () => props.profile.auth.kind === "oauth" ? props.profile.auth.funding : undefined;
   const scopeSlug = (value: AccountBalance) => props.profile.provider === "phala" ? value.scope.workspaceSlug : value.scope.organizationSlug;
   const openBilling = async (value: AccountBalance) => {
@@ -218,9 +218,6 @@ function AccountBalanceValue(props: { profile: ConfidentialProfile; enabled: boo
       report(error);
     }
   };
-  const weekly = (value: AccountBalance) => value.subscriptionInactive
-    ? "Subscription inactive"
-    : `${value.planName ? `${value.planName} · ` : ""}Weekly usage · ${value.usedPercent ?? 0}% used`;
   return (
     <If when={balance()}>
       {(value) => (
@@ -234,7 +231,7 @@ function AccountBalanceValue(props: { profile: ConfidentialProfile; enabled: boo
           </View>
         }>
           <If when={value().subscriptionInactive || value().usedPercent != null}>
-            <Text class="min-w-0 flex-1 text-xs text-muted-foreground">{weekly(value())}</Text>
+            <Text class="min-w-0 flex-1 text-xs text-muted-foreground">{weeklyUsage(value()) ?? ""}</Text>
           </If>
         </If>
       )}

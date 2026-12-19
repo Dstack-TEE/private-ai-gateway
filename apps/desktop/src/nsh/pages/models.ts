@@ -1,16 +1,17 @@
 // The catalog's kinds, price columns and labels, as the React renderer's
-// `lib/models.ts` defines them (without its icons).
+// `lib/models.ts` defines them.
 import type { ModelKind, ModelSummary } from "../../shared/contracts";
+import { icons, type IconSource } from "../ui/icons";
 import { currency, formatCompact } from "./format";
 
-export const MODEL_KINDS: { value: ModelKind; label: string }[] = [
-  { value: "chat", label: "Text" },
-  { value: "embeddings", label: "Embeddings" },
-  { value: "decisions", label: "Decisions" },
-  { value: "image", label: "Images" },
-  { value: "transcription", label: "Transcription" },
-  { value: "speech", label: "Speech" },
-  { value: "rerank", label: "Rerank" },
+export const MODEL_KINDS: { value: ModelKind; label: string; icon: IconSource }[] = [
+  { value: "chat", label: "Text", icon: icons.type },
+  { value: "embeddings", label: "Embeddings", icon: icons.database },
+  { value: "decisions", label: "Decisions", icon: icons.listChecks },
+  { value: "image", label: "Images", icon: icons.image },
+  { value: "transcription", label: "Transcription", icon: icons.mic },
+  { value: "speech", label: "Speech", icon: icons.audioLines },
+  { value: "rerank", label: "Rerank", icon: icons.scanSearch },
 ];
 
 /** A figure column in a kind's models table; the header carries the unit. */

@@ -68,7 +68,7 @@ function AppearanceRow(): JSX.Element {
   const saving = operation();
   return <>
     <Row title="Appearance">
-      <Segmented label="Appearance" value={appearance()} options={APPEARANCES} disabled={!backendConnected() || saving.busy()}
+      <Segmented iconOnly label="Appearance" value={appearance()} options={APPEARANCES} disabled={!backendConnected() || saving.busy()}
         onChange={(next) => void saving.run(() => saveAppearance(next))} />
     </Row>
     <Notice text={saving.error() && `Could not change the appearance. ${saving.error()}`} />

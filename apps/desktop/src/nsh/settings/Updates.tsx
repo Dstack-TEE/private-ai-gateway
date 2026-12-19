@@ -55,7 +55,7 @@ export function About(): JSX.Element {
       <Row title={PRODUCT_NAME}>
         <Text class="text-sm font-medium tabular-nums text-card-foreground">{updates.installedVersion() ?? updates.info()?.currentVersion ? `v${updates.installedVersion() ?? updates.info()?.currentVersion}` : "Version unavailable"}</Text>
         <If when={!restartable() || Boolean(updates.activity())}>
-          <Text class="select-text text-sm text-muted-foreground" role="status">{statusLabel()}</Text>
+          <Text class="max-w-full select-text text-sm text-muted-foreground" role="status">{statusLabel()}</Text>
         </If>
         <RestartButton />
         <If when={!ready() && checks()}>

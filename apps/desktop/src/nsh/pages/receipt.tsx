@@ -4,7 +4,7 @@ import { computed, resource, Scroll, signal, Text, View, type JSX } from "nsh";
 import type { RequestActivity } from "../../shared/contracts";
 import { api } from "../session";
 import { agentName, currency, formatAudioDuration, formatDay, formatMoney, formatTimestamp, hasMediaUsage, isStreamCancelled, outcomeOf, usageParts, usageTokens } from "./format";
-import { Detail, IconButton, icons, ModelMark, Sheet, StateLabel, TONE_TEXT, Value, PressTarget } from "../ui";
+import { Detail, Icon, IconButton, icons, ModelMark, Sheet, StateLabel, TONE_TEXT, Value, PressTarget } from "../ui";
 import { useCopy } from "./use-copy";
 
 function usageRows(activity: RequestActivity) {
@@ -119,11 +119,13 @@ function verdict(activity: RequestActivity) {
     : activity.verified === false ? "Receipt audit failed. Content may already have reached the client and cannot be retracted. See the recorded reason below."
     : receiptVerified ? "The signed receipt matches the request and response bytes recorded by the verifier."
     : "No successful verification result is recorded for this request.";
-  return { tone, title, detail } as const;
+  const icon = cancelled ? icons.circleStop : !activity.leftDevice ? icons.ban : receiptVerified ? icons.shieldCheck : icons.shieldX;
+  return { icon, tone, title, detail } as const;
 }
 
 function Evidence(props: { activity: RequestActivity }): JSX.Element {
   const a = () => props.activity;
+  const result = computed(() => verdict(a()));
   const outcome = () => outcomeOf(a());
   const failed = () => a().leftDevice && (a().status < 200 || a().status >= 300);
   const deliveryUnconfirmed = () => a().leftDevice && a().verified !== false && !a().receiptId && (a().status === 502 || a().status === 504);
@@ -135,9 +137,12 @@ function Evidence(props: { activity: RequestActivity }): JSX.Element {
   const detailIsPlain = () => a().leftDevice && [402, 403, 429].includes(a().status);
   return (
     <View class="gap-4">
-      <View class={`gap-1 rounded-xl border p-3 ${verdict(a()).tone === "success" ? "border-success/30 bg-success/10" : verdict(a()).tone === "danger" ? "border-destructive/30 bg-destructive/10" : "border-border bg-muted/40"}`}>
-        <Text class={`text-sm font-semibold ${TONE_TEXT[verdict(a()).tone]}`}>{verdict(a()).title}</Text>
-        <Text class="select-text text-xs text-muted-foreground">{verdict(a()).detail}</Text>
+      <View class={`gap-1 rounded-xl border p-3 ${result().tone === "success" ? "border-success/30 bg-success/10" : result().tone === "danger" ? "border-destructive/30 bg-destructive/10" : "border-border bg-muted/40"}`}>
+        <View class="flex-row items-center gap-2">
+          <Icon source={result().icon} />
+          <Text class={`min-w-0 flex-1 text-sm font-semibold ${TONE_TEXT[result().tone]}`}>{result().title}</Text>
+        </View>
+        <Text class="select-text text-xs text-muted-foreground">{result().detail}</Text>
       </View>
       <View class="gap-3">
         <Detail term="Request"><Value text={`${agentName(a().agent)} · ${a().method} ${a().path}`} /></Detail>

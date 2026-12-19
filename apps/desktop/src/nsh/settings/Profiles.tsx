@@ -1,5 +1,6 @@
-import { cleanup, computed, effect, linkedSignal, resource, signal, Text, untracked, View } from "nsh";
+import { cleanup, computed, linkedSignal, resource, signal, Text, untracked, View } from "nsh";
 import type { JSX } from "nsh";
+import { Avatar } from "nsh/base";
 import { api, applyState, capabilities, isWeb, notify, refresh, report, section, state } from "../session";
 import { BrandMark, providerMark, Button, Icon, IconButton, icons, SheetContent, SheetFrame, Field, Muted, Segmented, Select, PressTarget } from "../ui";
 import {
@@ -10,6 +11,8 @@ import {
 import { AuthoredError } from "../../shared/lib/error-message";
 import { countOf, formatMoney, serviceHost } from "../../shared/lib/format";
 import { activeProfile, profileIsAvailable } from "../../shared/lib/protection";
+import { followBalance, weeklyUsage } from "../pages/account-balance";
+import { openAllowed } from "../web-links";
 import { confirm, failure, Notice, operation, Row, Toggle } from "./controls";
 
 const PROVIDERS = Object.values(SERVICE_PROVIDERS).map((provider) => ({ value: provider.id, label: provider.label, mark: providerMark(provider.id) }));
@@ -277,11 +280,7 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
     return { target, result };
   });
   const balance = () => balances()?.target === balanceTarget() ? balances()?.result : undefined;
-  effect(() => {
-    if (!balanceTarget() || balances.loading()) return;
-    const timer = setTimeout(balances.refetch, 60_000);
-    return () => clearTimeout(timer);
-  });
+  followBalance(() => Boolean(balanceTarget()), balances);
 
   const chooseProvider = async (next: ServiceProvider) => {
     await account.cancel();
@@ -390,9 +389,13 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
     await account.cancel();
     props.onClose();
   };
+  const accountAuth = () => {
+    const auth = authorized()?.auth ?? (savedCredentialApplies() ? savedAuth() : undefined);
+    return auth?.kind === "oauth" ? auth : undefined;
+  };
   const accountName = () => {
-    const auth = authorized()?.auth ?? (savedCredentialApplies() ? original?.auth : undefined);
-    if (auth?.kind !== "oauth") return undefined;
+    const auth = accountAuth();
+    if (!auth) return undefined;
     const scope = balance()?.scope ?? auth.scope;
     return scope?.organization ?? scope?.workspace ?? auth.accountName ?? "Account";
   };
@@ -420,7 +423,10 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
       <Field disabled={working() || frozen()} label="Profile name" value={draft().name} onChange={(name) => draft.set({ ...draft(), name })} />
       <If when={!provider().presetUrl}>
         <Field disabled={working() || frozen()} label="Endpoint URL" value={draft().remoteUrl} placeholder="https://" onChange={(remoteUrl) => draft.set({ ...draft(), remoteUrl })} />
-        <Muted text="Requires Attested Confidential Inference (ACI) support." />
+        <View class="flex-row flex-wrap items-center gap-1">
+          <Muted text="Requires ACI support." />
+          <Button label="About ACI" variant="link" size="sm" trailingIcon={icons.externalLink} onPress={() => void ops.run(() => api.openAboutLink("aci"))} />
+        </View>
       </If>
       <If when={provider().accountLogin}>
         <Segmented label="Authentication method" value={method()} options={[{ value: "account", label: "Account" }, { value: "apiKey", label: "API key" }]} disabled={frozen() || working()}
@@ -440,10 +446,18 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
             <Text class="text-sm text-foreground">Continue in your browser</Text>
             <If when={login().userCode}>{(code) => <Text class="select-text font-mono text-sm text-muted-foreground">{code()}</Text>}</If>
             <View class="flex-row flex-wrap gap-2">
+              <If when={isWeb && login().url.startsWith("https://")}>
+                <Button label="Open Sign-In Page" trailingIcon={icons.externalLink} onPress={() => {
+                  try {
+                    openAllowed(login().url);
+                  } catch (error) {
+                    ops.error.set(failure("Could not open sign-in.", error));
+                  }
+                }} />
+              </If>
               <Button label="Copy Sign-In Link" onPress={() => void api.copyText(login().url).then(() => notify("Sign-in link copied"), (error: unknown) => ops.error.set(failure("Could not copy the link.", error)))} />
               <Button label="Cancel Sign-In" onPress={() => void account.cancel()} />
             </View>
-            <If when={isWeb}><Muted text={login().url} /></If>
           </View>}
         </If>
       </If>
@@ -453,21 +467,34 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
 
   /** The signed-in or saved account, with its workspace, balance and billing method; or the sign-in button. */
   function AccountSummary(): JSX.Element {
+    const organization = () => draft().provider === "redpill" && capabilities.accountPortalLinks
+      ? balance()?.scope.organizationSlug ?? accountAuth()?.scope?.organizationSlug : undefined;
+    const billing = () => {
+      const current = balance();
+      if (!capabilities.accountPortalLinks || !current?.canTopUp || chosenFunding() === "subscription") return undefined;
+      return draft().provider === "phala" ? current.scope.workspaceSlug : current.scope.organizationSlug;
+    };
+    const usage = () => {
+      const current = balance();
+      return current ? weeklyUsage(current) : undefined;
+    };
     return <If when={accountName()} else={
       <Button label={`Sign In to ${provider().label}`} mark={providerMark(draft().provider)} variant="primary" disabled={working() || frozen() || !draft().name.trim()} onPress={() => void signIn()} />
     }>
       {(name) => <View class="gap-2">
         <View>
-          <Row title={name()} description={balance()?.planName ? `${balance()?.planName}${balance()?.usedPercent != null ? ` · ${balance()?.usedPercent}% of weekly usage` : ""}` : undefined}>
+          <Row title={name()} description={usage()} leading={
+            <Avatar name={name()} src={accountAuth()?.images?.organization} accessibilityLabel="" class="size-8 rounded-full"
+              imageClass="rounded-full" fallbackClass="items-center justify-center rounded-full bg-muted text-xs text-muted-foreground" />
+          }>
             <If when={balance()?.balanceUsd != null && chosenFunding() !== "subscription"}>
               <Text class="text-sm tabular-nums text-card-foreground">{formatMoney(Number(balance()?.balanceUsd ?? 0))}</Text>
             </If>
-            <If when={capabilities.accountPortalLinks && balance()?.canTopUp}>
-              <Button label="Billing" onPress={() => {
-                const scope = balance()?.scope;
-                const slug = draft().provider === "phala" ? scope?.workspaceSlug : scope?.organizationSlug;
-                if (slug) void api.openTopUp(draft().provider, slug).catch((error: unknown) => ops.error.set(failure("Could not open billing.", error)));
-              }} />
+            <If when={billing()}>
+              {(slug) => <Button label="Billing" disabled={working() || frozen()} onPress={() => void ops.run(() => api.openTopUp(draft().provider, slug()))} />}
+            </If>
+            <If when={organization()}>
+              {(slug) => <Button label="Manage" disabled={working() || frozen()} onPress={() => void ops.run(() => api.openOrganization(slug()))} />}
             </If>
             <Button label="Switch" disabled={working() || frozen()} onPress={() => void signIn()} />
           </Row>

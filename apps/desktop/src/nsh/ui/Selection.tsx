@@ -19,14 +19,14 @@ interface SelectionProps<T extends string> {
   onChange: (value: T) => void;
 }
 
-export function Segmented<T extends string>(props: SelectionProps<T>): JSX.Element {
+export function Segmented<T extends string>(props: SelectionProps<T> & { iconOnly?: boolean }): JSX.Element {
   return (
     <RadioGroup accessibilityLabel={props.label} class="max-w-full flex-row flex-wrap self-start rounded-(--radius-control) bg-muted p-0.5">
       <Each of={props.options} key={(option) => option.value}>
         {(option) => (
           <Radio
             accessibilityLabel={option().label}
-            tooltip={option().icon ? option().label : undefined}
+            tooltip={props.iconOnly ? option().label : undefined}
             checked={props.value === option().value}
             disabled={props.disabled}
             onChange={() => {
@@ -36,10 +36,13 @@ export function Segmented<T extends string>(props: SelectionProps<T>): JSX.Eleme
             classList={{ "hover:bg-border": props.value !== option().value }}
           >
             <If when={option().mark}>{(mark) => <BrandMark source={mark()} selected={props.value === option().value} />}</If>
-            <If when={option().icon} else={
+            <If when={option().icon}>
+              {(source) => <View class={props.iconOnly ? "" : "hidden sm:flex"}>
+                <Icon source={source()} size={props.iconOnly ? 16 : 14} color={token(props.value === option().value ? "primary-foreground" : "muted-foreground")} />
+              </View>}
+            </If>
+            <If when={!props.iconOnly}>
               <Text class="text-sm text-muted-foreground" classList={{ "text-primary-foreground": props.value === option().value }}>{option().label}</Text>
-            }>
-              {(source) => <Icon source={source()} color={token(props.value === option().value ? "primary-foreground" : "muted-foreground")} />}
             </If>
           </Radio>
         )}

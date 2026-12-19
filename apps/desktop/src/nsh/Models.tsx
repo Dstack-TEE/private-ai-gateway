@@ -38,7 +38,7 @@ export function Models(): JSX.Element {
               <Segmented<Filter>
                 label="Model kind"
                 value={filter()}
-                options={[{ value: "all", label: "All" }, ...kinds().map((kind) => ({ value: kind.value as Filter, label: kind.label }))]}
+                options={[{ value: "all", label: "All" }, ...kinds()]}
                 onChange={(value) => selected.set(value)}
               />
             </If>
@@ -64,6 +64,7 @@ export function Models(): JSX.Element {
                   <View class="gap-1">
                     <If when={filter() === "all"}>
                       <View class="flex-row items-center gap-1.5 px-2 pb-1">
+                        <Icon source={section().kind.icon} size={14} muted />
                         <Text role="header" class="text-sm font-semibold text-foreground">{section().kind.label}</Text>
                         <Text class="text-sm text-muted-foreground">{section().models.length.toLocaleString()}</Text>
                       </View>

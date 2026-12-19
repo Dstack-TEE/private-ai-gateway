@@ -5,6 +5,7 @@ import lightIcon from "./assets/app-icon-light.png";
 import darkIcon from "./assets/app-icon-dark.png";
 import { api, backendConnected, backendUnavailable, startBackend, startingBackend, initialize, isWeb, navigate, notice, notify, page, pages, report, retryConnection, signIn, state, status, titles } from "./session";
 import { Button, Card, Field, Icon, icons, Muted, PressTarget } from "./ui";
+import { errorMessage } from "../shared/lib/error-message";
 import { PageSheets } from "./ui/Sheet";
 import { ProtectionStatus } from "./pages/protection";
 import { DesktopMenus } from "./menus";
@@ -46,14 +47,16 @@ function Brand() {
 
 function Login() {
   const password = signal("");
+  const failure = signal("");
   const busy = signal(false);
   async function submit() {
     if (busy() || !password()) return;
     busy.set(true);
+    failure.set("");
     try {
       await signIn(password());
     } catch (error) {
-      report(error);
+      failure.set(errorMessage(error));
     } finally {
       password.set("");
       busy.set(false);
@@ -67,7 +70,10 @@ function Login() {
           <Text class="text-lg font-medium text-foreground">Sign in to Private AI Proxy</Text>
           <Muted text="Enter the web UI password." />
         </View>
-        <Field autoFocus disabled={busy()} label="Password" value={password()} onChange={password.set} onSubmit={submit} secret />
+        <View class="gap-2">
+          <Field autoFocus disabled={busy()} label="Password" value={password()} onChange={password.set} onSubmit={submit} secret />
+          <If when={failure()}><Text role="alert" class="text-sm text-destructive">{failure()}</Text></If>
+        </View>
         <Button label={busy() ? "Signing in…" : "Sign In"} variant="primary" loading={busy()} onPress={submit} disabled={busy() || !password()} />
         <Text class="text-sm text-muted-foreground">Find the password in the desktop app under Settings › Web UI, or run <Text class="font-mono text-xs">pap web-ui password show</Text>.</Text>
       </View>
@@ -100,7 +106,7 @@ function PageContent(props: { children: JSX.Element }) {
   return (
     <Scroll class="flex-1">
       <View class="gap-4 px-3 py-4 md:px-6">
-        <If when={backendUnavailable()}>
+        <If when={page() !== "overview" && backendUnavailable()}>
           <Card title="Background service unavailable">
             <Muted text={state().error ?? "Reconnect to refresh the proxy status."} />
             <Button label="Reconnect" loading={startingBackend()} onPress={() => void startBackend()} />

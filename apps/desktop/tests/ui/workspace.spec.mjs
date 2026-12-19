@@ -111,14 +111,15 @@ test("service recovery actions appear on failure and stay hidden during startup"
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Overview", exact: true }).click();
   await expect(start).toBeVisible();
+  await expect(reconnect).toHaveCount(0);
   const service = Promise.withResolvers();
   await page.route("**/api/rpc/start_backend_service", async (route) => {
     await service.promise;
     await route.fulfill({ json: { result: { ...LOADING_STATE, backendConnected: true, sequence: 1 } } });
   });
   await start.click();
-  await expect(reconnect).toBeDisabled();
   await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await expect(reconnect).toBeDisabled();
   const launch = page.getByRole("switch", { name: "Protect on launch" });
   await expect(launch).toBeDisabled();
   service.resolve();
@@ -308,6 +309,50 @@ test("profile editing uses one sheet with its own title and actions", async ({ p
   await expect(page).toHaveURL("https://pap.test/settings");
 });
 
+test("web sign-in can reopen a secure login page while authorization is pending", async ({ context, page }) => {
+  await serveApp(page);
+  const url = "https://account.example.test/login";
+  let opened = 0;
+  await context.route(url, (route) => {
+    opened++;
+    return route.fulfill({ body: "Sign in" });
+  });
+  let secure = true;
+  await page.route("**/api/rpc/begin_account_login", (route) => route.fulfill({
+    json: { result: { id: "test", url: secure ? url : "http://account.example.test/login", userCode: null } },
+  }));
+  await page.route("**/api/rpc/poll_account_login", (route) => route.fulfill({ json: { result: null } }));
+  await page.route("**/api/rpc/cancel_account_login", (route) => route.fulfill({ json: { result: null } }));
+  await page.goto("https://pap.test/settings?section=profile-setup");
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  await button("Sign In to RedPill").click();
+  await expect.poll(() => opened).toBe(1);
+  await button("Open Sign-In Page").click();
+  await expect.poll(() => opened).toBe(2);
+  await button("Cancel Sign-In").click();
+  secure = false;
+  await button("Sign In to RedPill").click();
+  await expect(button("Copy Sign-In Link")).toBeVisible();
+  await expect(button("Open Sign-In Page")).toHaveCount(0);
+});
+
+test("RedPill accounts show the reset time and can manage the saved organization without a billing URL", async ({ page }) => {
+  const auth = { kind: "oauth", accountId: "work", scope: { organization: "Team", organizationSlug: "team" }, funding: "credits" };
+  const profile = { id: "work", name: "Work", provider: "redpill", remoteUrl: "https://example.test", credentialSaved: true, auth };
+  await serveApp(page, { profiles: [profile], activeProfileId: profile.id });
+  const balance = { scope: {}, canTopUp: true, balanceUsd: "7", usedPercent: 41, resetsAt: "2026-12-23T12:00:00Z" };
+  await page.route("**/api/rpc/get_account_balance", (route) => route.fulfill({ json: { result: balance } }));
+  await page.route("**/api/rpc/get_organization_url", (route) => route.fulfill({ json: { result: "https://pap.test/" } }));
+  await page.goto("https://pap.test/settings?section=profiles");
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  await button("Edit Work").click();
+  await expect(page.getByRole("dialog")).toContainText(/41% used.*Resets/s);
+  await expect(button("Billing")).toHaveCount(0);
+  const request = page.waitForRequest("**/api/rpc/get_organization_url");
+  await button("Manage").click();
+  expect((await request).postDataJSON()).toEqual({ organizationSlug: "team" });
+});
+
 test("a delayed profile switch cannot close the next sheet", async ({ page }) => {
   const profiles = ["Work", "Home"].map((name) => ({
     id: name, name, provider: "phala", remoteUrl: "https://example.test", auth: { kind: "apiKey" }, credentialSaved: true,
@@ -414,6 +459,29 @@ test("a replaced backend cannot leave the previous token visible or copyable", a
   await expect(page.getByText("second-test-value", { exact: true })).toHaveCount(0);
   await reveal.click();
   await expect(page.getByText("second-test-value", { exact: true })).toBeVisible();
+});
+
+test("long update errors and network choices fit a narrow Settings page", async ({ page }) => {
+  await serveApp(page);
+  await page.route("**/api/rpc/get_update_notice", (route) => route.abort());
+  const address = "192.0.2.1";
+  await page.route("**/api/rpc/list_listen_addresses", (route) => route.fulfill({
+    json: { result: [{ address, name: "Example network" }] },
+  }));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("https://pap.test/settings");
+  const status = page.getByRole("status", { name: /operation could not complete/ });
+  await status.scrollIntoViewIfNeeded();
+  await expect(status).toBeInViewport({ ratio: 1 });
+  await page.getByRole("button", { name: "Local API", exact: true }).click();
+  await page.getByRole("combobox", { name: "Choose listen address" }).click();
+  const option = page.getByRole("option", { name: /Example network/ });
+  await expect(option).toBeInViewport({ ratio: 1 });
+  const loopback = page.getByRole("option", { name: "127.0.0.1" });
+  expect((await option.boundingBox()).height).toBe((await loopback.boundingBox()).height);
+  await option.click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByRole("alertdialog")).toContainText(address);
 });
 
 test("listener edits keep one action row and revert validation errors", async ({ page }) => {

@@ -51,8 +51,9 @@ export function ListenerFields<Draft extends ListenerDraft>(props: {
         value={suggestions().includes(props.value.listenAddress) ? props.value.listenAddress : null}
         onChange={({ value }) => { if (value) update("listenAddress", value); }}
         trigger={<View class="h-9 flex-row items-center rounded-(--radius-control) border border-input bg-muted px-3 hover:bg-accent"><Text class="text-sm text-foreground">Choose…</Text></View>}
-        popupClass="rounded-lg border border-border bg-card shadow-lg"
-        itemClass="px-3 py-1.5 text-sm text-card-foreground hover:bg-muted"
+        popupClass="min-w-64 rounded-lg border border-border bg-popover shadow-lg"
+        searchClass="h-9 px-3 text-sm text-popover-foreground"
+        itemClass="px-3 py-1.5 text-sm text-popover-foreground hover:bg-accent focus:bg-accent"
       />
       <View class="w-28">
         <Field disabled={props.disabled} label="Port" value={props.value.port} placeholder="4180" onChange={(next) => update("port", next)} />

@@ -32,7 +32,7 @@ function Preview() {
       <View class="mx-auto w-full max-w-3xl gap-4 p-4">
         <View class="flex-row flex-wrap items-center justify-between gap-3">
           <Text role="header" class="text-(length:--text-title) font-semibold text-foreground">PAP components</Text>
-          <Segmented label="Appearance" value={colorScheme()} onChange={setColorScheme} options={[
+          <Segmented iconOnly label="Appearance" value={colorScheme()} onChange={setColorScheme} options={[
             { value: "light", label: "Light", icon: icons.sun },
             { value: "dark", label: "Dark", icon: icons.moon },
           ]} />
