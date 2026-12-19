@@ -228,6 +228,10 @@ test("Overview aligns the controls above recent usage and keeps narrow session c
   expect(agents.x).toBeGreaterThan(api.x);
   expect(usage.x).toBe(api.x);
   expect(usage.y).toBeGreaterThan(agents.y);
+  const session = page.getByRole("group", { name: "Usage in this session" });
+  const figures = await session.boundingBox();
+  const picker = await page.getByRole("button", { name: "Profiles: Work" }).boundingBox();
+  expect(figures.y + figures.height).toBe(picker.y + picker.height);
 
   await page.setViewportSize({ width: 320, height: 700 });
   await expect.poll(async () => {
@@ -235,7 +239,7 @@ test("Overview aligns the controls above recent usage and keeps narrow session c
     const right = await heading("Agents").boundingBox();
     return right.x - left.x;
   }).toBe(0);
-  const cost = page.getByRole("group", { name: "Usage in this session" }).getByText("$0.05865", { exact: true });
+  const cost = session.getByText("$0.05865", { exact: true });
   await expect(cost).toBeInViewport({ ratio: 1 });
   expect(await cost.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
 });
@@ -264,7 +268,7 @@ test("the example model mark follows the selected model and generated code", asy
   }
 });
 
-test("narrow usage rows show media, tokens and cost together", async ({ page }) => {
+test("usage separates agent and model and keeps media, tokens and cost visible on narrow screens", async ({ page }) => {
   await serveApp(page);
   const item = {
     id: "mixed", agent: "codex", model: "deepseek/mixed", path: "/v1/chat/completions", method: "POST",
@@ -273,13 +277,22 @@ test("narrow usage rows show media, tokens and cost together", async ({ page }) 
   await page.route("**/api/rpc/query_usage", (route) => route.fulfill({ json: { result: {
     items: [item], nextCursor: null, summary: { ...LOADING_STATE.sessionUsage, requests: 1 }, series: [], modelSeries: [], agents: [], models: [],
   } } }));
-  await page.setViewportSize({ width: 390, height: 650 });
+  await page.setViewportSize({ width: 1052, height: 844 });
   await page.goto("https://pap.test/usage");
   const row = page.getByRole("button", { name: /View receipt/ });
-  await row.scrollIntoViewIfNeeded();
   await expect(row).toHaveAccessibleName(/^Codex, .*deepseek\/mixed/);
   await expect(row.locator("img").first()).toHaveAttribute("src", /codex-color/);
   await expect(row.locator("img").last()).toHaveAttribute("src", /deepseek-color/);
+  const agent = row.getByText("Codex", { exact: true });
+  const model = row.getByText(item.model, { exact: true });
+  const name = await agent.boundingBox();
+  const id = await model.boundingBox();
+  expect(id.x).toBeGreaterThan(name.x + name.width);
+  expect(id.y + id.height / 2).toBeCloseTo(name.y + name.height / 2, 0);
+
+  await page.setViewportSize({ width: 390, height: 650 });
+  await expect.poll(async () => (await model.boundingBox()).y - (await agent.boundingBox()).y).toBeGreaterThan(0);
+  await row.scrollIntoViewIfNeeded();
   for (const text of ["2", "images", "90", "tokens", "$0.29"]) {
     await expect(row.getByText(text, { exact: true })).toBeInViewport({ ratio: 1 });
   }

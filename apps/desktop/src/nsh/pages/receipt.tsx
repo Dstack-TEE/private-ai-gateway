@@ -4,7 +4,7 @@ import { computed, resource, Scroll, signal, Text, View, type JSX } from "nsh";
 import type { RequestActivity } from "../../shared/contracts";
 import { api } from "../session";
 import { agentName, currency, formatAudioDuration, formatDay, formatMoney, formatTimestamp, hasMediaUsage, isStreamCancelled, outcomeOf, usageParts, usageTokens } from "./format";
-import { AgentMark, Detail, Icon, IconButton, icons, ModelMark, Sheet, StateLabel, TONE_TEXT, Value, PressTarget } from "../ui";
+import { AgentMark, Detail, Divider, Icon, IconButton, icons, ModelMark, Sheet, StateLabel, TONE_TEXT, Value, PressTarget } from "../ui";
 import { useCopy } from "./use-copy";
 
 function usageRows(activity: RequestActivity) {
@@ -26,8 +26,38 @@ function usageRows(activity: RequestActivity) {
   return rows;
 }
 
-/** A request is attributed to its client. The model describes what it called. */
-export function UsageRow(props: { activity: RequestActivity; onOpen: () => void }): JSX.Element {
+// Keep the header and every receipt button on the same tracks. Compact
+// cards move the figures below the identities, then give the model its own row.
+const COLUMNS = "grid grid-cols-[minmax(136px,1fr)_1.4fr_140px_276px] items-center gap-x-3 px-2";
+const FIGURES = "grid grid-cols-[1fr_100px_64px] items-center gap-x-3";
+const HEADING = "text-xs font-medium text-muted-foreground";
+
+export function UsageList(props: { items: RequestActivity[]; onOpen: (activity: RequestActivity) => void }) {
+  return (
+    <View class="@container/records">
+      <View class={`${COLUMNS} border-b border-border pb-2 @max-[720px]/records:hidden`}>
+        <Text class={HEADING}>Agent</Text>
+        <Text class={HEADING}>Model</Text>
+        <Text class={HEADING}>Status</Text>
+        <View class={FIGURES}>
+          <Text class={`${HEADING} text-right`}>Usage</Text>
+          <Text class={`${HEADING} text-right`}>Cost</Text>
+          <Text class={`${HEADING} text-right`}>Time</Text>
+        </View>
+      </View>
+      <Each of={props.items} key={(item) => item.id}>
+        {(item, index) => (
+          <View>
+            <If when={index() > 0}><Divider /></If>
+            <UsageRow activity={item()} onOpen={() => props.onOpen(item())} />
+          </View>
+        )}
+      </Each>
+    </View>
+  );
+}
+
+function UsageRow(props: { activity: RequestActivity; onOpen: () => void }): JSX.Element {
   const client = () => agentName(props.activity.agent);
   const target = () => props.activity.model || props.activity.path;
   const outcome = () => outcomeOf(props.activity);
@@ -39,24 +69,24 @@ export function UsageRow(props: { activity: RequestActivity; onOpen: () => void 
     <PressTarget
       accessibilityLabel={[client(), outcome().label, target(), summary(), cost(), formatTimestamp(at(), true)].filter(Boolean).join(", ") + ". View receipt"}
       onPress={props.onOpen}
-      class="@container/record rounded-lg px-2 py-3 hover:bg-accent/60 active:bg-accent"
+      class="rounded-lg py-3 hover:bg-accent/60 active:bg-accent"
     >
-      <View class="flex-row items-center gap-4 @max-[500px]/record:flex-col @max-[500px]/record:items-stretch @max-[500px]/record:gap-2">
-        <View class="min-w-0 flex-1 flex-row items-center gap-3 @max-[500px]/record:flex-none @max-[320px]/record:gap-2">
+      <View class={`${COLUMNS} gap-y-2 @max-[720px]/records:grid-cols-[144px_1fr_auto] @max-[480px]/records:grid-cols-[1fr_auto] @max-[280px]/records:gap-x-1 @max-[280px]/records:px-0`}>
+        <View class="min-w-0 flex-row items-center gap-2 @max-[280px]/records:gap-1.5">
           <AgentMark id={props.activity.agent} name={client()} />
-          <View class="min-w-0 flex-1 gap-1">
-            <View class="flex-row flex-wrap items-center gap-x-2 gap-y-1">
-              <Text class="max-w-full text-sm font-semibold text-foreground">{client()}</Text>
-              <StateLabel tone={outcome().tone} text={outcome().label} />
-            </View>
-            <View class="flex-row items-center gap-1.5">
-              <If when={props.activity.model}>{(id) => <ModelMark small id={id()} />}</If>
-              <Text class="min-w-0 flex-1 truncate text-xs text-muted-foreground" tooltip={target()}>{target()}</Text>
-            </View>
-          </View>
+          <Text class="min-w-0 shrink text-sm font-semibold text-foreground">{client()}</Text>
         </View>
-        <View class="flex-row flex-wrap items-center gap-x-4 gap-y-1 @max-[500px]/record:gap-x-3 @max-[500px]/record:pl-11 @max-[320px]/record:pl-0 @max-[245px]/record:gap-x-1.5">
-          <View class="min-w-24 items-end gap-0.5 @max-[500px]/record:min-w-0 @max-[500px]/record:items-start"
+        <View class="min-w-0 flex-row items-center gap-2 @max-[280px]/records:gap-1.5 @max-[480px]/records:col-span-full @max-[480px]/records:row-start-2">
+          <If when={props.activity.model}>
+            {(id) => <View class="items-center @max-[480px]/records:w-8"><ModelMark id={id()} /></View>}
+          </If>
+          <Text class="min-w-0 flex-1 line-clamp-2 text-sm text-foreground @max-[816px]/records:text-xs" tooltip={target()}>{target()}</Text>
+        </View>
+        <View class="max-w-full @max-[480px]/records:max-w-28 @max-[280px]/records:max-w-24">
+          <StateLabel tone={outcome().tone} text={outcome().label} />
+        </View>
+        <View class={`${FIGURES} gap-y-1 @max-[720px]/records:flex @max-[720px]/records:flex-row @max-[720px]/records:col-span-full @max-[720px]/records:flex-wrap @max-[280px]/records:gap-x-1.5`}>
+          <View class="min-w-0 items-end gap-0.5 @max-[720px]/records:items-start"
             tooltip={usageRows(props.activity).map(([label, value]) => `${label}: ${value}`).join("\n")}>
             <If when={!usage().length}><Text class="text-xs text-muted-foreground">—</Text></If>
             <Each of={usage()} key={(part) => part.unit}>
@@ -65,8 +95,8 @@ export function UsageRow(props: { activity: RequestActivity; onOpen: () => void 
               </Text>}
             </Each>
           </View>
-          <Text class="min-w-20 text-right text-sm font-medium text-foreground @max-[500px]/record:min-w-0 @max-[500px]/record:text-xs" style={{ fontVariant: ["tabular-nums"] }}>{cost()}</Text>
-          <View class="min-w-16 items-end @max-[500px]/record:ml-auto @max-[500px]/record:flex-row @max-[500px]/record:gap-1 @max-[245px]/record:flex-col @max-[245px]/record:min-w-0 @max-[245px]/record:gap-0">
+          <Text class="text-right text-sm font-medium text-foreground @max-[480px]/records:text-xs" style={{ fontVariant: ["tabular-nums"] }}>{cost()}</Text>
+          <View class="items-end @max-[720px]/records:ml-auto @max-[720px]/records:flex-row @max-[720px]/records:gap-1 @max-[280px]/records:flex-col @max-[280px]/records:gap-0">
             <Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>{formatDay(at())}</Text>
             <Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>{formatTimestamp(at())}</Text>
           </View>

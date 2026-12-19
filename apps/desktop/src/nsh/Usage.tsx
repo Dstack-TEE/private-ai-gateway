@@ -2,10 +2,10 @@ import { cleanup, computed, linkedSignal, resource, Scroll, signal, Text, UrlSch
 import { Calendar, Popover, type CalendarEntry, type CalendarValue } from "nsh/base";
 import type { UsagePage, UsageQuery } from "../shared/contracts";
 import { api, isWeb, state, webAddress } from "./session";
-import { AgentMark, Button, Card, CardHeader, Divider, Empty, Icon, IconButton, icons, ModelMark, Segmented, Select, Stat, SURFACE } from "./ui";
+import { AgentMark, Button, Card, CardHeader, Empty, Icon, IconButton, icons, ModelMark, Segmented, Select, Stat, SURFACE } from "./ui";
 import { agentName, countOf, formatMediaUsage, formatMoney, formatTokens } from "./pages/format";
 import { agentsView } from "./pages/agents";
-import { receiptSheet, UsageRow } from "./pages/receipt";
+import { receiptSheet, UsageList } from "./pages/receipt";
 import { UsageChart } from "./pages/usage-chart";
 import { DATE_PRESETS, USAGE_PAGE_SIZES, dayKey, usageDateBounds, usageDateLabel, type UsageMetric } from "./pages/usage-data";
 import { DEFAULT_FILTERS, formatUsageSearch, parseUsageSearch, USAGE_PATH, type UsageFilters } from "./pages/usage-search";
@@ -198,16 +198,7 @@ export function Usage(): JSX.Element {
           </If>
         </If>
         <If when={(page()?.items.length ?? 0) > 0}>
-          <View>
-            <Each of={page()?.items ?? []} key={(item) => item.id}>
-              {(item, index) => (
-                <View>
-                  <If when={index() > 0}><Divider /></If>
-                  <UsageRow activity={item()} onOpen={() => receipt.open(item())} />
-                </View>
-              )}
-            </Each>
-          </View>
+          <UsageList items={page()?.items ?? []} onOpen={receipt.open} />
         </If>
         <If when={page()?.items.length || cursors().length > 1}>
           <View class="flex-row flex-wrap items-center justify-center gap-3 pt-1">

@@ -91,14 +91,14 @@ export function BrandMark(props: { source: ImageAsset; large?: boolean; selected
   </If>;
 }
 
-export function ModelMark(props: { id: string; small?: boolean }) {
+export function ModelMark(props: { id: string }) {
   const source = () => {
     const slash = props.id.indexOf("/");
     return slash > 0 ? publishers.get(props.id.slice(0, slash).toLowerCase()) : undefined;
   };
-  return <View class="shrink-0 items-center justify-center overflow-hidden rounded-full" classList={{ "bg-white": Boolean(source()), "size-6": !props.small, "size-4": !!props.small }}>
-    <If when={source()} else={<Icon source={icons.boxes} size={props.small ? 12 : 16} muted />}>
-      {(logo) => <Image src={logo()} accessibilityElementsHidden class={props.small ? "size-3" : "size-4"} style={{ objectFit: "contain" }} />}
+  return <View class="size-6 shrink-0 items-center justify-center overflow-hidden rounded-full" classList={{ "bg-white": Boolean(source()) }}>
+    <If when={source()} else={<Icon source={icons.boxes} muted />}>
+      {(logo) => <Image src={logo()} accessibilityElementsHidden class="size-4" style={{ objectFit: "contain" }} />}
     </If>
   </View>;
 }

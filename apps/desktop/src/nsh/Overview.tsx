@@ -11,7 +11,7 @@ import { AccessNotice, AgentRow } from "./pages/agent-row";
 import { LocalApiExamples } from "./pages/local-api-examples";
 import { ProtectionStatus } from "./pages/protection";
 import { formatMediaUsage, formatMoney, formatTokens } from "./pages/format";
-import { receiptSheet, UsageRow } from "./pages/receipt";
+import { receiptSheet, UsageList } from "./pages/receipt";
 
 function activeProfile(current: AppState): ConfidentialProfile | undefined {
   return current.profiles.find((profile) => profile.id === current.activeProfileId);
@@ -89,16 +89,7 @@ export function Overview(): JSX.Element {
           <Button label="View all" accessibilityLabel="View all usage" variant="ghost" trailingIcon={icons.chevronRight} onPress={() => navigate("usage")} />
         } />
         <If when={recent().length > 0} else={<Empty text={recentEmpty()} />}>
-          <View>
-            <Each of={recent()} key={(item) => item.id}>
-              {(item, index) => (
-                <View>
-                  <If when={index() > 0}><Divider /></If>
-                  <UsageRow activity={item()} onOpen={() => receipt.open(item())} />
-                </View>
-              )}
-            </Each>
-          </View>
+          <UsageList items={recent()} onOpen={receipt.open} />
         </If>
       </Card>
       {receipt.view()}
@@ -323,7 +314,8 @@ function SessionSummary(props: { active: boolean }): JSX.Element {
   const media = () => props.active ? formatMediaUsage(summary()) : "";
   return (
     <Card title="Current session">
-      <View role="group" accessibilityLabel="Usage in this session" class="@container/session gap-2">
+      <View role="group" accessibilityLabel="Usage in this session" class="@container/session mt-auto gap-2">
+        <If when={media()}>{(text) => <Text class="text-xs text-muted-foreground">{text()}</Text>}</If>
         <View class="flex-row gap-3 @max-[312px]/session:flex-col @max-[312px]/session:gap-2">
           <SessionFigure label="Requests" value={props.active ? summary().requests.toLocaleString() : "—"} />
           <View class="w-px bg-border @max-[312px]/session:hidden" />
@@ -331,7 +323,6 @@ function SessionSummary(props: { active: boolean }): JSX.Element {
           <View class="w-px bg-border @max-[312px]/session:hidden" />
           <SessionFigure label="Cost" value={props.active ? formatMoney(summary().costUsd) : "—"} />
         </View>
-        <If when={media()}>{(text) => <Text class="text-xs text-muted-foreground">{text()}</Text>}</If>
       </View>
     </Card>
   );
@@ -339,7 +330,7 @@ function SessionSummary(props: { active: boolean }): JSX.Element {
 
 function SessionFigure(props: { label: string; value: string }) {
   return (
-    <View class="min-w-0 flex-auto gap-1 @max-[312px]/session:flex-none @max-[312px]/session:flex-row @max-[312px]/session:items-center @max-[312px]/session:justify-between">
+    <View class="min-w-0 flex-auto justify-end gap-1 @max-[312px]/session:flex-none @max-[312px]/session:flex-row @max-[312px]/session:items-center @max-[312px]/session:justify-between">
       <Text class="text-xs text-muted-foreground">{props.label}</Text>
       <Text class="shrink text-xl font-semibold text-foreground @max-[312px]/session:text-base" style={{ fontVariant: ["tabular-nums"] }}>{props.value}</Text>
     </View>
