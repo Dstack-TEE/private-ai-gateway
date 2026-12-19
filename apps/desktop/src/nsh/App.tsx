@@ -4,7 +4,7 @@ import { Application, currentWindow, titleBar, Window } from "nsh/desktop";
 import lightIcon from "./assets/app-icon-light.png";
 import darkIcon from "./assets/app-icon-dark.png";
 import { api, backendConnected, backendUnavailable, startBackend, startingBackend, initialize, isWeb, navigate, notice, notify, page, pages, report, retryConnection, signIn, state, status, titles } from "./session";
-import { Button, Card, Field, Icon, icons, Muted, PressTarget } from "./ui";
+import { Button, Card, Field, Icon, IconButton, icons, Muted, PressTarget } from "./ui";
 import { errorMessage } from "../shared/lib/error-message";
 import { PageSheets } from "./ui/Sheet";
 import { ProtectionStatus } from "./pages/protection";
@@ -52,6 +52,7 @@ function Login() {
   async function submit() {
     if (busy() || !password()) return;
     busy.set(true);
+    notify("");
     failure.set("");
     try {
       await signIn(password());
@@ -72,7 +73,12 @@ function Login() {
         </View>
         <View class="gap-2">
           <Field autoFocus disabled={busy()} label="Password" value={password()} onChange={password.set} onSubmit={submit} secret />
-          <If when={failure()}><Text role="alert" class="text-sm text-destructive">{failure()}</Text></If>
+          <If when={failure()}>
+            <View class="flex-row items-center gap-2">
+              <Text role="alert" class="min-w-0 flex-1 text-sm text-destructive">{failure()}</Text>
+              <IconButton ghost size="sm" icon={icons.x} label="Dismiss" onPress={() => failure.set("")} />
+            </View>
+          </If>
         </View>
         <Button label={busy() ? "Signing in…" : "Sign In"} variant="primary" loading={busy()} onPress={submit} disabled={busy() || !password()} />
         <Text class="text-sm text-muted-foreground">Find the password in the desktop app under Settings › Web UI, or run <Text class="font-mono text-xs">pap web-ui password show</Text>.</Text>
