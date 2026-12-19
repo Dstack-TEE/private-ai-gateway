@@ -223,7 +223,7 @@ impl Relayed {
             (Some(authorization), Some(model), Some(path)) => Some(RelayCredential {
                 authorization,
                 path,
-                relay: Relay::new(request_id.clone(), model),
+                relay: Relay::new(model),
             }),
             _ => None,
         };
@@ -280,44 +280,43 @@ async fn serve_chunked(
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     let replay_id = replay_id(&gateway, &sealed);
-    let sealer = ChunkSealer { writer, sink };
-    let Some(relayed) = relayed else {
-        let response = async move { gateway.open(host.as_deref(), plain, replay_id, None).await };
+    if let Some(relayed) = relayed {
+        let request_id = relayed.request_id.clone();
+        let credential = relayed.credential.as_ref();
+        let relay = credential.map(|credential| credential.relay.clone());
+        // The endpoint's protocol says where its response carries `usage`.
+        let protocol = credential
+            .and_then(|credential| credential.path.to_str().ok())
+            .map(|path| SseProtocol::from(Endpoint::from_path(path)));
+        let response = async move {
+            gateway
+                .open(host.as_deref(), plain, replay_id, Some(&relayed))
+                .await
+        };
         return (
             [
-                (header::CONTENT_TYPE, CHUNKED_RESPONSE),
-                (HeaderName::from_static("incremental"), "?1"),
-                // Like the gateway's other streams: tells buffering reverse proxies not to.
+                (header::CONTENT_TYPE, EVENT_STREAM),
+                (header::CACHE_CONTROL, "no-cache"),
                 (HeaderName::from_static("x-accel-buffering"), "no"),
             ],
-            Body::from_stream(sealed_chunks(sealer, response)),
+            Body::from_stream(relay_events(
+                sealed_pieces(ChunkSealer { writer, sink }, response),
+                request_id,
+                relay,
+                protocol,
+            )),
         )
             .into_response();
-    };
-    let request_id = relayed.request_id.clone();
-    let credential = relayed.credential.as_ref();
-    let relay = credential.map(|credential| credential.relay.clone());
-    // The endpoint's protocol says where its response carries `usage`.
-    let protocol = credential
-        .and_then(|credential| credential.path.to_str().ok())
-        .map(|path| SseProtocol::from(Endpoint::from_path(path)));
-    let response = async move {
-        gateway
-            .open(host.as_deref(), plain, replay_id, Some(&relayed))
-            .await
-    };
+    }
+    let response = async move { gateway.open(host.as_deref(), plain, replay_id, None).await };
     (
         [
-            (header::CONTENT_TYPE, EVENT_STREAM),
-            (header::CACHE_CONTROL, "no-cache"),
+            (header::CONTENT_TYPE, CHUNKED_RESPONSE),
+            (HeaderName::from_static("incremental"), "?1"),
+            // Like the gateway's other streams: tells buffering reverse proxies not to.
             (HeaderName::from_static("x-accel-buffering"), "no"),
         ],
-        Body::from_stream(relay_events(
-            sealed_pieces(sealer, response),
-            request_id,
-            relay,
-            protocol,
-        )),
+        Body::from_stream(sealed_chunks(ChunkSealer { writer, sink }, response)),
     )
         .into_response()
 }
@@ -790,7 +789,7 @@ impl OhttpGateway {
         // The id the relay's event stream reports names the API response too.
         request
             .extensions_mut()
-            .insert(RequestId(credential.relay.request_id().to_string()));
+            .insert(RequestId(relayed.request_id.clone()));
         Ok(())
     }
 
