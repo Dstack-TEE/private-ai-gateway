@@ -596,15 +596,14 @@ gets a plain `400`: the gateway does not serve relays that hold the API key. A
 sealed request larger than the largest plaintext body limit plus sealing
 overhead, about 68 MiB, gets a plain `413`.
 
-Refusals after decryption are sealed, and each carries an `x-request-id`
-header:
+Refusals after decryption are sealed, and each carries a request id header:
 
 | Condition | Sealed response |
 | --- | --- |
 | The sealed `Date` is missing, unreadable, or more than 300 seconds from the gateway clock | `400` `application/problem+json` with the `date` problem type and the gateway's `Date` header |
 | The authority is not the outer `Host`, the scheme is not `https`, the target is the gateway itself, a header is `X-E2EE-*`, `X-Client-Pub-Key`, `X-Model-Pub-Key`, or `X-Signing-Algo`, or the message is not Binary HTTP | `400 e2ee_invalid_request` |
 | The same sealed request was already accepted | `400 e2ee_replay_detected` |
-| In middleware mode, the gateway cannot [record the request as seen](control-plane-contract.md#post-seen-requests) with the control plane | `503 control plane unavailable` |
+| In middleware mode, the gateway cannot [record the request as seen](control-plane-contract.md#sealed-requests) with the control plane | `503 control plane unavailable` |
 
 ## Legacy compatibility endpoints
 

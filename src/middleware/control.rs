@@ -5,9 +5,9 @@
 //! the request rather than letting it through unauthorized. The post-request
 //! report is best-effort: it never fails the already-served response.
 //! Connections are kept alive and reused (default pooling); every request here
-//! retries once on a connection-level failure, so a keep-alive connection the
-//! control plane closed does not surface as a spurious denial or a dropped
-//! usage report.
+//! that does not record a sealed request as seen retries once on a
+//! connection-level failure, so a keep-alive connection the control plane
+//! closed does not surface as a spurious denial or a dropped usage report.
 
 use std::time::Duration;
 
@@ -41,6 +41,20 @@ impl std::fmt::Display for ControlError {
 }
 
 impl std::error::Error for ControlError {}
+
+/// A sealed OHTTP request to record as seen in the record all replicas share.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeenRequest {
+    /// Lowercase hex of the request's replay id.
+    pub id: String,
+    /// Unix seconds after which the request's `Date` refuses it anyway.
+    pub expires_at: u64,
+}
+
+/// The control plane had already seen the consult's sealed request.
+#[derive(Debug)]
+pub struct AlreadySeen;
 
 /// A relayed control-plane GET response used by catalog and usage routes.
 pub struct CatalogResponse {
@@ -111,8 +125,9 @@ impl ControlClient {
     /// would only double the wait) or a connect failure (the control plane is
     /// unreachable; a retry cannot help).
     ///
-    /// Every request routed through here must be safe to repeat. consult_pre and
-    /// the catalog GETs are decision queries with no persisted side effect.
+    /// Every request routed through here must be safe to repeat. consult_pre
+    /// without a seen request and the catalog GETs are decision queries with
+    /// no persisted side effect.
     /// consult_post carries a `request_id` so that a control plane can recognize
     /// a replay; the contract requires it to ingest usage idempotently.
     async fn send_idempotent(
@@ -133,9 +148,11 @@ impl ControlClient {
     }
 
     /// Pre-request consult:
-    /// `{ endpoint, apiKeyHash?, model?, provider? }` -> decision.
+    /// `{ endpoint, apiKeyHash?, model?, provider?, seenRequest? }` -> decision.
     /// Fails closed — any non-200, invalid JSON, timeout, or transport error
-    /// returns a 503 denial.
+    /// returns a 503 denial. With a seen request, `409` means it was already
+    /// seen, and the consult is sent once: a resend would find it seen.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn consult_pre(
         &self,
         model: Option<&str>,
@@ -144,7 +161,8 @@ impl ControlClient {
         provider: Option<&Value>,
         tee_only: bool,
         request: Option<&RequestFeatures>,
-    ) -> PreConsult {
+        seen_request: Option<&SeenRequest>,
+    ) -> Result<PreConsult, AlreadySeen> {
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
         struct Body<'a> {
@@ -168,6 +186,8 @@ impl ControlClient {
             // than sent null.
             #[serde(skip_serializing_if = "Option::is_none")]
             request: Option<&'a RequestFeatures>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            seen_request: Option<&'a SeenRequest>,
         }
 
         let body = Body {
@@ -177,6 +197,7 @@ impl ControlClient {
             provider,
             tee: tee_only,
             request,
+            seen_request,
         };
         let build = || {
             self.authorize(self.client.post(self.url("/consult/pre")))
@@ -184,9 +205,16 @@ impl ControlClient {
                 .json(&body)
         };
 
-        match self.send_idempotent(build).await {
+        let sent = match seen_request {
+            Some(_) => build().send().await,
+            None => self.send_idempotent(build).await,
+        };
+        Ok(match sent {
             Ok(response) => {
                 let status = response.status().as_u16();
+                if status == 409 && seen_request.is_some() {
+                    return Err(AlreadySeen);
+                }
                 let text = response.text().await.unwrap_or_default();
                 if status != 200 {
                     tracing::error!(
@@ -194,7 +222,7 @@ impl ControlClient {
                         body_len = text.len(),
                         "consult_pre returned non-200"
                     );
-                    return fail_closed();
+                    return Ok(fail_closed());
                 }
                 match serde_json::from_str::<PreConsult>(&text) {
                     Ok(consult) => consult,
@@ -214,28 +242,18 @@ impl ControlClient {
                 tracing::error!(error = %err, "consult_pre request failed");
                 fail_closed()
             }
-        }
+        })
     }
 
     /// Record a sealed request as seen in the record all replicas share: `200`
     /// means it is new (`true`), `409` means it was already seen (`false`).
     /// Anything else is an error. Sent once, never retried: a resend would
     /// find the id already seen.
-    pub async fn record_seen_request(
-        &self,
-        id: &str,
-        expires_at: u64,
-    ) -> Result<bool, ControlError> {
-        #[derive(Serialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Body<'a> {
-            id: &'a str,
-            expires_at: u64,
-        }
+    pub async fn record_seen_request(&self, request: &SeenRequest) -> Result<bool, ControlError> {
         let response = self
             .authorize(self.client.post(self.url("/seen-requests")))
             .timeout(self.pre_timeout)
-            .json(&Body { id, expires_at })
+            .json(request)
             .send()
             .await
             .map_err(|err| ControlError(err.to_string()))?;
@@ -381,8 +399,17 @@ mod tests {
         // configured timeout and must deny.
         let client = ControlClient::new(&config("http://127.0.0.1:1")).unwrap();
         let consult = client
-            .consult_pre(Some("m"), "/v1/chat/completions", None, None, false, None)
-            .await;
+            .consult_pre(
+                Some("m"),
+                "/v1/chat/completions",
+                None,
+                None,
+                false,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
         assert!(!consult.allow);
         assert_eq!(consult.status, Some(503));
         assert_eq!(

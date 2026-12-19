@@ -14,15 +14,17 @@ control-plane request includes `Authorization: Bearer <token>`.
 For an inference request, the gateway:
 
 1. Parses and, when needed, decrypts the client body.
-2. For a sealed OHTTP request, calls `POST /seen-requests` to record it as seen.
-3. Calls `POST /consult/pre` before any provider request.
-4. Shapes one upstream request per returned candidate.
-5. Tries the candidates in order and finalizes the client response.
-6. Calls `POST /consult/post` for admitted attempts and reportable request
+2. Calls `POST /consult/pre` before any provider request. For a sealed OHTTP
+   request, the same call records the request as seen
+   ([sealed requests](#sealed-requests)).
+3. Shapes one upstream request per returned candidate.
+4. Tries the candidates in order and finalizes the client response.
+5. Calls `POST /consult/post` for admitted attempts and reportable request
    outcomes, including failures and client cancellation.
 
-The seen-request call and the pre-consult fail closed, so a control-plane outage
-denies every inference request. Run the control plane close to the gateway and make it highly
+The pre-consult fails closed, so a control-plane outage denies every inference
+request. So does [`POST /seen-requests`](#post-seen-requests), which records
+every other sealed request. Run the control plane close to the gateway and make it highly
 available. The post-consult is best effort because the client response may
 already have been served.
 
@@ -60,6 +62,7 @@ The request uses camelCase:
 | `provider` | No | Original client provider-routing object, forwarded without schema reduction. The control plane should validate all policy fields it supports. |
 | `request` | No | Content-derived routing features. Omitted when `middleware.send_request_features` is false or the gateway does not recognize the endpoint body. |
 | `tee` | No | `true` when the request arrived on a [TEE-only hostname](configuration-reference.md#tee-only-hostnames). The control plane should deny a non-TEE model, normally with `404`. |
+| `seenRequest` | No | Present for a sealed OHTTP request. See [sealed requests](#sealed-requests). |
 
 ### Request features
 
@@ -403,9 +406,9 @@ If `status` is absent, the gateway uses `403`. A denied `429` may include:
 The gateway turns that block into `Retry-After` and `X-RateLimit-*` response
 headers.
 
-Any non-200 response, timeout, transport error, or body from `/consult/pre`
-that does not parse under the rules above becomes a
-`503 control plane unavailable` denial. The gateway
+Any non-200 response other than the `409` of [sealed requests](#sealed-requests),
+timeout, transport error, or body from `/consult/pre` that does not parse under
+the rules above becomes a `503 control plane unavailable` denial. The gateway
 does not forward the inference request.
 
 The gateway reports a denial to `POST /consult/post` when the response carries
@@ -414,6 +417,17 @@ identity produces no report and no log line, so unauthenticated traffic cannot
 flood the usage pipeline. An allowed response with no usable candidates becomes
 a reported `404 model_not_found`. These reports have `selectedRouteId: null`
 and `errorSource: "control"`.
+
+### Sealed requests
+
+For an inference request through the [OHTTP gateway](../spec/ohttp-e2ee.md),
+the pre-consult also carries `seenRequest`: an object with the same `id` and
+`expiresAt` that [`POST /seen-requests`](#post-seen-requests) receives.
+Record it in the same record `/seen-requests` uses, before any other decision,
+so a request you deny is recorded too. Answer `409` when it was already seen,
+as `/seen-requests` does; the client receives a sealed
+`400 e2ee_replay_detected`. If you cannot record it, answer `5xx`. The gateway
+sends a pre-consult that carries `seenRequest` once and never resends it.
 
 ## `POST /consult/post`
 
@@ -570,8 +584,10 @@ it. A failed usage report does not change the already selected client response.
 ## `POST /seen-requests`
 
 The [OHTTP gateway](../spec/ohttp-e2ee.md) accepts every sealed request once.
-After a request decrypts and its sealed `Date` is within 300 seconds of the
-gateway clock, the gateway records it as seen before the API sees it:
+It records a sealed inference request in its
+[pre-consult](#sealed-requests), and every other sealed request here: after the
+request decrypts and its sealed `Date` is within 300 seconds of the gateway
+clock, before the API sees it:
 
 ```json
 { "id": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "expiresAt": 1700000300 }

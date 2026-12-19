@@ -67,10 +67,10 @@ use std::sync::Arc;
 
 use axum::{
     extract::{DefaultBodyLimit, Request, State},
-    http::{HeaderName, HeaderValue},
+    http::{HeaderName, HeaderValue, Method},
     middleware::{self, Next},
     response::Response,
-    routing::{get, post},
+    routing::{get, post, MethodRouter},
     Router,
 };
 use hyper::body::Incoming;
@@ -88,8 +88,9 @@ use tower_http::cors::CorsLayer;
 pub(super) const MAX_REQUEST_BODY_BYTES: usize = 32 * 1024 * 1024;
 
 use crate::aggregator::service::{
-    AciService, AUDIO_SPEECH_PATH, AUDIO_TRANSCRIPTIONS_PATH, IMAGES_EDITS_PATH,
-    IMAGES_GENERATIONS_PATH, RERANK_PATH,
+    AciService, AUDIO_SPEECH_PATH, AUDIO_TRANSCRIPTIONS_PATH, CHAT_COMPLETIONS_PATH,
+    COMPLETIONS_PATH, EMBEDDINGS_PATH, IMAGES_EDITS_PATH, IMAGES_GENERATIONS_PATH, MESSAGES_PATH,
+    RERANK_PATH, RESPONSES_PATH, SYSTEMONE_PATH,
 };
 use crate::aggregator::upstream_config::UpstreamConfigManager;
 use crate::middleware::Middleware;
@@ -242,23 +243,42 @@ fn build_router_inner(
     api.merge(ohttp::router(key, &state, sealed_api))
 }
 
+type InferenceHandler = fn() -> MethodRouter<AppState>;
+
+/// The inference routes, all `POST`. Each handler ends in
+/// `dispatch_completion`, so with the middleware a request reaches a provider
+/// only through `/consult/pre`, where the OHTTP gateway records a sealed
+/// inference request as seen.
+const INFERENCE_ROUTES: [(&str, InferenceHandler); 13] = [
+    (CHAT_COMPLETIONS_PATH, || post(chat_completions)),
+    (COMPLETIONS_PATH, || post(completions)),
+    (EMBEDDINGS_PATH, || post(embeddings)),
+    (MESSAGES_PATH, || post(messages)),
+    (RESPONSES_PATH, || post(responses)),
+    (SYSTEMONE_PATH, || post(systemone)),
+    (AUDIO_TRANSCRIPTIONS_PATH, || post(audio_transcriptions)),
+    (AUDIO_SPEECH_PATH, || post(audio_speech)),
+    (IMAGES_GENERATIONS_PATH, || post(images_generations)),
+    (IMAGES_EDITS_PATH, || post(images_edits)),
+    (RERANK_PATH, || post(rerank)),
+    ("/v2/rerank", || post(rerank)),
+    ("/rerank", || post(rerank)),
+];
+
+/// Whether the API serves `method` on `path` with an inference route.
+fn is_inference_route(method: &Method, path: &str) -> bool {
+    method == Method::POST && INFERENCE_ROUTES.iter().any(|(route, _)| *route == path)
+}
+
 /// The API routes, with the layers every API response gets.
 fn api_router(state: AppState) -> Router {
-    Router::new()
-        // OpenAI- and Anthropic-compatible inference surface.
-        .route("/v1/chat/completions", post(chat_completions))
-        .route("/v1/completions", post(completions))
-        .route("/v1/embeddings", post(embeddings))
-        .route("/v1/messages", post(messages))
-        .route("/v1/responses", post(responses))
-        .route("/v1/systemone", post(systemone))
-        .route(AUDIO_TRANSCRIPTIONS_PATH, post(audio_transcriptions))
-        .route(AUDIO_SPEECH_PATH, post(audio_speech))
-        .route(IMAGES_GENERATIONS_PATH, post(images_generations))
-        .route(IMAGES_EDITS_PATH, post(images_edits))
-        .route(RERANK_PATH, post(rerank))
-        .route("/v2/rerank", post(rerank))
-        .route("/rerank", post(rerank))
+    // OpenAI- and Anthropic-compatible inference surface.
+    let inference = INFERENCE_ROUTES
+        .into_iter()
+        .fold(Router::new(), |router, (path, handler)| {
+            router.route(path, handler())
+        });
+    inference
         // Wraps only the inference routes above.
         .route_layer(middleware::from_fn(request_id_middleware))
         .route("/", get(root))

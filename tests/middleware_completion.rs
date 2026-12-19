@@ -1165,6 +1165,7 @@ fn chat_input() -> CompletionInput {
         user_model: Some("gpt-test".to_string()),
         stream: false,
         tee_only: false,
+        seen_request: None,
     }
 }
 
@@ -1198,6 +1199,7 @@ fn systemone_input() -> CompletionInput {
         user_model: Some("gpt-test".to_string()),
         stream: false,
         tee_only: false,
+        seen_request: None,
     }
 }
 
@@ -1225,6 +1227,7 @@ fn responses_input(stream: bool) -> CompletionInput {
         user_model: Some("gpt-test".to_string()),
         stream,
         tee_only: false,
+        seen_request: None,
     }
 }
 

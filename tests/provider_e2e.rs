@@ -2613,6 +2613,7 @@ async fn chutes_responses_route_decodes_and_bills_the_responses_protocol() {
                 user_model: Some("provider-model".into()),
                 stream: true,
                 tee_only: false,
+                seen_request: None,
             },
         )
         .await;
