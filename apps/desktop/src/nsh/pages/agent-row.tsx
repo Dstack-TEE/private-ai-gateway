@@ -55,10 +55,10 @@ export function AgentRow(props: { agent: AgentStatus; disabled: boolean; detecti
   const state = () => presence(props.agent, props.detectionLabel);
   const locked = () => props.disabled || Boolean(props.detectionLabel) || !actionable() || change() !== undefined;
   return (
-    <View class={props.compact ? "flex-row items-center gap-3 rounded-lg bg-muted/50 px-3 py-2.5" : "flex-row items-center gap-3 px-4 py-3"}>
+    <View class={props.compact ? "flex-row items-center gap-3 py-1.5" : "flex-row items-center gap-3 px-4 py-3"}>
       <AgentMark id={props.agent.id} name={props.agent.name} />
       <View class="min-w-0 flex-1 gap-1">
-        <View class="flex-row flex-wrap items-center gap-x-2 gap-y-1">
+        <View class="flex-row flex-wrap items-center gap-x-2 gap-y-1 @max-[304px]/agents:flex-col @max-[304px]/agents:items-start">
           <Text class="max-w-full text-sm font-medium text-foreground">{props.agent.name}</Text>
           <If when={note()} else={
             <If when={props.agent.installed || props.detectionLabel}>

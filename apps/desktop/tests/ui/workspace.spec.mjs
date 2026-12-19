@@ -212,6 +212,34 @@ test("changing pages resets scroll and keeps every model filter reachable on a p
   await expect(page).toHaveURL("https://pap.test/settings");
 });
 
+test("Overview aligns the controls above recent usage and keeps narrow session costs readable", async ({ page }) => {
+  const profile = { id: "work", name: "Work", provider: "phala", remoteUrl: "https://example.test", auth: { kind: "apiKey" } };
+  await serveApp(page, {
+    profiles: [profile], activeProfileId: profile.id, sessionActive: true,
+    sessionUsage: { ...LOADING_STATE.sessionUsage, requests: 6, costUsd: 0.05865 },
+  });
+  await page.setViewportSize({ width: 1052, height: 844 });
+  await page.goto("https://pap.test/");
+  const heading = (name) => page.getByRole("heading", { name, exact: true });
+  const api = await heading("Local API").boundingBox();
+  const agents = await heading("Agents").boundingBox();
+  const usage = await heading("Recent usage").boundingBox();
+  expect(agents.y).toBe(api.y);
+  expect(agents.x).toBeGreaterThan(api.x);
+  expect(usage.x).toBe(api.x);
+  expect(usage.y).toBeGreaterThan(agents.y);
+
+  await page.setViewportSize({ width: 320, height: 700 });
+  await expect.poll(async () => {
+    const left = await heading("Local API").boundingBox();
+    const right = await heading("Agents").boundingBox();
+    return right.x - left.x;
+  }).toBe(0);
+  const cost = page.getByRole("group", { name: "Usage in this session" }).getByText("$0.05865", { exact: true });
+  await expect(cost).toBeInViewport({ ratio: 1 });
+  expect(await cost.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+});
+
 test("the example model mark follows the selected model and generated code", async ({ page }) => {
   const chat = { kind: "chat", supportedEndpoints: ["/v1/chat/completions"], inputModalities: ["text"], outputModalities: ["text"], capabilities: [] };
   const models = [

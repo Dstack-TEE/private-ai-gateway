@@ -12,7 +12,7 @@ function SessionTime(props: { since: number }) {
   const timer = setInterval(() => now.set(Date.now()), 1_000);
   cleanup(() => clearInterval(timer));
   const time = () => elapsed(Math.max(0, Math.floor(now() / 1_000) - props.since));
-  return <Text class="font-mono text-xs text-muted-foreground" accessibilityLabel={`Session elapsed ${time()}`}>{time()}</Text>;
+  return <Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }} accessibilityLabel={`Session elapsed ${time()}`}>{time()}</Text>;
 }
 
 export function ProtectionStatus(props: { card?: boolean }) {
@@ -28,14 +28,14 @@ export function ProtectionStatus(props: { card?: boolean }) {
   return (
     <View class={props.card ? "flex-row items-center justify-between gap-3" : "max-w-full flex-row items-center gap-2"}>
       <View class={props.card ? "min-w-0 flex-1 gap-1" : "min-w-0 shrink items-end"}>
-        <View class="flex-row items-center gap-1.5">
+        <View class={props.card ? "flex-row items-center gap-2" : "flex-row items-center gap-1.5"}>
           <Icon source={statusIcon()} size={props.card ? 24 : 14} muted={protection().tone === "neutral"} color={toneColor()} />
           <Text accessibilityLiveRegion="polite" class={`min-w-0 font-semibold ${props.card ? "flex-1 text-xl" : "shrink text-xs"} ${TONE_TEXT[protection().tone]}`}>{protection().title}</Text>
         </View>
         <If when={props.card && protection().phase === "verificationFailed" && state().reconnecting}><Muted text="Retrying…" /></If>
         <If when={props.card && verifying() && state().progress}><Muted text={`${state().progress ?? ""}…`} /></If>
         <If when={active() ? state().protectedSince : undefined}>
-          {(since) => <SessionTime since={since()} />}
+          {(since) => <View classList={{ "pl-8": !!props.card }}><SessionTime since={since()} /></View>}
         </If>
       </View>
       <If when={!props.card && setup()}>

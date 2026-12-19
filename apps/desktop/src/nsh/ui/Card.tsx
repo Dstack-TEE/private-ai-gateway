@@ -2,9 +2,9 @@ import { Text, View, type JSX } from "nsh";
 
 export const SURFACE = "gap-(--gap-card) rounded-(--radius-card) bg-card p-(--gap-card) shadow-sm ring-1 ring-border";
 
-export function Card(props: { title?: string; stretch?: boolean; children?: JSX.Element }) {
+export function Card(props: { title?: string; children?: JSX.Element }) {
   return (
-    <View classList={{ "grow": props.stretch === true }} class={SURFACE}>
+    <View class={SURFACE}>
       <If when={props.title}>
         <Text class="text-base font-semibold text-foreground">{props.title}</Text>
       </If>
