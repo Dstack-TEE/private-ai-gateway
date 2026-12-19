@@ -624,28 +624,15 @@ sealed, when:
 | The sealed request is not a `POST` to `/v1/chat/completions`, `/v1/completions`, `/v1/responses`, `/v1/messages`, `/v1/systemone`, `/v1/embeddings`, `/v1/rerank`, `/v1/images/generations`, `/v1/images/edits`, `/v1/audio/speech`, or `/v1/audio/transcriptions`, or has a query string | `403 e2ee_endpoint_not_allowed` |
 | `E2EE-Path` is not the sealed path byte for byte, or `E2EE-Model` is not the sealed `model` (the JSON member, or the multipart form field), or the sealed request has no `model` | `400 e2ee_relay_header_mismatch` |
 
-The response is `text/event-stream` with `Cache-Control: no-cache`, one event
-per sealed chunk:
-
-```text
-data: {"chunk":"<base64: nonce + first chunk>","status":200,"request_id":"req_..."}
-
-data: {"chunk":"<base64>","usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4,"cost":5}}
-
-data: {"chunk":"<base64: final chunk>","usage":{...},"final":true}
-```
+The response is the event stream of
+[spec §5.2](../spec/ohttp-e2ee.md#52-response-stream), with
+`Cache-Control: no-cache`. On this gateway:
 
 | Member | Meaning |
 | --- | --- |
-| `chunk` | One sealed chunk with its length prefix; the first begins with the 32-byte response nonce. Concatenated, the decoded chunks are the `message/ohttp-chunked-res` body. |
-| `status`, `request_id` | First event only: the sealed response's status and [request id](#error-handling), the id the gateway logs and bills the request under. |
-| `usage` | Every event once known: the cumulative usage the client has received so far, read from the stream's events or, once complete, the JSON body. A Messages stream's usage combines its `message_start` and latest `message_delta`. Audio speech gives the input's characters, `{"type": "characters", "characters": 5}`, once the response succeeds. In middleware mode it includes `cost` when the route is priced, and it is what the control plane bills. |
-| `error` | `{"type", "code"}` once the request has failed. An error response gives its own error's `type` and `code`, and the `date` problem its problem type. In middleware mode, a failure inside a `200` response, such as a broken stream, gives the error type of the recorded status and the failure class as `code`, for example `{"type": "upstream_error", "code": "upstream_transport"}`. |
-| `final` | `true` on the event that carries the final chunk. |
-
-A buffered response's events arrive together once it is complete. Whenever
-the stream has been silent for 15 seconds, the gateway sends a `: keep-alive`
-comment line.
+| `request_id` | The sealed response's [request id](#error-handling), the id the gateway logs and bills the request under. |
+| `usage` | The cumulative usage the client has received so far, read from the stream's events or, once complete, the JSON body. A Messages stream's usage combines its `message_start` and latest `message_delta`. Audio speech gives the input's characters, `{"type": "characters", "characters": 5}`, once the response succeeds. In middleware mode it includes `cost` when the route is priced, and it is what the control plane bills. |
+| `error` | An error response gives its own error's `type` and `code`, and the `date` problem its problem type. In middleware mode, a failure inside a `200` response, such as a broken stream, gives the error type of the recorded status and the failure class as `code`, for example `{"type": "upstream_error", "code": "upstream_transport"}`. |
 
 ## Legacy compatibility endpoints
 
