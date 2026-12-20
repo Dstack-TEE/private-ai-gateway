@@ -51,18 +51,13 @@ export function gatewayKey(config: Uint8Array): GatewayKey {
 
 /** The keys in this suite from an `application/ohttp-keys` list (RFC 9458 §3.2). */
 export function parseKeyList(list: Uint8Array): GatewayKey[] {
-  const keys: GatewayKey[] = [];
-  let offset = 0;
-  while (offset < list.length) {
-    const length = ((list[offset] ?? 0) << 8) | (list[offset + 1] ?? 0);
-    const config = list.subarray(offset + 2, offset + 2 + length);
-    if (offset + 2 > list.length || config.length !== length) {
-      throw new OhttpError('ohttp-key', 'malformed application/ohttp-keys list');
-    }
-    offset += 2 + length;
-    if (inSuite(config)) keys.push(gatewayKey(config));
+  let configs;
+  try {
+    configs = KeyConfig.parseMultiple(list);
+  } catch {
+    throw new OhttpError('ohttp-key', 'malformed application/ohttp-keys list');
   }
-  return keys;
+  return configs.map((config) => KeyConfig.serialize(config)).filter(inSuite).map(gatewayKey);
 }
 
 /** The API request a sealed Binary HTTP message carries (§3.2). */

@@ -33,21 +33,8 @@ const DATE_PROBLEM = 'https://iana.org/assignments/http-problem-types#date';
 /** The 300-second window plus one second for rounding (§7). */
 const CLOCK_BEHIND_MS = 301_000;
 const MAX_PLAIN_BYTES = 64 * 1024;
-/** Fields the gateway ignores or refuses inside the seal (§3.2). */
-const DROPPED_HEADERS = [
-  'connection',
-  'keep-alive',
-  'proxy-connection',
-  'te',
-  'transfer-encoding',
-  'upgrade',
-  'content-length',
-  'host',
-  'date',
-  'x-client-pub-key',
-  'x-model-pub-key',
-  'x-signing-algo',
-];
+/** Headers of earlier E2EE versions, which the gateway refuses inside the seal (§3.2), besides `X-E2EE-*`. */
+const EARLIER_E2EE_HEADERS = ['x-client-pub-key', 'x-model-pub-key', 'x-signing-algo'];
 /** Inference endpoints a relay's API key reaches (§3.3). */
 const RELAY_PATHS = new Set([
   '/v1/chat/completions',
@@ -368,8 +355,9 @@ async function prepare(
 ): Promise<{ inner: InnerRequest; outer: Headers }> {
   let body: Uint8Array = new Uint8Array(await request.arrayBuffer());
   const headers = new Headers(request.headers);
-  for (const name of DROPPED_HEADERS) headers.delete(name);
-  for (const name of Array.from(headers.keys()).filter((n) => n.startsWith('x-e2ee-'))) headers.delete(name);
+  for (const name of Array.from(headers.keys())) {
+    if (name.startsWith('x-e2ee-') || EARLIER_E2EE_HEADERS.includes(name)) headers.delete(name);
+  }
   const outer = new Headers({ 'content-type': CHUNKED_REQUEST, incremental: '?1' });
   if (relayHoldsKey) {
     const credential = headers.get('authorization');

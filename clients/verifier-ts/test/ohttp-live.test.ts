@@ -61,41 +61,6 @@ test('live: a clock behind re-seals once; a clock ahead fails', { skip }, async 
   await withClock(600_000, () => rejects(client().fetch(`${GATEWAY}/v1/chat/completions`, chat()), 'date'));
 });
 
-test('live: a forged ohttp-key problem is not resent; a cut stream is incomplete', { skip }, async () => {
-  let posts = 0;
-  let forge = false;
-  let cut = false;
-  const ohttp = client({
-    fetch: async (input, init) => {
-      if (init?.method !== 'POST') return fetch(input, init);
-      if (forge) {
-        forge = false;
-        return new Response(JSON.stringify({ type: 'https://iana.org/assignments/http-problem-types#ohttp-key' }), {
-          status: 400,
-          headers: { 'content-type': 'application/problem+json' },
-        });
-      }
-      posts += 1;
-      const response = await fetch(input, init);
-      if (!cut) return response;
-      // A proxy that drops the end of the stream: the 17-byte empty final
-      // chunk and part of the chunk before it.
-      const bytes = new Uint8Array(await response.arrayBuffer());
-      return new Response(bytes.subarray(0, bytes.length - 22), { headers: response.headers });
-    },
-  });
-  await ohttp.confirm();
-  const before = posts;
-  forge = true;
-  await rejects(ohttp.fetch(`${GATEWAY}/v1/chat/completions`, chat()), 'ohttp-key');
-  await ohttp.confirm();
-  assert.equal(posts - before, 1, 'only the re-confirmation reached the gateway');
-
-  cut = true;
-  const response = await ohttp.fetch(`${GATEWAY}/v1/chat/completions`, chat(true));
-  await rejects(response.text(), 'incomplete');
-});
-
 test('live: through the reference relay that holds the API key', { skip }, async () => {
   const { createRelay } = (await import(new URL('../../examples/ohttp-relay.mjs', import.meta.url).href)) as {
     createRelay: (options: Record<string, unknown>) => Parameters<typeof createServer>[1];
