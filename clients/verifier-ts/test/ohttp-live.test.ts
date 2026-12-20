@@ -83,7 +83,8 @@ test('live: through the reference relay that holds the API key', { skip }, async
     const streamed = await ohttp.fetch(`${GATEWAY}/v1/chat/completions`, chat(true));
     assert.match(await streamed.text(), /"hel"[\s\S]*"lo"[\s\S]*data: \[DONE\]/);
     const buffered = await ohttp.fetch(`${GATEWAY}/v1/chat/completions`, chat());
-    assert.equal(((await buffered.json()) as { id: string }).id, 'chat-1');
+    const body = (await buffered.json()) as { choices: Array<{ message: { content: string } }> };
+    assert.equal(body.choices[0]!.message.content, 'hi');
     assert.deepEqual(
       billed.map((entry) => [entry.user, entry.model, entry.path, (entry.usage as { total_tokens: number }).total_tokens]),
       [
