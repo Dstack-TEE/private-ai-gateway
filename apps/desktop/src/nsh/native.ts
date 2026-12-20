@@ -1,5 +1,6 @@
-import { UrlScheme } from "nsh";
+import { platform as device } from "nsh";
 import { Application, Window } from "nsh/desktop";
+import { mainWindow } from "./main-window";
 import { AuthoredError } from "../shared/lib/error-message";
 let PapHost: typeof import("pap-host").PapHost;
 import { createDesktopApi, type Backend, type UiPlatform, type UiTransport } from "../shared/backends/create-api";
@@ -11,8 +12,6 @@ async function invoke<T>(method: string, params: object = {}): Promise<T> {
   if ("error" in reply) throw new AuthoredError(reply.error.message);
   return reply.result;
 }
-
-const OAUTH_RETURN = "org.dstack.private-ai-proxy://oauth/return";
 
 type Message = { [E in UiEvent]: { event: E; payload: UiEventPayloads[E] } }[UiEvent];
 
@@ -50,16 +49,15 @@ export async function createBackend(): Promise<Backend> {
   PapHost = (await import("pap-host")).PapHost;
   let download: ((event: DownloadEvent) => void) | undefined;
   async function closeWindow() {
-    const tray = await invoke<boolean>("tray_available");
-    const main = Window.get("main");
-    if (tray) main?.hide();
-    else main?.minimize();
+    const win = Window.get("main");
+    if (!win) return;
+    await mainWindow.close(
+      win,
+      () => invoke<boolean>("tray_available"),
+      device.os === "macos" ? (visible) => PapHost.setDockVisible(visible) : undefined,
+    );
   }
-  if (await invoke<boolean>("started_at_login")) await closeWindow();
-  // Returning from the browser sign-in brings the window back; other links only reach the host.
-  const stopOpen = UrlScheme.on("open", ({ url }) => {
-    if (url === OAUTH_RETURN) Window.get("main")?.focus();
-  });
+  if (await invoke<boolean>("started_at_login") && !mainWindow.requested()) await closeWindow();
   // A quit by the system or the Quit role gets the host's bounded cleanup (NSH allows it 200 ms).
   const stopQuit = Application.on("quit", () => invoke<void>("prepare_exit").catch(() => undefined));
   const subscribe = eventStream((event) => download?.(event));
@@ -105,7 +103,6 @@ export async function createBackend(): Promise<Backend> {
     distributionCapabilities: JSON.parse(PapHost.distribution()),
     session: undefined,
     dispose() {
-      stopOpen();
       stopQuit();
     },
   };

@@ -26,7 +26,7 @@ async function serveApp(page, overrides = {}) {
       case "query_usage": return reply({ items: [], nextCursor: null, summary: state.sessionUsage, series: [], modelSeries: [], agents: [], models: [] });
       case "get_client_key": return reply("");
       case "get_appearance": return reply("system");
-      case "get_launch_preferences": return reply({});
+      case "get_launch_preferences": return reply({ openAtLogin: false, backgroundAtLogin: false, connectOnLaunch: false });
       case "get_update_notice": return reply({ installation: "manual", currentVersion: "0.15.0", version: null, commands: [] });
       default: return route.fallback();
     }
@@ -38,6 +38,7 @@ test("workspace dialogs retain the originating page and its filters", async ({ p
   const button = (name) => page.getByRole("button", { name, exact: true });
   const dialog = page.getByRole("dialog");
   await page.goto("https://pap.test/");
+  await expect(page).toHaveTitle("Overview · Private AI Proxy");
   await button("Privacy verification").click();
   await expect(dialog).toHaveAccessibleName("Privacy verification");
   await expect(page).toHaveURL("https://pap.test/?section=privacy");
@@ -62,8 +63,10 @@ test("workspace dialogs retain the originating page and its filters", async ({ p
   await page.goBack();
   await expect(page).toHaveURL("https://pap.test/settings");
   await expect(dialog).toHaveCount(0);
+  await expect(page).toHaveTitle("Settings · Private AI Proxy");
   await page.goForward();
   await expect(page).toHaveURL("https://pap.test/usage");
+  await expect(page).toHaveTitle("Usage · Private AI Proxy");
 
   const usage = "https://pap.test/usage?range=30d&rows=50";
   await page.goto(usage);
@@ -82,6 +85,26 @@ test("workspace dialogs retain the originating page and its filters", async ({ p
   await expect(page).toHaveURL("https://pap.test/settings");
 });
 
+test("settings links respond across both side gutters of the group", async ({ page }) => {
+  await serveApp(page);
+  await page.goto("https://pap.test/settings");
+  const link = page.getByRole("button", { name: "Local API", exact: true });
+  await expect(link).toBeInViewport({ ratio: 1 });
+  const label = await link.getByText("Local API", { exact: true }).boundingBox();
+  const signOut = await page.getByRole("button", { name: "Sign Out" }).boundingBox();
+  const y = label.y + label.height / 2;
+  const background = () => link.evaluate((row) => getComputedStyle(row).backgroundColor);
+  const resting = await background();
+  for (const x of [label.x - 8, signOut.x + signOut.width + 8]) {
+    await page.mouse.move(x, y);
+    await expect.poll(background).not.toBe(resting);
+    await page.mouse.move(x, 0);
+    await expect.poll(background).toBe(resting);
+  }
+  await page.mouse.click(label.x - 8, y);
+  await expect(page.getByRole("dialog")).toHaveAccessibleName("Local API settings");
+});
+
 test("service recovery actions appear on failure and stay hidden during startup", async ({ page }) => {
   await serveApp(page, LOADING_STATE);
   await page.goto("https://pap.test/settings");
@@ -94,23 +117,60 @@ test("service recovery actions appear on failure and stay hidden during startup"
   await expect(page.getByText("Detecting agents…", { exact: true })).toBeVisible();
 
   await serveApp(page, UNAVAILABLE_STATE);
+  let updateChecks = 0;
+  await page.route("**/api/rpc/get_update_notice", (route) => {
+    updateChecks++;
+    return route.fallback();
+  });
   await page.goto("https://pap.test/settings");
   await expect(reconnect).toBeVisible();
+  expect(updateChecks).toBe(0);
   await page.getByRole("button", { name: "Local API", exact: true }).click();
   await expect(page.getByRole("button", { name: "Rotate" })).toBeDisabled();
   await expect(page.getByText(/Rotate it to restore access/)).toHaveCount(0);
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Overview", exact: true }).click();
   await expect(start).toBeVisible();
+  await expect(reconnect).toHaveCount(0);
   const service = Promise.withResolvers();
   await page.route("**/api/rpc/start_backend_service", async (route) => {
     await service.promise;
     await route.fulfill({ json: { result: { ...LOADING_STATE, backendConnected: true, sequence: 1 } } });
   });
   await start.click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
   await expect(reconnect).toBeDisabled();
+  const launch = page.getByRole("switch", { name: "Protect on launch" });
+  await expect(page.getByText("Protect on launch", { exact: true })).toBeVisible();
+  await expect(launch).toHaveCount(0);
   service.resolve();
   await expect(reconnect).toHaveCount(0);
+  await expect(launch).toBeEnabled();
+  await expect(launch).not.toBeChecked();
+  await expect(page.getByRole("radio", { name: "System" })).toBeChecked();
+  await expect.poll(() => updateChecks).toBe(1);
+});
+
+test("Settings shows the saved launch switch directly on each visit", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await serveApp(page);
+  await page.goto("https://pap.test/");
+  const launch = page.getByRole("switch", { name: "Protect on launch" });
+  const appearance = page.getByText("Appearance", { exact: true });
+  for (const enabled of [true, false]) {
+    const read = Promise.withResolvers();
+    await page.route("**/api/rpc/get_launch_preferences", async (route) => {
+      await read.promise;
+      await route.fulfill({ json: { result: { openAtLogin: false, backgroundAtLogin: false, connectOnLaunch: enabled } } });
+    }, { times: 1 });
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const before = await appearance.boundingBox();
+    await expect(launch).toHaveCount(0);
+    read.resolve();
+    await expect(launch).toBeChecked({ checked: enabled });
+    expect(await appearance.boundingBox()).toEqual(before);
+    await page.getByRole("button", { name: "Overview", exact: true }).click();
+  }
 });
 
 test("a pending protection change cannot lock the next sign-in", async ({ page }) => {
@@ -176,6 +236,130 @@ test("changing pages resets scroll and keeps every model filter reachable on a p
   await expect(page).toHaveURL("https://pap.test/settings");
 });
 
+test("Overview aligns the controls above recent usage and keeps narrow session costs readable", async ({ page }) => {
+  const profile = { id: "work", name: "Work", provider: "phala", remoteUrl: "https://example.test", auth: { kind: "apiKey" } };
+  await serveApp(page, {
+    profiles: [profile], activeProfileId: profile.id, sessionActive: true, clientKeyAvailable: true,
+    sessionUsage: { ...LOADING_STATE.sessionUsage, requests: 6, costUsd: 0.000001237 },
+  });
+  const token = "t".repeat(71);
+  await page.route("**/api/rpc/get_client_key", (route) => route.fulfill({ json: { result: token } }));
+  const detected = Promise.withResolvers();
+  await page.route("**/api/rpc/list_agents", async (route) => {
+    await detected.promise;
+    return route.fulfill({ json: { result: [{ id: "codex", name: "Codex", installed: true }] } });
+  });
+  await page.setViewportSize({ width: 1052, height: 844 });
+  await page.goto("https://pap.test/");
+  const heading = (name) => page.getByRole("heading", { name, exact: true });
+  const api = await heading("Local API").boundingBox();
+  const agents = await heading("Agents").boundingBox();
+  const usage = await heading("Recent usage").boundingBox();
+  expect(agents.y).toBe(api.y);
+  expect(agents.x).toBeGreaterThan(api.x);
+  expect(usage.x).toBe(api.x);
+  expect(usage.y).toBeGreaterThan(agents.y);
+  const session = page.getByRole("group", { name: "Usage in this session" });
+  const figures = await session.boundingBox();
+  const picker = await page.getByRole("button", { name: "Profiles: Work" }).boundingBox();
+  expect(figures.y + figures.height).toBe(picker.y + picker.height);
+  detected.resolve();
+  await expect(page.getByRole("switch", { name: "Codex connection" })).toBeVisible();
+  const reveal = page.getByRole("button", { name: "Show Local API token" });
+  const examples = page.getByRole("button", { name: "Local API examples" });
+  const examplesBefore = await examples.boundingBox();
+  const copy = await page.getByRole("button", { name: "Copy API token" }).boundingBox();
+  const label = await page.getByText("API token", { exact: true }).boundingBox();
+  expect(label.x).toBeGreaterThan(copy.x);
+  expect(copy.y + copy.height).toBeLessThan(examplesBefore.y);
+  await reveal.click();
+  await expect(page.getByText(token, { exact: true })).toBeVisible();
+  expect(await examples.boundingBox()).toEqual(examplesBefore);
+  expect(await heading("Recent usage").boundingBox()).toEqual(usage);
+  await page.getByRole("button", { name: "Hide Local API token" }).click();
+
+  const cost = session.getByText("$0.000001237", { exact: true });
+  await page.setViewportSize({ width: 948, height: 844 });
+  await expect.poll(async () => (await heading("Agents").boundingBox()).x).toBeLessThan(agents.x);
+  const requests = session.getByText("6", { exact: true });
+  expect((await cost.boundingBox()).height).toBe((await requests.boundingBox()).height);
+
+  await page.setViewportSize({ width: 320, height: 700 });
+  await expect.poll(async () => {
+    const left = await heading("Local API").boundingBox();
+    const right = await heading("Agents").boundingBox();
+    return right.x - left.x;
+  }).toBe(0);
+  await expect(cost).toBeInViewport({ ratio: 1 });
+  expect(await cost.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  await reveal.click();
+  const key = await page.getByText(token, { exact: true }).boundingBox();
+  const hide = await page.getByRole("button", { name: "Hide Local API token" }).boundingBox();
+  expect(key.x + key.width).toBeLessThanOrEqual(hide.x);
+  expect(key.y + key.height).toBeLessThanOrEqual((await examples.boundingBox()).y);
+});
+
+test("the example model mark follows the selected model and generated code", async ({ page }) => {
+  const chat = { kind: "chat", supportedEndpoints: ["/v1/chat/completions"], inputModalities: ["text"], outputModalities: ["text"], capabilities: [] };
+  const models = [
+    { ...chat, id: "deepseek/chat", name: "DeepSeek Chat" },
+    { ...chat, id: "qwen/coder", name: "Qwen Coder" },
+  ];
+  await serveApp(page, { catalog: { revision: "one", fetchedAt: 1, models, removed: [] }, clientKeyAvailable: true });
+  await page.route("**/api/rpc/get_client_key", (route) => route.fulfill({ json: { result: "example" } }));
+  await page.goto("https://pap.test/");
+  await page.getByRole("button", { name: "Local API examples" }).click();
+  const sheet = page.getByRole("dialog");
+  const picker = sheet.getByRole("combobox", { name: "Model" });
+  for (const model of [models[1], models[0]]) {
+    await picker.click();
+    const option = page.getByRole("option", { name: model.name });
+    await expect(option.locator("img")).toBeVisible();
+    const mark = await option.locator("img").getAttribute("src");
+    await option.click();
+    await expect(picker).toHaveText(model.name);
+    await expect(picker.locator("img").first()).toHaveAttribute("src", mark);
+    await expect(sheet).toContainText(model.id);
+  }
+});
+
+test("usage separates agent and model and keeps media, tokens and cost visible on narrow screens", async ({ page }) => {
+  const models = [{ id: "qwen/coder", name: "Qwen Coder" }];
+  await serveApp(page, { catalog: { revision: "one", fetchedAt: 1, models, removed: [] } });
+  const midnight = await page.evaluate(() => new Date(2026, 11, 15).getTime() / 1000);
+  const item = {
+    id: "mixed", agent: "codex", model: "deepseek/mixed", path: "/v1/chat/completions", method: "POST",
+    at: midnight + 60, leftDevice: true, status: 200, verified: true, imageCount: 2, inputTokens: 60, outputTokens: 30, costUsd: 0.29,
+  };
+  const items = [item, { ...item, id: "known", at: midnight, model: "qwen/coder" }, { ...item, id: "previous", at: midnight - 1 }];
+  await page.route("**/api/rpc/query_usage", (route) => route.fulfill({ json: { result: {
+    items, nextCursor: null, summary: { ...LOADING_STATE.sessionUsage, requests: items.length }, series: [], modelSeries: [], agents: [], models: [],
+  } } }));
+  await page.setViewportSize({ width: 1052, height: 844 });
+  await page.goto("https://pap.test/usage");
+  await expect(page.getByText("Dec 15, 2026", { exact: true })).toBeVisible();
+  await expect(page.getByText("Dec 14, 2026", { exact: true })).toBeVisible();
+  const known = page.getByRole("button", { name: /qwen\/coder.*View receipt/ });
+  await expect(known.getByText("Qwen Coder")).toBeVisible();
+  const row = page.getByRole("button", { name: /View receipt/ }).first();
+  await expect(row).toHaveAccessibleName(/^Codex, .*deepseek\/mixed/);
+  await expect(row.locator('img[src*="codex-color"]')).toBeVisible();
+  await expect(row.locator('img[src*="deepseek-color"]')).toBeVisible();
+  const agent = row.getByText("Codex", { exact: true });
+  const model = row.getByText(item.model, { exact: true });
+  const name = await agent.boundingBox();
+  const id = await model.boundingBox();
+  expect(id.x).toBeGreaterThan(name.x + name.width);
+  expect(id.y + id.height / 2).toBeCloseTo(name.y + name.height / 2, 0);
+
+  await page.setViewportSize({ width: 390, height: 650 });
+  await expect.poll(async () => (await model.boundingBox()).y - (await agent.boundingBox()).y).toBeGreaterThan(0);
+  await row.scrollIntoViewIfNeeded();
+  for (const text of ["2", "images", "90", "tokens", "$0.29"]) {
+    await expect(row.getByText(text, { exact: true })).toBeInViewport({ ratio: 1 });
+  }
+});
+
 test("Usage applies complete dates and hides old totals when a new query fails", async ({ page }) => {
   await serveApp(page);
   const initial = "https://pap.test/usage?from=2024-03-03&to=2024-03-04";
@@ -219,6 +403,27 @@ test("long agent repair messages keep actions reachable and defer navigation", a
   await expect(page).toHaveURL("https://pap.test/settings");
 });
 
+test("agent notifications appear and expire without moving the overview", async ({ page }) => {
+  await serveApp(page);
+  const agent = { id: "opencode", name: "OpenCode", installed: true, recorded: false, connected: false, authorized: false, configPath: "" };
+  await page.route("**/api/rpc/list_agents", (route) => route.fulfill({ json: { result: [agent] } }));
+  await page.route("**/api/rpc/set_agent_connection", (route) => {
+    const { connect } = route.request().postDataJSON();
+    agent.recorded = agent.connected = connect;
+    return route.fulfill({ json: { result: agent } });
+  });
+  await page.setViewportSize({ width: 1052, height: 844 });
+  await page.goto("https://pap.test/");
+  const toggle = page.getByRole("switch", { name: "OpenCode connection" });
+  const before = await toggle.boundingBox();
+  await toggle.click();
+  const toast = page.getByRole("status", { name: "OpenCode connected." });
+  await expect(toast).toBeInViewport({ ratio: 1 });
+  expect(await toggle.boundingBox()).toEqual(before);
+  await expect(toast).toBeHidden({ timeout: 6500 });
+  expect(await toggle.boundingBox()).toEqual(before);
+});
+
 test("Codex changes ask before stopping its service on either page", async ({ page }) => {
   await serveApp(page);
   const agent = { id: "codex", name: "Codex", installed: true, recorded: false, connected: false, authorized: false, configPath: "" };
@@ -246,6 +451,99 @@ test("Codex changes ask before stopping its service on either page", async ({ pa
   await page.getByRole("button", { name: "Stop Codex Service" }).click();
   await expect.poll(() => stops).toBe(1);
   await expect(toggle).not.toBeChecked();
+});
+
+test("profile editing uses one sheet with its own title and actions", async ({ page }) => {
+  const profile = { id: "work", name: "Work", provider: "phala", remoteUrl: "https://example.test", auth: { kind: "apiKey" }, credentialSaved: true };
+  await serveApp(page, { profiles: [profile], activeProfileId: profile.id });
+  await page.setViewportSize({ width: 390, height: 580 });
+  await page.goto("https://pap.test/settings");
+  const sheet = page.getByRole("dialog");
+  const button = (name) => sheet.getByRole("button", { name, exact: true });
+  await page.getByRole("button", { name: "Profiles", exact: true }).click();
+  await button("Edit Work").click();
+  await expect(sheet).toHaveAccessibleName("Edit profile");
+  await expect(sheet.getByRole("heading")).toHaveCount(1);
+  await expect(button("Done")).toHaveCount(0);
+  await expect(button("Save")).toBeInViewport({ ratio: 1 });
+  await expect(sheet.getByRole("radio", { name: "Phala" })).toBeChecked();
+  await button("Cancel").click();
+  await expect(sheet).toHaveAccessibleName("Profiles");
+  await button("Use Work").click();
+  await expect(sheet).toHaveCount(0);
+  await page.getByRole("button", { name: "Profiles", exact: true }).click();
+  await button("Add Profile…").click();
+  await expect(sheet).toHaveAccessibleName("New profile");
+  await expect(button("Delete Profile")).toHaveCount(0);
+  await page.goBack();
+  await expect(sheet).toHaveCount(0);
+  await expect(page).toHaveURL("https://pap.test/settings");
+});
+
+test("web sign-in can reopen a secure login page while authorization is pending", async ({ context, page }) => {
+  await serveApp(page);
+  const url = "https://account.example.test/login";
+  let opened = 0;
+  await context.route(url, (route) => {
+    opened++;
+    return route.fulfill({ body: "Sign in" });
+  });
+  let secure = true;
+  await page.route("**/api/rpc/begin_account_login", (route) => route.fulfill({
+    json: { result: { id: "test", url: secure ? url : "http://account.example.test/login", userCode: null } },
+  }));
+  await page.route("**/api/rpc/poll_account_login", (route) => route.fulfill({ json: { result: null } }));
+  await page.route("**/api/rpc/cancel_account_login", (route) => route.fulfill({ json: { result: null } }));
+  await page.goto("https://pap.test/settings?section=profile-setup");
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  await button("Sign In to RedPill").click();
+  await expect.poll(() => opened).toBe(1);
+  await button("Open Sign-In Page").click();
+  await expect.poll(() => opened).toBe(2);
+  await button("Cancel Sign-In").click();
+  secure = false;
+  await button("Sign In to RedPill").click();
+  await expect(button("Copy Sign-In Link")).toBeVisible();
+  await expect(button("Open Sign-In Page")).toHaveCount(0);
+});
+
+test("RedPill accounts show the reset time and can manage the saved organization without a billing URL", async ({ page }) => {
+  const auth = { kind: "oauth", accountId: "work", scope: { organization: "Team", organizationSlug: "team" }, funding: "credits" };
+  const profile = { id: "work", name: "Work", provider: "redpill", remoteUrl: "https://example.test", credentialSaved: true, auth };
+  await serveApp(page, { profiles: [profile], activeProfileId: profile.id });
+  const balance = { scope: {}, canTopUp: true, balanceUsd: "7", usedPercent: 41, resetsAt: "2026-12-23T12:00:00Z" };
+  await page.route("**/api/rpc/get_account_balance", (route) => route.fulfill({ json: { result: balance } }));
+  await page.route("**/api/rpc/get_organization_url", (route) => route.fulfill({ json: { result: "https://pap.test/" } }));
+  await page.goto("https://pap.test/settings?section=profiles");
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  await button("Edit Work").click();
+  await expect(page.getByRole("dialog")).toContainText(/41% used.*Resets/s);
+  await expect(button("Billing")).toHaveCount(0);
+  const request = page.waitForRequest("**/api/rpc/get_organization_url");
+  await button("Manage").click();
+  expect((await request).postDataJSON()).toEqual({ organizationSlug: "team" });
+});
+
+test("a delayed profile switch cannot close the next sheet", async ({ page }) => {
+  const profiles = ["Work", "Home"].map((name) => ({
+    id: name, name, provider: "phala", remoteUrl: "https://example.test", auth: { kind: "apiKey" }, credentialSaved: true,
+  }));
+  await serveApp(page, { profiles, activeProfileId: "Work" });
+  const activation = Promise.withResolvers();
+  await page.route("**/api/rpc/activate_profile", async (route) => {
+    await activation.promise;
+    await route.fulfill({ json: { result: { ...LOADING_STATE, backendConnected: true, sequence: 1, profiles, activeProfileId: "Home" } } });
+  });
+  await page.goto("https://pap.test/settings?section=profiles");
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  await button("Use Home").click();
+  await button("Close").click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await button("Local API").click();
+  await expect(page.getByRole("dialog")).toHaveAccessibleName("Local API settings");
+  activation.resolve();
+  await expect(page.getByText("Using Home", { exact: true })).toBeAttached();
+  await expect(page.getByRole("dialog")).toHaveAccessibleName("Local API settings");
 });
 
 test("profile imports reject unexpected fields before offering to send them to the service", async ({ page }) => {
@@ -279,12 +577,18 @@ test("first profile starts with the saved endpoint before the event stream catch
     return route.fulfill({ json: { result: { ...saved, sequence: 2 } } });
   });
   await page.goto("https://pap.test/");
-  await page.getByRole("button", { name: "Add Profile…", exact: true }).click();
+  const addProfile = page.getByRole("button", { name: "Add Profile…", exact: true });
+  await addProfile.click();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await addProfile.click();
   await page.getByRole("radio", { name: "API key", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
   await page.getByPlaceholder("Paste your RedPill API key").fill("test-credential");
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect.poll(() => started).toEqual(config);
-  await expect(page.getByRole("button", { name: "Use RedPill" })).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Profiles: RedPill" })).toBeVisible();
 });
 
 test("copy writes the token to the focused browser clipboard while keeping it masked", async ({ browserName, context, page }) => {
@@ -297,6 +601,12 @@ test("copy writes the token to the focused browser clipboard while keeping it ma
   await page.getByRole("button", { name: "Copy API token" }).click();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(token);
   await expect(page.getByText(token, { exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Local API settings" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Copy", exact: true }).last().click();
+  await page.getByRole("button", { name: "Dismiss" }).click();
+  await expect(dialog).toBeVisible();
+  await expect(page.getByRole("status", { name: "Local API token copied" })).toHaveCount(0);
 });
 
 test("a replaced backend cannot leave the previous token visible or copyable", async ({ page }) => {
@@ -326,6 +636,49 @@ test("a replaced backend cannot leave the previous token visible or copyable", a
   await expect(page.getByText("second-test-value", { exact: true })).toHaveCount(0);
   await reveal.click();
   await expect(page.getByText("second-test-value", { exact: true })).toBeVisible();
+});
+
+test("long update errors and network choices fit a narrow Settings page", async ({ page }) => {
+  await serveApp(page);
+  await page.route("**/api/rpc/get_update_notice", (route) => route.abort());
+  const address = "192.0.2.1";
+  await page.route("**/api/rpc/list_listen_addresses", (route) => route.fulfill({
+    json: { result: [{ address, name: "Example network" }] },
+  }));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("https://pap.test/settings");
+  const status = page.getByRole("status", { name: /operation could not complete/ });
+  await status.scrollIntoViewIfNeeded();
+  await expect(status).toBeInViewport({ ratio: 1 });
+  await page.getByRole("button", { name: "Local API", exact: true }).click();
+  await page.getByRole("combobox", { name: "Choose listen address" }).click();
+  const option = page.getByRole("option", { name: /Example network/ });
+  await expect(option).toBeInViewport({ ratio: 1 });
+  const loopback = page.getByRole("option", { name: "127.0.0.1" });
+  expect((await option.boundingBox()).height).toBe((await loopback.boundingBox()).height);
+  await option.click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByRole("alertdialog")).toContainText(address);
+});
+
+test("listener edits keep one action row and revert validation errors", async ({ page }) => {
+  await serveApp(page);
+  await page.setViewportSize({ width: 390, height: 580 });
+  await page.goto("https://pap.test/settings?section=local-api");
+  const sheet = page.getByRole("dialog");
+  const button = (name) => sheet.getByRole("button", { name, exact: true });
+  const port = sheet.getByRole("textbox", { name: "Port" });
+  await expect(button("Done")).toBeVisible();
+  await port.fill("1");
+  await expect(button("Done")).toHaveCount(0);
+  await expect(button("Save")).toBeInViewport({ ratio: 1 });
+  await button("Save").click();
+  await expect(sheet.getByRole("alert")).toContainText("Enter a port");
+  await button("Revert").click();
+  await expect(sheet.getByRole("alert")).toHaveCount(0);
+  await expect(port).toHaveValue(String(LOADING_STATE.localApi.port));
+  await button("Done").click();
+  await expect(sheet).toHaveCount(0);
 });
 
 test("token rotation invalidates the underlying Overview even without a state event", async ({ page }) => {
@@ -421,4 +774,97 @@ test("closing the editor cancels delayed login and balance work", async ({ page 
   await expect(button("Sign In to RedPill")).toBeVisible();
   expect(polls).toBe(1);
   expect(saves).toBe(0);
+});
+
+test("a narrow window keeps the profile, protection and agent actions separate", async ({ page }) => {
+  const name = "Production workspace with a very long profile name";
+  await serveApp(page, {
+    profiles: [{ id: "work", name, provider: "phala", remoteUrl: "https://example.test", auth: { kind: "apiKey" } }],
+    activeProfileId: "work",
+    protection: { phase: "stopped", title: "Not protected", tone: "neutral", action: { operation: "setUpProfile", enabled: true, label: "Edit Profile…" } },
+  });
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto("https://pap.test/");
+  const profile = button("Profiles: " + name);
+  await expect(profile).toBeInViewport({ ratio: 1 });
+  await expect(profile.getByText(/^Production/)).toBeInViewport({ ratio: 1 });
+  await button("Privacy verification").click();
+  await button("Done").click();
+  await button("Agents").click();
+  await expect(button("Edit Profile…")).toBeInViewport({ ratio: 1 });
+  const website = await button("DeepSeek Harness website").boundingBox();
+  const agent = await page.getByText("DeepSeek Harness", { exact: true }).boundingBox();
+  expect(agent.x + agent.width).toBeLessThanOrEqual(website.x);
+  await button("Settings").click();
+  await expect(button("Edit Profile…")).toBeInViewport({ ratio: 1 });
+  await button("Edit Profile…").click();
+  await expect(page.getByRole("textbox", { name: "Profile name" })).toHaveValue(name);
+});
+
+test("reset warns about web access and excludes agent changes across navigation", async ({ page }) => {
+  await serveApp(page, { webUi: { ...LOADING_STATE.webUi, enabled: true } });
+  const agent = { id: "codex", name: "Codex", installed: true, recorded: false, connected: false, authorized: false, configPath: "" };
+  const change = Promise.withResolvers();
+  const reset = Promise.withResolvers();
+  let resets = 0;
+  await page.route("**/api/rpc/list_agents", (route) => route.fulfill({ json: { result: [agent] } }));
+  await page.route("**/api/rpc/set_agent_connection", async (route) => {
+    await change.promise;
+    await route.fulfill({ json: { result: { ...agent, recorded: true } } });
+  });
+  await page.route("**/api/rpc/agent_service_running", (route) => route.fulfill({ json: { result: false } }));
+  await page.route("**/api/rpc/reset_settings", async (route) => {
+    resets++;
+    await reset.promise;
+    await route.fulfill({ status: 409, json: { error: { message: "Reset failed" } } });
+  });
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const toggle = page.getByRole("switch", { name: "Codex connection" });
+  await page.goto("https://pap.test/");
+  await toggle.click();
+  await button("Settings").click();
+  await button("Advanced").click();
+  await expect(button("Reset settings")).toBeDisabled();
+  change.resolve();
+  await button("Reset settings").click();
+  await expect(page.getByText(/web UI turns off and its password is removed/)).toBeVisible();
+  await button("Cancel").click();
+  expect(resets).toBe(0);
+  await button("Reset settings").click();
+  await button("Reset Settings").click();
+  await expect(button("Resetting settings…")).toBeDisabled();
+  await expect(button("Export diagnostics")).toBeDisabled();
+  await button("Agents").click();
+  await expect(toggle).toBeDisabled();
+  reset.resolve();
+  await expect(page.getByText("Reset failed")).toBeVisible();
+  await expect(toggle).toBeEnabled();
+  expect(resets).toBe(1);
+});
+
+test("the Web UI shows an unambiguous IPv6 listener and confirms a network change before saving", async ({ page }) => {
+  const webUi = { ...LOADING_STATE.webUi, enabled: true, listenAddress: "::1", url: "http://[::1]:4182" };
+  await serveApp(page, { webUi });
+  const saved = [];
+  await page.route("**/api/rpc/list_listen_addresses", (route) => route.fulfill({ json: { result: [] } }));
+  await page.route("**/api/rpc/save_web_ui", (route) => {
+    const { config } = route.request().postDataJSON();
+    saved.push(config);
+    return route.fulfill({ json: { result: { ...LOADING_STATE, backendConnected: true, sequence: 2, webUi: config } } });
+  });
+  await page.setViewportSize({ width: 390, height: 650 });
+  await page.goto("https://pap.test/settings");
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  await expect(button("Web UI")).toContainText("[::1]:4182");
+  await button("Web UI").click();
+  await page.getByRole("textbox", { name: "Listen address" }).fill("2001:db8::2");
+  await button("Save").click();
+  await expect(page.getByText("Listen on [2001:db8::2]:4182?", { exact: false })).toBeVisible();
+  await button("Cancel").click();
+  expect(saved).toHaveLength(0);
+  await button("Save").click();
+  await button("Allow and Save").click();
+  await expect(button("Done")).toBeVisible();
+  expect(saved).toEqual([{ enabled: true, listenAddress: "2001:db8::2", allowNetworkAccess: true, port: 4182 }]);
 });

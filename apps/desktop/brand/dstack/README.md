@@ -6,7 +6,7 @@ Source artwork for the committed icons, tray icon and installer images (see
 | File | Use |
 | --- | --- |
 | `icon/app-icon.png` | 1024 px app icon with the desktop canvas margin; input of `tauri icon` |
-| `icon/default.png`, `icon/dark.png` | Light and dark appearance exports; the renderer's `app-icon-light.png` and `app-icon-dark.png` are 256 px copies |
+| `icon/default.png`, `icon/dark.png` | Light and dark appearance exports. NSH uses `default.png` for the Web favicon, touch icon and manifest icons. The renderer's `app-icon-light.png` and `app-icon-dark.png` are 256 px copies. |
 | `icon/foreground.svg` | The mark in `assets/tray/{protected,unprotected}.svg`, centered on a square canvas at full or 55% opacity. NSH supplies the system text color. The Linux PNG variants use a white or #8A8A8A mark on a black disc. |
 | `product-wordmark-light.svg` | Wordmark in the NSIS and DMG installer images |
 

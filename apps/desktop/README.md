@@ -10,6 +10,12 @@ supported coding agents without giving those agents the provider credential.
 It ships as a desktop app and the `pap` CLI, which both manage one per-user
 background service. This directory holds all of them and their packaging.
 
+On macOS, closing the main window with the red button or ⌘W keeps Private AI
+Proxy in the menu bar and removes it from the app switcher and Dock. Pinned
+Dock shortcuts stay in place. Choose **Open Private AI Proxy** in the menu
+bar to restore the window and Dock icon. Minimize (⌘M) and Hide (⌘H) keep
+the Dock icon.
+
 For help with Private AI Proxy, email [support@redpill.ai](mailto:support@redpill.ai).
 
 Private AI Proxy and the remote Private AI Gateway are independent projects that
@@ -213,7 +219,7 @@ to embed the site. See [Web UI](docs/cli.md#web-ui) for sign-in and
 
 ## Native Shell components
 
-Screens import shared controls from `src/nsh/ui`. The controls use `nsh/base` for keyboard, focus and accessibility behavior. Reuse the icon registry in `ui/icons.ts` and semantic tokens in `src/nsh/theme.json`. The manifest supplies the same light and dark theme on macOS, Windows, Linux and Web. Adapt layout to the available width and gate features on capabilities. Keep API calls in the screens and their domain helpers.
+Screens import shared controls from `src/nsh/ui`. The controls use `nsh/base` for keyboard, focus and accessibility behavior. Reuse the icon registry in `ui/icons.ts` and the bundled publisher and provider marks in `ui/Marks.tsx`. Model IDs use the publisher before the first slash, with a generic icon for unknown publishers. Keep neutral surfaces, borders and inputs on the NSH default palette and define app tokens in `src/nsh/theme.json`. The manifest supplies the same light and dark theme on macOS, Windows, Linux and Web. Adapt layout to the available width and gate features on capabilities. Keep API calls in the screens and their domain helpers.
 
 Run `npm run dev:ui` from `apps/desktop` to open the standalone component preview. The root `Preview.tsx` entry loads the same manifest and theme as the application. Use the appearance selector to compare light and dark modes. CI renders both in Chromium. The examples use local state and work independently of the service. Add examples for new controls and states in `src/nsh/Preview.tsx`.
 

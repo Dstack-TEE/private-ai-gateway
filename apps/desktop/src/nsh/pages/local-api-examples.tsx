@@ -4,18 +4,18 @@
 import { computed, signal, Text, View, type JSX } from "nsh";
 import { exampleModels, localApiExample, type ExampleKind, type ExampleLanguage } from "../../shared/lib/local-api-example";
 import { state } from "../session";
-import { IconButton, icons, Segmented, Select, Sheet } from "../ui";
+import { IconButton, icons, type IconSource, ModelMark, Segmented, Select, Sheet } from "../ui";
 import { useCopy } from "./use-copy";
 import { localEndpoint, maskClientKey } from "../../shared/lib/format";
 
-const KINDS: { value: ExampleKind; label: string }[] = [
-  { value: "chat", label: "Chat" },
-  { value: "images", label: "Images" },
-  { value: "transcription", label: "Transcription" },
-  { value: "embeddings", label: "Embeddings" },
-  { value: "decisions", label: "Decisions" },
-  { value: "speech", label: "Speech" },
-  { value: "rerank", label: "Rerank" },
+const KINDS: { value: ExampleKind; label: string; icon: IconSource }[] = [
+  { value: "chat", label: "Chat", icon: icons.type },
+  { value: "images", label: "Images", icon: icons.image },
+  { value: "transcription", label: "Transcription", icon: icons.mic },
+  { value: "embeddings", label: "Embeddings", icon: icons.database },
+  { value: "decisions", label: "Decisions", icon: icons.listChecks },
+  { value: "speech", label: "Speech", icon: icons.audioLines },
+  { value: "rerank", label: "Rerank", icon: icons.scanSearch },
 ];
 
 /** `token` is the Local API key; the code shows it masked until `visible`, and Copy takes it in full. */
@@ -47,7 +47,7 @@ export function LocalApiExamples(props: { token?: string; visible: boolean; onCl
       <View class="gap-4">
         <Segmented<ExampleKind> label="Example" value={kind()} options={kinds()} onChange={(value) => tab.set(value)} />
         <Select
-          label="Model"
+          label="Model" renderMark={(id) => <ModelMark id={id()} />}
           value={model()}
           disabled={models().length === 0}
           searchable={models().length > 8}
@@ -68,7 +68,7 @@ export function LocalApiExamples(props: { token?: string; visible: boolean; onCl
             onPress={() => { const code = examples()?.copied; if (code) void copy(code, true); }}
           />
         </View>
-        <View class="rounded-(--radius-group) border border-border bg-muted/50">
+        <View class="rounded-(--radius-group) bg-muted/50">
           <Text class="select-text p-4 font-mono text-xs leading-relaxed text-foreground">{examples()?.shown ?? "Local API example unavailable."}</Text>
         </View>
         <If when={!props.token}>

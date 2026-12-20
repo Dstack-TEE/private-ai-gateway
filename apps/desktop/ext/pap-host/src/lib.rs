@@ -6,6 +6,8 @@ mod autostart;
 mod cli;
 mod clipboard;
 mod distribution;
+#[cfg(target_os = "macos")]
+mod dock;
 mod permission;
 mod supervision;
 mod tray;
@@ -50,6 +52,17 @@ impl PapHost {
     /// Returns the capabilities of the installed distribution as JSON.
     pub fn distribution() -> String {
         json!(CAPABILITIES).to_string()
+    }
+
+    /// Switch between a menu bar accessory and a regular app at runtime.
+    pub async fn set_dock_visible(visible: bool) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        run_on_main_thread(move || dock::set_dock_visible(visible))
+            .await
+            .map_err(|_| FAILED)??;
+        #[cfg(not(target_os = "macos"))]
+        let _ = visible;
+        Ok(())
     }
 
     /// Authorizes and dispatches a management command with JSON parameters.
@@ -593,6 +606,7 @@ mod tests {
         for signature in [
             "export declare const PapHost: PapHostModule;",
             "distribution(): string;",
+            "setDockVisible(visible: boolean): Promise<void>;",
             "call(method: string, paramsJson: string): Promise<string>;",
             "drainEvents(background: boolean): Promise<string>;",
         ] {
