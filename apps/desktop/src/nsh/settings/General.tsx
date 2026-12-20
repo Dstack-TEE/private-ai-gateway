@@ -42,12 +42,12 @@ export function General(): JSX.Element {
     <SectionTitle title="General" />
     <List>
       <If when={capabilities.launchAtLogin}>
-        <Toggle title="Open at login" description="Opens the app in the menu bar or tray when you log in." checked={preferences()?.openAtLogin ?? false} disabled={unavailable()} onToggle={() => void change("openAtLogin", !preferences()?.openAtLogin)} />
+        <Toggle title="Open at login" description="Opens the app in the menu bar or tray when you log in." checked={preferences()?.openAtLogin} disabled={unavailable()} onToggle={() => void change("openAtLogin", !preferences()?.openAtLogin)} />
       </If>
       <If when={capabilities.backgroundAtLogin}>
-        <Toggle title="Start background service at login" description="Starts the background service when you log in and restarts it after a crash, without opening the app." checked={preferences()?.backgroundAtLogin ?? false} disabled={unavailable() || agentsView.changing()} onToggle={() => void toggleBackground()} />
+        <Toggle title="Start background service at login" description="Starts the background service when you log in and restarts it after a crash, without opening the app." checked={preferences()?.backgroundAtLogin} disabled={unavailable() || agentsView.changing()} onToggle={() => void toggleBackground()} />
       </If>
-      <Toggle title="Protect on launch" description="Turns protection on whenever the background service starts." checked={preferences()?.connectOnLaunch ?? false} disabled={unavailable()} onToggle={() => void change("connectOnLaunch", !preferences()?.connectOnLaunch)} />
+      <Toggle title="Protect on launch" description="Turns protection on whenever the background service starts." checked={preferences()?.connectOnLaunch} disabled={unavailable()} onToggle={() => void change("connectOnLaunch", !preferences()?.connectOnLaunch)} />
       <AppearanceRow />
       <If when={capabilities.notifications}>
         <Link title="Notifications" onPress={() => setPanel("notifications")} />

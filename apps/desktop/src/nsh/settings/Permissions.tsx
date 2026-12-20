@@ -72,9 +72,9 @@ function Notifications(): JSX.Element {
       </View>
     </If>
     <View>
-      <Toggle title="Allow notifications" checked={config()?.preferences.enabled ?? false} disabled={!config() || busy()} onToggle={() => void change("enabled", !config()?.preferences.enabled)} />
+      <Toggle title="Allow notifications" checked={config()?.preferences.enabled} disabled={!config() || busy()} onToggle={() => void change("enabled", !config()?.preferences.enabled)} />
       <Each of={NOTIFICATION_KINDS} key={(kind) => kind[0]}>
-        {(kind) => <Toggle title={kind()[1]} description={kind()[2]} checked={config()?.preferences[kind()[0]] ?? false} disabled={!config()?.preferences.enabled || busy()} onToggle={() => void change(kind()[0], !config()?.preferences[kind()[0]])} />}
+        {(kind) => <Toggle title={kind()[1]} description={kind()[2]} checked={config()?.preferences[kind()[0]]} disabled={!config()?.preferences.enabled || busy()} onToggle={() => void change(kind()[0], !config()?.preferences[kind()[0]])} />}
       </Each>
     </View>
     <Notice text={saving.error()} />

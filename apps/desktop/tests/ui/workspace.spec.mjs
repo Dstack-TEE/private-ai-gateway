@@ -26,7 +26,7 @@ async function serveApp(page, overrides = {}) {
       case "query_usage": return reply({ items: [], nextCursor: null, summary: state.sessionUsage, series: [], modelSeries: [], agents: [], models: [] });
       case "get_client_key": return reply("");
       case "get_appearance": return reply("system");
-      case "get_launch_preferences": return reply({});
+      case "get_launch_preferences": return reply({ openAtLogin: false, backgroundAtLogin: false, connectOnLaunch: false });
       case "get_update_notice": return reply({ installation: "manual", currentVersion: "0.15.0", version: null, commands: [] });
       default: return route.fallback();
     }
@@ -141,12 +141,36 @@ test("service recovery actions appear on failure and stay hidden during startup"
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await expect(reconnect).toBeDisabled();
   const launch = page.getByRole("switch", { name: "Protect on launch" });
-  await expect(launch).toBeDisabled();
+  await expect(page.getByText("Protect on launch", { exact: true })).toBeVisible();
+  await expect(launch).toHaveCount(0);
   service.resolve();
   await expect(reconnect).toHaveCount(0);
   await expect(launch).toBeEnabled();
+  await expect(launch).not.toBeChecked();
   await expect(page.getByRole("radio", { name: "System" })).toBeChecked();
   await expect.poll(() => updateChecks).toBe(1);
+});
+
+test("Settings shows the saved launch switch directly on each visit", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await serveApp(page);
+  await page.goto("https://pap.test/");
+  const launch = page.getByRole("switch", { name: "Protect on launch" });
+  const appearance = page.getByText("Appearance", { exact: true });
+  for (const enabled of [true, false]) {
+    const read = Promise.withResolvers();
+    await page.route("**/api/rpc/get_launch_preferences", async (route) => {
+      await read.promise;
+      await route.fulfill({ json: { result: { openAtLogin: false, backgroundAtLogin: false, connectOnLaunch: enabled } } });
+    }, { times: 1 });
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const before = await appearance.boundingBox();
+    await expect(launch).toHaveCount(0);
+    read.resolve();
+    await expect(launch).toBeChecked({ checked: enabled });
+    expect(await appearance.boundingBox()).toEqual(before);
+    await page.getByRole("button", { name: "Overview", exact: true }).click();
+  }
 });
 
 test("a pending protection change cannot lock the next sign-in", async ({ page }) => {

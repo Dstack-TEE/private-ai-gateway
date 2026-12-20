@@ -84,10 +84,12 @@ export function Link(props: { title: string; description?: string; mark?: ImageA
   </PressTarget>;
 }
 
-/** An on/off switch row. */
-export function Toggle(props: { title: string; description?: string; checked: boolean; disabled?: boolean; busy?: boolean; onToggle: () => void }): JSX.Element {
+/** Mount the switch at its saved position once the first read completes. */
+export function Toggle(props: { title: string; description?: string; checked: boolean | undefined; disabled?: boolean; busy?: boolean; onToggle: () => void }): JSX.Element {
   return <Row title={props.title} description={props.description}>
-    <Switch label={props.title} checked={props.checked} disabled={props.disabled} busy={props.busy} onToggle={() => props.onToggle()} />
+    <If when={props.checked !== undefined} else={<View class="h-6 w-11 rounded-full bg-muted" />}>
+      <Switch label={props.title} checked={props.checked === true} disabled={props.disabled} busy={props.busy} onToggle={() => props.onToggle()} />
+    </If>
   </Row>;
 }
 
