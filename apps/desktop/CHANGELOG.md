@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.0-beta.3](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.16.0-beta.2...desktop-v0.16.0-beta.3) (2026-12-20)
+
+
+### Bug Fixes
+
+* **desktop:** refine NSH layouts, icons, settings and window behavior ([#873](https://github.com/Dstack-TEE/private-ai-gateway/issues/873)) ([004fb6e](https://github.com/Dstack-TEE/private-ai-gateway/commit/004fb6e35b5e3bf763530ed7e4680949d419bca6))
+
 ## [0.16.0-beta.2](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.16.0-beta.1...desktop-v0.16.0-beta.2) (2026-12-18)
 
 
