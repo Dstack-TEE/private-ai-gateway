@@ -96,6 +96,12 @@ test('ohttp: a stream without its final chunk errors, and holdUntilFinal never r
   await rejects(client(gateway, { holdUntilFinal: true }).fetch(CHAT, chat()), 'incomplete');
 });
 
+test('ohttp: an empty non-final response chunk fails as a decryption error', async () => {
+  const gateway = await MockGateway.create();
+  gateway.handler = () => ({ body: ['{}'], empty: true });
+  await rejects(client(gateway).fetch(CHAT, chat()), 'invalid-response');
+});
+
 test('ohttp: a clock behind the gateway re-seals once and remembers the offset', async () => {
   const gateway = await MockGateway.create();
   const ohttp = client(gateway);

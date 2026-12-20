@@ -6,9 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { AEAD_AES_256_GCM, KDF_HKDF_SHA256 } from 'hpke';
-import { BHttpResponseStreamEncoder } from 'bhttp-ts';
-import { frameChunk } from 'ohttp-ts';
+import { parseFramedChunk } from 'ohttp-ts';
 import { fromHex, toHex } from '../src/index.js';
 import { OhttpError } from '../src/ohttp.js';
 import { concat, encodeRequest, gatewayKey, openResponse, parseKeyList, relayChunks } from '../src/ohttp/wire.js';
@@ -74,24 +72,19 @@ test('ohttp vectors: the buffered, streamed, and date-problem responses open', a
   assert.equal((await date.json() as { type: string }).type, 'https://iana.org/assignments/http-problem-types#date');
 });
 
-test('ohttp vectors: an empty non-final chunk fails as a decryption error', async () => {
-  // Sealed here from the response secret, by RFC 9458 §4.4 and chunked OHTTP §6.2.
-  const kdf = KDF_HKDF_SHA256();
-  const aead = AEAD_AES_256_GCM();
-  const nonce = new Uint8Array(32).fill(1);
-  const prk = await kdf.Extract(concat([requestEnc, nonce]), secret);
-  const key = await kdf.Expand(prk, enc.encode('key'), 32);
-  const base = await kdf.Expand(prk, enc.encode('nonce'), 12);
-  const chunk = async (counter: number, plaintext: Uint8Array, final: boolean) => {
-    const chunkNonce = base.slice();
-    chunkNonce[11]! ^= counter;
-    return frameChunk(await aead.Seal(key, chunkNonce, final ? enc.encode('final') : new Uint8Array(0), plaintext), final);
-  };
-  const bhttp = new BHttpResponseStreamEncoder();
-  const response = concat([bhttp.encodePreamble(204, new Headers()), bhttp.encodeEnd()]);
-  assert.equal((await open(concat([nonce, await chunk(0, response, true)]))).status, 204);
-  const withEmpty = concat([nonce, await chunk(0, new Uint8Array(0), false), await chunk(1, response, true)]);
-  await assert.rejects(open(withEmpty), (error: unknown) => error instanceof OhttpError && error.code === 'invalid-response');
+test('ohttp vectors: response_stream fails without its final chunk, or with its second and third chunks swapped', async () => {
+  const bytes = hex('response_stream');
+  const chunks: Uint8Array[] = [];
+  for (let rest = bytes.subarray(32); rest.length > 0; ) {
+    const chunk = parseFramedChunk(rest, { endOfStream: true })!;
+    chunks.push(rest.subarray(0, chunk.bytesConsumed));
+    rest = rest.subarray(chunk.bytesConsumed);
+  }
+  const nonce = bytes.subarray(0, 32);
+  const cut = await open(concat([nonce, ...chunks.slice(0, -1)]));
+  await assert.rejects(cut.text(), (error: unknown) => error instanceof OhttpError && error.code === 'incomplete');
+  const swapped = concat([nonce, chunks[0]!, chunks[2]!, chunks[1]!, ...chunks.slice(3)]);
+  await assert.rejects((await open(swapped)).text(), (error: unknown) => error instanceof OhttpError && error.code === 'invalid-response');
 });
 
 test('ohttp vectors: the relay event stream carries the chunked response', async () => {

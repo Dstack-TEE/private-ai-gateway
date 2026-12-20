@@ -7,7 +7,7 @@ import { AEAD_AES_256_GCM, CipherSuite, KDF_HKDF_SHA256 } from 'hpke';
 import { KEM_MLKEM768_X25519 } from '@panva/hpke-noble';
 import { BHttpResponseStreamEncoder, BHttpStreamDecoder } from 'bhttp-ts';
 import { ChunkedOHTTPServer, KeyConfig, frameChunk, parseFramedChunk } from 'ohttp-ts';
-import type { ChunkedServerResponseContext, KeyConfigWithPrivate } from 'ohttp-ts';
+import type { ChunkedServerResponseContext, KeyConfigWithPrivate, ResponseCrypto } from 'ohttp-ts';
 import { computeKeysetDigest, computeReportData, toBase64, toHex, verifyReportBinding } from '../src/index.js';
 import type { AttestationReport, WorkloadKeyset } from '../src/index.js';
 import { OHTTP_KEY_ALGO } from '../src/ohttp.js';
@@ -35,6 +35,8 @@ export interface Reply {
   body?: Array<string | Uint8Array>;
   /** Leave out the final chunk. */
   cut?: boolean;
+  /** Seal an empty non-final chunk before the response. */
+  empty?: boolean;
   /** Resolves before each body piece is sent. */
   gate?: () => Promise<void>;
 }
@@ -87,7 +89,8 @@ export class MockGateway {
     if (refuse) return refuse;
     const key = this.keys.find((k) => k.keyId === sealed[0]);
     if (!key) return keyProblem();
-    const server = new ChunkedOHTTPServer([key]);
+    const blank = { on: false };
+    const server = new ChunkedOHTTPServer([key], { responseCrypto: blanking(blank) });
     const context = await server.createRequestContext(sealed);
     const parts: Uint8Array[] = [];
     for (let rest = sealed.subarray(context.bytesConsumed); ; ) {
@@ -101,7 +104,7 @@ export class MockGateway {
     this.seen.push(inner);
     const reply = await this.reply(inner);
     const response = await context.createResponseContext();
-    const pieces = sealPieces(response, reply);
+    const pieces = sealPieces(response, reply, blank);
     if (request.headers.has('authorization')) return relayEvents(pieces, reply.status ?? 200);
     return new Response(byteStream(pieces), {
       headers: { 'content-type': 'message/ohttp-chunked-res', incremental: '?1' },
@@ -172,47 +175,71 @@ function decodeRequest(bhttp: Uint8Array, outer: Headers): Inner {
   return { method: head.method, authority: head.authority, path: head.path, headers: head.headers, body, outer };
 }
 
+/**
+ * AES-256-GCM that seals an empty plaintext while `blank.on` is set, since
+ * ohttp-ts refuses to seal an empty non-final chunk itself.
+ */
+function blanking(blank: { on: boolean }): ResponseCrypto {
+  return {
+    aead: () => {
+      const aead = AEAD_AES_256_GCM();
+      return { ...aead, Seal: (key, nonce, aad, pt) => aead.Seal(key, nonce, aad, blank.on ? new Uint8Array(0) : pt) };
+    },
+  };
+}
+
 /** The response nonce, then one sealed chunk per piece, as the gateway sends them. */
-async function* sealPieces(context: ChunkedServerResponseContext, reply: Reply): AsyncGenerator<Uint8Array> {
+async function* sealPieces(
+  context: ChunkedServerResponseContext,
+  reply: Reply,
+  blank: { on: boolean },
+): AsyncGenerator<{ bytes: Uint8Array; final?: boolean }> {
   const bhttp = new BHttpResponseStreamEncoder();
   const plain = [bhttp.encodePreamble(reply.status ?? 200, new Headers(reply.headers ?? {}))];
   for (const piece of reply.body ?? []) plain.push(bhttp.encodeContentChunk(typeof piece === 'string' ? enc.encode(piece) : piece));
   plain.push(bhttp.encodeEnd());
   const chunks: Uint8Array[] = [];
+  if (reply.empty) {
+    blank.on = true;
+    chunks.push(frameChunk(await context.sealChunk(new Uint8Array(1)), false));
+    blank.on = false;
+  }
   for (const part of plain) chunks.push(frameChunk(await context.sealChunk(part), false));
-  yield context.responseNonce;
+  yield { bytes: context.responseNonce };
   for (const [i, chunk] of chunks.entries()) {
     if (reply.gate && i > 1) await reply.gate();
-    yield chunk;
+    yield { bytes: chunk };
   }
-  if (!reply.cut) yield frameChunk(await context.sealFinalChunk(new Uint8Array(0)), true);
+  if (!reply.cut) yield { bytes: frameChunk(await context.sealFinalChunk(new Uint8Array(0)), true), final: true };
 }
 
-function byteStream(pieces: AsyncGenerator<Uint8Array>): ReadableStream<Uint8Array> {
+function byteStream(pieces: AsyncGenerator<{ bytes: Uint8Array }>): ReadableStream<Uint8Array> {
   return new ReadableStream({
     async pull(controller) {
       const next = await pieces.next();
       if (next.done) controller.close();
-      else controller.enqueue(next.value);
+      else controller.enqueue(next.value.bytes);
     },
   });
 }
 
-/** The §5.2 event stream: one event per chunk, the nonce on the first. */
-function relayEvents(pieces: AsyncGenerator<Uint8Array>, status: number): Response {
+/** The §5.2 event stream: one event per chunk, the nonce on the first, `final` on the last. */
+function relayEvents(pieces: AsyncGenerator<{ bytes: Uint8Array; final?: boolean }>, status: number): Response {
   let nonce: Uint8Array | undefined;
   let first = true;
   const stream = new ReadableStream<Uint8Array>({
     async pull(controller) {
       const next = await pieces.next();
       if (next.done) return controller.close();
+      const { bytes, final } = next.value;
       if (nonce === undefined) {
-        nonce = next.value;
+        nonce = bytes;
         controller.enqueue(enc.encode(': keep-alive\n\n'));
         return;
       }
-      const event: Record<string, unknown> = { chunk: toBase64(first ? concat([nonce, next.value]) : next.value) };
+      const event: Record<string, unknown> = { chunk: toBase64(first ? concat([nonce, bytes]) : bytes) };
       if (first) Object.assign(event, { status, request_id: 'req-1' });
+      if (final) event.final = true;
       first = false;
       controller.enqueue(enc.encode(`data: ${JSON.stringify(event)}\n\n`));
     },
