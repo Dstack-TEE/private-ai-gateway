@@ -25,7 +25,6 @@ use http_body_util::{BodyExt, LengthLimitError, Limited};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tower::ServiceExt as _;
-use tower_http::cors::CorsLayer;
 
 use super::backend::generate_request_id;
 use super::rejected_body::discard_before_reply;
@@ -118,9 +117,8 @@ struct OhttpGateway {
     key_list: Bytes,
 }
 
-/// The gateway route for `key`, serving decrypted requests through `api`, with
-/// the same CORS and ACI headers as the API.
-pub(super) fn router(key: &OhttpGatewayKey, state: &AppState, api: Router) -> Router {
+/// The gateway route for `key`, serving decrypted requests through `api`.
+pub(super) fn router(key: &OhttpGatewayKey, state: &AppState, api: Router) -> Router<AppState> {
     // RFC 9458 §3.2: each configuration behind a 2-byte length.
     let config = key.encoded_config();
     let length = u16::try_from(config.len()).expect("an OHTTP key configuration fits u16");
@@ -137,11 +135,6 @@ pub(super) fn router(key: &OhttpGatewayKey, state: &AppState, api: Router) -> Ro
     Router::new()
         .route(OHTTP_GATEWAY_PATH, get(key_configs).post(gateway))
         .with_state(Arc::new(shared))
-        .layer(CorsLayer::permissive())
-        .layer(axum::middleware::from_fn_with_state(
-            state.clone(),
-            super::aci_headers_middleware,
-        ))
 }
 
 /// `GET`: the `application/ohttp-keys` list (RFC 9458 §3.2).
