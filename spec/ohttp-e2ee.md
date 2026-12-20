@@ -141,7 +141,7 @@ A key held by anyone other than the attested workload cannot pass step 4.
 Only the workload that holds a key can produce a report that lists it.
 Until the key is confirmed, the client sends no credential and no prompt.
 
-When a client gets an `ohttp-key` problem (§4.3), it fetches the key
+When a client gets an `ohttp-key` error (§4.3), it fetches the key
 configuration again and confirms it the same way. It uses that key for its
 later requests. It does not resend the refused request (§7).
 
@@ -186,7 +186,7 @@ indeterminate-length), formed exactly as the plaintext request would be:
 
 The gateway refuses an authority other than the hostname the request was sent
 to. It accepts a `Date` within 300 seconds of the service's clock (§6). A
-missing or unreadable `Date` gets the `date` problem (§4.3).
+missing or unreadable `Date` gets the `date` error (§4.3).
 
 The gateway ignores connection-specific fields, `Content-Length`, and trailer
 fields in the sealed request. It refuses a sealed request that targets
@@ -280,10 +280,11 @@ client sees the service's real error.
 
 ### 4.3 Requests that do not decrypt
 
-The gateway answers these without serving the request. The two problem types
-are the standard RFC 9458 ones.
+The gateway answers these requests without serving them. A wrong key and a
+stale `Date` get the two error responses RFC 9458 defines. This document calls
+them the `ohttp-key` error and the `date` error.
 
-| Problem | Response |
+| Case | Response |
 | --- | --- |
 | The content type is not one of the two request media types (§3.1) | Plain `415` |
 | The request is `message/ohttp-req` and has an outer `Authorization` (§5.1) | Plain `400` with no detail |
@@ -449,10 +450,10 @@ A conformant client:
   or prompt (§2.2).
 - Seals every request with a fresh HPKE context, and never sends the same
   sealed request twice.
-- On a sealed `date` problem (§4.3), checks whether its own clock is wrong,
+- When it gets a `date` error (§4.3), checks whether its own clock is wrong,
   as described below.
-- On an `ohttp-key` problem (§4.3), treats the exchange as failed and never
-  resends it.
+- When it gets an `ohttp-key` error (§4.3), treats the exchange as failed and
+  never resends it.
 - Accepts a response only when it authenticates in full. In the chunked form,
   that means up to its final chunk. A stream that ends without its final
   chunk has failed. The client does not act on any part of it, such as a
@@ -462,7 +463,7 @@ A conformant client:
   in the sealed body, so its prompt cache is its own
   ([prefix-cache isolation](../docs/prefix-cache-isolation.md)).
 
-On a sealed `date` problem, the client compares the `Date` inside the sealed
+When the client gets a `date` error, it compares the `Date` inside the sealed
 response with its own clock. Its clock here is the request's `Date` plus the
 time since the request was sent, measured on a clock that never jumps.
 
@@ -475,9 +476,9 @@ time since the request was sent, measured on a clock that never jumps.
   treats the exchange as failed and does not resend it. A resend would let
   someone on the path who held back the first request make it run twice.
 
-The `ohttp-key` problem is not sealed, so anyone on the path can fake it.
+The `ohttp-key` error is not sealed, so anyone on the path can fake it.
 Someone could let a request run just before a key change, hold back the
-answer, and fake the problem after the change. A resend would then run the
+answer, and fake the error after the change. A resend would then run the
 request twice.
 
 ## 8. Receipts
@@ -537,7 +538,7 @@ its error shape:
 | `e2ee_relay_header_mismatch` | 400 | `E2EE-Model` or `E2EE-Path` differs from the sealed request (§5.1). |
 | `e2ee_endpoint_not_allowed` | 403 | A relay's API key was used for a path other than an inference endpoint (§3.3). |
 
-The two RFC 9458 problem types of §4.3 cover a wrong key and a stale `Date`.
+The `ohttp-key` and `date` errors of §4.3 cover a wrong key and a stale `Date`.
 
 ## 11. Protocol constants
 
