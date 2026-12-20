@@ -244,6 +244,10 @@ test("Overview aligns the controls above recent usage and keeps narrow session c
   const reveal = page.getByRole("button", { name: "Show Local API token" });
   const examples = page.getByRole("button", { name: "Local API examples" });
   const examplesBefore = await examples.boundingBox();
+  const copy = await page.getByRole("button", { name: "Copy API token" }).boundingBox();
+  const label = await page.getByText("API token", { exact: true }).boundingBox();
+  expect(label.x).toBeGreaterThan(copy.x);
+  expect(copy.y + copy.height).toBeLessThan(examplesBefore.y);
   await reveal.click();
   await expect(page.getByText(token, { exact: true })).toBeVisible();
   expect(await examples.boundingBox()).toEqual(examplesBefore);
@@ -373,6 +377,27 @@ test("long agent repair messages keep actions reachable and defer navigation", a
   await expect(button("Cancel")).toBeInViewport({ ratio: 1 });
   await button("Cancel").click();
   await expect(page).toHaveURL("https://pap.test/settings");
+});
+
+test("agent notifications appear and expire without moving the overview", async ({ page }) => {
+  await serveApp(page);
+  const agent = { id: "opencode", name: "OpenCode", installed: true, recorded: false, connected: false, authorized: false, configPath: "" };
+  await page.route("**/api/rpc/list_agents", (route) => route.fulfill({ json: { result: [agent] } }));
+  await page.route("**/api/rpc/set_agent_connection", (route) => {
+    const { connect } = route.request().postDataJSON();
+    agent.recorded = agent.connected = connect;
+    return route.fulfill({ json: { result: agent } });
+  });
+  await page.setViewportSize({ width: 1052, height: 844 });
+  await page.goto("https://pap.test/");
+  const toggle = page.getByRole("switch", { name: "OpenCode connection" });
+  const before = await toggle.boundingBox();
+  await toggle.click();
+  const toast = page.getByRole("status", { name: "OpenCode connected." });
+  await expect(toast).toBeInViewport({ ratio: 1 });
+  expect(await toggle.boundingBox()).toEqual(before);
+  await expect(toast).toBeHidden({ timeout: 6500 });
+  expect(await toggle.boundingBox()).toEqual(before);
 });
 
 test("Codex changes ask before stopping its service on either page", async ({ page }) => {
@@ -552,6 +577,12 @@ test("copy writes the token to the focused browser clipboard while keeping it ma
   await page.getByRole("button", { name: "Copy API token" }).click();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(token);
   await expect(page.getByText(token, { exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Local API settings" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Copy", exact: true }).last().click();
+  await page.getByRole("button", { name: "Dismiss" }).click();
+  await expect(dialog).toBeVisible();
+  await expect(page.getByRole("status", { name: "Local API token copied" })).toHaveCount(0);
 });
 
 test("a replaced backend cannot leave the previous token visible or copyable", async ({ page }) => {

@@ -46,6 +46,12 @@ test("model copy stays separate from price clicks and keyboard activation", asyn
   const table = page.getByRole("table", { name: "Chat models" });
   await expect(table.getByRole("row")).toHaveCount(2);
   const copy = table.getByRole("button", { name: "Copy phala/chat" });
+  const id = await table.getByText("phala/chat", { exact: true }).boundingBox();
+  const action = await copy.boundingBox();
+  const gap = action.x - (id.x + id.width);
+  expect(gap).toBeGreaterThanOrEqual(0);
+  expect(gap).toBeLessThanOrEqual(8);
+  expect(Math.abs(action.y + action.height / 2 - (id.y + id.height / 2))).toBeLessThanOrEqual(2);
   await copy.press("Enter");
   await expect(page.getByText("Selected for copy: phala/chat")).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(0);

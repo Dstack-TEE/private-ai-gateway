@@ -5,7 +5,9 @@ import { errorMessage, SessionEndedError } from "../shared/lib/error-message";
 import { newerState, readState } from "../shared/lib/app-state";
 import { returnPath } from "../shared/lib/return-path";
 import { unavailableState } from "../shared/lib/protection";
+import { notify } from "./ui/Notifications";
 
+export { notify };
 export const isWeb = platform.os === "web";
 export const pages = ["overview", "agents", "usage", "models", "settings"] as const;
 export type Page = typeof pages[number];
@@ -16,11 +18,9 @@ const currentSection = signal("");
 const appState = signal<AppState>(LOADING_STATE);
 const currentAppearance = signal<Appearance | undefined>(undefined);
 export const appearance = () => currentAppearance();
-const currentNotice = signal("");
 const connectionStatus = signal<"loading" | "signIn" | "ready" | "failed">("loading");
 export const page = () => currentPage();
 export const section = () => currentSection();
-export const notice = () => currentNotice();
 export const state = () => appState();
 export const backendConnected = computed(() => state().backendConnected !== false);
 export const backendUnavailable = () => !backendConnected() && state().protection.phase !== "starting";
@@ -33,12 +33,8 @@ let session: WebSession | undefined;
 let generation = 0;
 let removeListeners: (() => void)[] = [];
 
-export function notify(message: string) {
-  currentNotice.set(message);
-}
-
 export function report(error: unknown) {
-  if (!(error instanceof SessionEndedError)) notify(errorMessage(error));
+  if (!(error instanceof SessionEndedError)) notify(errorMessage(error), "danger");
 }
 
 export function webAddress() {
@@ -86,7 +82,7 @@ export function navigate(next: Page) {
   batch(() => {
     currentSection.set("");
     currentPage.set(next);
-    currentNotice.set("");
+    notify("");
   });
 }
 
@@ -231,7 +227,7 @@ export async function signIn(password: string) {
   const started = generation;
   await session.signIn(password);
   if (generation !== started) return;
-  currentNotice.set("");
+  notify("");
   await connect();
 }
 
@@ -269,7 +265,7 @@ export function initialize() {
     end = session?.onEnded((message) => {
       connectionStatus.set("signIn");
       disconnect();
-      notify(message);
+      notify(message, "neutral");
     });
     await connect();
   }

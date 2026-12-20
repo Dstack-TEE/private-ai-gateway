@@ -3,9 +3,10 @@ import { Head } from "nsh/web";
 import { Application, currentWindow, titleBar, Window } from "nsh/desktop";
 import lightIcon from "./assets/app-icon-light.png";
 import darkIcon from "./assets/app-icon-dark.png";
-import { api, backendConnected, backendUnavailable, startBackend, startingBackend, initialize, isWeb, navigate, notice, notify, page, pages, report, retryConnection, signIn, state, status, titles } from "./session";
+import { api, backendConnected, backendUnavailable, startBackend, startingBackend, initialize, isWeb, navigate, notify, page, pages, report, retryConnection, signIn, state, status, titles } from "./session";
 import { Button, Card, Field, Icon, IconButton, icons, Muted, PressTarget } from "./ui";
 import { errorMessage } from "../shared/lib/error-message";
+import { Notifications } from "./ui/Notifications";
 import { PageSheets } from "./ui/Sheet";
 import { ProtectionStatus } from "./pages/protection";
 import { mainWindow } from "./main-window";
@@ -158,7 +159,6 @@ function Workspace(props: { focus?: () => void }) {
             <If when={page() !== "overview"}><ProtectionStatus /></If>
           </View>
         </View>
-        <Banner />
         <PageSheets.Provider value={registerPageSheet}>
           <If when={page() === "overview"}><PageContent><Overview /></PageContent></If>
           <If when={page() === "agents"}><PageContent><Agents /></PageContent></If>
@@ -169,17 +169,6 @@ function Workspace(props: { focus?: () => void }) {
       </View>
       <WorkspaceDialog />
     </View>
-  );
-}
-
-function Banner() {
-  return (
-    <If when={notice()}>
-      <View class="flex-row items-center gap-2 bg-sidebar px-4 py-2">
-        <View class="flex-1"><Muted text={notice()} /></View>
-        <Button label="Dismiss" onPress={() => notify("")} />
-      </View>
-    </If>
   );
 }
 
@@ -209,14 +198,12 @@ function App() {
   };
   return (
     <View class="flex-1 bg-background">
-      <If when={status() !== "ready"}>
-        <If when={!isWeb}><View desktop={{ windowDrag: true }} style={{ height: titleBar().height }} /></If>
-        <Banner />
-      </If>
+      <If when={status() !== "ready" && !isWeb}><View desktop={{ windowDrag: true }} style={{ height: titleBar().height }} /></If>
       <If when={status() === "loading"}><View class="m-auto"><Brand /></View></If>
       <If when={status() === "failed"}><View class="m-auto"><Button label="Try again" onPress={retry} /></View></If>
       <If when={status() === "signIn"}><Login /></If>
       <If when={status() === "ready"}><Workspace focus={focus} /></If>
+      <Notifications />
     </View>
   );
 }

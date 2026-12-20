@@ -2,6 +2,7 @@ import { cleanup, context, Scroll, Text, View, type JSX } from "nsh";
 import { Dialog } from "nsh/base";
 import { Button, IconButton } from "./Button";
 import { icons } from "./icons";
+import { Notifications } from "./Notifications";
 
 /** A workspace can defer menu commands while a page owns a sheet. */
 export const PageSheets = context<(() => () => void) | undefined>(undefined);
@@ -39,6 +40,7 @@ export function SheetFrame(props: FrameProps): JSX.Element {
         </If>
       </View>
       {props.children}
+      <If when={props.open}><Notifications inSheet /></If>
     </Dialog>
   );
 }

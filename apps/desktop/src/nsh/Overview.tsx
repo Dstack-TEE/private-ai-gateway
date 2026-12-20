@@ -1,7 +1,7 @@
 import { computed, resource, Scroll, signal, Text, View, type JSX } from "nsh";
 import type { AccountBalance, AppState, ConfidentialProfile } from "../shared/contracts";
 import { api, startBackend, startingBackend, capabilities, navigate, report, setPanel, state } from "./session";
-import { Button, providerMark, Card, CardHeader, Divider, Empty, Icon, IconButton, icons, Muted, StateLabel, SURFACE, PressTarget } from "./ui";
+import { Button, providerMark, CardHeader, Divider, Empty, Icon, IconButton, icons, Muted, StateLabel, SURFACE, PressTarget } from "./ui";
 import { clientKeyView } from "./client-key";
 import { maskClientKey } from "../shared/lib/format";
 import { useCopy } from "./pages/use-copy";
@@ -86,7 +86,7 @@ export function Overview(): JSX.Element {
           </View>
         </View>
       </View>
-      <View class={`@container/history ${SURFACE}`}>
+      <View class={`@container/history ${SURFACE} gap-2`}>
         <CardHeader title="Recent usage" action={
           <Button label="View all" accessibilityLabel="View all usage" variant="ghost" trailingIcon={icons.chevronRight} onPress={() => navigate("usage")} />
         } />
@@ -243,7 +243,7 @@ function AccountBalanceValue(props: { profile: ConfidentialProfile; enabled: boo
   );
 }
 
-const LOCAL_ROW = "flex-row items-center min-h-12 rounded-lg hover:bg-accent/60 active:bg-accent";
+const LOCAL_ROW = "-mx-2 my-1 min-h-11 flex-row items-center rounded-lg px-2 hover:bg-accent/60 active:bg-accent";
 const LOCAL_FIELDS = "min-w-0 flex-1 flex-row items-center gap-2 @max-[340px]/local:flex-col @max-[340px]/local:items-stretch @max-[340px]/local:gap-1";
 const LOCAL_LABEL = "w-20 text-sm text-muted-foreground @max-[340px]/local:text-xs";
 
@@ -264,13 +264,15 @@ function LocalApiPanel(props: { token?: string; visible: boolean; onToggle: () =
         <IconButton ghost size="sm" label={props.visible ? "Hide Local API token" : "Show Local API token"} icon={props.visible ? icons.eyeOff : icons.eye} disabled={!props.token} onPress={props.onToggle} />
       </CopyRow>
       <Divider />
-      <PressTarget class={`flex-1 ${LOCAL_ROW}`} accessibilityLabel="Local API examples" onPress={props.onExamples}>
-        <View class={LOCAL_FIELDS}>
-          <Text class={LOCAL_LABEL}>Examples</Text>
-          <Text class="min-w-0 shrink text-sm text-foreground">JavaScript · Python · cURL</Text>
-        </View>
-        <View class="size-8 items-center justify-center"><Icon source={icons.chevronRight} size={16} muted /></View>
-      </PressTarget>
+      <View class="min-h-12 flex-1">
+        <PressTarget class={`grow ${LOCAL_ROW}`} accessibilityLabel="Local API examples" onPress={props.onExamples}>
+          <View class={LOCAL_FIELDS}>
+            <Text class={LOCAL_LABEL}>Examples</Text>
+            <Text class="min-w-0 shrink text-sm text-foreground">JavaScript · Python · cURL</Text>
+          </View>
+          <View class="size-8 items-center justify-center"><Icon source={icons.chevronRight} size={16} muted /></View>
+        </PressTarget>
+      </View>
     </View>
   );
 }
@@ -289,7 +291,7 @@ function CopyRow(props: { title: string; value?: string; masked?: boolean; copie
           <If when={props.copied} else={<Text class={LOCAL_LABEL}>{props.title}</Text>}>
             <Text role="status" class="w-20 text-sm text-success @max-[340px]/local:text-xs">Copied</Text>
           </If>
-          <Text class={`min-w-0 shrink font-mono text-foreground ${props.masked === false ? "text-xs" : "text-sm"}`}>{shown() ?? "Unavailable"}</Text>
+          <Text class={`min-w-0 shrink font-mono text-foreground ${props.masked === false ? "text-xs leading-[14px]" : "text-sm"}`}>{shown() ?? "Unavailable"}</Text>
         </View>
         <View class="size-8 items-center justify-center">
           <If when={props.value}>
@@ -316,7 +318,8 @@ function GettingStarted(): JSX.Element {
     ["Connect an agent", "Route your coding agents or tools through the Local API."],
   ];
   return (
-    <Card title="Get started">
+    <View class={`${SUMMARY_CARD} gap-2`}>
+      <CardHeader title="Get started" />
       <View class="gap-2">
         <Each of={steps} key="index">
           {(step, index) => (
@@ -330,7 +333,7 @@ function GettingStarted(): JSX.Element {
           )}
         </Each>
       </View>
-    </Card>
+    </View>
   );
 }
 

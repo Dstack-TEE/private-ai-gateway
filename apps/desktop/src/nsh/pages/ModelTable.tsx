@@ -52,29 +52,33 @@ function HeaderRow(props: { columns: ModelColumn[] }): JSX.Element {
 function ModelRow(props: { model: ModelSummary; columns: ModelColumn[]; copied: boolean; onCopy: () => void; onOpen: () => void }): JSX.Element {
   const lifecycle = () => modelLifecycle(props.model);
   return (
-    <TableRow class="items-center border-t border-border px-2 py-2.5 hover:bg-accent/60 @max-[420px]/models:flex-wrap @max-[420px]/models:gap-x-4 @max-[420px]/models:gap-y-1.5">
-      <TableCell class="min-w-0 flex-1 flex-row items-center gap-1 @max-[420px]/models:min-w-full">
-        <PressTarget
-          accessibilityLabel={`${displayName(props.model)}. View details`}
-          onPress={props.onOpen}
-          class="min-w-0 flex-1 flex-row items-center gap-2 rounded-md active:bg-accent"
-        >
+    <TableRow class="items-center border-t border-border px-2 py-2 hover:bg-accent/60 @max-[420px]/models:flex-wrap @max-[420px]/models:gap-x-4 @max-[420px]/models:gap-y-1.5">
+      <TableCell class="min-w-0 flex-1 flex-row items-center gap-2 @max-[420px]/models:min-w-full">
+        <View onPress={props.onOpen} focusable={false}>
           <ModelMark id={props.model.id} />
-          <View class="min-w-0 flex-1 gap-1">
-            <View class="flex-row flex-wrap items-center gap-x-1.5 gap-y-1">
-              <Text class="min-w-0 max-w-full line-clamp-2 text-sm font-medium text-foreground" tooltip={displayName(props.model)}>{displayName(props.model)}</Text>
-              <If when={props.model.isTee}><Badge text="TEE" /></If>
-              <If when={props.model.uncensored}><Badge text="Uncensored" /></If>
-              <If when={lifecycle()}>
-                {(state) => state().status === "deprecated"
-                  ? <StateLabel tone="danger" text="Deprecated" />
-                  : <View tooltip={`Will be deprecated on ${formatCalendarDate(state().date)}`}><StateLabel tone="warning" text="Deprecating" /></View>}
-              </If>
+        </View>
+        <View class="min-w-0 flex-1">
+          <PressTarget
+            accessibilityLabel={`${displayName(props.model)}. View details`}
+            onPress={props.onOpen}
+            class="flex-row flex-wrap items-center gap-x-1.5 gap-y-1 rounded-md active:bg-accent"
+          >
+            <Text class="min-w-0 max-w-full line-clamp-2 text-sm font-medium text-foreground" tooltip={displayName(props.model)}>{displayName(props.model)}</Text>
+            <If when={props.model.isTee}><Badge text="TEE" /></If>
+            <If when={props.model.uncensored}><Badge text="Uncensored" /></If>
+            <If when={lifecycle()}>
+              {(state) => state().status === "deprecated"
+                ? <StateLabel tone="danger" text="Deprecated" />
+                : <View tooltip={`Will be deprecated on ${formatCalendarDate(state().date)}`}><StateLabel tone="warning" text="Deprecating" /></View>}
+            </If>
+          </PressTarget>
+          <View class="flex-row items-center gap-1">
+            <View class="min-w-0 shrink" onPress={props.onOpen} focusable={false}>
+              <Text class="truncate font-mono text-xs text-muted-foreground" tooltip={props.model.id}>{props.model.id}</Text>
             </View>
-            <Text class="truncate font-mono text-xs text-muted-foreground" tooltip={props.model.id}>{props.model.id}</Text>
+            <IconButton ghost size="xs" label={`Copy ${props.model.id}`} icon={props.copied ? icons.check : icons.copy} onPress={props.onCopy} />
           </View>
-        </PressTarget>
-        <IconButton ghost size="xs" label={`Copy ${props.model.id}`} icon={props.copied ? icons.check : icons.copy} onPress={props.onCopy} />
+        </View>
       </TableCell>
       <Each of={props.columns} key={(column) => column.label}>
         {(column) => (

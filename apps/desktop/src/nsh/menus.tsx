@@ -23,7 +23,7 @@ export function DesktopMenus(focus: () => void, request: (target: Destination) =
   /** A tray or menu action that failed shows the window, which reports it. */
   function fail(title: string, error: unknown) {
     focus();
-    notify(`${title} · ${errorMessage(error)}`);
+    notify(`${title} · ${errorMessage(error)}`, "danger");
   }
 
   function run(title: string, action: () => Promise<unknown>) {
@@ -65,7 +65,7 @@ export function DesktopMenus(focus: () => void, request: (target: Destination) =
 
   // Informational, so it shows inline instead of in an alert (HIG Alerts).
   if (capabilities.backgroundAtLogin) {
-    void api.takeSupervisionNotice().then((message) => { if (message) notify(message); }, () => undefined);
+    void api.takeSupervisionNotice().then((message) => { if (message) notify(message, "neutral"); }, () => undefined);
   }
 
   const protectionItem = (): MenuItem => {

@@ -4,7 +4,7 @@ import { computed, resource, Scroll, signal, Text, token, View, type JSX } from 
 import type { RequestActivity } from "../../shared/contracts";
 import { api, state } from "../session";
 import { agentName, currency, formatAudioDuration, formatDay, formatMoney, formatTimestamp, hasMediaUsage, isStreamCancelled, outcomeOf, usageParts, usageTokens } from "./format";
-import { AgentMark, Detail, Icon, IconButton, icons, ModelMark, Sheet, StateLabel, TONE_TEXT, Value, PressTarget } from "../ui";
+import { AgentMark, Detail, Icon, IconButton, icons, ModelMark, Sheet, StateLabel, TONE_TEXT, toneColor, Value, PressTarget } from "../ui";
 import { dayKey } from "./usage-data";
 import { displayName } from "./models";
 import { useCopy } from "./use-copy";
@@ -174,7 +174,7 @@ function Evidence(props: { activity: RequestActivity }): JSX.Element {
     <View class="gap-4">
       <View class={`gap-1 rounded-xl border p-3 ${result().tone === "success" ? "border-success/30 bg-success/10" : result().tone === "danger" ? "border-destructive/30 bg-destructive/10" : "border-border bg-muted/40"}`}>
         <View class="flex-row items-center gap-2">
-          <Icon source={result().icon} />
+          <Icon source={result().icon} color={toneColor(result().tone)} />
           <Text class={`min-w-0 flex-1 text-sm font-semibold ${TONE_TEXT[result().tone]}`}>{result().title}</Text>
         </View>
         <Text class="select-text text-xs text-muted-foreground">{result().detail}</Text>

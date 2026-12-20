@@ -1,6 +1,6 @@
-import { cleanup, signal, Text, token, View } from "nsh";
+import { cleanup, signal, Text, View } from "nsh";
 import { protectionPending, report, state, toggleProtection } from "../session";
-import { Button, Icon, icons, Muted, Switch, TONE_TEXT } from "../ui";
+import { Button, Icon, icons, Muted, Switch, TONE_TEXT, toneColor } from "../ui";
 import { elapsed } from "./format";
 
 function toggle() {
@@ -29,13 +29,12 @@ export function ProtectionStatus(props: { card?: boolean }) {
     : protection().phase === "reconnecting" ? icons.refreshCw
     : verifying() || protection().phase === "starting" ? icons.loaderCircle
     : icons.shieldX;
-  const toneColor = () => ({ success: token("success"), warning: token("warning"), danger: token("destructive"), neutral: undefined })[protection().tone];
   const setup = () => protection().action.operation === "setUpProfile" && protection().action.enabled;
   return (
     <View class={props.card ? "flex-row items-center justify-between gap-3" : "max-w-full flex-row items-center gap-2"}>
       <View class={props.card ? "min-w-0 flex-1 gap-3" : "min-w-0 shrink items-end"}>
         <View class={props.card ? "min-h-8 flex-row items-center gap-2" : "flex-row items-center gap-1.5"}>
-          <Icon source={statusIcon()} size={props.card ? 18 : 14} muted={protection().tone === "neutral"} color={toneColor()} />
+          <Icon source={statusIcon()} size={props.card ? 18 : 14} color={toneColor(protection().tone)} />
           <If when={props.card} else={
             <Text accessibilityLiveRegion="polite" class={`min-w-0 shrink text-xs font-semibold ${TONE_TEXT[protection().tone]}`}>{protection().title}</Text>
           }>

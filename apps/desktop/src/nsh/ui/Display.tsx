@@ -1,4 +1,4 @@
-import { Text, View, type JSX } from "nsh";
+import { Text, token, View, type JSX } from "nsh";
 import type { Tone } from "../../shared/contracts";
 
 export const TONE_TEXT: Record<Tone, string> = {
@@ -7,6 +7,10 @@ export const TONE_TEXT: Record<Tone, string> = {
   danger: "text-destructive",
   neutral: "text-muted-foreground",
 };
+
+export function toneColor(tone: Tone) {
+  return token(tone === "danger" ? "destructive" : tone === "neutral" ? "muted-foreground" : tone);
+}
 
 const TONE_DOT: Record<Tone, string> = {
   success: "bg-primary",
