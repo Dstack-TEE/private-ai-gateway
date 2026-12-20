@@ -99,6 +99,16 @@ const CONNECTION_FIELDS: [&str; 6] = [
     "upgrade",
 ];
 
+/// What the gateway leaves on a decrypted request for its endpoint.
+#[derive(Clone, Default)]
+pub(super) struct SealedRequest {
+    /// The record the pre-consult shares, for an inference request with the
+    /// middleware.
+    pub(super) seen: Option<SeenRequest>,
+    /// The relay that holds the API key (§5), for a relay's request.
+    pub(super) relay: Option<Relay>,
+}
+
 /// The gateway: its key, and the API router that serves decrypted requests.
 struct OhttpGateway {
     service: Arc<AciService>,
@@ -702,11 +712,13 @@ impl OhttpGateway {
         if !self.service.claim_ohttp_replay(replay_id, expires_at) {
             return self.replay_refusal(&request_id);
         }
+        let mut sealed = SealedRequest::default();
         // After this replica's record, so one sealed request cannot be probed
         // here with different relay headers.
         if let Some(relayed) = relayed {
-            if let Err(refusal) = self.admit_relayed(&mut request, relayed) {
-                return refusal;
+            match self.admit_relayed(&mut request, relayed) {
+                Ok(relay) => sealed.relay = Some(relay),
+                Err(refusal) => return refusal,
             }
         }
         if let Some(middleware) = &self.middleware {
@@ -715,7 +727,7 @@ impl OhttpGateway {
                 expires_at,
             };
             if is_inference_route(request.method(), request.uri().path()) {
-                request.extensions_mut().insert(seen);
+                sealed.seen = Some(seen);
             } else {
                 match middleware.record_seen_request(&seen).await {
                     Ok(true) => {}
@@ -732,6 +744,7 @@ impl OhttpGateway {
                 }
             }
         }
+        request.extensions_mut().insert(sealed);
         match self.api.clone().oneshot(request).await {
             Ok(response) => response,
             Err(infallible) => match infallible {},
@@ -745,7 +758,7 @@ impl OhttpGateway {
         &self,
         request: &mut Request<Body>,
         relayed: &Relayed,
-    ) -> Result<(), Response> {
+    ) -> Result<Relay, Response> {
         let Some(credential) = &relayed.credential else {
             return Err(self.sealed_error(
                 &relayed.request_id,
@@ -785,12 +798,11 @@ impl OhttpGateway {
         request
             .headers_mut()
             .insert(header::AUTHORIZATION, credential.authorization.clone());
-        request.extensions_mut().insert(credential.relay.clone());
         // The id the relay's event stream reports names the API response too.
         request
             .extensions_mut()
             .insert(RequestId(relayed.request_id.clone()));
-        Ok(())
+        Ok(credential.relay.clone())
     }
 
     fn sealed_error(
