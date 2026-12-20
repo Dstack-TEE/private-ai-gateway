@@ -50,12 +50,28 @@ const GATEWAY: &str = "/.well-known/ohttp-gateway";
 const CHUNKED: &str = "message/ohttp-chunked-req";
 const WHOLE: &str = "message/ohttp-req";
 const CHAT: &[u8] = br#"{"id":"chat-1","object":"chat.completion","choices":[]}"#;
-const FIRST_EVENT: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"first\"}}]}\n\n";
-const LAST_EVENTS: &str =
-    "data: {\"choices\":[{\"delta\":{\"content\":\"last\"}}]}\n\ndata: [DONE]\n\n";
+const EMBEDDING: &[u8] = br#"{"object":"list","model":"tee/model","data":[{"object":"embedding","index":0,"embedding":[0.5]}],"usage":{"prompt_tokens":2,"total_tokens":2}}"#;
+
+/// A chat stream event carrying the usage so far.
+fn stream_event(content: &str, completion_tokens: u64) -> Bytes {
+    let event = json!({
+        "id": "chat-1",
+        "object": "chat.completion.chunk",
+        "created": 1_700_000_000,
+        "model": "tee/model",
+        "choices": [{"index": 0, "delta": {"content": content}, "finish_reason": null}],
+        "usage": {
+            "prompt_tokens": 3,
+            "completion_tokens": completion_tokens,
+            "total_tokens": 3 + completion_tokens
+        }
+    });
+    Bytes::from(format!("data: {event}\n\n"))
+}
 
 /// Routes `tee/*` models to an attested upstream and anything else to a
-/// non-TEE one; streams hold their second event until released.
+/// non-TEE one. `tee/error` is refused; `tee/broken` streams one event and
+/// then fails; other streams hold their second event until released.
 struct Upstream {
     received: Arc<Mutex<Vec<Value>>>,
     release: Arc<Notify>,
@@ -84,9 +100,10 @@ impl UpstreamBackend for Upstream {
     fn response_protocol(
         &self,
         _req: &PreparedUpstreamRequest,
-        _operation: Endpoint,
+        operation: Endpoint,
     ) -> Option<SseProtocol> {
-        None
+        matches!(operation, Endpoint::ChatComplete | Endpoint::Complete)
+            .then_some(SseProtocol::OpenaiChat)
     }
     async fn forward(&self, req: UpstreamRequest) -> Result<UpstreamResponse, UpstreamError> {
         let body: Value = serde_json::from_slice(&req.body).unwrap();
@@ -94,11 +111,25 @@ impl UpstreamBackend for Upstream {
         if body["model"] == "tee/slow" {
             self.release.notified().await;
         }
+        let (status, answer, content_type) = if body["model"] == "tee/error" {
+            (
+                400,
+                &br#"{"error":{"message":"bad input","type":"invalid_request_error","code":null}}"#
+                    [..],
+                "application/json",
+            )
+        } else {
+            match req.path.as_deref() {
+                Some("/v1/embeddings") => (200, EMBEDDING, "application/json"),
+                Some("/v1/audio/speech") => (200, &b"audio"[..], "audio/wav"),
+                _ => (200, CHAT, "application/json"),
+            }
+        };
         self.received.lock().unwrap().push(body);
         Ok(UpstreamResponse {
-            status_code: 200,
-            body: CHAT.to_vec(),
-            headers: HashMap::from([("content-type".to_string(), "application/json".to_string())]),
+            status_code: status,
+            body: answer.to_vec(),
+            headers: HashMap::from([("content-type".to_string(), content_type.to_string())]),
             served_instance_id: None,
             response_attestation: None,
         })
@@ -114,21 +145,27 @@ impl UpstreamBackend for Upstream {
         &self,
         req: UpstreamRequest,
     ) -> Result<UpstreamStreamResponse, UpstreamError> {
-        self.received
-            .lock()
-            .unwrap()
-            .push(serde_json::from_slice(&req.body).unwrap());
-        let release = self.release.clone();
-        let body =
-            futures_util::stream::once(async { Ok(Bytes::from_static(FIRST_EVENT.as_bytes())) })
-                .chain(futures_util::stream::once(async move {
+        let request: Value = serde_json::from_slice(&req.body).unwrap();
+        let first = futures_util::stream::once(async { Ok(stream_event("first", 1)) });
+        let body: private_ai_gateway::aci::upstream::UpstreamBodyStream =
+            if request["model"] == "tee/broken" {
+                Box::pin(first.chain(futures_util::stream::once(async {
+                    Err(UpstreamError::Transport("connection reset".into()))
+                })))
+            } else {
+                let release = self.release.clone();
+                Box::pin(first.chain(futures_util::stream::once(async move {
                     release.notified().await;
-                    Ok(Bytes::from_static(LAST_EVENTS.as_bytes()))
-                }));
+                    let mut rest = stream_event("last", 2).to_vec();
+                    rest.extend_from_slice(b"data: [DONE]\n\n");
+                    Ok(Bytes::from(rest))
+                })))
+            };
+        self.received.lock().unwrap().push(request);
         Ok(UpstreamStreamResponse {
             status_code: 200,
             headers: HashMap::from([("content-type".to_string(), "text/event-stream".to_string())]),
-            body: Box::pin(body),
+            body,
             served_instance_id: None,
         })
     }
@@ -1167,125 +1204,6 @@ async fn relay_exchange(
     (events, opened)
 }
 
-/// An attested upstream serving whichever route the control plane picked.
-/// `tee/error` is refused; `tee/broken` streams one event and then fails;
-/// other streams hold their second event until released.
-struct RelayUpstream {
-    release: Arc<Notify>,
-}
-
-const CHAT_WITH_USAGE: &str = r#"{"id":"chat-1","object":"chat.completion","created":1700000000,"model":"tee/model","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
-const EMBEDDING: &str = r#"{"object":"list","model":"tee/model","data":[{"object":"embedding","index":0,"embedding":[0.5]}],"usage":{"prompt_tokens":2,"total_tokens":2}}"#;
-
-fn stream_event(content: &str, completion_tokens: u64) -> Bytes {
-    let event = json!({
-        "id": "chat-1",
-        "object": "chat.completion.chunk",
-        "created": 1_700_000_000,
-        "model": "tee/model",
-        "choices": [{"index": 0, "delta": {"content": content}, "finish_reason": null}],
-        "usage": {
-            "prompt_tokens": 3,
-            "completion_tokens": completion_tokens,
-            "total_tokens": 3 + completion_tokens
-        }
-    });
-    Bytes::from(format!("data: {event}\n\n"))
-}
-
-#[async_trait]
-impl UpstreamBackend for RelayUpstream {
-    fn name(&self) -> &str {
-        "relay-stub"
-    }
-    fn url_origin(&self) -> Option<&str> {
-        Some("https://relay-stub.example")
-    }
-    fn prepare(&self, req: UpstreamRequest) -> Result<PreparedUpstreamRequest, UpstreamError> {
-        let body: Value = serde_json::from_slice(&req.body).unwrap_or_default();
-        Ok(PreparedUpstreamRequest {
-            upstream_name: self.name().to_string(),
-            url_origin: self.url_origin().map(str::to_string),
-            is_tee: Some(true),
-            route_id: req.target_route_id.clone(),
-            model_id: body["model"].as_str().unwrap_or_default().to_string(),
-            request: req,
-        })
-    }
-    fn response_protocol(
-        &self,
-        _req: &PreparedUpstreamRequest,
-        operation: Endpoint,
-    ) -> Option<SseProtocol> {
-        matches!(operation, Endpoint::ChatComplete | Endpoint::Complete)
-            .then_some(SseProtocol::OpenaiChat)
-    }
-    async fn forward(&self, req: UpstreamRequest) -> Result<UpstreamResponse, UpstreamError> {
-        let body: Value = serde_json::from_slice(&req.body).unwrap();
-        let (status, answer, content_type) = if body["model"] == "tee/error" {
-            (
-                400,
-                r#"{"error":{"message":"bad input","type":"invalid_request_error","code":null}}"#,
-                "application/json",
-            )
-        } else {
-            match req.path.as_deref() {
-                Some("/v1/embeddings") => (200, EMBEDDING, "application/json"),
-                Some("/v1/audio/speech") => (200, "audio", "audio/wav"),
-                _ => (200, CHAT_WITH_USAGE, "application/json"),
-            }
-        };
-        Ok(UpstreamResponse {
-            status_code: status,
-            body: answer.as_bytes().to_vec(),
-            headers: HashMap::from([("content-type".to_string(), content_type.to_string())]),
-            served_instance_id: None,
-            response_attestation: None,
-        })
-    }
-    async fn forward_verified_prepared(
-        &self,
-        req: PreparedUpstreamRequest,
-        _event: &UpstreamVerifiedEvent,
-    ) -> Result<UpstreamResponse, UpstreamError> {
-        self.forward_prepared(req).await
-    }
-    async fn forward_stream(
-        &self,
-        req: UpstreamRequest,
-    ) -> Result<UpstreamStreamResponse, UpstreamError> {
-        let model: Value = serde_json::from_slice(&req.body).unwrap();
-        let first = futures_util::stream::once(async { Ok(stream_event("first", 1)) });
-        let body: private_ai_gateway::aci::upstream::UpstreamBodyStream =
-            if model["model"] == "tee/broken" {
-                Box::pin(first.chain(futures_util::stream::once(async {
-                    Err(UpstreamError::Transport("connection reset".into()))
-                })))
-            } else {
-                let release = self.release.clone();
-                Box::pin(first.chain(futures_util::stream::once(async move {
-                    release.notified().await;
-                    let mut rest = stream_event("last", 2).to_vec();
-                    rest.extend_from_slice(b"data: [DONE]\n\n");
-                    Ok(Bytes::from(rest))
-                })))
-            };
-        Ok(UpstreamStreamResponse {
-            status_code: 200,
-            headers: HashMap::from([("content-type".to_string(), "text/event-stream".to_string())]),
-            body,
-            served_instance_id: None,
-        })
-    }
-    async fn forward_stream_verified_prepared(
-        &self,
-        req: PreparedUpstreamRequest,
-        _event: &UpstreamVerifiedEvent,
-    ) -> Result<UpstreamStreamResponse, UpstreamError> {
-        self.forward_stream_prepared(req).await
-    }
-}
-
 /// A middleware-mode router whose control plane admits every request to one
 /// priced route, recording the pre-consults and usage reports it receives.
 struct RelayHarness {
@@ -1331,25 +1249,13 @@ async fn relay_harness() -> RelayHarness {
             ),
         )
         .with_state((consults.clone(), reports.clone()));
-    let release = Arc::new(Notify::new());
-    let service = service_with(Arc::new(RelayUpstream {
-        release: release.clone(),
-    }));
+    let (service, _, release) = service();
     RelayHarness {
         app: middleware_router(service, serve_control(control).await),
         release,
         consults,
         reports,
     }
-}
-
-/// A router without the middleware, serving relays from [`RelayUpstream`].
-fn direct_relay_harness() -> (Router, Arc<Notify>) {
-    let release = Arc::new(Notify::new());
-    let service = service_with(Arc::new(RelayUpstream {
-        release: release.clone(),
-    }));
-    (build_router(service), release)
 }
 
 /// Stream a chat completion as a relay. Returns the usage of the first event
@@ -1459,7 +1365,6 @@ async fn a_relay_gets_a_buffered_response_once_complete() {
         br#"{"model":"tee/model","input":"hello"}"#,
     );
     let headers = relay_headers("tee/model", "/v1/embeddings");
-    let (direct, _) = direct_relay_harness();
     // The body's own usage, priced by the middleware, from the event that
     // completes the body.
     for (app, usage) in [
@@ -1467,7 +1372,10 @@ async fn a_relay_gets_a_buffered_response_once_complete() {
             relay_harness().await.app,
             json!({"prompt_tokens": 2, "total_tokens": 2, "cost": 2}),
         ),
-        (direct, json!({"prompt_tokens": 2, "total_tokens": 2})),
+        (
+            harness().app,
+            json!({"prompt_tokens": 2, "total_tokens": 2}),
+        ),
     ] {
         let (events, opened) = relay_exchange(&app, &inner, &headers).await;
         assert_eq!(opened.status, 200);
@@ -1487,8 +1395,7 @@ async fn a_relay_gets_the_speech_usage_the_service_counts() {
         br#"{"model":"tee/model","input":"hello","voice":"ryan"}"#,
     );
     let headers = relay_headers("tee/model", "/v1/audio/speech");
-    let (direct, _) = direct_relay_harness();
-    for app in [relay_harness().await.app, direct] {
+    for app in [relay_harness().await.app, harness().app] {
         let (events, opened) = relay_exchange(&app, &inner, &headers).await;
         assert_eq!(opened.status, 200);
         assert_eq!(opened.body, b"audio");
