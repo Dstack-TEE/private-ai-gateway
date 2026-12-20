@@ -437,8 +437,12 @@ fn relay_events(
         let mut status = None;
         let mut reader = None;
         let mut usage = None;
-        // An error response's body so far, and whether it is an RFC 9457 problem.
-        let mut error_body: Option<(Vec<Bytes>, bool)> = None;
+        // A JSON body's protocol, to read its usage once complete.
+        let mut json_protocol = None;
+        // For an error response, whether it is an RFC 9457 problem.
+        let mut problem = None;
+        // The body, kept while either of those needs it.
+        let mut body = Vec::new();
         let mut error = None;
         loop {
             let piece = match tokio::time::timeout(RELAY_KEEP_ALIVE, pieces.next()).await {
@@ -460,16 +464,19 @@ fn relay_events(
                         // Usage the service takes from the request, such as speech characters.
                         usage = relay.as_ref().and_then(Relay::request_usage);
                     }
-                    reader = protocol.and_then(|protocol| UsageReader::new(&headers, protocol));
+                    let media_type = media_type(&headers);
+                    let essence = media_type.as_ref().map(mime::Mime::essence_str);
+                    reader = protocol
+                        .filter(|_| essence == Some(EVENT_STREAM))
+                        .map(UsageReader::new);
+                    json_protocol = protocol.filter(|_| essence == Some("application/json"));
                     if head.is_client_error() || head.is_server_error() {
-                        let problem = media_type(&headers)
-                            .is_some_and(|media_type| media_type.essence_str() == PROBLEM_JSON);
-                        error_body = Some((Vec::new(), problem));
+                        problem = Some(essence == Some(PROBLEM_JSON));
                     }
                     continue;
                 }
                 Piece::Content(data) => {
-                    if let Some((body, _)) = &mut error_body {
+                    if json_protocol.is_some() || problem.is_some() {
                         body.push(data.clone());
                     }
                     if let Some(latest) = reader.as_mut().and_then(|reader| reader.read(data)) {
@@ -478,12 +485,13 @@ fn relay_events(
                     continue;
                 }
                 Piece::End => {
-                    if let Some(latest) = reader.take().and_then(UsageReader::finish) {
+                    let body = std::mem::take(&mut body);
+                    if let Some(latest) = reader.take().and_then(UsageReader::finish).or_else(|| {
+                        json_protocol.and_then(|protocol| body_usage(Frames::new(&body), protocol))
+                    }) {
                         usage = Some(latest);
                     }
-                    error = error_body
-                        .take()
-                        .and_then(|(body, problem)| error_class(Frames::new(&body), problem));
+                    error = problem.and_then(|problem| error_class(Frames::new(&body), problem));
                     continue;
                 }
                 Piece::Chunk(bytes) => (bytes, false),
@@ -512,73 +520,40 @@ fn relay_events(
     }
 }
 
-/// Reads the usage the inner response reports to its client (§5.2): the
-/// cumulative usage its events carry, or its JSON body's once complete.
-enum UsageReader {
-    Events {
-        input: tokio::sync::mpsc::UnboundedSender<Bytes>,
-        events: Box<DecodedStream>,
-        protocol: SseProtocol,
-        /// A Messages stream's `message_start` usage.
-        start: Option<Value>,
-    },
-    /// The body's frames, read once it is complete.
-    Body(Vec<Bytes>, SseProtocol),
+/// Reads the cumulative usage the inner response's events report to its
+/// client (§5.2).
+struct UsageReader {
+    input: tokio::sync::mpsc::UnboundedSender<Bytes>,
+    events: Box<DecodedStream>,
+    protocol: SseProtocol,
+    /// A Messages stream's `message_start` usage.
+    start: Option<Value>,
 }
 
 impl UsageReader {
-    fn new(headers: &HeaderMap, protocol: SseProtocol) -> Option<Self> {
-        match media_type(headers)?.essence_str() {
-            EVENT_STREAM => {
-                let (input, mut received) = tokio::sync::mpsc::unbounded_channel();
-                let source = futures_util::stream::poll_fn(move |cx| {
-                    received.poll_recv(cx).map(|bytes| bytes.map(Ok))
-                });
-                Some(Self::Events {
-                    input,
-                    events: Box::new(DecodedStream::new(Box::pin(source), None)),
-                    protocol,
-                    start: None,
-                })
-            }
-            "application/json" => Some(Self::Body(Vec::new(), protocol)),
-            _ => None,
+    fn new(protocol: SseProtocol) -> Self {
+        let (input, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let source = futures_util::stream::poll_fn(move |cx| {
+            received.poll_recv(cx).map(|bytes| bytes.map(Ok))
+        });
+        Self {
+            input,
+            events: Box::new(DecodedStream::new(Box::pin(source), None)),
+            protocol,
+            start: None,
         }
     }
 
     /// Read more of the body: the latest usage it reports, if any.
     fn read(&mut self, data: Bytes) -> Option<Value> {
-        match self {
-            Self::Events {
-                input,
-                events,
-                protocol,
-                start,
-            } => {
-                input.send(data).ok()?;
-                latest_usage(events, *protocol, start)
-            }
-            Self::Body(frames, _) => {
-                frames.push(data);
-                None
-            }
-        }
+        self.input.send(data).ok()?;
+        latest_usage(&mut self.events, self.protocol, &mut self.start)
     }
 
     /// The body is complete: the latest usage it reports, if any.
-    fn finish(self) -> Option<Value> {
-        match self {
-            Self::Events {
-                input,
-                mut events,
-                protocol,
-                mut start,
-            } => {
-                drop(input);
-                latest_usage(&mut events, protocol, &mut start)
-            }
-            Self::Body(frames, protocol) => body_usage(Frames::new(&frames), protocol),
-        }
+    fn finish(mut self) -> Option<Value> {
+        drop(self.input);
+        latest_usage(&mut self.events, self.protocol, &mut self.start)
     }
 }
 
@@ -1156,9 +1131,7 @@ mod tests {
 
     #[test]
     fn a_messages_stream_reports_its_cumulative_usage() {
-        let headers =
-            HeaderMap::from_iter([(header::CONTENT_TYPE, HeaderValue::from_static(EVENT_STREAM))]);
-        let mut reader = UsageReader::new(&headers, SseProtocol::AnthropicMessages).unwrap();
+        let mut reader = UsageReader::new(SseProtocol::AnthropicMessages);
         let start = "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":7,\"output_tokens\":1}}}\n\n";
         let delta = "data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":5}}\n\n";
         assert_eq!(
@@ -1174,17 +1147,13 @@ mod tests {
 
     #[test]
     fn a_json_body_reports_its_usage_across_frames() {
-        let headers = HeaderMap::from_iter([(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("application/json"),
-        )]);
-        let mut reader = UsageReader::new(&headers, SseProtocol::OpenaiChat).unwrap();
-        for frame in [
-            &b"{\"data\":[[0.5]],\"us"[..],
-            b"age\":{\"total_tokens\":2}}",
-        ] {
-            assert_eq!(reader.read(Bytes::from_static(frame)), None);
-        }
-        assert_eq!(reader.finish(), Some(json!({"total_tokens": 2})));
+        let frames = [
+            Bytes::from_static(b"{\"data\":[[0.5]],\"us"),
+            Bytes::from_static(b"age\":{\"total_tokens\":2}}"),
+        ];
+        assert_eq!(
+            body_usage(Frames::new(&frames), SseProtocol::OpenaiChat),
+            Some(json!({"total_tokens": 2}))
+        );
     }
 }
