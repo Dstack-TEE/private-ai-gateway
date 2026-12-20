@@ -306,29 +306,33 @@ E2EE-Model: <model>
 E2EE-Path: /v1/chat/completions
 ```
 
-The gateway decrypts the request and checks the relay headers against it
-before anything reaches a model:
+The gateway decrypts the request and checks that the relay headers match
+what is sealed inside, before anything reaches a model:
 
-- `E2EE-Path` equals the sealed path, byte for byte.
-- `E2EE-Model` equals the decoded string value of the sealed `model` field
-  the endpoint routes and bills on: the JSON member, or the multipart form
-  field. A sealed request without a `model` is rejected.
+- `E2EE-Path` must equal the sealed path, byte for byte.
+- `E2EE-Model` must equal the sealed `model`: the field the endpoint routes
+  and bills on (a JSON member, or a multipart form field), compared after
+  decoding. A sealed request without a `model` is refused.
 
-So the relay knows what it forwards, and can apply its own policy from the
-relay headers: which models and endpoints its users may call, and what each
-costs.
+If either header differs, the gateway refuses the request. So the relay can
+trust the model and endpoint it sees, and decide from them which models and
+endpoints its users may call and what each costs.
 
-These checks run after the `Date` check and after the replica enters the
-request in its own record (§6). A refused relay request is used up on that
-replica, so it cannot be retried there with other relay headers.
+The gateway makes these checks after the `Date` check and after the replica
+enters the request in its own record (§6). A relay therefore cannot retry a
+refused request on the same replica with different headers.
 
-A request carries at most one credential. The gateway rejects a request that
-has both an outer `Authorization` and a sealed one, an outer `Authorization`
-without both relay headers, and an outer `Authorization` on a non-chunked
-(`message/ohttp-req`) request. Relay headers without an outer `Authorization`
-are ignored: the request is an ordinary sealed request. A request refused
-before it decrypts gets the plain response of §4.3; everything after uses the
-stream of §5.2.
+Each request is paid for by one key: either the user's key, sealed inside, or
+the relay's key, in the outer `Authorization`. The gateway refuses a request
+that carries both keys, and a request with the relay's key but without both
+relay headers. Relay headers on a request without an outer `Authorization`
+are ignored, and the request is handled like any other sealed request.
+
+The relay must send the chunked form. A request with the relay's key in the
+non-chunked form (`message/ohttp-req`) gets a plain `400`. Like every refusal
+the gateway makes before it can decrypt a request, it is a plain response
+(§4.3). Once the gateway has decrypted a relay's request, it answers with the
+event stream of §5.2, refusals included.
 
 The relay adds its key only to inference requests. Other requests, such as
 fetching the attestation report (§2.2), it forwards as they are.
