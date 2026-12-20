@@ -17,9 +17,9 @@ use hpke::kem::{Kem as _, XWing};
 use hpke::{aead::AesGcm256, kdf::HkdfSha256, Deserializable, OpModeR};
 use ohttp::hpke::{Aead, Kdf, Kem};
 use ohttp::{KeyConfig, Server, SymmetricSuite};
+use sha2::{Digest, Sha256};
 
 const SEED: [u8; 32] = [0x05; 32];
-const KEY_ID: u8 = 0x2a;
 const REQUEST_LABEL: &[u8] = b"message/bhttp chunked request";
 const RESPONSE_LABEL: &[u8] = b"message/bhttp chunked response";
 
@@ -88,7 +88,10 @@ const DATE: Inner = Inner {
 
 fn main() {
     let suite = SymmetricSuite::new(Kdf::HkdfSha256, Aead::Aes256Gcm);
-    let config = KeyConfig::derive(KEY_ID, Kem::XWing, vec![suite], &SEED).unwrap();
+    // The OHTTP key identifier is the first byte of SHA-256 of the public key (§2.1).
+    let derive = |key_id| KeyConfig::derive(key_id, Kem::XWing, vec![suite], &SEED).unwrap();
+    let key_id = Sha256::digest(derive(0).encoded_public_key().unwrap())[0];
+    let config = derive(key_id);
     let key_config = config.encode().unwrap();
     let key_list = KeyConfig::encode_list(&[&config]).unwrap();
     assert_eq!(&key_list[2..], &key_config[..]);
@@ -125,6 +128,7 @@ fn main() {
     let mut doc = String::new();
     write_doc(
         &mut doc,
+        key_id,
         &key_config,
         &request,
         &sealed,
@@ -255,6 +259,7 @@ fn block(out: &mut String, name: &str, text: &str) -> std::fmt::Result {
 
 fn write_doc(
     out: &mut String,
+    key_id: u8,
     key_config: &[u8],
     request: &[u8],
     sealed: &[u8],
@@ -265,7 +270,7 @@ fn write_doc(
     write!(out, "## 1. Key configuration\n\n")?;
     write!(
         out,
-        "| Input | Value |\n| --- | --- |\n| X-Wing `DeriveKeyPair` seed | 32 × `0x05` |\n| OHTTP key identifier | `0x2a` |\n| Suite | KEM `0x647a`, KDF `0x0001`, AEAD `0x0002` |\n\n"
+        "| Input | Value |\n| --- | --- |\n| X-Wing `DeriveKeyPair` seed | 32 × `0x05` |\n| OHTTP key identifier | `0x{key_id:02x}`, the first byte of SHA-256 of the public key |\n| Suite | KEM `0x647a`, KDF `0x0001`, AEAD `0x0002` |\n\n"
     )?;
     write!(
         out,
