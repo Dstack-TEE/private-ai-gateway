@@ -31,7 +31,7 @@ use super::backend::generate_request_id;
 use super::rejected_body::discard_before_reply;
 use super::util::{has_e2ee_headers, normalize_host_domain, request_host_domain};
 use super::{is_inference_route, stamp_aci_headers, AppState, RequestId, MAX_REQUEST_BODY_BYTES};
-use crate::aci::ohttp::{OhttpGatewayKey, OHTTP_REQUEST_HEADER_LEN};
+use crate::aci::ohttp::{OhttpGatewayKey, OHTTP_ENC_LEN, OHTTP_REQUEST_HEADER_LEN};
 use crate::aggregator::service::{AciService, OhttpDateOutsideWindow};
 use crate::endpoint::Endpoint;
 use crate::middleware::errors::{error_response, error_type, replay_detected, Surface};
@@ -51,8 +51,6 @@ const REQUEST: &str = "message/ohttp-req";
 const RESPONSE: &str = "message/ohttp-res";
 const KEYS: &str = "application/ohttp-keys";
 const PROBLEM_JSON: &str = "application/problem+json";
-const PROBLEM_OHTTP_KEY: &str = "https://iana.org/assignments/http-problem-types#ohttp-key";
-const PROBLEM_DATE: &str = "https://iana.org/assignments/http-problem-types#date";
 const EVENT_STREAM: &str = "text/event-stream";
 
 /// The relay headers of a relay that holds the API key (§5.1).
@@ -117,7 +115,6 @@ struct OhttpGateway {
     api: Router,
     server: ohttp::Server,
     request_header: [u8; OHTTP_REQUEST_HEADER_LEN],
-    enc_len: usize,
     key_list: Bytes,
 }
 
@@ -135,7 +132,6 @@ pub(super) fn router(key: &OhttpGatewayKey, state: &AppState, api: Router) -> Ro
         api,
         server: key.server(),
         request_header: key.request_header(),
-        enc_len: key.enc_len(),
         key_list: key_list.into(),
     };
     Router::new()
@@ -217,23 +213,16 @@ struct RelayCredential {
 
 impl Relayed {
     fn from_headers(headers: &HeaderMap) -> Self {
-        let single = |name: HeaderName| {
-            let mut values = headers.get_all(name).iter();
-            match (values.next(), values.next()) {
-                (Some(value), None) => Some(value.clone()),
-                _ => None,
-            }
-        };
         let request_id = generate_request_id();
         let credential = match (
-            single(header::AUTHORIZATION),
-            single(E2EE_MODEL),
-            single(E2EE_PATH),
+            single_value(headers, header::AUTHORIZATION),
+            single_value(headers, E2EE_MODEL),
+            single_value(headers, E2EE_PATH),
         ) {
             (Some(authorization), Some(model), Some(path)) => Some(RelayCredential {
-                authorization,
-                path,
-                relay: Relay::new(model),
+                authorization: authorization.clone(),
+                path: path.clone(),
+                relay: Relay::new(model.clone()),
             }),
             _ => None,
         };
@@ -252,9 +241,21 @@ fn request_form(headers: &HeaderMap) -> Option<Form> {
     }
 }
 
-/// The RFC 9458 `ohttp-key` problem: the request is not sealed to the gateway key.
-fn ohttp_key_problem() -> Response {
-    let body = json!({ "type": PROBLEM_OHTTP_KEY, "title": "key not accepted" });
+/// The value of a field that appears exactly once.
+fn single_value(headers: &HeaderMap, name: HeaderName) -> Option<&HeaderValue> {
+    let mut values = headers.get_all(name).iter();
+    match (values.next(), values.next()) {
+        (Some(value), None) => Some(value),
+        _ => None,
+    }
+}
+
+/// An RFC 9458 problem of `problem_type`, an IANA HTTP problem type name.
+fn problem(problem_type: &str, title: &str) -> Response {
+    let body = json!({
+        "type": format!("https://iana.org/assignments/http-problem-types#{problem_type}"),
+        "title": title,
+    });
     (
         StatusCode::BAD_REQUEST,
         [(header::CONTENT_TYPE, PROBLEM_JSON)],
@@ -263,9 +264,14 @@ fn ohttp_key_problem() -> Response {
         .into_response()
 }
 
+/// The `ohttp-key` problem: the request is not sealed to the gateway key.
+fn ohttp_key_problem() -> Response {
+    problem("ohttp-key", "key not accepted")
+}
+
 /// Replay id: SHA-256 of the key identifier and the request's HPKE `enc`.
-fn replay_id(gateway: &OhttpGateway, sealed: &[u8]) -> [u8; 32] {
-    let enc = &sealed[OHTTP_REQUEST_HEADER_LEN..OHTTP_REQUEST_HEADER_LEN + gateway.enc_len];
+fn replay_id(sealed: &[u8]) -> [u8; 32] {
+    let enc = &sealed[OHTTP_REQUEST_HEADER_LEN..OHTTP_REQUEST_HEADER_LEN + OHTTP_ENC_LEN];
     let mut hash = Sha256::new();
     hash.update([sealed[0]]);
     hash.update(enc);
@@ -289,7 +295,7 @@ async fn serve_chunked(
     let Ok(writer) = request.response(sink.clone()) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let replay_id = replay_id(&gateway, &sealed);
+    let replay_id = replay_id(&sealed);
     if let Some(relayed) = relayed {
         let request_id = relayed.request_id.clone();
         let credential = relayed.credential.as_ref();
@@ -335,7 +341,7 @@ fn serve_whole(gateway: Arc<OhttpGateway>, host: Option<String>, sealed: Bytes) 
     let Ok((plain, sealer)) = gateway.server.decapsulate(&sealed) else {
         return ohttp_key_problem();
     };
-    let replay_id = replay_id(&gateway, &sealed);
+    let replay_id = replay_id(&sealed);
     let response = async move { gateway.open(host.as_deref(), plain, replay_id, None).await };
     (
         [(header::CONTENT_TYPE, RESPONSE)],
@@ -815,18 +821,10 @@ impl OhttpGateway {
 
     /// The RFC 9458 `date` problem, with the service's `Date`.
     fn date_problem(&self, request_id: &str, err: OhttpDateOutsideWindow) -> Response {
-        let body = json!({
-            "type": PROBLEM_DATE,
-            "title": "date field value outside of acceptable range",
-        });
         let now = httpdate::fmt_http_date(UNIX_EPOCH + Duration::from_secs(err.now));
         let response = (
-            StatusCode::BAD_REQUEST,
-            [
-                (header::CONTENT_TYPE, PROBLEM_JSON),
-                (header::DATE, now.as_str()),
-            ],
-            body.to_string(),
+            [(header::DATE, now)],
+            problem("date", "date field value outside of acceptable range"),
         )
             .into_response();
         self.refusal(
@@ -891,16 +889,11 @@ fn inner_request(
         return Err("a sealed request cannot carry earlier E2EE headers \
              (X-E2EE-*, X-Client-Pub-Key, X-Model-Pub-Key, X-Signing-Algo)");
     }
-    let mut date_values = fields.get_all(header::DATE).iter();
-    let date = match (date_values.next(), date_values.next()) {
-        (Some(value), None) => value
-            .to_str()
-            .ok()
-            .and_then(|value| httpdate::parse_http_date(value).ok())
-            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-            .map(|since| since.as_secs()),
-        _ => None,
-    };
+    let date = single_value(&fields, header::DATE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| httpdate::parse_http_date(value).ok())
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|since| since.as_secs());
     // Connection-specific fields, framing and `Host` come from the gateway.
     let nominated: Vec<HeaderName> = fields
         .get_all(header::CONNECTION)
