@@ -45,7 +45,7 @@ export function createRelay({ gateway, apiKey, users, models, upstream, onUsage 
         if (user === undefined) return reply(res, 401);
         if (!models.has(model)) return reply(res, 403);
         Object.assign(headers, { authorization: `Bearer ${apiKey}`, 'e2ee-model': model, 'e2ee-path': path });
-        meter = usageMeter((usage, error) => onUsage({ user, model, path, usage, error }));
+        meter = usageMeter((usage, error, final) => onUsage({ user, model, path, usage, error, final }));
       }
       // The sealed body is forwarded untouched.
       const body = Buffer.concat(await req.toArray());
@@ -70,31 +70,45 @@ async function relay(res, response, meter) {
   }
   res.writeHead(response.status, headers);
   res.flushHeaders();
-  for await (const chunk of response.body ?? []) {
-    meter?.(chunk);
-    res.write(chunk);
+  try {
+    for await (const chunk of response.body ?? []) {
+      meter?.read(chunk);
+      res.write(chunk);
+    }
+    res.end();
+  } finally {
+    meter?.end();
   }
-  res.end();
 }
 
-/** Reads the §5.2 events: reports the latest usage and any error class at the final event. */
+/**
+ * Reads the §5.2 events and, when the stream ends, reports the latest usage,
+ * which is what the service bills, any error class, and whether the stream
+ * reached its `final` event. A stream that ends without it has failed.
+ */
 function usageMeter(report) {
   const decoder = new TextDecoder();
   let text = '';
   let usage;
   let error;
-  return (chunk) => {
-    text += decoder.decode(chunk, { stream: true });
-    const events = text.split('\n\n');
-    text = events.pop();
-    for (const event of events) {
-      const data = event.split('\n').filter((line) => line.startsWith('data:')).map((line) => line.slice(5)).join('\n');
-      if (!data) continue;
-      const parsed = JSON.parse(data);
-      usage = parsed.usage ?? usage;
-      error = parsed.error ?? error;
-      if (parsed.final) report(usage, error);
-    }
+  let final = false;
+  return {
+    read(chunk) {
+      text += decoder.decode(chunk, { stream: true });
+      const events = text.split('\n\n');
+      text = events.pop();
+      for (const event of events) {
+        const data = event.split('\n').filter((line) => line.startsWith('data:')).map((line) => line.slice(5)).join('\n');
+        if (!data) continue;
+        const parsed = JSON.parse(data);
+        usage = parsed.usage ?? usage;
+        error = parsed.error ?? error;
+        final ||= parsed.final === true;
+      }
+    },
+    end() {
+      report(usage, error, final);
+    },
   };
 }
 
