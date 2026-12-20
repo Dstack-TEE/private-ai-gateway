@@ -6,10 +6,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { AEAD_AES_256_GCM, KDF_HKDF_SHA256 } from 'hpke';
 import { parseFramedChunk } from 'ohttp-ts';
 import { fromHex, toHex } from '../src/index.js';
 import { OhttpError } from '../src/ohttp.js';
-import { concat, encodeRequest, gatewayKey, openResponse, parseKeyList, relayChunks } from '../src/ohttp/wire.js';
+import { concat, encodeRequest, openResponse, parseKeyList, relayChunks } from '../src/ohttp/wire.js';
 
 const doc = readFileSync(new URL('../../../../spec/ohttp-e2ee-test-vectors.md', import.meta.url), 'utf8');
 const blocks = new Map(
@@ -37,11 +38,35 @@ function stream(bytes: Uint8Array, size = 7): ReadableStream<Uint8Array> {
   });
 }
 
-const open = (bytes: Uint8Array) => openResponse(secret, requestEnc, stream(bytes), () => false);
+/**
+ * The response keys from the exported secret, written out from RFC 9458 §4.4
+ * and chunked OHTTP §6.2 rather than taken from the client's HPKE context.
+ */
+const fromSecret = {
+  async createResponseContext(responseNonce: Uint8Array) {
+    const kdf = KDF_HKDF_SHA256();
+    const aead = AEAD_AES_256_GCM();
+    const prk = await kdf.Extract(concat([requestEnc, responseNonce]), secret);
+    const key = await kdf.Expand(prk, enc.encode('key'), aead.Nk);
+    const baseNonce = await kdf.Expand(prk, enc.encode('nonce'), aead.Nn);
+    let counter = 0;
+    const openChunk = (ciphertext: Uint8Array, aad: Uint8Array) => {
+      const nonce = baseNonce.slice();
+      for (let i = nonce.length - 1, c = counter++; c > 0; i--, c = Math.floor(c / 256)) nonce[i]! ^= c & 0xff;
+      return aead.Open(key, nonce, aad, ciphertext) as Promise<Uint8Array<ArrayBuffer>>;
+    };
+    return {
+      openChunk: (ciphertext: Uint8Array) => openChunk(ciphertext, new Uint8Array()),
+      openFinalChunk: (ciphertext: Uint8Array) => openChunk(ciphertext, enc.encode('final')),
+    };
+  },
+};
+
+const open = (bytes: Uint8Array) => openResponse(fromSecret, stream(bytes));
 
 test('ohttp vectors: the client reads the key configuration and encodes the request to the same Binary HTTP', () => {
   const listed = parseKeyList(concat([fromHex('04c9'), hex('key_config')]));
-  assert.deepEqual(listed.map((key) => key.hex), [gatewayKey(hex('key_config')).hex]);
+  assert.deepEqual(listed.map((key) => key.hex), [toHex(hex('key_config'))]);
   const encoded = encodeRequest({
     method: 'POST',
     authority: 'api.example.com',

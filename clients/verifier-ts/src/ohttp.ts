@@ -6,13 +6,7 @@
  */
 
 export { createOhttpFetch } from './ohttp/client.js';
-export type {
-  ConfirmedGatewayKey,
-  OhttpAttestationOptions,
-  OhttpClient,
-  OhttpFetchOptions,
-  OhttpRelayOptions,
-} from './ohttp/client.js';
+export type { ConfirmedGatewayKey, OhttpClient, OhttpFetchOptions, OhttpRelayOptions } from './ohttp/client.js';
 export { OhttpError } from './ohttp/errors.js';
 export type { OhttpErrorCode } from './ohttp/errors.js';
 export { OHTTP_KEY_ALGO } from './ohttp/algo.js';

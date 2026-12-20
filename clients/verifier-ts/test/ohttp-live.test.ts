@@ -9,9 +9,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { createOhttpFetch, OhttpError } from '../src/ohttp.js';
+import { OhttpError } from '../src/ohttp.js';
 import type { OhttpFetchOptions } from '../src/ohttp.js';
-import { bindingOnly } from './ohttp-gateway.js';
+import { bindingOnlyClient } from './ohttp-gateway.js';
 
 const GATEWAY = process.env.OHTTP_GATEWAY_URL;
 const skip = GATEWAY ? false : 'set OHTTP_GATEWAY_URL to run against a gateway';
@@ -22,7 +22,7 @@ const chat = (stream = false) => ({
 });
 
 function client(options: Partial<OhttpFetchOptions> = {}) {
-  return createOhttpFetch({ gateway: GATEWAY!, attestation: bindingOnly, ...options });
+  return bindingOnlyClient({ gateway: GATEWAY!, ...options });
 }
 
 async function rejects(promise: Promise<unknown>, code: OhttpError['code']): Promise<void> {
@@ -71,8 +71,6 @@ test('live: through the reference relay that holds the API key', { skip }, async
       gateway: GATEWAY,
       apiKey: 'relay-key',
       users: new Map([['user-token', 'alice']]),
-      models: new Set(['tee/model']),
-      upstream: fetch,
       onUsage: (entry: Record<string, unknown>) => billed.push(entry),
     }),
   );
@@ -93,7 +91,7 @@ test('live: through the reference relay that holds the API key', { skip }, async
       ],
     );
     const stranger = client({ relay: { origin, holdsApiKey: true } });
-    await rejects(stranger.fetch(`${GATEWAY}/v1/chat/completions`, { ...chat(), headers: { 'content-type': 'application/json' } }), 'relay');
+    await rejects(stranger.fetch(`${GATEWAY}/v1/chat/completions`, { ...chat(), headers: { 'content-type': 'application/json' } }), 'refused');
   } finally {
     relay.close();
   }

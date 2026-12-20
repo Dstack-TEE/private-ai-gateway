@@ -4,37 +4,21 @@
  */
 
 import { DEFAULT_ARTIFACT_TIMEOUT_MS, readAciJson } from '../attestation-http.js';
-import { fromHex, toHex } from '../crypto.js';
+import { toHex } from '../crypto.js';
 import { reportTranscript, type ReportTranscript } from '../transcript.js';
 import type { AttestationReport, WorkloadKeyset } from '../types.js';
 import { OHTTP_KEY_ALGO } from './algo.js';
 import { OhttpError } from './errors.js';
-import {
-  concat,
-  gatewayKey,
-  openResponse,
-  parseKeyList,
-  relayChunks,
-  sealAttestationRequest,
-  sealRequest,
-  type GatewayKey,
-  type InnerRequest,
-  type SealedRequest,
-} from './wire.js';
+import { concat, openResponse, parseKeyList, relayChunks, seal, type GatewayKey, type InnerRequest } from './wire.js';
 
 const GATEWAY_PATH = '/.well-known/ohttp-gateway';
-const CHUNKED_REQUEST = 'message/ohttp-chunked-req';
-const CHUNKED_RESPONSE = 'message/ohttp-chunked-res';
-const KEYS = 'application/ohttp-keys';
-const EVENT_STREAM = 'text/event-stream';
+/** Nothing that identifies the user travels with the outer request. */
+const OUTER_INIT = { credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error' } as const;
 const PROBLEM_JSON = 'application/problem+json';
 const KEY_PROBLEM = 'https://iana.org/assignments/http-problem-types#ohttp-key';
 const DATE_PROBLEM = 'https://iana.org/assignments/http-problem-types#date';
 /** The 300-second window plus one second for rounding (§7). */
 const CLOCK_BEHIND_MS = 301_000;
-const MAX_PLAIN_BYTES = 64 * 1024;
-/** Headers of earlier E2EE versions, which the gateway refuses inside the seal (§3.2), besides `X-E2EE-*`. */
-const EARLIER_E2EE_HEADERS = ['x-client-pub-key', 'x-model-pub-key', 'x-signing-algo'];
 /** Inference endpoints a relay's API key reaches (§3.3). */
 const RELAY_PATHS = new Set([
   '/v1/chat/completions',
@@ -54,19 +38,6 @@ const CACHE_SALT_PATHS = new Set(['/v1/chat/completions', '/v1/completions', '/v
 
 type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
-/** How the gateway's attestation report is verified (ACI §9.1). */
-export interface OhttpAttestationOptions {
-  /** Reviewed RTMR3-bound compose hashes. Required by the default verification. */
-  acceptedComposeHashes?: readonly string[];
-  /** PCCS base URL for quote collateral; defaults to the Phala PCCS. */
-  pccsUrl?: string;
-  /**
-   * Replace the default verification. Return the keyset the report attests
-   * for `nonce`, or throw. The key is confirmed only if that keyset lists it.
-   */
-  verify?: (report: AttestationReport, nonce: string) => Promise<WorkloadKeyset>;
-}
-
 /** A relay that serves `/.well-known/ohttp-gateway` on its own origin. */
 export interface OhttpRelayOptions {
   /** The relay's origin, e.g. `https://relay.example`. */
@@ -81,19 +52,9 @@ export interface OhttpRelayOptions {
 export interface OhttpFetchOptions {
   /** The attested service's origin, e.g. `https://api.example.com`. */
   gateway: string;
-  attestation: OhttpAttestationOptions;
+  /** Reviewed RTMR3-bound compose hashes of the gateway releases you accept. */
+  acceptedComposeHashes: readonly string[];
   relay?: OhttpRelayOptions;
-  /** Hex key configuration to use instead of fetching one. It is still confirmed. */
-  keyConfig?: string;
-  /** `cache_salt` behind a relay that holds the API key; random per client by default. */
-  cacheSalt?: string;
-  /**
-   * Return each response only once it has authenticated in full. By default
-   * a streamed body is released chunk by chunk, and a cut stream errors at
-   * its end, so do not act on a partial body, such as a tool call, before
-   * the stream completes.
-   */
-  holdUntilFinal?: boolean;
   /** The underlying `fetch`. Defaults to `globalThis.fetch`. */
   fetch?: FetchLike;
 }
@@ -103,8 +64,7 @@ export interface ConfirmedGatewayKey {
   /** Hex key configuration, as `workload_keyset.e2ee_public_keys` lists it. */
   keyConfig: string;
   keyset: WorkloadKeyset;
-  /** The §9.1 transcript, unless `attestation.verify` replaced it. */
-  transcript?: ReportTranscript;
+  transcript: ReportTranscript;
 }
 
 export interface OhttpClient {
@@ -114,156 +74,86 @@ export interface OhttpClient {
   confirm(): Promise<ConfirmedGatewayKey>;
 }
 
-type Hold = (status: number, headers: Headers) => boolean;
-/** Post one sealed request to the gateway, directly or through the relay, and open its response. */
-type Post = (sealed: SealedRequest, headers: Headers, init: RequestInit, hold: Hold) => Promise<Response | 'ohttp-key'>;
+/** Whether a transcript confirms the key it was run for. */
+export type Accept = (transcript: ReportTranscript) => boolean;
 
-/**
- * A gateway key confirmed through attestation (§2.2). Only
- * {@link ConfirmedKey.confirm} creates one, and only a confirmed key seals
- * an API request.
- */
-export class ConfirmedKey {
-  /** Makes the type nominal: an object of the same shape is not a ConfirmedKey. */
-  readonly #confirmed = true;
-
-  private constructor(
-    readonly key: GatewayKey,
-    readonly keyset: WorkloadKeyset,
-    readonly transcript: ReportTranscript | undefined,
-  ) {}
-
-  /**
-   * Seal the attestation request to `key` with no credential, verify the
-   * report for its nonce, and accept the key only if the report lists it.
-   */
-  static async confirm(
-    post: Post,
-    authority: string,
-    key: GatewayKey,
-    options: OhttpAttestationOptions,
-    signal: AbortSignal,
-  ): Promise<ConfirmedKey> {
-    const nonce = toHex(globalThis.crypto.getRandomValues(new Uint8Array(32)));
-    const headers = new Headers({ 'content-type': CHUNKED_REQUEST, incremental: '?1' });
-    const response = await send(
-      post,
-      (date) => sealAttestationRequest(key, authority, nonce, date),
-      headers,
-      { signal },
-      () => true,
-      // Not the client's clock: an answer under an unconfirmed key must not set it.
-      { offsetMs: 0 },
-    );
-    if (response === 'ohttp-key') throw new OhttpError('ohttp-key', 'the gateway refused the key it lists');
-    if (response.status !== 200) {
-      throw new OhttpError('attestation', `the attestation request failed: HTTP ${response.status}`);
-    }
-    const report = (await readAciJson(response)) as AttestationReport;
-    let keyset: WorkloadKeyset | undefined;
-    let transcript: ReportTranscript | undefined;
-    if (options.verify) {
-      keyset = await options.verify(report, nonce);
-    } else {
-      transcript = await reportTranscript(report, nonce, {
-        ...(options.acceptedComposeHashes ? { acceptedComposeHashes: options.acceptedComposeHashes } : {}),
-        ...(options.pccsUrl ? { pccsUrl: options.pccsUrl } : {}),
-        channel: { e2ee: OHTTP_KEY_ALGO, publicKey: key.hex },
-        online: true,
-      });
-      const passed = (id: string) => transcript?.lines.some((line) => line.id === id && line.status === 'pass');
-      if (!transcript.verdict.verified || !['id-2', 'id-4', 'id-6'].every(passed)) {
-        throw new OhttpError('attestation', `the gateway key is not confirmed: ${transcript.verdict.line}`);
-      }
-      keyset = transcript.verification.keyset;
-    }
-    if (!keyset) throw new OhttpError('attestation', 'the report verified no keyset');
-    const entries = Array.isArray(keyset.e2ee_public_keys) ? keyset.e2ee_public_keys : [];
-    if (!entries.some((entry) => entry?.algo === OHTTP_KEY_ALGO && entry.public_key.toLowerCase() === key.hex)) {
-      throw new OhttpError('attestation', 'the verified keyset does not list the gateway key');
-    }
-    if (!(typeof keyset.not_after === 'number' && keyset.not_after * 1000 > Date.now())) {
-      throw new OhttpError('attestation', 'the verified keyset has expired');
-    }
-    return new ConfirmedKey(key, keyset, transcript);
-  }
-}
+const passed = (transcript: ReportTranscript, id: string) =>
+  transcript.lines.some((line) => line.id === id && line.status === 'pass');
 
 /**
  * A client for an attested service's OHTTP gateway. Pass `fetch` to an
  * OpenAI-compatible SDK. The gateway key is confirmed through attestation
- * before anything sensitive is sealed to it, and is cached until the
- * keyset's `not_after`. There is no fallback to E2EE v2, v1, or plaintext.
+ * before anything sensitive is sealed to it, and is used until the keyset's
+ * `not_after`. There is no fallback to E2EE v2, v1, or plaintext.
  */
 export function createOhttpFetch(options: OhttpFetchOptions): OhttpClient {
+  // VERIFIED, with a fresh binding (id-2), an accepted release (id-4), and the key in the keyset (id-6).
+  return ohttpClient(options, (t) => t.verdict.verified && ['id-2', 'id-4', 'id-6'].every((id) => passed(t, id)));
+}
+
+/** {@link createOhttpFetch} with its own rule for which transcripts confirm a key. */
+export function ohttpClient(options: OhttpFetchOptions, accept: Accept): OhttpClient {
   const baseFetch: FetchLike = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
   const gateway = new URL(options.gateway);
   const relay = options.relay;
   const target = `${relay ? new URL(relay.origin).origin : gateway.origin}${GATEWAY_PATH}`;
-  const cacheSalt = options.cacheSalt ?? toHex(globalThis.crypto.getRandomValues(new Uint8Array(16)));
-  const fetchKeys = async (signal: AbortSignal): Promise<GatewayKey[]> => {
-    const response = await baseFetch(target, { signal, credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error' });
-    if (response.status !== 200 || mediaType(response.headers) !== KEYS) {
-      void response.body?.cancel().catch(() => {});
-      throw new OhttpError(relay ? 'relay' : 'ohttp-key', `the key configuration fetch failed: HTTP ${response.status}`);
-    }
-    return parseKeyList(await boundedBytes(response));
-  };
+  const cacheSalt = toHex(globalThis.crypto.getRandomValues(new Uint8Array(16)));
+
   // Plain refusals (§4.3) throw.
-  const post: Post = async (sealed, headers, init, hold) => {
-    const response = await baseFetch(target, {
-      ...init,
-      method: 'POST',
-      headers,
-      body: sealed.body as BufferSource,
-      credentials: 'omit',
-      referrerPolicy: 'no-referrer',
-      redirect: 'error',
-    });
+  const post = async (key: GatewayKey, inner: InnerRequest, outer: Headers, signal: AbortSignal): Promise<Response | 'ohttp-key'> => {
+    const { body, context } = await seal(key, inner);
+    const response = await baseFetch(target, { ...OUTER_INIT, method: 'POST', headers: outer, body, signal });
     const type = mediaType(response.headers);
-    if (response.status === 200 && response.body !== null) {
-      if (type === CHUNKED_RESPONSE) return openResponse(sealed.secret, sealed.enc, response.body, hold);
-      if (type === EVENT_STREAM && relay?.holdsApiKey) {
-        return openResponse(sealed.secret, sealed.enc, response.body.pipeThrough(relayChunks()), hold);
-      }
+    if (response.status === 200 && response.body) {
+      if (type === 'message/ohttp-chunked-res') return openResponse(context, response.body);
+      if (type === 'text/event-stream') return openResponse(context, response.body.pipeThrough(relayChunks()));
     }
-    const text = new TextDecoder().decode(await boundedBytes(response));
-    const status = response.status;
-    if (status === 400) {
-      if (type === PROBLEM_JSON && problemType(text) === KEY_PROBLEM) return 'ohttp-key';
-      throw new OhttpError('not-decrypted', 'the gateway could not decrypt the request', status);
-    }
-    if (status === 413) throw new OhttpError('too-large', 'the sealed request is too large', status);
-    if (status === 415) throw new OhttpError('media-type', 'the gateway refused the request media type', status);
-    throw new OhttpError(relay ? 'relay' : 'invalid-response', `the ${relay ? 'relay' : 'gateway'} answered HTTP ${status} ${type}`, status);
+    const text = await response.text();
+    if (response.status === 400 && type === PROBLEM_JSON && problemType(text) === KEY_PROBLEM) return 'ohttp-key';
+    throw new OhttpError('refused', `the ${relay ? 'relay' : 'gateway'} answered HTTP ${response.status} unsealed`, response.status);
   };
 
-  const clock = { offsetMs: 0 };
-  let current: Promise<ConfirmedKey> | undefined;
-  const confirmNew = (): Promise<ConfirmedKey> => {
-    const pending = (async () => {
-      // Shared by every waiting request, so bounded by its own timeout rather than one caller's signal.
-      const signal = AbortSignal.timeout(DEFAULT_ARTIFACT_TIMEOUT_MS);
-      const keys = options.keyConfig ? [gatewayKey(fromHex(options.keyConfig))] : await fetchKeys(signal);
-      const key = keys[0];
-      if (!key) throw new OhttpError('ohttp-key', 'the gateway lists no X-Wing key configuration');
-      return ConfirmedKey.confirm(post, gateway.host, key, options.attestation, signal);
-    })();
-    current = pending;
-    pending.catch(() => {
-      if (current === pending) current = undefined;
+  /** Seal the attestation request to `key` with no credential, and accept the key only if the report confirms it (§2.2). */
+  const confirmKey = async (): Promise<ConfirmedGatewayKey & { key: GatewayKey }> => {
+    // Shared by every waiting request, so bounded by its own timeout rather than one caller's signal.
+    const signal = AbortSignal.timeout(DEFAULT_ARTIFACT_TIMEOUT_MS);
+    const keys = await baseFetch(target, { ...OUTER_INIT, signal });
+    if (!keys.ok) throw new OhttpError('refused', `the key configuration fetch failed: HTTP ${keys.status}`, keys.status);
+    const [key] = parseKeyList(new Uint8Array(await keys.arrayBuffer()));
+    if (!key) throw new OhttpError('ohttp-key', 'the gateway lists no X-Wing key configuration');
+    const nonce = toHex(globalThis.crypto.getRandomValues(new Uint8Array(32)));
+    const path = `/v1/aci/attestation?nonce=${nonce}`;
+    const response = await send((date) =>
+      post(key, { method: 'GET', authority: gateway.host, path, headers: new Headers({ date }), body: new Uint8Array() }, outerHeaders(), signal),
+    );
+    if (response === 'ohttp-key') throw new OhttpError('ohttp-key', 'the gateway refused the key it lists');
+    if (response.status !== 200) throw new OhttpError('attestation', `the attestation request failed: HTTP ${response.status}`);
+    const transcript = await reportTranscript((await readAciJson(response)) as AttestationReport, nonce, {
+      acceptedComposeHashes: options.acceptedComposeHashes,
+      channel: { e2ee: OHTTP_KEY_ALGO, publicKey: key.hex },
+      online: true,
     });
-    return pending;
+    const keyset = transcript.verification.keyset;
+    if (!keyset || !accept(transcript)) {
+      throw new OhttpError('attestation', `the gateway key is not confirmed: ${transcript.verdict.line}`);
+    }
+    return { key, keyConfig: key.hex, keyset, transcript };
   };
-  const confirmed = async (): Promise<ConfirmedKey> => {
-    const key = await (current ?? confirmNew());
-    return key.keyset.not_after * 1000 > Date.now() ? key : confirmNew();
+
+  type Confirmed = Awaited<ReturnType<typeof confirmKey>>;
+  let current: Promise<Confirmed> | undefined;
+  const forget = (stale: Promise<Confirmed>) => {
+    if (current === stale) current = undefined;
   };
-  // After an `ohttp-key` problem: confirm again, unless another request already has.
-  const reconfirm = async (stale: ConfirmedKey): Promise<ConfirmedKey> => {
-    const pending = current;
-    const latest = pending ? await pending.catch(() => undefined) : undefined;
-    return latest && latest !== stale ? latest : confirmNew();
+  const confirmed = async (): Promise<{ pending: Promise<Confirmed>; confirmed: Confirmed }> => {
+    const pending = (current ??= confirmKey());
+    const value = await pending.catch((error: unknown) => {
+      forget(pending);
+      throw error;
+    });
+    if (value.keyset.not_after * 1000 > Date.now()) return { pending, confirmed: value };
+    forget(pending);
+    return confirmed();
   };
 
   const ohttpFetch: FetchLike = async (input, init) => {
@@ -272,77 +162,52 @@ export function createOhttpFetch(options: OhttpFetchOptions): OhttpClient {
     if (url.origin !== gateway.origin) {
       throw new OhttpError('unsupported-request', `${url.origin} is not the gateway ${gateway.origin}`);
     }
-    const prepared = await prepare(request, url, gateway.host, relay?.holdsApiKey === true, cacheSalt);
-    const outerInit: RequestInit = { ...init, signal: request.signal };
-    const hold: Hold = (status, headers) =>
-      options.holdUntilFinal === true || (status === 400 && mediaType(headers) === PROBLEM_JSON);
-    const key = await confirmed();
-    const response = await send(
-      post,
-      (date) => {
-        const headers = new Headers(prepared.inner.headers);
-        headers.set('date', date);
-        return sealRequest(key, { ...prepared.inner, headers });
-      },
-      prepared.outer,
-      outerInit,
-      hold,
-      clock,
-    );
+    const { inner, outer } = await prepare(request, url, gateway.host, relay?.holdsApiKey === true, cacheSalt);
+    const { pending, confirmed: { key } } = await confirmed();
+    const response = await send((date) => {
+      const headers = new Headers(inner.headers);
+      headers.set('date', date);
+      return post(key, { ...inner, headers }, outer, request.signal);
+    });
     if (response !== 'ohttp-key') return response;
     // §7: the problem is unsealed, so anyone on the path can fake it to make a
     // held-back request run twice. Never resend; confirm again for later requests.
-    reconfirm(key).catch(() => {});
+    forget(pending);
     throw new OhttpError('ohttp-key', 'the gateway refused the request key; the request may still run, so it was not resent');
   };
 
   return {
     fetch: ohttpFetch,
     async confirm() {
-      const key = await confirmed();
-      return {
-        keyConfig: key.key.hex,
-        keyset: key.keyset,
-        ...(key.transcript ? { transcript: key.transcript } : {}),
-      };
+      const { keyConfig, keyset, transcript } = (await confirmed()).confirmed;
+      return { keyConfig, keyset, transcript };
     },
   };
 }
 
 /**
- * Seal and post a request, applying the §7 date rule: re-seal once with the
- * gateway's `Date` only if it is more than 301 seconds ahead of the request's
- * own `Date` plus the time elapsed since sending it. Otherwise the request may
- * have run, or may still run, so it fails without a resend.
+ * Send a request under the §7 date rule: re-seal once, with the gateway's
+ * `Date`, only if that is more than 301 seconds ahead of the request's own
+ * `Date` plus the time since it was sent. Otherwise the request may have run,
+ * or may still run, so it fails without a resend.
  */
-async function send(
-  post: Post,
-  seal: (date: string) => Promise<SealedRequest>,
-  headers: Headers,
-  init: RequestInit,
-  hold: Hold,
-  /** Clock offset to the gateway, learned from its authenticated `date` problem. */
-  clock: { offsetMs: number },
-): Promise<Response | 'ohttp-key'> {
-  for (let dateRetried = false; ; dateRetried = true) {
-    const sentMs = Math.floor((Date.now() + clock.offsetMs) / 1000) * 1000;
-    const sealed = await seal(new Date(sentMs).toUTCString());
+async function send(post: (date: string) => Promise<Response | 'ohttp-key'>): Promise<Response | 'ohttp-key'> {
+  for (let dateMs = Date.now(), retried = false; ; retried = true) {
+    const sentMs = Math.floor(dateMs / 1000) * 1000;
     const started = performance.now();
-    const response = await post(sealed, headers, init, hold);
-    if (response === 'ohttp-key' || !(await isDateProblem(response))) return response;
-    const serverMs = Date.parse(response.headers.get('date') ?? '');
-    if (Number.isNaN(serverMs)) throw new OhttpError('date', 'the date problem carries no readable Date');
-    clock.offsetMs = serverMs - Date.now();
-    const clientMs = sentMs + (performance.now() - started);
-    if (dateRetried || serverMs - clientMs <= CLOCK_BEHIND_MS) {
+    const response = await post(new Date(sentMs).toUTCString());
+    // Reading the problem in full authenticates the whole response, `Date` included.
+    if (response === 'ohttp-key' || response.status !== 400 || mediaType(response.headers) !== PROBLEM_JSON) return response;
+    if (problemType(await response.clone().text()) !== DATE_PROBLEM) return response;
+    dateMs = Date.parse(response.headers.get('date') ?? '');
+    if (retried || !(dateMs - (sentMs + performance.now() - started) > CLOCK_BEHIND_MS)) {
       throw new OhttpError('date', 'the gateway refused the request Date; the request may still run, so it was not resent');
     }
   }
 }
 
-async function isDateProblem(response: Response): Promise<boolean> {
-  if (response.status !== 400 || mediaType(response.headers) !== PROBLEM_JSON) return false;
-  return problemType(await response.clone().text()) === DATE_PROBLEM;
+function outerHeaders(): Headers {
+  return new Headers({ 'content-type': 'message/ohttp-chunked-req', incremental: '?1' });
 }
 
 /** The API request as fields, and the outer headers that carry it (§3, §5.1). */
@@ -355,10 +220,7 @@ async function prepare(
 ): Promise<{ inner: InnerRequest; outer: Headers }> {
   let body: Uint8Array = new Uint8Array(await request.arrayBuffer());
   const headers = new Headers(request.headers);
-  for (const name of Array.from(headers.keys())) {
-    if (name.startsWith('x-e2ee-') || EARLIER_E2EE_HEADERS.includes(name)) headers.delete(name);
-  }
-  const outer = new Headers({ 'content-type': CHUNKED_REQUEST, incremental: '?1' });
+  const outer = outerHeaders();
   if (relayHoldsKey) {
     const credential = headers.get('authorization');
     headers.delete('authorization');
@@ -385,11 +247,7 @@ async function modelOf(
   let model: unknown;
   let json: Record<string, unknown> | undefined;
   if (type === 'application/json') {
-    try {
-      json = JSON.parse(new TextDecoder().decode(body)) as Record<string, unknown>;
-    } catch {
-      throw new OhttpError('unsupported-request', 'the request body is not JSON');
-    }
+    json = JSON.parse(new TextDecoder().decode(body)) as Record<string, unknown>;
     model = json?.model;
   } else if (type === 'multipart/form-data' && contentType) {
     const form = await new Response(body as BufferSource, { headers: { 'content-type': contentType } }).formData();
@@ -420,22 +278,4 @@ function problemType(text: string): unknown {
 
 function mediaType(headers: Headers): string {
   return (headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
-}
-
-/** A plain (unsealed) body, read up to 64 KiB. */
-async function boundedBytes(response: Response): Promise<Uint8Array> {
-  const reader = response.body?.getReader();
-  const parts: Uint8Array[] = [];
-  let size = 0;
-  while (reader) {
-    const next = await reader.read();
-    if (next.done) break;
-    size += next.value.length;
-    if (size > MAX_PLAIN_BYTES) {
-      void reader.cancel().catch(() => {});
-      throw new OhttpError('invalid-response', 'an unsealed response body is too large', response.status);
-    }
-    parts.push(next.value);
-  }
-  return concat(parts);
 }

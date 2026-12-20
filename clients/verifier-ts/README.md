@@ -143,7 +143,7 @@ import { createOhttpFetch } from '@phala/aci-verifier/ohttp';
 
 const ohttp = createOhttpFetch({
   gateway: 'https://api.example.com',
-  attestation: { acceptedComposeHashes: ['<reviewed sha256(app_compose)>'] },
+  acceptedComposeHashes: ['<reviewed sha256(app_compose)>'],
 });
 const client = new OpenAI({ baseURL: 'https://api.example.com/v1', apiKey, fetch: ohttp.fetch });
 ```
@@ -153,16 +153,14 @@ It runs in Node, Bun, and browser bundlers. A page without a bundler imports
 
 Behind a relay, add `relay: { origin: 'https://relay.example' }`. If the relay
 holds the API key, add `holdsApiKey: true` and use your relay credential as
-`apiKey`: it goes to the relay outside the seal, the relay sees each
-inference request's model and endpoint, and the client sets a private
-`cache_salt` (one per client unless you pass `cacheSalt`).
+`apiKey`: it goes to the relay outside the seal, and the relay sees each
+inference request's model and endpoint.
 [`examples/ohttp-relay.mjs`](examples/ohttp-relay.mjs) is a reference relay.
 
-Streamed responses are released chunk by chunk as each chunk authenticates.
-A stream cut before its final chunk errors with `incomplete`, so do not act
-on a partial response, such as a tool call, before the stream ends; or pass
-`holdUntilFinal: true` to get each response only once it has authenticated
-in full. Failures throw `OhttpError` with a `code`.
+A streamed body is released chunk by chunk as each chunk authenticates. A
+stream cut before its final chunk errors with `incomplete`, so do not act on
+a partial response, such as a tool call, before the stream ends. Failures
+throw `OhttpError` with a `code`.
 
 ### Runtime SDK and agent frameworks
 
