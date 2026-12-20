@@ -17,6 +17,8 @@ const KEM: Kem = Kem::XWing;
 const SUITE: SymmetricSuite = SymmetricSuite::new(Kdf::HkdfSha256, Aead::Aes256Gcm);
 /// Key identifier, KEM, KDF and AEAD: the header every sealed request starts with.
 pub const OHTTP_REQUEST_HEADER_LEN: usize = 7;
+/// Length of the X-Wing encapsulated key (`enc`) that follows the header.
+pub const OHTTP_ENC_LEN: usize = 1120;
 
 /// A gateway key derived from a 32-byte seed, with its keyset entry.
 pub struct OhttpGatewayKey {
@@ -83,11 +85,6 @@ impl OhttpGatewayKey {
         header
     }
 
-    /// Length of the HPKE encapsulated key (`enc`) that follows the header.
-    pub fn enc_len(&self) -> usize {
-        KEM.n_enc()
-    }
-
     /// The decapsulating server for this key.
     pub fn server(&self) -> Server {
         self.server.clone()
@@ -108,6 +105,7 @@ mod tests {
         assert_eq!(config[..3], [id, 0x64, 0x7a]);
         assert_eq!(config[1219..], [0x00, 0x04, 0x00, 0x01, 0x00, 0x02]);
         assert_eq!(key.request_header(), [id, 0x64, 0x7a, 0, 1, 0, 2]);
+        assert_eq!(KEM.n_enc(), OHTTP_ENC_LEN);
         // Derivation is deterministic, so every replica serves the same key.
         let again = OhttpGatewayKey::derive("k", &[7; 32]).unwrap();
         assert_eq!(again.encoded_config(), config);

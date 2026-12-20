@@ -2614,6 +2614,7 @@ async fn chutes_responses_route_decodes_and_bills_the_responses_protocol() {
                 stream: true,
                 tee_only: false,
                 seen_request: None,
+                relay: None,
             },
         )
         .await;

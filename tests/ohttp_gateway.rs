@@ -17,6 +17,7 @@ use axum::{
     http::{Request, StatusCode},
     routing, Json, Router,
 };
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use futures_util::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use futures_util::{StreamExt, TryStreamExt};
 use private_ai_gateway::aci::ohttp::OHTTP_KEY_ALGO;
@@ -49,12 +50,28 @@ const GATEWAY: &str = "/.well-known/ohttp-gateway";
 const CHUNKED: &str = "message/ohttp-chunked-req";
 const WHOLE: &str = "message/ohttp-req";
 const CHAT: &[u8] = br#"{"id":"chat-1","object":"chat.completion","choices":[]}"#;
-const FIRST_EVENT: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"first\"}}]}\n\n";
-const LAST_EVENTS: &str =
-    "data: {\"choices\":[{\"delta\":{\"content\":\"last\"}}]}\n\ndata: [DONE]\n\n";
+const EMBEDDING: &[u8] = br#"{"object":"list","model":"tee/model","data":[{"object":"embedding","index":0,"embedding":[0.5]}],"usage":{"prompt_tokens":2,"total_tokens":2}}"#;
+
+/// A chat stream event carrying the usage so far.
+fn stream_event(content: &str, completion_tokens: u64) -> Bytes {
+    let event = json!({
+        "id": "chat-1",
+        "object": "chat.completion.chunk",
+        "created": 1_700_000_000,
+        "model": "tee/model",
+        "choices": [{"index": 0, "delta": {"content": content}, "finish_reason": null}],
+        "usage": {
+            "prompt_tokens": 3,
+            "completion_tokens": completion_tokens,
+            "total_tokens": 3 + completion_tokens
+        }
+    });
+    Bytes::from(format!("data: {event}\n\n"))
+}
 
 /// Routes `tee/*` models to an attested upstream and anything else to a
-/// non-TEE one; streams hold their second event until released.
+/// non-TEE one. `tee/error` is refused; `tee/broken` streams one event and
+/// then fails; other streams hold their second event until released.
 struct Upstream {
     received: Arc<Mutex<Vec<Value>>>,
     release: Arc<Notify>,
@@ -83,19 +100,36 @@ impl UpstreamBackend for Upstream {
     fn response_protocol(
         &self,
         _req: &PreparedUpstreamRequest,
-        _operation: Endpoint,
+        operation: Endpoint,
     ) -> Option<SseProtocol> {
-        None
+        matches!(operation, Endpoint::ChatComplete | Endpoint::Complete)
+            .then_some(SseProtocol::OpenaiChat)
     }
     async fn forward(&self, req: UpstreamRequest) -> Result<UpstreamResponse, UpstreamError> {
-        self.received
-            .lock()
-            .unwrap()
-            .push(serde_json::from_slice(&req.body).unwrap());
+        let body: Value = serde_json::from_slice(&req.body).unwrap();
+        // `tee/slow` answers only once released.
+        if body["model"] == "tee/slow" {
+            self.release.notified().await;
+        }
+        let (status, answer, content_type) = if body["model"] == "tee/error" {
+            (
+                400,
+                &br#"{"error":{"message":"bad input","type":"invalid_request_error","code":null}}"#
+                    [..],
+                "application/json",
+            )
+        } else {
+            match req.path.as_deref() {
+                Some("/v1/embeddings") => (200, EMBEDDING, "application/json"),
+                Some("/v1/audio/speech") => (200, &b"audio"[..], "audio/wav"),
+                _ => (200, CHAT, "application/json"),
+            }
+        };
+        self.received.lock().unwrap().push(body);
         Ok(UpstreamResponse {
-            status_code: 200,
-            body: CHAT.to_vec(),
-            headers: HashMap::from([("content-type".to_string(), "application/json".to_string())]),
+            status_code: status,
+            body: answer.to_vec(),
+            headers: HashMap::from([("content-type".to_string(), content_type.to_string())]),
             served_instance_id: None,
             response_attestation: None,
         })
@@ -111,21 +145,27 @@ impl UpstreamBackend for Upstream {
         &self,
         req: UpstreamRequest,
     ) -> Result<UpstreamStreamResponse, UpstreamError> {
-        self.received
-            .lock()
-            .unwrap()
-            .push(serde_json::from_slice(&req.body).unwrap());
-        let release = self.release.clone();
-        let body =
-            futures_util::stream::once(async { Ok(Bytes::from_static(FIRST_EVENT.as_bytes())) })
-                .chain(futures_util::stream::once(async move {
+        let request: Value = serde_json::from_slice(&req.body).unwrap();
+        let first = futures_util::stream::once(async { Ok(stream_event("first", 1)) });
+        let body: private_ai_gateway::aci::upstream::UpstreamBodyStream =
+            if request["model"] == "tee/broken" {
+                Box::pin(first.chain(futures_util::stream::once(async {
+                    Err(UpstreamError::Transport("connection reset".into()))
+                })))
+            } else {
+                let release = self.release.clone();
+                Box::pin(first.chain(futures_util::stream::once(async move {
                     release.notified().await;
-                    Ok(Bytes::from_static(LAST_EVENTS.as_bytes()))
-                }));
+                    let mut rest = stream_event("last", 2).to_vec();
+                    rest.extend_from_slice(b"data: [DONE]\n\n");
+                    Ok(Bytes::from(rest))
+                })))
+            };
+        self.received.lock().unwrap().push(request);
         Ok(UpstreamStreamResponse {
             status_code: 200,
             headers: HashMap::from([("content-type".to_string(), "text/event-stream".to_string())]),
-            body: Box::pin(body),
+            body,
             served_instance_id: None,
         })
     }
@@ -167,23 +207,28 @@ struct Harness {
 fn service() -> (Arc<AciService>, Arc<Mutex<Vec<Value>>>, Arc<Notify>) {
     let received = Arc::new(Mutex::new(Vec::new()));
     let release = Arc::new(Notify::new());
+    let upstream = Upstream {
+        received: received.clone(),
+        release: release.clone(),
+    };
+    (service_with(Arc::new(upstream)), received, release)
+}
+
+fn service_with(upstream: Arc<dyn UpstreamBackend>) -> Arc<AciService> {
     let mut config = AciServiceConfig::for_test();
     config.service_capabilities.supported_e2ee_versions =
         vec!["2".to_string(), "2.1".to_string(), "3".to_string()];
     let service = AciService::new_with_upstream_verifier(
         Arc::new(StaticKeyProvider::default()),
         Arc::new(StubQuoter::default()),
-        Arc::new(Upstream {
-            received: received.clone(),
-            release: release.clone(),
-        }),
+        upstream,
         Arc::new(Verifier),
         Arc::new(InMemoryReceiptStore::default()),
         config,
         Arc::new(FixedClock(NOW)),
     )
     .unwrap();
-    (Arc::new(service), received, release)
+    Arc::new(service)
 }
 
 fn harness() -> Harness {
@@ -236,15 +281,31 @@ async fn harness_with_control(seen_status: u16, pre_status: u16) -> (Harness, Co
         )
         .route("/consult/post", routing::post(|| async { StatusCode::OK }))
         .with_state(log.clone());
+    (middleware_harness(serve_control(control).await), log)
+}
+
+/// Serve `control` as a control plane; returns its URL.
+async fn serve_control(control: Router) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let control_url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, control).await.unwrap() });
-    (middleware_harness(control_url), log)
+    control_url
 }
 
 /// A middleware-mode router whose control plane is at `control_url`.
 fn middleware_harness(control_url: String) -> Harness {
     let (service, received, release) = service();
+    Harness {
+        app: middleware_router(service.clone(), control_url),
+        service,
+        received,
+        release,
+    }
+}
+
+/// A middleware-mode router for `service`, whose control plane is at
+/// `control_url`.
+fn middleware_router(service: Arc<AciService>, control_url: String) -> Router {
     let directory = tempfile::tempdir().unwrap();
     let manager = Arc::new(
         UpstreamConfigManager::load(directory.path().join("upstreams.json"), runtime_options())
@@ -264,18 +325,7 @@ fn middleware_harness(control_url: String) -> Harness {
         },
     )
     .unwrap();
-    let app = build_router_with_admin_and_middleware(
-        service.clone(),
-        manager,
-        None,
-        Arc::new(middleware),
-    );
-    Harness {
-        service,
-        app,
-        received,
-        release,
-    }
+    build_router_with_admin_and_middleware(service, manager, None, Arc::new(middleware))
 }
 
 fn runtime_options() -> UpstreamRuntimeOptions {
@@ -854,15 +904,17 @@ async fn requests_that_do_not_open_get_plain_errors() {
     let response = post(&h.app, HOST, "application/octet-stream", sealed.clone()).await;
     assert_eq!(response.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
 
-    // A relay that holds the API key is not served yet.
+    // The non-chunked form cannot carry a relay's event stream.
     let response = h
         .app
         .clone()
         .oneshot(
             Request::post(GATEWAY)
                 .header("host", HOST)
-                .header("content-type", CHUNKED)
+                .header("content-type", WHOLE)
                 .header("authorization", "Bearer relay-key")
+                .header("e2ee-model", "tee/model")
+                .header("e2ee-path", "/v1/chat/completions")
                 .body(Body::from(sealed))
                 .unwrap(),
         )
@@ -1028,5 +1080,568 @@ async fn requests_through_the_gateway_are_tee_only_on_any_hostname() {
         refused.json()["error"]["type"],
         "upstream_verification_failed"
     );
+    assert!(h.received.lock().unwrap().is_empty());
+}
+
+// Relays that hold the API key (§5).
+
+const RELAY_KEY: &str = "relay-key";
+/// The response nonce that starts the first chunk: max(Nn, Nk) of AES-256-GCM.
+const NONCE_LEN: usize = 32;
+
+/// Outer headers a relay sends beside its credential.
+type RelayHeaders = Vec<(&'static str, String)>;
+
+fn relay_headers(model: &str, path: &str) -> RelayHeaders {
+    vec![
+        ("e2ee-model", model.to_string()),
+        ("e2ee-path", path.to_string()),
+    ]
+}
+
+fn chat_relay_headers(model: &str) -> RelayHeaders {
+    relay_headers(model, "/v1/chat/completions")
+}
+
+/// Post `sealed` as a relay that holds the API key, with `headers` beside
+/// its credential.
+async fn relay_post(
+    app: &Router,
+    sealed: Vec<u8>,
+    headers: &[(&str, String)],
+) -> axum::response::Response {
+    let mut request = Request::post(GATEWAY)
+        .header("host", HOST)
+        .header("content-type", CHUNKED)
+        .header("authorization", format!("Bearer {RELAY_KEY}"));
+    for (name, value) in headers {
+        request = request.header(*name, value.as_str());
+    }
+    app.clone()
+        .oneshot(request.body(Body::from(sealed)).unwrap())
+        .await
+        .unwrap()
+}
+
+/// The events of a relay's stream and its count of keep-alives; anything
+/// else fails.
+fn relay_events(text: &str) -> (Vec<Value>, usize) {
+    let mut events = Vec::new();
+    let mut keep_alives = 0;
+    for block in text.split("\n\n").filter(|block| !block.is_empty()) {
+        match block.strip_prefix("data: ") {
+            Some(data) => events.push(serde_json::from_str(data).unwrap()),
+            None => {
+                assert_eq!(block, ": keep-alive");
+                keep_alives += 1;
+            }
+        }
+    }
+    (events, keep_alives)
+}
+
+fn varint(bytes: &[u8]) -> (u64, usize) {
+    let len = 1 << (bytes[0] >> 6);
+    let mut value = u64::from(bytes[0] & 0x3f);
+    for byte in &bytes[1..len] {
+        value = (value << 8) | u64::from(*byte);
+    }
+    (value, len)
+}
+
+/// Check the §5.2 framing of `events` and open the chunks they carry.
+async fn open_relayed(client: &ohttp::stream::ClientRequest<Buf>, events: &[Value]) -> Opened {
+    let (last, rest) = events.split_last().unwrap();
+    assert_eq!(last["final"], true);
+    assert!(rest.iter().all(|event| event.get("final").is_none()));
+    assert!(events[0]["status"].is_u64());
+    assert!(events[0]["request_id"]
+        .as_str()
+        .unwrap()
+        .starts_with("req_"));
+    for event in &events[1..] {
+        assert!(event.get("status").is_none() && event.get("request_id").is_none());
+    }
+    let mut wire = Vec::new();
+    for (index, event) in events.iter().enumerate() {
+        let decoded = BASE64.decode(event["chunk"].as_str().unwrap()).unwrap();
+        // One chunk per event, behind its length; the first behind the nonce.
+        let chunk = &decoded[if index == 0 { NONCE_LEN } else { 0 }..];
+        let (len, prefix) = varint(chunk);
+        if event.get("final").is_some() {
+            assert_eq!(len, 0);
+        } else {
+            assert_eq!(chunk.len() as u64, prefix as u64 + len);
+        }
+        wire.extend_from_slice(&decoded);
+    }
+    let mut plain = Vec::new();
+    client
+        .response(&wire[..])
+        .unwrap()
+        .read_to_end(&mut plain)
+        .await
+        .unwrap();
+    let opened = Opened::parse(&plain);
+    assert_eq!(events[0]["status"], opened.status);
+    opened
+}
+
+/// Seal `inner`, send it as a relay, and open the response its events carry.
+async fn relay_exchange(
+    app: &Router,
+    inner: &Inner<'_>,
+    headers: &[(&str, String)],
+) -> (Vec<Value>, Opened) {
+    let sealed = seal(app, &inner.encode()).await;
+    let response = relay_post(app, sealed.bytes, headers).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["content-type"], "text/event-stream");
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let (events, keep_alives) = relay_events(std::str::from_utf8(&body).unwrap());
+    assert_eq!(keep_alives, 0);
+    let opened = open_relayed(&sealed.client, &events).await;
+    (events, opened)
+}
+
+/// A middleware-mode router whose control plane admits every request to one
+/// priced route, recording the pre-consults and usage reports it receives.
+struct RelayHarness {
+    app: Router,
+    release: Arc<Notify>,
+    consults: Log,
+    reports: Log,
+}
+
+async fn relay_harness() -> RelayHarness {
+    let consults: Log = Arc::default();
+    let reports: Log = Arc::default();
+    let control = Router::new()
+        .route("/seen-requests", routing::post(|| async { StatusCode::OK }))
+        .route(
+            "/consult/pre",
+            routing::post(
+                |State((consults, _)): State<(Log, Log)>, Json(body): Json<Value>| async move {
+                    consults.lock().unwrap().push(body);
+                    Json(json!({
+                        "allow": true,
+                        "candidates": [{
+                            "routeId": "tee-route",
+                            "format": "openai",
+                            "supportedEndpoints": [
+                                "/v1/chat/completions",
+                                "/v1/embeddings",
+                                "/v1/audio/speech"
+                            ]
+                        }],
+                        "pricing": {"inputCostPerToken": "1", "outputCostPerToken": "2"}
+                    }))
+                },
+            ),
+        )
+        .route(
+            "/consult/post",
+            routing::post(
+                |State((_, reports)): State<(Log, Log)>, Json(body): Json<Value>| async move {
+                    reports.lock().unwrap().push(body);
+                    StatusCode::OK
+                },
+            ),
+        )
+        .with_state((consults.clone(), reports.clone()));
+    let (service, _, release) = service();
+    RelayHarness {
+        app: middleware_router(service, serve_control(control).await),
+        release,
+        consults,
+        reports,
+    }
+}
+
+/// Stream a chat completion as a relay. Returns the usage of the first event
+/// that carries one, which arrives while the upstream holds its second event;
+/// then every event, and the stream the client opens from them.
+async fn relay_streamed_chat(app: &Router, release: &Notify) -> (Value, Vec<Value>, Opened) {
+    let body = br#"{"model":"tee/model","stream":true,"messages":[]}"#;
+    let sealed = seal(
+        app,
+        &Inner::post_json("/v1/chat/completions", body).encode(),
+    )
+    .await;
+    let response = relay_post(app, sealed.bytes, &chat_relay_headers("tee/model")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["content-type"], "text/event-stream");
+    let mut frames = response.into_body().into_data_stream();
+
+    let mut text = String::new();
+    let first_usage = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let frame = frames.next().await.unwrap().unwrap();
+            text.push_str(std::str::from_utf8(&frame).unwrap());
+            if let Some(usage) = relay_events(&text)
+                .0
+                .iter()
+                .find_map(|event| event.get("usage").cloned())
+            {
+                return usage;
+            }
+        }
+    })
+    .await
+    .expect("no usage before the upstream finished");
+    release.notify_one();
+    while let Some(frame) = frames.next().await {
+        text.push_str(std::str::from_utf8(&frame.unwrap()).unwrap());
+    }
+    let (events, _) = relay_events(&text);
+    let opened = open_relayed(&sealed.client, &events).await;
+    (first_usage, events, opened)
+}
+
+/// The latest usage the events of a chat stream carry.
+fn last_stream_usage(stream: &[u8]) -> Option<Value> {
+    std::str::from_utf8(stream)
+        .unwrap()
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .filter_map(|data| serde_json::from_str::<Value>(data).ok())
+        .filter_map(|event| event.get("usage").filter(|u| !u.is_null()).cloned())
+        .next_back()
+}
+
+/// The terminal usage report for `request_id`, once the control plane has it.
+async fn terminal_report(reports: &Log, request_id: &str) -> Value {
+    for _ in 0..100 {
+        let found = reports
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|report| report["requestId"] == request_id && report["terminal"] == true)
+            .cloned();
+        if let Some(report) = found {
+            return report;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("no terminal report for {request_id}");
+}
+
+#[tokio::test]
+async fn a_relay_streams_a_chat_completion_with_its_status_and_usage() {
+    let h = relay_harness().await;
+    // Events arrive as the upstream produces them, with the priced usage so far.
+    let (first_usage, events, opened) = relay_streamed_chat(&h.app, &h.release).await;
+    assert_eq!(
+        first_usage,
+        json!({"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4, "cost": 5})
+    );
+    assert!(events.iter().all(|event| event.get("error").is_none()));
+    let total = json!({"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5, "cost": 7});
+    assert_eq!(events.last().unwrap()["usage"], total);
+
+    // The client opens the same stream it would get without the relay.
+    assert_eq!(opened.status, 200);
+    assert!(opened.headers["content-type"].starts_with("text/event-stream"));
+    let request_id = events[0]["request_id"].as_str().unwrap();
+    assert_eq!(opened.headers["x-request-id"], request_id);
+    assert_eq!(last_stream_usage(&opened.body), Some(total));
+    let stream = String::from_utf8(opened.body).unwrap();
+    assert!(stream.contains("first") && stream.contains("last") && stream.contains("[DONE]"));
+
+    // The relay's key pays: the request is consulted and billed under it.
+    assert_eq!(
+        h.consults.lock().unwrap()[0]["apiKeyHash"],
+        private_ai_gateway::middleware::hash_api_key(RELAY_KEY)
+    );
+    let report = terminal_report(&h.reports, request_id).await;
+    assert_eq!(report["status"], 200);
+    assert_eq!(report["usage"]["total_tokens"], 5);
+}
+
+#[tokio::test]
+async fn a_relay_gets_a_buffered_response_once_complete() {
+    let inner = Inner::post_json(
+        "/v1/embeddings",
+        br#"{"model":"tee/model","input":"hello"}"#,
+    );
+    let headers = relay_headers("tee/model", "/v1/embeddings");
+    // The body's own usage, priced by the middleware, from the event that
+    // completes the body.
+    for (app, usage) in [
+        (
+            relay_harness().await.app,
+            json!({"prompt_tokens": 2, "total_tokens": 2, "cost": 2}),
+        ),
+        (
+            harness().app,
+            json!({"prompt_tokens": 2, "total_tokens": 2}),
+        ),
+    ] {
+        let (events, opened) = relay_exchange(&app, &inner, &headers).await;
+        assert_eq!(opened.status, 200);
+        assert_eq!(opened.json()["usage"], usage);
+        assert_eq!(events.last().unwrap()["usage"], usage);
+        assert!(events
+            .iter()
+            .all(|event| event.get("usage").is_none_or(|found| *found == usage)));
+        assert!(events.iter().all(|event| event.get("error").is_none()));
+    }
+}
+
+#[tokio::test]
+async fn a_relay_gets_the_speech_usage_the_service_counts() {
+    let inner = Inner::post_json(
+        "/v1/audio/speech",
+        br#"{"model":"tee/model","input":"hello","voice":"ryan"}"#,
+    );
+    let headers = relay_headers("tee/model", "/v1/audio/speech");
+    for app in [relay_harness().await.app, harness().app] {
+        let (events, opened) = relay_exchange(&app, &inner, &headers).await;
+        assert_eq!(opened.status, 200);
+        assert_eq!(opened.body, b"audio");
+        assert_eq!(
+            events.last().unwrap()["usage"],
+            json!({"type": "characters", "characters": 5})
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_long_buffered_relay_request_is_kept_alive() {
+    let h = harness();
+    let body = br#"{"model":"tee/slow","messages":[]}"#;
+    let sealed = seal(
+        &h.app,
+        &Inner::post_json("/v1/chat/completions", body).encode(),
+    )
+    .await;
+    let response = relay_post(&h.app, sealed.bytes, &chat_relay_headers("tee/slow")).await;
+    let mut frames = response.into_body().into_data_stream();
+    let started = tokio::time::Instant::now();
+    for _ in 0..2 {
+        let frame = frames.next().await.unwrap().unwrap();
+        assert_eq!(&frame[..], b": keep-alive\n\n");
+    }
+    assert_eq!(started.elapsed(), Duration::from_secs(30));
+    h.release.notify_one();
+    let mut text = String::new();
+    while let Some(frame) = frames.next().await {
+        text.push_str(std::str::from_utf8(&frame.unwrap()).unwrap());
+    }
+    let (events, keep_alives) = relay_events(&text);
+    assert_eq!(keep_alives, 0);
+    let opened = open_relayed(&sealed.client, &events).await;
+    assert_eq!(opened.status, 200);
+    assert_eq!(opened.body, CHAT);
+}
+
+#[tokio::test]
+async fn an_upstream_error_reaches_the_relay_as_its_class() {
+    let h = relay_harness().await;
+    let inner = Inner::post_json(
+        "/v1/chat/completions",
+        br#"{"model":"tee/error","messages":[]}"#,
+    );
+    let (events, opened) = relay_exchange(&h.app, &inner, &chat_relay_headers("tee/error")).await;
+    assert_eq!(opened.status, 400);
+    let error = &opened.json()["error"];
+    let class = json!({"type": error["type"], "code": error["code"]});
+    assert_eq!(class["type"], "invalid_request_error");
+    assert_eq!(events.last().unwrap()["error"], class);
+    // The message stays sealed.
+    assert!(!events
+        .iter()
+        .any(|event| event.to_string().contains("bad input")));
+}
+
+#[tokio::test]
+async fn a_stream_that_fails_reaches_the_relay_as_its_class() {
+    let h = relay_harness().await;
+    let inner = Inner::post_json(
+        "/v1/chat/completions",
+        br#"{"model":"tee/broken","stream":true,"messages":[]}"#,
+    );
+    let (events, opened) = relay_exchange(&h.app, &inner, &chat_relay_headers("tee/broken")).await;
+    assert_eq!(opened.status, 200);
+    assert!(String::from_utf8(opened.body)
+        .unwrap()
+        .contains("\"error\""));
+    assert_eq!(
+        events.last().unwrap()["error"],
+        json!({"type": "upstream_error", "code": "upstream_transport"})
+    );
+}
+
+#[tokio::test]
+async fn relay_headers_must_match_the_sealed_request() {
+    let h = harness();
+    let chat: &[u8] = br#"{"model":"tee/model","messages":[]}"#;
+    let cases: [(&[u8], RelayHeaders); 3] = [
+        // Another path.
+        (chat, relay_headers("tee/model", "/v1/embeddings")),
+        // The same model spelled differently: compared byte for byte.
+        (chat, chat_relay_headers("TEE/model")),
+        // No model in the sealed request.
+        (br#"{"messages":[]}"#, chat_relay_headers("tee/model")),
+    ];
+    for (body, headers) in cases {
+        let inner = Inner::post_json("/v1/chat/completions", body);
+        let (events, opened) = relay_exchange(&h.app, &inner, &headers).await;
+        assert_eq!(opened.status, 400, "{headers:?}");
+        assert_eq!(opened.json()["error"]["type"], "e2ee_relay_header_mismatch");
+        assert_eq!(
+            events.last().unwrap()["error"],
+            json!({"type": "e2ee_relay_header_mismatch", "code": null})
+        );
+    }
+
+    // A multipart endpoint's model is its form field.
+    let upload = b"--upload\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\ntee/model\r\n--upload\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\n\r\naudio\r\n--upload--\r\n";
+    let mut inner = Inner::new("POST", "/v1/audio/transcriptions");
+    inner.headers.push((
+        "content-type",
+        "multipart/form-data; boundary=upload".to_string(),
+    ));
+    inner.body = upload;
+    let headers = relay_headers("tee/other", "/v1/audio/transcriptions");
+    let (_, opened) = relay_exchange(&h.app, &inner, &headers).await;
+    assert_eq!(opened.status, 400);
+    assert_eq!(opened.json()["error"]["type"], "e2ee_relay_header_mismatch");
+    assert!(h.received.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_relay_request_carries_exactly_one_credential() {
+    let h = harness();
+    let chat = br#"{"model":"tee/model","messages":[]}"#;
+    let mut sealed_key = Inner::post_json("/v1/chat/completions", chat);
+    sealed_key
+        .headers
+        .push(("authorization", "Bearer client-key".to_string()));
+    let missing_model = vec![("e2ee-path", "/v1/chat/completions".to_string())];
+    let missing_path = vec![("e2ee-model", "tee/model".to_string())];
+    let repeated_model = [
+        chat_relay_headers("tee/model"),
+        vec![("e2ee-model", "tee/model".to_string())],
+    ]
+    .concat();
+    let cases = [
+        (sealed_key, chat_relay_headers("tee/model")),
+        (
+            Inner::post_json("/v1/chat/completions", chat),
+            missing_model,
+        ),
+        (Inner::post_json("/v1/chat/completions", chat), missing_path),
+        (
+            Inner::post_json("/v1/chat/completions", chat),
+            repeated_model,
+        ),
+    ];
+    for (inner, headers) in cases {
+        let (events, opened) = relay_exchange(&h.app, &inner, &headers).await;
+        assert_eq!(opened.status, 400, "{headers:?}");
+        assert_eq!(opened.json()["error"]["type"], "e2ee_credential_conflict");
+        // The gateway's own refusal carries the id the relay sees.
+        assert_eq!(
+            opened.headers["x-request-id"],
+            events[0]["request_id"].as_str().unwrap()
+        );
+    }
+    assert!(h.received.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn relay_headers_without_an_outer_credential_are_ignored() {
+    let h = harness();
+    let body = br#"{"model":"tee/model","messages":[]}"#;
+    let mut inner = Inner::post_json("/v1/chat/completions", body);
+    inner
+        .headers
+        .push(("authorization", "Bearer client-key".to_string()));
+    let sealed = seal(&h.app, &inner.encode()).await;
+    // Relay headers that match nothing in the seal, and no outer credential.
+    let response = h
+        .app
+        .clone()
+        .oneshot(
+            Request::post(GATEWAY)
+                .header("host", HOST)
+                .header("content-type", CHUNKED)
+                .header("e2ee-model", "tee/other")
+                .header("e2ee-path", "/v1/embeddings")
+                .body(Body::from(sealed.bytes))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()["content-type"],
+        "message/ohttp-chunked-res"
+    );
+    let opened = open(&sealed.client, response).await;
+    assert_eq!(opened.status, 200);
+    assert_eq!(opened.body, CHAT);
+    assert_eq!(
+        h.received.lock().unwrap().as_slice(),
+        [serde_json::from_slice::<Value>(body).unwrap()]
+    );
+}
+
+#[tokio::test]
+async fn a_relay_key_reaches_only_the_inference_endpoints() {
+    let h = harness();
+    let chat = br#"{"model":"tee/model","messages":[]}"#;
+    let cases = [
+        (
+            Inner::new("GET", "/v1/models"),
+            relay_headers("tee/model", "/v1/models"),
+        ),
+        // An inference path, but not as a POST.
+        (
+            Inner::new("GET", "/v1/chat/completions"),
+            relay_headers("tee/model", "/v1/chat/completions"),
+        ),
+        // Any query string, even an empty one.
+        (
+            Inner::post_json("/v1/chat/completions?", chat),
+            relay_headers("tee/model", "/v1/chat/completions?"),
+        ),
+    ];
+    for (inner, headers) in cases {
+        let (events, opened) = relay_exchange(&h.app, &inner, &headers).await;
+        assert_eq!(opened.status, 403, "{}", inner.path);
+        assert_eq!(opened.json()["error"]["type"], "e2ee_endpoint_not_allowed");
+        assert_eq!(events[0]["status"], 403);
+    }
+    assert!(h.received.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_relay_cannot_retry_a_request_with_other_relay_headers() {
+    let h = harness();
+    let body = br#"{"model":"tee/model","messages":[]}"#;
+    let sealed = seal(
+        &h.app,
+        &Inner::post_json("/v1/chat/completions", body).encode(),
+    )
+    .await;
+    // The relay checks run after this replica records the request: a refused
+    // guess uses the request up here.
+    let guesses = [
+        (
+            chat_relay_headers("tee/other"),
+            "e2ee_relay_header_mismatch",
+        ),
+        (chat_relay_headers("tee/model"), "e2ee_replay_detected"),
+    ];
+    for (headers, refusal) in guesses {
+        let response = relay_post(&h.app, sealed.bytes.clone(), &headers).await;
+        let text = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let (events, _) = relay_events(std::str::from_utf8(&text).unwrap());
+        let opened = open_relayed(&sealed.client, &events).await;
+        assert_eq!(opened.status, 400);
+        assert_eq!(opened.json()["error"]["type"], refusal);
+    }
     assert!(h.received.lock().unwrap().is_empty());
 }

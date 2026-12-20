@@ -232,17 +232,19 @@ fn build_router_inner(
         middleware,
         sealed: false,
     };
-    let api = api_router(state.clone());
-    let Some(key) = state.service.ohttp_gateway_key() else {
-        return api;
-    };
     // The gateway dispatches to its own copy of the API, which has no gateway
     // route, so a sealed request cannot reach the gateway again.
-    let sealed_api = api_router(AppState {
-        sealed: true,
-        ..state.clone()
+    let gateway = state.service.ohttp_gateway_key().map(|key| {
+        let sealed_api = api_router(
+            AppState {
+                sealed: true,
+                ..state.clone()
+            },
+            None,
+        );
+        ohttp::router(key, &state, sealed_api)
     });
-    api.merge(ohttp::router(key, &state, sealed_api))
+    api_router(state, gateway)
 }
 
 type InferenceHandler = fn() -> MethodRouter<AppState>;
@@ -272,8 +274,9 @@ fn is_inference_route(method: &Method, path: &str) -> bool {
     method == Method::POST && INFERENCE_ROUTES.iter().any(|(route, _)| *route == path)
 }
 
-/// The API routes, with the layers every API response gets.
-fn api_router(state: AppState) -> Router {
+/// The API routes, and the OHTTP gateway's if given, with the layers every
+/// API response gets.
+fn api_router(state: AppState, gateway: Option<Router<AppState>>) -> Router {
     // OpenAI- and Anthropic-compatible inference surface.
     let inference = INFERENCE_ROUTES
         .into_iter()
@@ -307,6 +310,7 @@ fn api_router(state: AppState) -> Router {
         // we owe no back-compat to earlier private-ai-gateway paths).
         .route("/v1/attestation/report", get(attestation_report))
         .route("/v1/signature/:chat_id", get(receipt_by_chat_id))
+        .merge(gateway.unwrap_or_default())
         // Permissive CORS so browser clients can call the gateway directly.
         // It answers preflight OPTIONS before routing, which otherwise 405s
         // since the routes only declare GET/POST/PUT.
@@ -330,12 +334,15 @@ fn api_router(state: AppState) -> Router {
 #[derive(Clone)]
 struct RequestId(String);
 
-/// Mint the request id before an inference handler runs and name it on every
-/// response, refusals included, in the header the surface's SDK reads.
+/// Give an inference request its id before the handler runs (the OHTTP
+/// gateway sets a relay request's id first) and name it on every response,
+/// refusals included, in the header the surface's SDK reads.
 async fn request_id_middleware(mut req: Request, next: Next) -> Response {
-    let request_id = backend::generate_request_id();
+    let RequestId(request_id) = req
+        .extensions_mut()
+        .get_or_insert_with(|| RequestId(backend::generate_request_id()))
+        .clone();
     let path = req.uri().path().to_owned();
-    req.extensions_mut().insert(RequestId(request_id.clone()));
     let mut resp = next.run(req).await;
     let status = resp.status();
     if status.is_server_error() {

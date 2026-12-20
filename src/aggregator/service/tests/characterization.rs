@@ -600,6 +600,7 @@ async fn capture_with_upstream(
                 stream: !case.buffered,
                 tee_only: false,
                 seen_request: None,
+                relay: None,
             },
         )
         .await
