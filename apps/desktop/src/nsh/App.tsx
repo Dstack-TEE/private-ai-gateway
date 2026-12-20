@@ -99,7 +99,7 @@ function Login() {
 function Navigation() {
   return (
     <View style={{ width: sidebarWidth() }} class="gap-0.5 border-r border-sidebar-border bg-sidebar px-2">
-      <View desktop={{ windowDrag: true }} class="mb-5 px-1.5" style={{ paddingTop: titleBar().left > 0 ? titleBar().height : 12 }}>
+      <View desktop={{ windowDrag: true }} class="mb-5" classList={{ "pl-1.5": !compact() }} style={{ paddingTop: titleBar().left > 0 ? titleBar().height : 12 }}>
         <Brand />
       </View>
       <Each of={pages}>{(item) => (

@@ -86,7 +86,7 @@ export function Overview(): JSX.Element {
           </View>
         </View>
       </View>
-      <View class={`@container/history ${SURFACE} gap-2`}>
+      <View class={`@container/history ${SURFACE} gap-1.5`}>
         <CardHeader title="Recent usage" action={
           <Button label="View all" accessibilityLabel="View all usage" variant="ghost" trailingIcon={icons.chevronRight} onPress={() => navigate("usage")} />
         } />
