@@ -342,9 +342,11 @@ impl ProxyState {
         admitted: &TrustedIdentity,
         receipt: &Value,
     ) -> Option<EstablishedMember> {
-        let current = self.snapshot();
         select_receipt_identity(&admitted.current.report, admitted.members(), receipt).or_else(
-            || select_receipt_identity(&admitted.current.report, current.members(), receipt),
+            || {
+                let current = self.snapshot();
+                select_receipt_identity(&admitted.current.report, current.members(), receipt)
+            },
         )
     }
 
@@ -384,11 +386,10 @@ impl ProxyState {
 
     /// Whether admission must wait for a fresh verify.
     fn is_blocked(&self) -> bool {
-        let trusted = self.snapshot();
+        let trusted = self.trusted.lock().expect("trusted identity poisoned");
         let now = (self.now_secs)();
-        trusted.delivery.is_cancelled()
-            || trusted.pending.is_some()
-            || !trusted.members().any(|entry| now < entry.not_after())
+        let valid = trusted.members().any(|entry| now < entry.not_after());
+        trusted.delivery.is_cancelled() || trusted.pending.is_some() || !valid
     }
 
     /// Block forwards until a fresh verify re-establishes trust: cancel the
@@ -908,15 +909,14 @@ async fn proxy_observed(
     body: Bytes,
     context: Option<ForwardContext>,
 ) -> Response {
-    let path = uri.path().to_string();
+    let path = uri.path();
     // Expiry is a clock-derived blocked condition. It does not create a
     // pending digest: only a digest the service actually served can be
     // pending, and the re-verification below can establish a renewal.
-    let identity_before = observed.clone();
     if let Err(reason) = state.ensure_unblocked().await {
         // A managed verifier stopping is retryable, not a failed verification.
         if state.shutdown.is_cancelled() {
-            return delivery_revoked_response(&path);
+            return delivery_revoked_response(path);
         }
         tracing::warn!("!! {method} {path} -> 503 blocked: {reason}");
         return text_response(
@@ -927,8 +927,8 @@ async fn proxy_observed(
     // The identity this request is admitted under, and its delivery gate,
     // from one snapshot.
     let admitted = state.snapshot();
-    if !admitted.same_renewal_family(&identity_before) {
-        return identity_changed_response(&method, &path);
+    if !admitted.same_renewal_family(&observed) {
+        return identity_changed_response(&method, path);
     }
     if method == Method::POST {
         proxy_inference(state, admitted, uri, headers, body, context).await
@@ -959,18 +959,15 @@ async fn proxy_passthrough(
         if body.is_empty() {
             req.send()
         } else {
-            req.body(body.to_vec()).send()
+            req.body(body.clone()).send()
         }
     };
-    let mut resp =
-        match send_upstream(&state, &mut admitted, (&method, &path, &context), send).await {
-            Ok(resp) => resp,
-            Err(response) => return *response,
-        };
+    let resp = match send_upstream(&state, &mut admitted, (&method, &path, &context), send).await {
+        Ok(resp) => resp,
+        Err(response) => return *response,
+    };
     let status = resp.status().as_u16();
-    let resp_headers = resp.headers().clone();
-    rotation_gate(&state, &admitted, &resp_headers);
-    let delivery = admitted.delivery;
+    rotation_gate(&state, &admitted, resp.headers());
     (state.reporter)(RequestOutcome {
         method,
         path,
@@ -985,32 +982,7 @@ async fn proxy_passthrough(
         rewritten: None,
         local_policy_applied: false,
     });
-    let mut builder = Response::builder().status(status);
-    let dropped = dropped_headers(&resp_headers);
-    for (name, value) in resp_headers.iter() {
-        if !dropped.contains(name.as_str()) {
-            builder = builder.header(name, value);
-        }
-    }
-    let upstream = async_stream::stream! {
-        loop {
-            match race_delivery(&delivery, resp.chunk()).await {
-                Some(Ok(Some(chunk))) => yield Ok::<Bytes, std::io::Error>(chunk),
-                Some(Ok(None)) => break,
-                Some(Err(_)) => {
-                    yield Err(std::io::Error::other("Upstream response interrupted"));
-                    break;
-                }
-                None => {
-                    yield Err(std::io::Error::other("Protection revoked during response delivery"));
-                    break;
-                }
-            }
-        }
-    };
-    builder
-        .body(Body::from_stream(upstream))
-        .unwrap_or_else(|_| internal_error())
+    relay_response(resp, admitted.delivery, None)
 }
 
 /// Inference forward (any POST): streamed byte-exact, wire bytes teed for the
@@ -1132,25 +1104,13 @@ async fn proxy_inference(
         }
     }
     let status = resp.status().as_u16();
-    let resp_headers = resp.headers().clone();
-    rotation_gate(&state, &trusted, &resp_headers);
+    let resp_headers = resp.headers();
+    rotation_gate(&state, &trusted, resp_headers);
 
-    let receipt_id = header_str(&resp_headers, "x-receipt-id").map(str::to_string);
-    let streamed = header_str(&resp_headers, "content-type")
-        .is_some_and(|ct| ct.contains("text/event-stream"));
+    let receipt_id = header_str(resp_headers, "x-receipt-id").map(str::to_string);
+    let streamed =
+        header_str(resp_headers, "content-type").is_some_and(|ct| ct.contains("text/event-stream"));
 
-    let mut builder = Response::builder().status(status);
-    let dropped = dropped_headers(&resp_headers);
-    for (name, value) in resp_headers.iter() {
-        if !dropped.contains(name.as_str()) {
-            builder = builder.header(name, value);
-        }
-    }
-
-    // Streaming modes record digests for background audits.
-    // Non-success responses without receipts also use this passthrough path.
-    let hook_state = state.clone();
-    let hook_path = path.clone();
     let local_policy_applied = prepared.policy.local_policy_applied;
     let request_digest = BodyDigest::of(&prepared.body);
     // §9.3(6): the pinned ids ride along so the asynchronous audit enforces
@@ -1175,7 +1135,7 @@ async fn proxy_inference(
         let outcome =
             |receipt_id: Option<String>, verified: Option<bool>, detail: &str| RequestOutcome {
                 method: Method::POST,
-                path: hook_path.clone(),
+                path: path.clone(),
                 status,
                 streamed,
                 receipt_id,
@@ -1191,7 +1151,7 @@ async fn proxy_inference(
             let exchange = RecordedExchange {
                 record_id: uuid::Uuid::new_v4(),
                 receipt_id: receipt_id.clone(),
-                path: hook_path.clone(),
+                path: path.clone(),
                 status,
                 streamed,
                 request: request_digest,
@@ -1204,7 +1164,7 @@ async fn proxy_inference(
                 context: context.clone(),
                 local_policy_applied,
             };
-            hook_state.record(exchange.clone());
+            state.record(exchange.clone());
             if matches!(delivery, ResponseDelivery::Complete) {
                 let mut pending = outcome(
                     Some(receipt_id),
@@ -1215,9 +1175,9 @@ async fn proxy_inference(
                     // Only the audit may consume the reserved verdict slot.
                     context.verdict = Default::default();
                 }
-                (hook_state.reporter)(pending);
+                (state.reporter)(pending);
             }
-            audit_exchange(hook_state, trusted, exchange, audit_bearer);
+            audit_exchange(state, trusted, exchange, audit_bearer);
             return;
         }
         // A 2xx POST completion with no receipt header can never be audited:
@@ -1231,9 +1191,26 @@ async fn proxy_inference(
         } else {
             (None, "no X-Receipt-Id returned; nothing to verify")
         };
-        (hook_state.reporter)(outcome(None, verified, detail));
+        (state.reporter)(outcome(None, verified, detail));
     });
 
+    relay_response(resp, delivery, Some(hook))
+}
+
+/// Both paths filter the same response headers and stop on revocation.
+/// Only inference tees the wire bytes and drains after a disconnect.
+fn relay_response(
+    mut resp: reqwest::Response,
+    delivery: CancellationToken,
+    hook: Option<CompletionHook>,
+) -> Response {
+    let mut builder = Response::builder().status(resp.status());
+    let dropped = dropped_headers(resp.headers());
+    for (name, value) in resp.headers() {
+        if !dropped.contains(name.as_str()) {
+            builder = builder.header(name, value);
+        }
+    }
     let upstream = async_stream::stream! {
         loop {
             match race_delivery(&delivery, resp.chunk()).await {
@@ -1250,13 +1227,23 @@ async fn proxy_inference(
             }
         }
     };
+    let body = match hook {
+        Some(hook) => audited_body(tee(upstream, hook)),
+        None => Body::from_stream(upstream),
+    };
+    builder.body(body).unwrap_or_else(|_| internal_error())
+}
+
+fn audited_body(
+    upstream: impl futures_util::Stream<Item = std::io::Result<Bytes>> + Send + 'static,
+) -> Body {
     // Preserve backpressure while the client is connected. After a disconnect,
     // allow a short drain for clients that close upon a protocol terminal event.
     // If upstream has not reached EOF by then, dropping the tee aborts the
     // upstream response and records the partial digest as cancelled.
     let (sender, mut receiver) = tokio::sync::mpsc::channel(4);
     tokio::spawn(async move {
-        let mut stream = Box::pin(tee(upstream, hook));
+        let mut stream = std::pin::pin!(upstream);
         loop {
             let item = tokio::select! {
                 biased;
@@ -1278,14 +1265,11 @@ async fn proxy_inference(
             }
         }
     });
-    let stream = async_stream::stream! {
+    Body::from_stream(async_stream::stream! {
         while let Some(item) = receiver.recv().await {
             yield item;
         }
-    };
-    builder
-        .body(Body::from_stream(stream))
-        .unwrap_or_else(|_| internal_error())
+    })
 }
 
 /// One upstream send under the admitted identity's delivery gate. A

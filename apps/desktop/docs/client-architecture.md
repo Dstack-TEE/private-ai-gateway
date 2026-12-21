@@ -171,10 +171,17 @@ protection problems, is stored under that key.
 
 ## Verifier execution
 
-Managed inference has one local HTTP listener. After authenticating the Agent,
-the Local API proxy swaps in the provider credential and calls the verified service
-directly with the request body and typed attribution context. The verifier makes
-the sole remote HTTP hop over its attestation-bound TLS client. Lifecycle events
+Managed inference has one local HTTP listener. Model discovery, usage and
+inference recheck the agent token after waiting for verification. The Local API
+allows 64 concurrent inference requests. A slow catalog refresh releases its
+slot temporarily. A streaming response holds its slot until the body finishes
+or the connection closes. When all slots are occupied, the Local API rejects
+new inference requests locally with HTTP 429 and `Retry-After: 1`.
+
+After authenticating the agent, the Local API proxy swaps in the provider
+credential and calls the verified service directly with the request body and
+typed attribution context. The verifier makes the sole remote HTTP hop over its
+attestation-bound TLS client. Lifecycle events
 use a direct callback, and request delivery, usage and receipt-audit updates all
 flow through `ProxyEvent`. Before sending a request the proxy reserves space
 in the bounded queue for both its final usage and its audit result. Intermediate

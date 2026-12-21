@@ -42,14 +42,10 @@ async fn health(State(state): State<Arc<ProxyState>>) -> Response {
 
 pub(super) async fn models(State(state): State<Arc<ProxyState>>, headers: HeaderMap) -> Response {
     let surface = Surface::ChatCompletions;
-    let auth = match state.authorize(&headers, "/v1/models") {
+    let auth = match state.admit(&headers, "/v1/models").await {
         Ok(auth) => auth,
-        Err(rejection) => return rejection.response(surface),
+        Err((_, rejection)) => return rejection.response(surface),
     };
-    if state.draining() {
-        return Rejection::shutdown().response(surface);
-    }
-    state.verification_settled().await;
     let session = state.session_snapshot();
     match (session.verified, &session.catalog) {
         (true, Some(catalog)) => {
@@ -79,16 +75,9 @@ pub(super) async fn models(State(state): State<Arc<ProxyState>>, headers: Header
 async fn usage(State(state): State<Arc<ProxyState>>, headers: HeaderMap, uri: Uri) -> Response {
     let surface = Surface::ChatCompletions;
     let path = "/v1/usage";
-    if let Err(rejection) = state.authorize(&headers, path) {
-        return rejection.response(surface);
-    }
-    if state.draining() {
-        return Rejection::shutdown().response(surface);
-    }
-    state.verification_settled().await;
-    let auth = match state.authorize(&headers, path) {
+    let auth = match state.admit(&headers, path).await {
         Ok(auth) => auth,
-        Err(rejection) => return rejection.response(surface),
+        Err((_, rejection)) => return rejection.response(surface),
     };
     let delivery = read(&state.gate).clone();
     let lease = match state.verified_session() {
