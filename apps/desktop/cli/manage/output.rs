@@ -429,11 +429,7 @@ fn status(value: &Value) -> String {
                 text(&usage["cacheReadTokens"]),
                 text(&usage["cacheWriteTokens"])
             ));
-            let media = media_usage(
-                &usage["imageCount"],
-                &usage["audioSeconds"],
-                &usage["speechCharacters"],
-            );
+            let media = media_usage(usage);
             if !media.is_empty() {
                 lines.push(format!("Media: {}", media.join(" | ")));
             }
@@ -502,11 +498,7 @@ fn usage_summary(summary: &Value) -> Vec<String> {
         count("requests").to_string(),
         format!("{failed} failed or rejected"),
     ];
-    requests.extend(media_usage(
-        &summary["imageCount"],
-        &summary["audioSeconds"],
-        &summary["speechCharacters"],
-    ));
+    requests.extend(media_usage(summary));
     let protected = if forwarded == 0 {
         "-".into()
     } else {
@@ -569,6 +561,12 @@ where
         )
 }
 
+fn is_request_cancelled(row: &Value) -> bool {
+    row["leftDevice"] != false
+        && row["verified"].is_null()
+        && row["responseInterruption"] == "clientCancelled"
+}
+
 /// The outcome the app shows for a usage record (the renderer's `outcomeOf`).
 fn outcome(row: &Value) -> &'static str {
     let success = row["status"]
@@ -576,7 +574,7 @@ fn outcome(row: &Value) -> &'static str {
         .is_some_and(|status| (200..300).contains(&status));
     if row["leftDevice"] == false {
         "Blocked locally"
-    } else if row["verified"].is_null() && row["responseInterruption"] == "clientCancelled" {
+    } else if is_request_cancelled(row) {
         "Cancelled"
     } else if row["verified"] == false {
         "Verification failed"
@@ -591,20 +589,19 @@ fn outcome(row: &Value) -> &'static str {
     }
 }
 
+fn token_count(row: &Value) -> Option<u64> {
+    match (row["inputTokens"].as_u64(), row["outputTokens"].as_u64()) {
+        (Some(input), Some(output)) => Some(input.saturating_add(output)),
+        (input, output) => input.or(output),
+    }
+}
+
 /// A record's reported usage in the app's order: billed images, audio or
 /// speech characters, then tokens. A media record's zero token counts are left
 /// out, as the app does.
 fn record_usage(row: &Value) -> String {
-    let tokens = (row["inputTokens"].is_u64() || row["outputTokens"].is_u64()).then(|| {
-        row["inputTokens"].as_u64().unwrap_or(0) + row["outputTokens"].as_u64().unwrap_or(0)
-    });
-    let media = media_usage(
-        &row["imageCount"],
-        &row["audioSeconds"],
-        &row["speechCharacters"],
-    );
-    let mut parts = media;
-    if let Some(tokens) = tokens.filter(|tokens| *tokens > 0 || parts.is_empty()) {
+    let mut parts = media_usage(row);
+    if let Some(tokens) = token_count(row).filter(|tokens| *tokens > 0 || parts.is_empty()) {
         parts.push(format!("{tokens} tokens"));
     }
     if parts.is_empty() {
@@ -615,17 +612,20 @@ fn record_usage(row: &Value) -> String {
 }
 
 /// Non-zero billed images, audio, or speech characters.
-fn media_usage(images: &Value, seconds: &Value, characters: &Value) -> Vec<String> {
+fn media_usage(row: &Value) -> Vec<String> {
     let mut parts = Vec::new();
-    match images.as_u64() {
+    match row["imageCount"].as_u64() {
         Some(1) => parts.push("1 image".into()),
         Some(images) if images > 0 => parts.push(format!("{images} images")),
         _ => {}
     }
-    if let Some(seconds) = seconds.as_u64().filter(|seconds| *seconds > 0) {
+    if let Some(seconds) = row["audioSeconds"].as_u64().filter(|seconds| *seconds > 0) {
         parts.push(format!("{} audio", audio_duration(seconds)));
     }
-    if let Some(characters) = characters.as_u64().filter(|characters| *characters > 0) {
+    if let Some(characters) = row["speechCharacters"]
+        .as_u64()
+        .filter(|characters| *characters > 0)
+    {
         parts.push(format!("{characters} characters"));
     }
     parts
@@ -1015,7 +1015,7 @@ fn account_lines(account: &Value) -> Vec<String> {
 /// The Usage page's request receipt dialog.
 fn usage_details(row: &Value) -> String {
     let forwarded = row["leftDevice"] != false;
-    let cancelled = outcome(row) == "Cancelled";
+    let cancelled = is_request_cancelled(row);
     let receipt_verified = forwarded && row["verified"] == true && row["receiptId"].is_string();
     let status = row["status"].as_u64().unwrap_or_default();
     let (verdict, explanation) = if cancelled {
@@ -1092,15 +1092,10 @@ fn usage_details(row: &Value) -> String {
     }
     lines.extend(count("Characters", "speechCharacters"));
     // A media request's zero token counts are left out, as on the RedPill web.
-    let media = !media_usage(
-        &row["imageCount"],
-        &row["audioSeconds"],
-        &row["speechCharacters"],
-    )
-    .is_empty();
-    let tokens = row["inputTokens"].as_u64().unwrap_or_default()
-        + row["outputTokens"].as_u64().unwrap_or_default();
-    if !media || tokens > 0 {
+    let media = ["imageCount", "audioSeconds", "speechCharacters"]
+        .iter()
+        .any(|key| row[*key].as_u64().is_some_and(|count| count > 0));
+    if !media || token_count(row).is_some_and(|tokens| tokens > 0) {
         let missing = if !forwarded || row["path"] == "/v1/messages/count_tokens" {
             "Not applicable"
         } else {

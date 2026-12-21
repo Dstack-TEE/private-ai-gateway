@@ -169,6 +169,9 @@ impl TrustedIdentity {
 /// receipt audit. Bodies are never stored.
 #[derive(Clone)]
 pub struct RecordedExchange {
+    // Receipt IDs can repeat, even within the same second. Clones used by
+    // the automatic audit and manual retries must update this exact entry.
+    record_id: uuid::Uuid,
     pub receipt_id: String,
     pub path: String,
     pub status: u16,
@@ -1186,6 +1189,7 @@ async fn proxy_inference(
             };
         if let Some(receipt_id) = receipt_id {
             let exchange = RecordedExchange {
+                record_id: uuid::Uuid::new_v4(),
                 receipt_id: receipt_id.clone(),
                 path: hook_path.clone(),
                 status,

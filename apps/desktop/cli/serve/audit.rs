@@ -17,42 +17,48 @@ use crate::checks::{
 use crate::client::{GetError, HttpResult};
 use crate::transcript::Transcript;
 
-pub(super) fn audit_exchange(
-    state: Arc<ProxyState>,
-    trusted: TrustedIdentity,
-    exchange: RecordedExchange,
-    bearer: Option<String>,
-) {
-    let report_state = state.clone();
-    let report_exchange = exchange.clone();
-    let report = move |verified, detail, rewritten, receipt| {
-        let state = &report_state;
-        let exchange = &report_exchange;
+impl RecordedExchange {
+    pub(super) fn report_audit(
+        self,
+        state: &ProxyState,
+        verified: Option<bool>,
+        detail: String,
+        rewritten: Option<bool>,
+        receipt: Option<String>,
+    ) {
         if let Some(entry) = state
             .recorded
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter_mut()
             .rev()
-            .find(|entry| entry.receipt_id == exchange.receipt_id && entry.at == exchange.at)
+            .find(|entry| entry.record_id == self.record_id)
         {
             entry.verified = verified;
         }
         (state.reporter)(RequestOutcome {
             method: Method::POST,
-            path: exchange.path.clone(),
-            status: exchange.status,
-            streamed: exchange.streamed,
-            receipt_id: Some(exchange.receipt_id.clone()),
+            path: self.path,
+            status: self.status,
+            streamed: self.streamed,
+            receipt_id: Some(self.receipt_id),
             receipt,
             verified,
-            response_interruption: exchange.delivery.interruption(),
+            response_interruption: self.delivery.interruption(),
             detail,
-            context: exchange.context.clone(),
+            context: self.context,
             rewritten,
-            local_policy_applied: exchange.local_policy_applied,
+            local_policy_applied: self.local_policy_applied,
         });
-    };
+    }
+}
+
+pub(super) fn audit_exchange(
+    state: Arc<ProxyState>,
+    trusted: TrustedIdentity,
+    exchange: RecordedExchange,
+    bearer: Option<String>,
+) {
     let incomplete = match &exchange.delivery {
         ResponseDelivery::Complete => None,
         ResponseDelivery::Failed(_) => Some((
@@ -69,7 +75,7 @@ pub(super) fn audit_exchange(
         )),
     };
     if let Some((verified, detail)) = incomplete {
-        report(verified, detail.into(), None, None);
+        exchange.report_audit(&state, verified, detail.into(), None, None);
         return;
     }
     tokio::spawn(async move {
@@ -85,7 +91,8 @@ pub(super) fn audit_exchange(
         };
         let result = tokio::select! {
             _ = state.shutdown.cancelled() => {
-                report(
+                exchange.report_audit(
+                    &state,
                     None,
                     "Response delivered; protection stopped before its receipt was audited.".into(),
                     None,
@@ -95,32 +102,25 @@ pub(super) fn audit_exchange(
             }
             result = audit => result,
         };
-        match result {
-            Ok(Ok((transcript, detail, receipt))) => report(
-                Some(transcript.verified()),
-                format!("Post-delivery receipt audit: {detail}"),
-                Some(rewrite_noted(&transcript)),
-                receipt,
-            ),
-            Ok(Err(error)) => report(
-                None,
-                format!(
-                    "Response delivered; receipt audit could not complete: {error}. Standalone serve can retry with POST /receipts/{}/verify.",
-                    exchange.receipt_id
-                ),
-                None,
-                None,
-            ),
-            Err(_) => report(
-                None,
-                format!(
-                    "Response delivered; receipt audit timed out. Standalone serve can retry with POST /receipts/{}/verify.",
-                    exchange.receipt_id
-                ),
-                None,
-                None,
-            ),
-        }
+        let reason = match result {
+            Ok(Ok((transcript, detail, receipt))) => {
+                exchange.report_audit(
+                    &state,
+                    Some(transcript.verified()),
+                    format!("Post-delivery receipt audit: {detail}"),
+                    Some(rewrite_noted(&transcript)),
+                    receipt,
+                );
+                return;
+            }
+            Ok(Err(error)) => format!("could not complete: {error}"),
+            Err(_) => "timed out".to_string(),
+        };
+        let detail = format!(
+            "Response delivered; receipt audit {reason}. Standalone serve can retry with POST /receipts/{}/verify.",
+            exchange.receipt_id
+        );
+        exchange.report_audit(&state, None, detail, None, None);
     });
 }
 

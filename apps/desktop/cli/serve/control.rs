@@ -5,14 +5,14 @@ use std::sync::{Arc, PoisonError};
 
 use axum::body::Body;
 use axum::extract::Path;
-use axum::http::{HeaderMap, Method, StatusCode};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::{Json, Router};
 use serde_json::{json, Value};
 
 use super::audit::verify_exchange;
 use super::report::rewrite_noted;
-use super::{bearer_token, internal_error, ProxyState, RequestOutcome, ResponseDelivery};
+use super::{bearer_token, internal_error, ProxyState, ResponseDelivery};
 
 pub(super) fn build_control_router(state: Arc<ProxyState>) -> Router {
     Router::new()
@@ -75,57 +75,22 @@ async fn control_verify(
     };
     let bearer = bearer_token(&headers);
     let trusted = state.snapshot();
-    let report = |verified: Option<bool>,
-                  rewritten: Option<bool>,
-                  detail: String,
-                  receipt: Option<String>| {
-        (state.reporter)(RequestOutcome {
-            method: Method::POST,
-            path: exchange.path.clone(),
-            status: exchange.status,
-            streamed: exchange.streamed,
-            receipt_id: Some(exchange.receipt_id.clone()),
-            receipt,
-            verified,
-            response_interruption: exchange.delivery.interruption(),
-            detail,
-            context: exchange.context.clone(),
-            rewritten,
-            local_policy_applied: exchange.local_policy_applied,
-        });
-    };
     match verify_exchange(&state, &trusted, &exchange, bearer.as_deref()).await {
         Ok((transcript, detail, receipt)) => {
-            let verified = transcript.verified();
-            let rewritten = Some(rewrite_noted(&transcript));
-            if let Some(entry) = state
-                .recorded
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .iter_mut()
-                .rev()
-                .find(|entry| entry.receipt_id == id)
-            {
-                entry.verified = Some(verified);
-            }
-            report(Some(verified), rewritten, detail, receipt);
+            exchange.report_audit(
+                &state,
+                Some(transcript.verified()),
+                detail,
+                Some(rewrite_noted(&transcript)),
+                receipt,
+            );
             let mut body = transcript.to_json();
             body["receipt_id"] = json!(id);
             json_response(StatusCode::OK, body)
         }
         Err(error) => {
             let detail = format!("receipt {id}: {error}");
-            if let Some(entry) = state
-                .recorded
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .iter_mut()
-                .rev()
-                .find(|entry| entry.receipt_id == id)
-            {
-                entry.verified = None;
-            }
-            report(None, None, detail.clone(), None);
+            exchange.report_audit(&state, None, detail.clone(), None, None);
             json_response(StatusCode::BAD_GATEWAY, json!({ "error": detail }))
         }
     }
