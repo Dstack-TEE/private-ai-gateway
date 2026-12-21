@@ -507,6 +507,16 @@ impl UpstreamConfigManager {
         self.reload.send_replace(());
     }
 
+    /// Whether a configured upstream serves `model` as a public model id.
+    pub fn configures_model(&self, model: &str) -> bool {
+        self.state
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .config
+            .iter()
+            .any(|cfg| cfg.models.contains_key(model))
+    }
+
     pub fn current_verification_requests(
         &self,
         model: Option<&str>,

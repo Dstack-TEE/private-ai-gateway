@@ -641,9 +641,14 @@ route for those hostnames.
 
 The gateway also reads the TEE-only catalog itself to decide whether a
 model-scoped [legacy attestation report](api-reference.md#legacy-compatibility-endpoints)
-may answer. There it requires a `200` OpenAI-shaped list, `{"data": [{"id": ...}]}`,
-and matches the requested model against each `id`. Any other response fails
-the report with `502`.
+may answer, and the catalog of the request's host to resolve a `?model=` name
+that no upstream is configured with in the
+[session list](attested-session-system.md#preflight-survey). There it requires a
+`200` OpenAI-shaped list, `{"data": [{"id": ...}]}`, and matches the requested
+model against each `id`. An entry that is another name for a model carries
+`alias_target`, `{"slug": ...}`, whose `slug` is the id upstreams are configured
+under; the gateway uses it in place of the alias. Any other response fails the
+request with `502`.
 
 ## Reference implementation
 

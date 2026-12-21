@@ -19,7 +19,7 @@ use axum::{
 };
 use private_ai_gateway::aci::keys::{verify_receipt_signature, KeyProvider};
 use private_ai_gateway::aci::receipt::{
-    receipt_signing_input, ChannelBinding, SignedReceipt, UpstreamVerifiedEvent,
+    receipt_signing_input, ChannelBinding, SignedReceipt, UpstreamVerifiedEvent, VerificationResult,
 };
 use private_ai_gateway::aci::types::{ServiceCapabilities, TlsSpki};
 use private_ai_gateway::aci::upstream::{
@@ -27,7 +27,8 @@ use private_ai_gateway::aci::upstream::{
     UpstreamStreamResponse,
 };
 use private_ai_gateway::aggregator::service::{
-    AciService, AciServiceConfig, FixedClock, InMemoryReceiptStore, TEST_NON_TEE_HOST,
+    AciService, AciServiceConfig, FixedClock, InMemoryReceiptStore, UpstreamVerificationRequest,
+    UpstreamVerifier, TEST_NON_TEE_HOST,
 };
 use private_ai_gateway::aggregator::upstream_config::{
     UpstreamConfigManager, UpstreamRuntimeOptions, UpstreamVerifierMode,
@@ -39,7 +40,7 @@ use private_ai_gateway::middleware::{CacheSaltKey, Middleware, MiddlewareConfig,
 use serde_json::Value;
 use tower::ServiceExt;
 
-use common::{verified_event, StaticKeyProvider, StubQuoter};
+use common::{event_from_request, verified_event, StaticKeyProvider, StubQuoter};
 
 const RESPONSE_BODY: &[u8] = br#"{"id":"chat-xyz","object":"chat.completion"}"#;
 
@@ -1071,9 +1072,8 @@ fn upstream_runtime_options() -> UpstreamRuntimeOptions {
 
 const TEE_HOST: &str = "tee.example.com";
 
-/// A router in middleware mode, backed by a stub control plane whose TEE
-/// catalog lists the test models.
-async fn setup_with_config(config_json: &str) -> (tempfile::TempDir, Arc<AciService>, Router) {
+/// A stub control plane whose TEE catalog lists the test models and one alias.
+async fn serve_stub_catalog() -> String {
     let catalog = Router::new().route(
         "/models",
         get(|RawQuery(query): RawQuery| async move {
@@ -1081,22 +1081,65 @@ async fn setup_with_config(config_json: &str) -> (tempfile::TempDir, Arc<AciServ
                 Some("tee=true") => &["near/glm", "phala/gemma", "aci/model", "chutes/m"],
                 _ => &[],
             };
-            let data: Vec<Value> = ids
+            let mut data: Vec<Value> = ids
                 .iter()
                 .map(|id| serde_json::json!({ "id": id }))
                 .collect();
+            if !data.is_empty() {
+                data.push(serde_json::json!({
+                    "id": "phala/gemma-latest",
+                    "alias_target": { "slug": "phala/gemma", "name": "Gemma" },
+                }));
+            }
             Json(serde_json::json!({ "object": "list", "data": data }))
         }),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, catalog).await.unwrap() });
-    setup_with_control(config_json, format!("http://{addr}"))
+    format!("http://{addr}")
+}
+
+/// A router in middleware mode, backed by [`serve_stub_catalog`].
+async fn setup_with_config(config_json: &str) -> (tempfile::TempDir, Arc<AciService>, Router) {
+    setup_with_control(config_json, serve_stub_catalog().await)
+}
+
+/// Holds a verified session with every configured upstream.
+struct AlwaysCachedVerifier;
+
+#[async_trait]
+impl UpstreamVerifier for AlwaysCachedVerifier {
+    async fn verify(&self, request: UpstreamVerificationRequest) -> UpstreamVerifiedEvent {
+        self.cached(&request).unwrap()
+    }
+
+    fn cached(&self, request: &UpstreamVerificationRequest) -> Option<UpstreamVerifiedEvent> {
+        Some(UpstreamVerifiedEvent {
+            channel_bindings: vec![ChannelBinding::TlsSpkiSha256 {
+                origin: request.url_origin.clone().unwrap(),
+                spki_sha256: "11".repeat(32),
+            }],
+            ..event_from_request(request, VerificationResult::Verified)
+        })
+    }
 }
 
 /// A service routing by `config_json`, and the upstream manager behind it.
 fn service_with_config(
     config_json: &str,
+) -> (
+    tempfile::TempDir,
+    Arc<UpstreamConfigManager>,
+    Arc<AciService>,
+) {
+    service_with_verifier(config_json, None)
+}
+
+/// [`service_with_config`], with `verifier` in place of the configured one.
+fn service_with_verifier(
+    config_json: &str,
+    verifier: Option<Arc<dyn UpstreamVerifier>>,
 ) -> (
     tempfile::TempDir,
     Arc<UpstreamConfigManager>,
@@ -1111,7 +1154,7 @@ fn service_with_config(
             Arc::new(StaticKeyProvider::default()),
             Arc::new(StubQuoter::default()),
             manager.backend(),
-            manager.verifier(),
+            verifier.unwrap_or_else(|| manager.verifier()),
             Arc::new(InMemoryReceiptStore::default()),
             AciServiceConfig::for_test(),
             Arc::new(FixedClock(1_700_000_000)),
@@ -1126,6 +1169,15 @@ fn setup_with_control(
     control_url: String,
 ) -> (tempfile::TempDir, Arc<AciService>, Router) {
     let (directory, manager, service) = service_with_config(config_json);
+    let app = middleware_router(service.clone(), manager, control_url);
+    (directory, service, app)
+}
+
+fn middleware_router(
+    service: Arc<AciService>,
+    manager: Arc<UpstreamConfigManager>,
+    control_url: String,
+) -> Router {
     let middleware = Middleware::new(
         PrefixHashKey::new([7; 32]),
         CacheSaltKey::new([8; 32]),
@@ -1140,13 +1192,7 @@ fn setup_with_control(
         },
     )
     .unwrap();
-    let app = build_router_with_admin_and_middleware(
-        service.clone(),
-        manager,
-        None,
-        Arc::new(middleware),
-    );
-    (directory, service, app)
+    build_router_with_admin_and_middleware(service, manager, None, Arc::new(middleware))
 }
 
 /// Records the query string and `Authorization` header the stub received.
@@ -1329,6 +1375,88 @@ async fn attestation_report_merges_upstream_nvidia_payload() {
     );
     assert!(query.contains("version=2"), "query: {query}");
     assert_eq!(auth.as_deref(), Some("Bearer tok"));
+}
+
+// Upstreams are configured under canonical ids only, so an alias the control
+// plane lists must reach the same upstream evidence as the model it points to.
+#[tokio::test]
+async fn attestation_report_under_an_alias_carries_the_target_models_gpu_evidence() {
+    let nvidia_payload = r#"{"nonce":"x","evidence_list":[{"certificate":"c"}],"arch":"HOPPER"}"#;
+    let (base, captured) = serve_phala_stub(Some(nvidia_payload.to_string())).await;
+    let config = format!(
+        r#"[{{"name":"phala-a","provider":"phala-direct","base_url":"{base}","models":{{"phala/gemma":"gemma-up"}}}}]"#
+    );
+    let (_directory, _svc, app) = setup_with_config(&config).await;
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .header("host", TEE_HOST)
+                .uri(format!(
+                    "/v1/attestation/report?model=phala/gemma-latest&nonce={TEST_NONCE}"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: Value = serde_json::from_slice(&body_bytes(resp.into_body()).await).unwrap();
+    assert_eq!(body["nvidia_payload"], nvidia_payload);
+    let (query, _) = captured.lock().unwrap().clone().unwrap();
+    assert!(query.contains(TEST_NONCE), "{query}");
+}
+
+#[tokio::test]
+async fn session_list_resolves_an_alias_to_the_target_models_upstreams() {
+    let config = r#"[
+        {"name":"gemma-up","provider":"tinfoil","base_url":"https://gemma.example","models":{"phala/gemma":"gemma"}},
+        {"name":"other-up","provider":"tinfoil","base_url":"https://other.example","models":{"phala/other":"other"}}
+    ]"#;
+    let list = |app: Router, host: &'static str, model: &'static str| async move {
+        let request = Request::builder()
+            .header("host", host)
+            .uri(format!("/v1/aci/sessions?model={model}"))
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(request).await.unwrap();
+        let status = resp.status();
+        let body: Value = serde_json::from_slice(&body_bytes(resp.into_body()).await).unwrap();
+        let names: Vec<String> = body["sessions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|session| session["upstream_name"].as_str().unwrap().to_string())
+            .collect();
+        (status, names)
+    };
+    let gemma = (StatusCode::OK, vec!["gemma-up".to_string()]);
+
+    let (_directory, manager, service) =
+        service_with_verifier(config, Some(Arc::new(AlwaysCachedVerifier)));
+    let app = middleware_router(service.clone(), manager.clone(), serve_stub_catalog().await);
+    assert_eq!(list(app.clone(), TEE_HOST, "phala/gemma").await, gemma);
+    assert_eq!(
+        list(app.clone(), TEE_HOST, "phala/gemma-latest").await,
+        gemma
+    );
+    // Not configured and not listed by this host's catalog.
+    for (host, model) in [
+        (TEE_HOST, "does/not-exist"),
+        (TEST_NON_TEE_HOST, "phala/gemma-latest"),
+    ] {
+        assert_eq!(
+            list(app.clone(), host, model).await,
+            (StatusCode::OK, vec![]),
+            "{host} {model}"
+        );
+    }
+
+    // Control plane unreachable: a configured id needs no catalog; a name that
+    // does is an error, not an empty list.
+    let app = middleware_router(service, manager, "http://127.0.0.1:1".into());
+    assert_eq!(list(app.clone(), TEE_HOST, "phala/gemma").await, gemma);
+    let (status, _) = list(app, TEE_HOST, "phala/gemma-latest").await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
 }
 
 #[tokio::test]
