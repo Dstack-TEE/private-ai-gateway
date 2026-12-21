@@ -1,5 +1,58 @@
 use super::*;
 
+#[cfg(unix)]
+#[test]
+fn helper_words_in_a_refused_path_do_not_trigger_reprojection() {
+    let sandbox = sandbox("outdated credential helper");
+    let agent = Agent::ClaudeCode;
+    assert!(connect(&sandbox).authorized);
+    let path = agent.config_path(&sandbox.home, &ToolEnvironment::Disabled);
+    let target = path.with_extension("original");
+    fs::rename(&path, &target).unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+
+    let projector = &sandbox.projector;
+    assert!(projector.reconcile(Some(&catalog())).unwrap().is_empty());
+    assert!(projector.authorized_tokens(None).unwrap().is_empty());
+    let store = projector.load_store().unwrap();
+    assert!(store[agent.id()]
+        .attention
+        .as_deref()
+        .unwrap()
+        .contains("symlinked"));
+}
+
+#[test]
+fn helper_repair_refreshes_access_and_later_edits_and_revocation_withdraw_it() {
+    let mut sandbox = sandbox("helper-repair-access");
+    let agent = Agent::ClaudeCode;
+    assert!(connect(&sandbox).authorized);
+    sandbox.projector.helper_exe = sandbox.home.join("new").join(helper_binary_name());
+    let projector = &sandbox.projector;
+    write_executable(&projector.helper_exe, "helper");
+    let catalog = catalog();
+    let refresh = || projector.authorized_tokens(Some(&catalog)).unwrap();
+    assert!(refresh().is_empty());
+    assert!(projector.reconcile(Some(&catalog)).unwrap().is_empty());
+    let token = projector.tokens.read(agent.id()).unwrap().unwrap();
+    assert_eq!(refresh().agent_for(&token), Some(agent.id()));
+
+    let path = agent.config_path(&sandbox.home, &ToolEnvironment::Disabled);
+    let repaired = fs::read_to_string(&path).unwrap();
+    write(&path, "{}");
+    assert!(refresh().is_empty());
+    write(&path, &repaired);
+    assert_eq!(refresh().agent_for(&token), Some(agent.id()));
+    projector.tokens.revoke(agent.id()).unwrap();
+    assert!(refresh().is_empty());
+
+    sandbox.projector.helper_exe = sandbox.home.join("next").join(helper_binary_name());
+    let projector = &sandbox.projector;
+    write_executable(&projector.helper_exe, "helper");
+    assert!(projector.reconcile(Some(&catalog)).unwrap().is_empty());
+    assert!(projector.tokens.read(agent.id()).unwrap().is_none());
+}
+
 #[test]
 fn interrupted_two_file_connection_restores_from_the_persisted_journal() {
     let sandbox = sandbox("selection-crash");
