@@ -109,7 +109,7 @@ async fn mock_upstream() -> String {
 }
 
 fn state() -> (Arc<ProxyState>, mpsc::Receiver<ProxyEvent>) {
-    let (sender, receiver) = mpsc::channel(4);
+    let (sender, receiver) = mpsc::channel(256);
     (
         ProxyState::new(sender, std::time::Duration::ZERO).unwrap(),
         receiver,
@@ -1516,6 +1516,66 @@ async fn verifier_failure(service: Arc<dyn VerifiedService>) -> (Response, Proxy
 }
 
 #[tokio::test]
+async fn cancellation_while_waiting_for_headers_records_one_unconfirmed_request() {
+    let (state, mut events) = state();
+    let headers = HeaderMap::new();
+    let mut request = Box::pin(forward(
+        state.clone(),
+        Arc::new(HangingService),
+        7,
+        "test-session",
+        "test-key",
+        "codex",
+        Surface::Responses,
+        "/v1/responses",
+        PathAndQuery::from_static("/v1/responses"),
+        &headers,
+        Bytes::new(),
+        None,
+        CancellationToken::new(),
+    ));
+    assert!(futures_util::poll!(&mut request).is_pending());
+    drop(request);
+    let event = events.try_recv().unwrap();
+    assert_eq!(
+        event.response_interruption,
+        Some(ResponseInterruption::ClientCancelled)
+    );
+    assert_eq!(event.status, 0);
+    assert!(event.left_device);
+    assert!(event.receipt_id.is_none());
+    assert!(events.try_recv().is_err());
+    assert_eq!(events.capacity(), events.max_capacity());
+}
+
+#[tokio::test]
+async fn busy_usage_queue_refuses_before_calling_the_verifier() {
+    let (sender, mut events) = mpsc::channel(2);
+    sender.try_send(ProxyEvent::default()).unwrap();
+    let state = ProxyState::new(sender.clone(), Duration::ZERO).unwrap();
+    let response = forward(
+        state,
+        Arc::new(PanicService),
+        1,
+        "session",
+        "test-key",
+        "codex",
+        Surface::Responses,
+        "/v1/responses",
+        PathAndQuery::from_static("/v1/responses"),
+        &HeaderMap::new(),
+        Bytes::new(),
+        None,
+        CancellationToken::new(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response.headers()[header::RETRY_AFTER], "1");
+    events.try_recv().unwrap();
+    assert_eq!(sender.capacity(), 2);
+}
+
+#[tokio::test]
 async fn verifier_panic_returns_502_and_records_activity() {
     let (response, event) = verifier_failure(Arc::new(PanicService)).await;
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
@@ -1755,7 +1815,8 @@ fn oversized_sse_lines_are_discarded_before_the_next_event() {
 
 #[tokio::test]
 async fn usage_is_recorded_when_the_consumer_stops_before_eof() {
-    let (state, mut events) = state();
+    let (sender, mut events) = mpsc::channel(2);
+    let state = ProxyState::new(sender.clone(), Duration::ZERO).unwrap();
     let payload = Bytes::from_static(
         b"data: {\"response\":{\"usage\":{\"input_tokens\":123,\"output_tokens\":45}}}\n\n",
     );
@@ -1804,7 +1865,11 @@ async fn usage_is_recorded_when_the_consumer_stops_before_eof() {
     .await
     .unwrap();
     assert_eq!(received.as_slice(), expected.as_ref());
+    // Saturate all remaining capacity before the synchronous Drop callback.
+    sender.try_send(initial.clone()).unwrap();
+    assert_eq!(sender.capacity(), 0);
     drop(body);
+    events.try_recv().unwrap();
     let recorded = events
         .try_recv()
         .expect("Dropping the response must publish captured usage");

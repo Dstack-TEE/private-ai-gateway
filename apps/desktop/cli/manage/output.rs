@@ -576,10 +576,7 @@ fn outcome(row: &Value) -> &'static str {
         .is_some_and(|status| (200..300).contains(&status));
     if row["leftDevice"] == false {
         "Blocked locally"
-    } else if row["verified"].is_null()
-        && row["receiptId"].is_string()
-        && row["responseInterruption"] == "clientCancelled"
-    {
+    } else if row["verified"].is_null() && row["responseInterruption"] == "clientCancelled" {
         "Cancelled"
     } else if row["verified"] == false {
         "Verification failed"
@@ -1022,7 +1019,12 @@ fn usage_details(row: &Value) -> String {
     let receipt_verified = forwarded && row["verified"] == true && row["receiptId"].is_string();
     let status = row["status"].as_u64().unwrap_or_default();
     let (verdict, explanation) = if cancelled {
-        ("Response stream cancelled", text(&row["detail"]))
+        let title = if status == 0 {
+            "Request cancelled"
+        } else {
+            "Response stream cancelled"
+        };
+        (title, text(&row["detail"]))
     } else if !forwarded {
         (
             "Request kept on this device",
@@ -1058,7 +1060,7 @@ fn usage_details(row: &Value) -> String {
     if row["model"].is_string() {
         lines.push(format!("Model: {}", text(&row["model"])));
     }
-    let failed = forwarded && !(200..300).contains(&status);
+    let failed = forwarded && status != 0 && !(200..300).contains(&status);
     lines.push(if failed {
         format!("Outcome: {} (HTTP {status})", outcome(row))
     } else {
@@ -1067,7 +1069,7 @@ fn usage_details(row: &Value) -> String {
     let delivery_unconfirmed = forwarded
         && row["verified"] != false
         && !row["receiptId"].is_string()
-        && matches!(status, 502 | 504);
+        && matches!(status, 0 | 502 | 504);
     lines.push(format!(
         "Network: {}",
         if !forwarded {
@@ -1396,6 +1398,15 @@ mod tests {
             assert!(lines.contains(&"Progress: Starting the verifier"));
             assert!(!rendered.contains("Retry:"));
         }
+    }
+
+    #[test]
+    fn cancelled_before_headers_has_no_http_status_or_confirmed_delivery() {
+        let details = usage_details(&serde_json::json!({
+            "status": 0, "leftDevice": true, "verified": null, "responseInterruption": "clientCancelled"
+        }));
+        assert!(details.contains("Outcome: Cancelled\n"));
+        assert!(details.contains("whether the service received it could not be confirmed"));
     }
 
     #[test]

@@ -462,6 +462,26 @@ test("Usage keeps the selected metric but hides records after a history revision
   await expect(metric).toHaveCount(0);
 });
 
+test("cancelling before headers shows an unconfirmed request without an HTTP status", async ({ page }) => {
+  await serveApp(page);
+  const item = {
+    id: "cancelled", at: 1700000000, agent: "codex", method: "POST", path: "/v1/responses",
+    leftDevice: true, status: 0, verified: null, responseInterruption: "clientCancelled",
+    detail: "The request ended before the verifier returned a response.",
+  };
+  await page.route("**/api/rpc/query_usage", (route) => route.fulfill({ json: { result: {
+    items: [item], nextCursor: null, summary: { ...LOADING_STATE.sessionUsage, requests: 1 },
+    series: [], modelSeries: [], agents: [], models: [],
+  } } }));
+  await page.route("**/api/rpc/get_usage_record", (route) => route.fulfill({ json: { result: item } }));
+  await page.goto("https://pap.test/usage");
+  await page.getByRole("button", { name: /Cancelled.*View receipt/ }).click();
+  const sheet = page.getByRole("dialog");
+  await expect(sheet.getByText("Request cancelled")).toBeVisible();
+  await expect(sheet.getByText(/whether the service received it could not be confirmed/)).toBeVisible();
+  await expect(sheet.getByText("HTTP 0")).toHaveCount(0);
+});
+
 test("usage separates agent and model and keeps media, tokens and cost visible on narrow screens", async ({ page }) => {
   const models = [{ id: "qwen/coder", name: "Qwen Coder" }];
   await serveApp(page, { catalog: { revision: "one", fetchedAt: 1, models, removed: [] } });

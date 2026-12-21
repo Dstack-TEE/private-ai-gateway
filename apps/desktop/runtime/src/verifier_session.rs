@@ -42,6 +42,9 @@ const SERVICE_PROBE_TIMEOUT: Duration = Duration::from_millis(200);
 
 pub struct SessionManager {
     inner: Mutex<RuntimeState>,
+    // Serialize clear with a whole write + publication, without blocking unrelated
+    // state reads on SQLite. Always acquire before the runtime lock.
+    usage_writer: Mutex<()>,
     proxy: Arc<ProxyState>,
     usage: Arc<UsageStore>,
     launcher: Arc<dyn VerifierLauncher>,
@@ -257,6 +260,7 @@ impl SessionManager {
         state.backend_instance = Some(crate::api::version().instance_id.clone());
         let (state_tx, _) = watch::channel(state.clone());
         Self {
+            usage_writer: Mutex::new(()),
             inner: Mutex::new(RuntimeState {
                 task: None,
                 generation: 0,
@@ -480,6 +484,9 @@ impl SessionManager {
     }
 
     pub fn restore_snapshot(&self, mut state: AppState) {
+        let Ok(_writer) = self.usage_writer.lock() else {
+            return;
+        };
         let Ok(mut runtime) = self.lock() else {
             return;
         };
@@ -493,6 +500,23 @@ impl SessionManager {
         state
             .backend_instance
             .clone_from(&runtime.state.backend_instance);
+        // A configuration rollback must not resurrect cleared history.
+        if state.usage_revision != runtime.state.usage_revision {
+            state.usage_revision = runtime.state.usage_revision;
+            if state.session_id == runtime.state.session_id {
+                state.activity.clone_from(&runtime.state.activity);
+                state.session_usage.clone_from(&runtime.state.session_usage);
+            } else {
+                state.activity.clear();
+                state.session_usage = UsageSummary::default();
+                if let Some(session) = &state.session_id {
+                    match self.usage.session_summary(session) {
+                        Ok(summary) => state.session_usage = summary,
+                        Err(error) => state.error = Some(error),
+                    }
+                }
+            }
+        }
         state.sequence = runtime.state.sequence;
         runtime.state = state;
         drop(runtime);
@@ -673,90 +697,88 @@ impl SessionManager {
         self.update(|state| state.reconnecting = false);
     }
 
-    pub fn clear_session_usage(&self) {
+    pub fn clear_usage(&self) -> Result<u64, String> {
+        let _writer = self
+            .usage_writer
+            .lock()
+            .map_err(|_| "Usage writer unavailable")?;
+        let deleted = self.usage.clear()?;
+        self.proxy.advance_usage_epoch();
         self.update(|state| {
             state.activity.clear();
             state.session_usage = UsageSummary::default();
             state.usage_revision = state.usage_revision.wrapping_add(1);
         });
+        Ok(deleted)
     }
 
-    /// A request the local proxy answered itself, before any receipt.
-    pub fn record_proxy_event(&self, event: ProxyEvent) {
-        // The only trace of a request an agent saw fail, next to the session
-        // changes around it.
-        if event.status >= 400 && !event.detail.is_empty() {
-            tracing::warn!(
-                "Local API {} {} -> {} for {}: {}",
-                event.method,
-                event.path,
-                event.status,
-                event.agent.as_deref().unwrap_or("an unknown client"),
-                event.detail
-            );
+    pub(crate) fn record_proxy_events(&self, events: Vec<ProxyEvent>) -> Result<(), String> {
+        let _writer = self
+            .usage_writer
+            .lock()
+            .map_err(|_| "Usage writer unavailable")?;
+        // Stop or a profile switch can retire the verifier before its last
+        // response finishes. Only a successful clear retires the stored history.
+        let epoch = self.proxy.usage_epoch();
+        let mut events = events
+            .into_iter()
+            .filter(|event| event.usage_epoch == epoch && event.path != "/v1/models")
+            .peekable();
+        while let Some(first) = events.next() {
+            let generation = first.generation;
+            let mut items = vec![activity_record(first)];
+            while let Some(event) = events.next_if(|event| event.generation == generation) {
+                items.push(activity_record(event));
+            }
+            self.record_generation(generation, &items)?;
         }
-        if event.path == "/v1/models" {
-            return;
-        }
-        let Ok(mut runtime) = self.lock() else {
-            return;
-        };
-        // Receipt audits finish asynchronously. Never let a verdict from a
-        // stopped verifier generation mutate the current session's activity.
-        if event.generation != runtime.generation {
-            return;
-        }
-        let activity = RequestActivity {
-            id: event.request_id,
-            session_id: event.session_id,
-            method: event.method,
-            path: event.path,
-            model: event.model,
-            status: event.status,
-            streamed: event.streamed,
-            receipt_id: event.receipt_id,
-            verified: event.verified,
-            response_interruption: event.response_interruption,
-            detail: event.detail,
-            at: event.at,
-            agent: event.agent,
-            local_policy_applied: event.local_policy_applied,
-            rewritten: event.rewritten,
-            left_device: event.left_device,
-            input_tokens: event.input_tokens,
-            output_tokens: event.output_tokens,
-            cache_read_tokens: event.cache_read_tokens,
-            cache_write_tokens: event.cache_write_tokens,
-            cost_usd: event.cost_usd,
-            image_count: event.image_count,
-            audio_seconds: event.audio_seconds,
-            speech_characters: event.speech_characters,
-        };
-        let summary = self
-            .usage
-            .upsert(&activity)
-            .and_then(|()| match event.receipt.as_deref() {
-                Some(receipt) => self.usage.save_receipt(&activity.id, receipt),
-                None => Ok(()),
-            })
-            .and_then(|()| self.usage.session_summary(&activity.session_id));
-        {
-            let state = &mut runtime.state;
-            merge_activity(state, activity.clone());
-            state.usage_revision = state.usage_revision.wrapping_add(1);
-            match summary {
-                Ok(summary)
-                    if state.session_id.as_deref() == Some(activity.session_id.as_str()) =>
-                {
-                    state.session_usage = summary;
+        Ok(())
+    }
+
+    fn record_generation(
+        &self,
+        generation: u64,
+        items: &[(RequestActivity, Option<String>)],
+    ) -> Result<(), String> {
+        let changes = match self.usage.record(items) {
+            Ok(changes) => changes,
+            // Isolate malformed records and report a batch failure only once.
+            Err(error) if items.len() > 1 => {
+                let mut saved = Vec::new();
+                for item in items {
+                    if let Ok(changes) = self.usage.record(std::slice::from_ref(item)) {
+                        saved.extend(changes);
+                    }
                 }
-                Err(error) => state.error = Some(error),
-                _ => {}
+                if saved.len() < items.len() {
+                    self.report_error(error);
+                }
+                saved
+            }
+            Err(error) => {
+                self.report_error(error);
+                return Ok(());
+            }
+        };
+        if changes.is_empty() {
+            return Ok(());
+        }
+        let mut runtime = self.lock()?;
+        let current = generation == runtime.generation;
+        let state = &mut runtime.state;
+        for change in changes {
+            if let Some(session) = &state.session_id {
+                change.apply(session, &mut state.session_usage);
+            }
+            if current {
+                show_activity(state, change.current);
             }
         }
+        state.usage_revision = state.usage_revision.wrapping_add(1);
         let changes = self.send(&mut runtime);
         drop(runtime);
         changes.write();
+        Ok(())
     }
 
     /// Attests the protecting session's service again where it runs.

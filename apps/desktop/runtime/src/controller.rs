@@ -73,6 +73,7 @@ pub struct DesktopRuntime {
     manager: Arc<SessionManager>,
     proxy: Arc<ProxyState>,
     usage: Arc<UsageStore>,
+    usage_writer: UsageWriter,
     settings: Arc<Settings>,
     settings_watcher: Mutex<Option<crate::settings::Watcher>>,
     local_state: Arc<LocalState>,
@@ -98,6 +99,60 @@ pub struct DesktopRuntime {
     instance: Option<lock::InstanceLock>,
     web_ui: crate::web_ui::WebUi,
     admission: Arc<crate::server::Admission>,
+}
+
+struct UsageWriter {
+    close: CancellationToken,
+    task: tokio::sync::Mutex<JoinHandle<()>>,
+}
+
+impl UsageWriter {
+    fn start(
+        executor: &Handle,
+        manager: &Arc<SessionManager>,
+        mut events: tokio::sync::mpsc::Receiver<ProxyEvent>,
+    ) -> Self {
+        let manager = Arc::downgrade(manager);
+        let close = CancellationToken::new();
+        let shutdown = close.clone();
+        let task = executor.spawn(async move {
+            loop {
+                let mut batch = Vec::new();
+                tokio::select! {
+                    _ = shutdown.cancelled(), if !events.is_closed() => {
+                        // Closing rejects new reservations but lets existing response
+                        // bodies and audits send or release their permits.
+                        events.close();
+                        continue;
+                    }
+                    count = events.recv_many(&mut batch, 32) => if count == 0 { break },
+                }
+                let Some(manager) = manager.upgrade() else {
+                    break;
+                };
+                let writer = manager.clone();
+                match tokio::task::spawn_blocking(move || writer.record_proxy_events(batch)).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => manager.report_error(error),
+                    Err(error) => manager.report_error(format!("Usage writer stopped: {error}")),
+                }
+            }
+        });
+        Self {
+            close,
+            task: tokio::sync::Mutex::new(task),
+        }
+    }
+
+    async fn drain(&self, deadline: Instant) {
+        self.close.cancel();
+        let mut task = self.task.lock().await;
+        match tokio::time::timeout_at(deadline, &mut *task).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::warn!("Shutdown: usage writer failed: {error}"),
+            Err(_) => tracing::warn!("Shutdown: usage drain deadline reached"),
+        }
+    }
 }
 
 struct SavedConfiguration<'a> {
@@ -354,6 +409,7 @@ impl DesktopRuntime {
             })
         }));
         let runtime = Arc::new(Self {
+            usage_writer: UsageWriter::start(&task_runtime, &manager, proxy_events),
             manager: manager.clone(),
             proxy: proxy.clone(),
             usage,
@@ -425,18 +481,14 @@ impl DesktopRuntime {
         if let Err(error) = runtime.recovery.start() {
             runtime.report_error(error);
         }
-        runtime.spawn_background_tasks(&task_runtime, proxy_events);
+        runtime.spawn_background_tasks(&task_runtime);
         Ok(runtime)
     }
 
     /// What keeps the backend current while it lives: network recovery and
-    /// agent reconciliation, request activity, the model catalog, and the
+    /// agent reconciliation, the model catalog, and the
     /// retry of queued account key cleanups.
-    fn spawn_background_tasks(
-        self: &Arc<Self>,
-        task_runtime: &Handle,
-        mut proxy_events: tokio::sync::mpsc::Receiver<ProxyEvent>,
-    ) {
+    fn spawn_background_tasks(self: &Arc<Self>, task_runtime: &Handle) {
         let weak = Arc::downgrade(self);
         let mut states = self.subscribe();
         let network_changed = self.recovery.changed.clone();
@@ -470,12 +522,6 @@ impl DesktopRuntime {
             }
         });
 
-        let events_runtime = self.clone();
-        task_runtime.spawn(async move {
-            while let Some(event) = proxy_events.recv().await {
-                events_runtime.manager.record_proxy_event(event);
-            }
-        });
         // A session can last for weeks, and the service adds and removes
         // models meanwhile. A changed catalog reaches the agents through the
         // reconciliation above.
@@ -623,9 +669,7 @@ impl DesktopRuntime {
     }
 
     pub fn clear_usage(&self) -> Result<u64, Error> {
-        let changed = self.usage.clear()?;
-        self.manager.clear_session_usage();
-        Ok(changed)
+        Ok(self.manager.clear_usage()?)
     }
 }
 

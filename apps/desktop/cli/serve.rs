@@ -1202,11 +1202,16 @@ async fn proxy_inference(
             };
             hook_state.record(exchange.clone());
             if matches!(delivery, ResponseDelivery::Complete) {
-                (hook_state.reporter)(outcome(
+                let mut pending = outcome(
                     Some(receipt_id),
                     None,
                     "Response delivered; receipt audit pending",
-                ));
+                );
+                if let Some(context) = &mut pending.context {
+                    // Only the audit may consume the reserved verdict slot.
+                    context.verdict = Default::default();
+                }
+                (hook_state.reporter)(pending);
             }
             audit_exchange(hook_state, trusted, exchange, audit_bearer);
             return;
