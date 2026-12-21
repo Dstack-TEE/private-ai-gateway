@@ -46,7 +46,10 @@ use futures_util::{FutureExt, StreamExt};
 use rand::{rngs::SysRng, TryRng};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tokio::{net::TcpListener, sync::mpsc, sync::Semaphore};
+use tokio::{
+    net::TcpListener,
+    sync::{mpsc, OwnedSemaphorePermit, Semaphore},
+};
 use tokio_util::sync::CancellationToken;
 
 use desktop_core::{
@@ -225,8 +228,10 @@ pub struct ProxyEvent {
 
 #[derive(Default)]
 struct Credentials {
+    // Publish each key or token change and its epoch under the same lock.
+    epoch: u64,
     tokens: TokenSet,
-    api_key: Option<String>,
+    api_key: Option<Arc<str>>,
 }
 
 pub struct ProxyState {
@@ -240,9 +245,6 @@ pub struct ProxyState {
     /// When the session the user intends last stopped being verified.
     pending_since: RwLock<Option<tokio::time::Instant>>,
     credentials: RwLock<Credentials>,
-    /// Bumped on every token or key change; a request admitted under an
-    /// older epoch is refused before it is sent.
-    credential_epoch: AtomicU64,
     usage_epoch: AtomicU64,
     /// Delivery gate: every revocation (credentials or session) replaces and
     /// cancels this token, so a request that already passed its final checks
@@ -298,7 +300,6 @@ impl ProxyState {
             verification_wait,
             pending_since: RwLock::new(None),
             credentials: RwLock::new(Credentials::default()),
-            credential_epoch: AtomicU64::new(1),
             usage_epoch: AtomicU64::new(0),
             gate: RwLock::new(CancellationToken::new()),
             events,
@@ -406,8 +407,11 @@ impl ProxyState {
     /// Replace the key in memory. Revocation is immediate: the epoch moves
     /// and admitted-but-unsent deliveries are cancelled before this returns.
     pub fn set_api_key(&self, key: Option<String>) {
-        write(&self.credentials).api_key = key;
-        self.credential_epoch.fetch_add(1, Ordering::SeqCst);
+        {
+            let mut credentials = write(&self.credentials);
+            credentials.api_key = key.map(Arc::from);
+            credentials.epoch += 1;
+        }
         self.revoke_deliveries();
     }
 
@@ -420,8 +424,8 @@ impl ProxyState {
                 return;
             }
             credentials.tokens = tokens;
+            credentials.epoch += 1;
         }
-        self.credential_epoch.fetch_add(1, Ordering::SeqCst);
         self.revoke_deliveries();
     }
 
@@ -429,26 +433,29 @@ impl ProxyState {
         read(&self.credentials).tokens.clone()
     }
 
+    fn catalog_session(&self, generation: u64, epoch: u64) -> Result<Arc<Session>, String> {
+        let session = self.session_snapshot();
+        if session.generation != generation || session.epoch != epoch {
+            return Err("The gateway's identity changed while reading the model list".into());
+        }
+        Ok(session)
+    }
+
     /// Read the model list through the verifier of `generation`; the caller
     /// publishes it under `epoch`. A result for another generation or a newer
     /// epoch is refused here so it can never be published stale.
     pub async fn fetch_catalog(&self, generation: u64, epoch: u64) -> Result<Catalog, String> {
-        let service = {
-            let session = read(&self.session);
-            if session.generation != generation || session.epoch != epoch {
-                return Err("The gateway's identity changed while reading the model list".into());
-            }
-            session.service.clone().ok_or("Protection is not running")?
-        };
+        let service = self
+            .catalog_session(generation, epoch)?
+            .service
+            .clone()
+            .ok_or("Protection is not running")?;
         let key = read(&self.credentials).api_key.clone();
         let body = fetch_model_list(service, key.as_deref(), "/v1/models")
             .await
             .map_err(|error| error.message)?;
         let catalog = Catalog::from_remote(&body, now_secs())?;
-        let session = read(&self.session);
-        if session.generation != generation || session.epoch != epoch {
-            return Err("The gateway's identity changed while reading the model list".into());
-        }
+        self.catalog_session(generation, epoch)?;
         Ok(catalog)
     }
 
@@ -460,24 +467,18 @@ impl ProxyState {
         generation: u64,
         epoch: u64,
     ) -> Result<Vec<CatalogModel>, String> {
-        let changed = || "The gateway's identity changed while reading the model list".to_string();
-        let service = {
-            let session = read(&self.session);
-            if session.generation != generation || session.epoch != epoch {
-                return Err(changed());
-            }
-            session.service.clone().ok_or("Protection is not running")?
-        };
+        let service = self
+            .catalog_session(generation, epoch)?
+            .service
+            .clone()
+            .ok_or("Protection is not running")?;
         let key = read(&self.credentials).api_key.clone();
         let models = match fetch_model_list(service, key.as_deref(), EMBEDDING_MODELS_PATH).await {
             Ok(body) => Catalog::models_from_remote(&body)?,
             Err(error) if error.status == StatusCode::NOT_FOUND => Vec::new(),
             Err(error) => return Err(error.message),
         };
-        let session = read(&self.session);
-        if session.generation != generation || session.epoch != epoch {
-            return Err(changed());
-        }
+        self.catalog_session(generation, epoch)?;
         Ok(models)
     }
 
@@ -593,22 +594,18 @@ impl ProxyState {
                 format!("Missing API key. Use the Local API token shown in {PRODUCT_NAME}."),
             )
         })?;
-        let epoch = self.credential_epoch.load(Ordering::SeqCst);
-        let agent = read(&self.credentials)
-            .tokens
-            .agent_for(&token)
-            .map(str::to_string)
-            .ok_or_else(|| {
-                Rejection::new(
-                    StatusCode::UNAUTHORIZED,
-                    "unauthorized",
-                    format!(
-                        "The agent token is not active. If protection is off, start it \
+        let credentials = read(&self.credentials);
+        let agent = credentials.tokens.agent_for(token).ok_or_else(|| {
+            Rejection::new(
+                StatusCode::UNAUTHORIZED,
+                "unauthorized",
+                format!(
+                    "The agent token is not active. If protection is off, start it \
                          (`pap start`); otherwise reconnect the agent in {PRODUCT_NAME}"
-                    ),
-                )
-            })?;
-        if !agent_allows(&agent, path) {
+                ),
+            )
+        })?;
+        if !agent_allows(agent, path) {
             return Err(Rejection::new(
                 StatusCode::FORBIDDEN,
                 "forbidden",
@@ -616,28 +613,50 @@ impl ProxyState {
             ));
         }
         Ok(Auth {
-            agent,
-            token,
-            epoch,
+            agent: agent.to_owned(),
+            epoch: credentials.epoch,
+        })
+    }
+
+    /// Only a recognized caller waits. A restart can change its credentials.
+    /// Attribute a shutdown refusal to the caller, but never an invalid token.
+    async fn admit(
+        &self,
+        headers: &HeaderMap,
+        path: &str,
+    ) -> Result<Auth, (Option<String>, Rejection)> {
+        let authorize = || self.authorize(headers, path).map_err(|error| (None, error));
+        let auth = authorize()?;
+        if self.draining() {
+            return Err((Some(auth.agent), Rejection::shutdown()));
+        }
+        self.verification_settled().await;
+        if read(&self.credentials).epoch == auth.epoch {
+            return Ok(auth);
+        }
+        authorize()
+    }
+
+    fn request_slot(&self) -> Result<OwnedSemaphorePermit, Rejection> {
+        self.in_flight.clone().try_acquire_owned().map_err(|_| {
+            Rejection::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                "Too many requests are in flight through the Local API; retry shortly",
+            )
+            .retry_after(Some(1))
         })
     }
 
     /// The API key to send, provided the credentials that admitted this
     /// request are still exactly in force.
-    fn current_key(&self, auth: &Auth) -> Result<String, Rejection> {
-        if self.credential_epoch.load(Ordering::SeqCst) != auth.epoch {
+    fn current_key(&self, auth: &Auth) -> Result<Arc<str>, Rejection> {
+        let credentials = read(&self.credentials);
+        if credentials.epoch != auth.epoch {
             return Err(Rejection::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "credentials_changed",
                 "Credentials changed while the request was being read; send it again",
-            ));
-        }
-        let credentials = read(&self.credentials);
-        if credentials.tokens.agent_for(&auth.token) != Some(auth.agent.as_str()) {
-            return Err(Rejection::new(
-                StatusCode::UNAUTHORIZED,
-                "unauthorized",
-                "The agent token was revoked",
             ));
         }
         credentials.api_key.clone().ok_or_else(|| {
@@ -677,7 +696,6 @@ struct Lease {
 /// Who a request was admitted as, and under which credential epoch.
 struct Auth {
     agent: String,
-    token: String,
     epoch: u64,
 }
 
@@ -800,163 +818,180 @@ async fn relay(
     surface: Surface,
     path: &'static str,
 ) -> Response {
-    // Only a recognized caller waits.
-    let initial_auth = match state.authorize(&headers, path) {
+    let auth = match state.admit(&headers, path).await {
         Ok(auth) => auth,
-        Err(rejection) => return reject(&state, None, "POST", path, None, surface, rejection),
+        Err((agent, rejection)) => return reject(&state, agent, path, None, surface, rejection),
     };
-    if state.draining() {
-        return reject(
-            &state,
-            Some(initial_auth.agent),
-            "POST",
-            path,
-            None,
-            surface,
-            Rejection::shutdown(),
-        );
-    }
-    state.verification_settled().await;
-    // The restart that ends an outage changes the credential epoch; what was
-    // read before the wait would refuse the request it waited for.
-    let auth = match state.authorize(&headers, path) {
-        Ok(auth) => auth,
-        Err(rejection) => return reject(&state, None, "POST", path, None, surface, rejection),
-    };
-    let agent = auth.agent.clone();
-    let Ok(mut permit) = state.in_flight.clone().try_acquire_owned() else {
-        let rejection = Rejection::new(
-            StatusCode::TOO_MANY_REQUESTS,
-            "rate_limited",
-            "Too many requests are in flight through the Local API; retry shortly",
-        )
-        .retry_after(Some(1));
-        return reject(&state, Some(agent), "POST", path, None, surface, rejection);
-    };
-    let lease = match state.verified_session() {
-        Ok(lease) => lease,
-        Err(rejection) => {
-            return reject(&state, Some(agent), "POST", path, None, surface, rejection)
-        }
-    };
-    if let Err(rejection) = state.current_key(&auth) {
-        return reject(&state, Some(agent), "POST", path, None, surface, rejection);
-    }
-    let body_limit = if surface == Surface::ImageEdits {
-        IMAGE_EDITS_MAX_BODY_BYTES
-    } else {
-        MAX_BODY_BYTES
-    };
-    let bytes = match tokio::time::timeout(BODY_READ_TIMEOUT, to_bytes(body, body_limit)).await {
-        Ok(Ok(bytes)) => bytes,
-        Ok(Err(_)) => {
-            let rejection = Rejection::new(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "request_too_large",
-                "The request body exceeds the Local API limit",
-            );
-            return reject(&state, Some(agent), "POST", path, None, surface, rejection);
-        }
-        Err(_) => {
-            let rejection = Rejection::new(
-                StatusCode::REQUEST_TIMEOUT,
-                "request_timeout",
-                "The request body was not received in time",
-            );
-            return reject(&state, Some(agent), "POST", path, None, surface, rejection);
-        }
-    };
-    let model = match model_of(&headers, &bytes, surface).await {
-        Ok(model) => model,
-        Err(rejection) => {
-            return reject(&state, Some(agent), "POST", path, None, surface, rejection)
-        }
-    };
-    let mut admitted = check_catalog(&state, model.as_deref(), surface);
-    if let Some(model_id) = model.as_deref().filter(|_| {
-        admitted
-            .as_ref()
-            .is_err_and(|rejection| rejection.code == MODEL_NOT_FOUND)
-    }) {
-        // The read may take a while and must not hold a place in flight.
-        drop(permit);
-        if surface == Surface::Embeddings {
-            let embedding = state.check_embedding_catalog(&lease, &auth, model_id).await;
-            admitted = check_catalog(&state, Some(model_id), surface).or_else(|rejection| {
-                if rejection.code == MODEL_NOT_FOUND {
-                    embedding
-                } else {
-                    Err(rejection)
-                }
-            });
-        } else {
-            state.refresh_catalog_for_miss().await;
-            admitted = check_catalog(&state, Some(model_id), surface);
-        }
-        permit = match state.in_flight.clone().try_acquire_owned() {
-            Ok(permit) => permit,
-            Err(_) => {
-                let rejection = Rejection::new(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    "rate_limited",
-                    "Too many requests are in flight through the Local API; retry shortly",
-                )
-                .retry_after(Some(1));
-                return reject(&state, Some(agent), "POST", path, model, surface, rejection);
-            }
-        };
-    }
-    let _permit = permit;
-    // Take the delivery token first, then re-validate session and credentials:
-    // a revocation after this point cancels the token, and the send below is
-    // raced against it, so nothing admitted here can leave once revoked.
-    let delivery = read(&state.gate).clone();
-    if !state.lease_valid(&lease) {
-        return reject(
-            &state,
-            Some(agent),
-            "POST",
-            path,
-            model,
-            surface,
-            verification_changed(),
-        );
-    }
-    if let Err(rejection) = admitted {
-        return reject(&state, Some(agent), "POST", path, model, surface, rejection);
-    }
-    let key = match state.current_key(&auth) {
-        Ok(key) => key,
-        Err(rejection) => {
-            return reject(&state, Some(agent), "POST", path, model, surface, rejection)
-        }
-    };
-    #[cfg(test)]
-    {
-        let pause = state.pause.lock().ok().and_then(|slot| slot.clone());
-        if let Some((reached, resume)) = pause {
-            reached.notify_one();
-            resume.notified().await;
-        }
-    }
-    forward(
-        state,
-        lease.service,
-        lease.generation,
-        &lease.session_id,
-        &key,
-        &agent,
+    let mut inference = Inference {
+        auth,
         surface,
         path,
-        uri.path_and_query()
+        model: None,
+    };
+    match inference.forward(&state, headers, uri, body).await {
+        Ok(response) => response,
+        Err(rejection) => reject(
+            &state,
+            Some(inference.auth.agent),
+            path,
+            inference.model,
+            surface,
+            rejection,
+        ),
+    }
+}
+
+/// Keep the caller and model available for local refusals at every admission step.
+struct Inference {
+    auth: Auth,
+    surface: Surface,
+    path: &'static str,
+    model: Option<String>,
+}
+
+impl Inference {
+    async fn forward(
+        &mut self,
+        state: &ProxyState,
+        headers: HeaderMap,
+        uri: Uri,
+        body: Body,
+    ) -> Result<Response, Rejection> {
+        let auth = &self.auth;
+        let surface = self.surface;
+        let path = self.path;
+        let mut permit = state.request_slot()?;
+        let lease = state.verified_session()?;
+        state.current_key(auth)?;
+        let body_limit = if surface == Surface::ImageEdits {
+            IMAGE_EDITS_MAX_BODY_BYTES
+        } else {
+            MAX_BODY_BYTES
+        };
+        let bytes = tokio::time::timeout(BODY_READ_TIMEOUT, to_bytes(body, body_limit))
+            .await
+            .map_err(|_| {
+                Rejection::new(
+                    StatusCode::REQUEST_TIMEOUT,
+                    "request_timeout",
+                    "The request body was not received in time",
+                )
+            })?
+            .map_err(|_| {
+                Rejection::new(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "request_too_large",
+                    "The request body exceeds the Local API limit",
+                )
+            })?;
+        self.model = model_of(&headers, &bytes, surface).await?;
+        let mut admitted = check_catalog(state, self.model.as_deref(), surface);
+        if let Some(model_id) = self.model.as_deref().filter(|_| {
+            admitted
+                .as_ref()
+                .is_err_and(|rejection| rejection.code == MODEL_NOT_FOUND)
+        }) {
+            // The read may take a while and must not hold a place in flight.
+            drop(permit);
+            if surface == Surface::Embeddings {
+                let embedding = state.check_embedding_catalog(&lease, auth, model_id).await;
+                admitted = check_catalog(state, Some(model_id), surface).or_else(|rejection| {
+                    if rejection.code == MODEL_NOT_FOUND {
+                        embedding
+                    } else {
+                        Err(rejection)
+                    }
+                });
+            } else {
+                state.refresh_catalog_for_miss().await;
+                admitted = check_catalog(state, Some(model_id), surface);
+            }
+            permit = state.request_slot()?;
+        }
+        // Take the delivery gate before the final checks. Any later revocation
+        // cancels this token, including while the response is streaming.
+        let delivery = read(&state.gate).clone();
+        if !state.lease_valid(&lease) {
+            return Err(verification_changed());
+        }
+        admitted?;
+        let key = state.current_key(auth)?;
+        #[cfg(test)]
+        {
+            let pause = state.pause.lock().ok().and_then(|slot| slot.clone());
+            if let Some((reached, resume)) = pause {
+                reached.notify_one();
+                resume.notified().await;
+            }
+        }
+        let target = uri
+            .path_and_query()
             .cloned()
-            .unwrap_or_else(|| PathAndQuery::from_static(path)),
-        &headers,
-        bytes,
-        model,
-        delivery,
-    )
-    .await
+            .unwrap_or_else(|| PathAndQuery::from_static(path));
+        let request = inference_request(target, &headers, bytes, &key)?;
+        if delivery.is_cancelled() {
+            return Err(Rejection::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "revoked",
+                "Credentials or the verified session were revoked before the request was sent; \
+                 send it again",
+            ));
+        }
+        // Both completions may run synchronously in Drop. Reserve their capacity
+        // before forwarding, never while the caller is waiting for a response body.
+        let (Ok(usage), Ok(verdict)) = (
+            state.events.clone().try_reserve_owned(),
+            state.events.clone().try_reserve_owned(),
+        ) else {
+            return Ok(Rejection::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "usage_busy",
+                "Usage recording is busy; retry shortly",
+            )
+            .retry_after(Some(1))
+            .response(surface));
+        };
+        let event = ProxyEvent {
+            usage_epoch: state.usage_epoch(),
+            generation: lease.generation,
+            request_id: new_id(),
+            session_id: lease.session_id,
+            agent: Some(auth.agent.clone()),
+            method: "POST".into(),
+            path: path.into(),
+            model: self.model.take(),
+            at: now_secs(),
+            left_device: true,
+            ..ProxyEvent::default()
+        };
+        let context = ForwardContext {
+            usage_epoch: event.usage_epoch,
+            verdict: VerdictSlot::new(verdict),
+            generation: event.generation,
+            request_id: event.request_id.clone(),
+            session_id: event.session_id.clone(),
+            agent: std::mem::take(&mut self.auth.agent),
+            model: event.model.clone(),
+            at: event.at,
+        };
+        // The client can disconnect while we await response headers, too.
+        let report = UsageReport {
+            _in_flight: permit,
+            event,
+            permit: Some(usage),
+            capture: None,
+        };
+        Ok(dispatch(
+            state,
+            lease.service,
+            request,
+            context,
+            delivery,
+            surface,
+            report,
+        )
+        .await)
+    }
 }
 
 fn check_catalog(
@@ -1051,25 +1086,14 @@ async fn fetch_model_list(
     })?
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn forward(
-    state: Arc<ProxyState>,
-    service: Arc<dyn VerifiedService>,
-    generation: u64,
-    session_id: &str,
-    key: &str,
-    agent: &str,
-    surface: Surface,
-    path: &str,
+fn inference_request(
     target: PathAndQuery,
     headers: &HeaderMap,
     body: Bytes,
-    model: Option<String>,
-    delivery: CancellationToken,
-) -> Response {
-    let request_id = new_id();
+    key: &str,
+) -> Result<Request<Body>, Rejection> {
     let dropped = hop_by_hop_names(headers);
-    let mut request = Request::builder().method("POST").uri(target);
+    let mut request = Request::post(target);
     for (name, value) in headers {
         let name = name.as_str();
         if !dropped.contains(name)
@@ -1086,90 +1110,29 @@ async fn forward(
             request = request.header(name, value);
         }
     }
-    let request = match request
+    request
         .header(header::AUTHORIZATION, format!("Bearer {key}"))
         // Request unencoded bytes so usage is readable without changing the receipt digest.
         .header(header::ACCEPT_ENCODING, "identity")
         .body(Body::from(body))
-    {
-        Ok(request) => request,
-        Err(_) => {
-            let rejection = Rejection::new(
+        .map_err(|_| {
+            Rejection::new(
                 StatusCode::BAD_REQUEST,
                 "invalid_request_error",
                 "The request path or headers are invalid",
-            );
-            return reject(
-                &state,
-                Some(agent.to_string()),
-                "POST",
-                path,
-                model,
-                surface,
-                rejection,
-            );
-        }
-    };
-    if delivery.is_cancelled() {
-        let rejection = Rejection::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "revoked",
-            "Credentials or the verified session were revoked before the request was sent; \
-             send it again",
-        );
-        return reject(
-            &state,
-            Some(agent.to_string()),
-            "POST",
-            path,
-            model,
-            surface,
-            rejection,
-        );
-    }
-    // Both completions may run synchronously in Drop. Reserve their capacity
-    // before forwarding, never while the caller is waiting for a response body.
-    let (Ok(usage), Ok(verdict)) = (
-        state.events.clone().try_reserve_owned(),
-        state.events.clone().try_reserve_owned(),
-    ) else {
-        return Rejection::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "usage_busy",
-            "Usage recording is busy; retry shortly",
-        )
-        .retry_after(Some(1))
-        .response(surface);
-    };
-    let event = ProxyEvent {
-        usage_epoch: state.usage_epoch(),
-        generation,
-        request_id,
-        session_id: session_id.to_string(),
-        agent: Some(agent.to_string()),
-        method: "POST".into(),
-        path: path.to_string(),
-        model,
-        at: now_secs(),
-        left_device: true,
-        ..ProxyEvent::default()
-    };
-    let context = ForwardContext {
-        usage_epoch: event.usage_epoch,
-        verdict: VerdictSlot::new(verdict),
-        generation,
-        request_id: event.request_id.clone(),
-        session_id: event.session_id.clone(),
-        agent: agent.to_string(),
-        model: event.model.clone(),
-        at: event.at,
-    };
-    // The client can disconnect while we await response headers, too.
-    let mut report = UsageReport {
-        event,
-        permit: Some(usage),
-        capture: None,
-    };
+            )
+        })
+}
+
+async fn dispatch(
+    state: &ProxyState,
+    service: Arc<dyn VerifiedService>,
+    request: Request<Body>,
+    context: ForwardContext,
+    delivery: CancellationToken,
+    surface: Surface,
+    mut report: UsageReport,
+) -> Response {
     let upstream = match call_verified(service, request, Some(context), &delivery).await {
         Ok(response) => response,
         Err(rejection) => return report.reject(surface, rejection),
@@ -1310,14 +1273,9 @@ async fn call_verified(
     context: Option<ForwardContext>,
     delivery: &CancellationToken,
 ) -> Result<Response, Rejection> {
-    let call = async move {
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            service.call(request, context)
-        })) {
-            Ok(future) => std::panic::AssertUnwindSafe(future).catch_unwind().await,
-            Err(panic) => Err(panic),
-        }
-    };
+    // Polling the async block covers both constructing and polling the service future.
+    let call = std::panic::AssertUnwindSafe(async move { service.call(request, context).await })
+        .catch_unwind();
     tokio::select! {
         biased;
         _ = delivery.cancelled() => Err(Rejection::new(
@@ -1358,11 +1316,9 @@ pub fn hop_by_hop_names(headers: &HeaderMap) -> HashSet<String> {
     names
 }
 
-#[allow(clippy::too_many_arguments)]
 fn reject(
     state: &ProxyState,
     agent: Option<String>,
-    method: &str,
     path: &str,
     model: Option<String>,
     surface: Surface,
@@ -1378,7 +1334,7 @@ fn reject(
             .clone()
             .unwrap_or_else(|| "unscoped".to_string()),
         agent,
-        method: method.to_string(),
+        method: "POST".into(),
         path: path.to_string(),
         model,
         status: rejection.status.as_u16(),
@@ -1408,7 +1364,7 @@ fn error_response(surface: Surface, status: StatusCode, code: &str, message: &st
     response
 }
 
-fn presented_token(headers: &HeaderMap) -> Option<String> {
+fn presented_token(headers: &HeaderMap) -> Option<&str> {
     let bearer = headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
@@ -1424,7 +1380,6 @@ fn presented_token(headers: &HeaderMap) -> Option<String> {
         .or(api_key)
         .map(str::trim)
         .filter(|token| !token.is_empty())
-        .map(str::to_string)
 }
 
 fn new_id() -> String {

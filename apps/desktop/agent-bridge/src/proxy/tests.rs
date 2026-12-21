@@ -211,9 +211,12 @@ async fn requests_wait_out_a_brief_verification_only() {
     let (sender, _events) = mpsc::channel(4);
     let state = ProxyState::new(sender, wait).unwrap();
     state.set_tokens(tokens());
-    let request = || {
+    let request = |token: &str| {
         let mut headers = HeaderMap::new();
-        headers.insert(header::AUTHORIZATION, "Bearer codex-token".parse().unwrap());
+        headers.insert(
+            header::AUTHORIZATION,
+            format!("Bearer {token}").parse().unwrap(),
+        );
         models(State(state.clone()), headers)
     };
     let pending = || Session {
@@ -229,13 +232,16 @@ async fn requests_wait_out_a_brief_verification_only() {
     };
 
     let started = tokio::time::Instant::now();
-    let stopped = refused_after(request().await, started);
+    let stopped = refused_after(request("codex-token").await, started);
     assert_eq!(stopped, (Duration::ZERO, None));
 
     state.publish(pending());
-    let waiting = tokio::spawn(request());
+    let waiting = tokio::spawn(request("codex-token"));
+    let mut revoked = Box::pin(request("opencode-token"));
+    assert!(futures_util::poll!(&mut revoked).is_pending());
     tokio::time::sleep(wait / 2).await;
     assert!(!waiting.is_finished());
+    state.set_tokens(tokens().without("opencode"));
     state.publish(Session {
         verified: true,
         service: Some(http_service("http://127.0.0.1:1")),
@@ -243,19 +249,20 @@ async fn requests_wait_out_a_brief_verification_only() {
         ..pending()
     });
     assert_eq!(waiting.await.unwrap().status(), StatusCode::OK);
+    assert_eq!(revoked.await.status(), StatusCode::UNAUTHORIZED);
 
     let retry = Some(HeaderValue::from(VERIFICATION_RETRY_SECS));
     state.publish(pending());
     let started = tokio::time::Instant::now();
     assert_eq!(
-        refused_after(request().await, started),
+        refused_after(request("codex-token").await, started),
         (wait, retry.clone())
     );
     // A retry of the same outage republishes the session and waits no more.
     state.publish(pending());
     let started = tokio::time::Instant::now();
     assert_eq!(
-        refused_after(request().await, started),
+        refused_after(request("codex-token").await, started),
         (Duration::ZERO, retry)
     );
 }
@@ -1446,46 +1453,72 @@ impl VerifiedService for HangingService {
     }
 }
 
+fn configure_inference(state: &ProxyState, service: Arc<dyn VerifiedService>) {
+    state.set_tokens(tokens());
+    state.set_api_key(Some("test-key".into()));
+    state.publish(Session {
+        generation: 7,
+        session_id: Some("test-session".into()),
+        verified: true,
+        service: Some(service),
+        catalog: Some(Catalog::from_remote(&json!({"data": [{"id": "test-model"}]}), 1).unwrap()),
+        ..Session::default()
+    });
+}
+
+async fn inference(state: Arc<ProxyState>) -> Response {
+    let mut headers = HeaderMap::new();
+    headers.insert(header::AUTHORIZATION, "Bearer codex-token".parse().unwrap());
+    let path = "/v1/responses";
+    relay(
+        state,
+        headers,
+        Uri::from_static(path),
+        Body::from(r#"{"model":"test-model"}"#),
+        Surface::Responses,
+        path,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn inference_holds_the_last_slot_until_the_response_is_consumed_or_dropped() {
+    let (state, _events) = state();
+    let _others = state
+        .in_flight
+        .clone()
+        .try_acquire_many_owned(MAX_IN_FLIGHT as u32 - 1)
+        .unwrap();
+    let upstream = mock_upstream().await;
+    configure_inference(&state, http_service(&upstream));
+    let send = || inference(state.clone());
+    let first = send().await;
+    assert_eq!(first.status(), StatusCode::OK);
+    let busy = send().await;
+    assert_eq!(busy.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(busy.headers()[header::RETRY_AFTER], "1");
+    drop(first);
+    let second = send().await;
+    assert_eq!(second.status(), StatusCode::OK);
+    let mut stream = second.into_body().into_data_stream();
+    while let Some(chunk) = stream.next().await {
+        chunk.unwrap();
+    }
+    assert_eq!(send().await.status(), StatusCode::OK);
+}
+
 async fn verifier_failure(service: Arc<dyn VerifiedService>) -> (Response, ProxyEvent) {
     let (state, mut events) = state();
-    let response = forward(
-        state,
-        service,
-        7,
-        "test-session",
-        "test-key",
-        "codex",
-        Surface::Responses,
-        "/v1/responses",
-        PathAndQuery::from_static("/v1/responses"),
-        &HeaderMap::new(),
-        Bytes::new(),
-        Some("test-model".into()),
-        CancellationToken::new(),
-    )
-    .await;
+    configure_inference(&state, service);
+    let response = inference(state).await;
     (response, events.recv().await.unwrap())
 }
 
 #[tokio::test]
 async fn cancellation_while_waiting_for_headers_records_one_unconfirmed_request() {
     let (state, mut events) = state();
-    let headers = HeaderMap::new();
-    let mut request = Box::pin(forward(
-        state.clone(),
-        Arc::new(HangingService),
-        7,
-        "test-session",
-        "test-key",
-        "codex",
-        Surface::Responses,
-        "/v1/responses",
-        PathAndQuery::from_static("/v1/responses"),
-        &headers,
-        Bytes::new(),
-        None,
-        CancellationToken::new(),
-    ));
+    configure_inference(&state, Arc::new(HangingService));
+    let mut request = Box::pin(inference(state));
     assert!(futures_util::poll!(&mut request).is_pending());
     drop(request);
     let event = events.try_recv().unwrap();
@@ -1505,22 +1538,8 @@ async fn busy_usage_queue_refuses_before_calling_the_verifier() {
     let (sender, mut events) = mpsc::channel(2);
     sender.try_send(ProxyEvent::default()).unwrap();
     let state = ProxyState::new(sender.clone(), Duration::ZERO).unwrap();
-    let response = forward(
-        state,
-        Arc::new(PanicService),
-        1,
-        "session",
-        "test-key",
-        "codex",
-        Surface::Responses,
-        "/v1/responses",
-        PathAndQuery::from_static("/v1/responses"),
-        &HeaderMap::new(),
-        Bytes::new(),
-        None,
-        CancellationToken::new(),
-    )
-    .await;
+    configure_inference(&state, Arc::new(PanicService));
+    let response = inference(state).await;
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(response.headers()[header::RETRY_AFTER], "1");
     events.try_recv().unwrap();
@@ -1792,22 +1811,8 @@ async fn usage_is_recorded_when_the_consumer_stops_before_eof() {
         }),
     ))
     .await;
-    let response = forward(
-        state,
-        http_service(&upstream),
-        1,
-        "test-session",
-        "test-key",
-        "codex",
-        Surface::Responses,
-        "/v1/responses",
-        PathAndQuery::from_static("/v1/responses"),
-        &HeaderMap::new(),
-        Bytes::new(),
-        Some("test-model".into()),
-        CancellationToken::new(),
-    )
-    .await;
+    configure_inference(&state, http_service(&upstream));
+    let response = inference(state).await;
     let initial = events.recv().await.unwrap();
     let mut body = response.into_body().into_data_stream();
     let received = tokio::time::timeout(Duration::from_secs(3), async {
