@@ -205,10 +205,12 @@ async function send(
     if (response === 'ohttp-key' || response.status !== 400 || mediaType(response.headers) !== PROBLEM_JSON) return response;
     if (problemType(await response.clone().text()) !== DATE_PROBLEM) return response;
     const gatewayMs = Date.parse(response.headers.get('date') ?? '');
-    if (retried || !(gatewayMs - (sentMs + performance.now() - started) > CLOCK_BEHIND_MS)) {
+    const elapsedMs = performance.now() - started;
+    // Later requests use the gateway's clock, whether this one is resent or not.
+    if (!Number.isNaN(gatewayMs)) clock.offsetMs = gatewayMs - Date.now();
+    if (retried || !(gatewayMs - (sentMs + elapsedMs) > CLOCK_BEHIND_MS)) {
       throw new OhttpError('date', 'the gateway refused the request Date; the request may still run, so it was not resent');
     }
-    clock.offsetMs = gatewayMs - Date.now();
   }
 }
 

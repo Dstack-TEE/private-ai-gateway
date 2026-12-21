@@ -71,13 +71,15 @@ test('ohttp: a clock behind the gateway re-seals once and remembers the offset',
   assert.ok(Math.abs(dates[0]!) < 2_000 && dates[1]! > 595_000 && dates[2]! > 595_000, String(dates));
 });
 
-test('ohttp: a clock ahead of the gateway fails without a resend', async () => {
+test('ohttp: a clock ahead of the gateway fails without a resend, and the next request uses the gateway clock', async () => {
   const gateway = await MockGateway.create();
   const ohttp = client(gateway);
   await ohttp.confirm();
   gateway.now = () => Date.now() - 600_000;
   await rejects(ohttp.fetch(CHAT, chat()), 'date');
   assert.equal(gateway.apiRequests().length, 1);
+  assert.equal((await ohttp.fetch(CHAT, chat())).status, 200);
+  assert.equal(gateway.apiRequests().length, 2);
 });
 
 test('ohttp: an ohttp-key problem fails without a resend, and later requests use the confirmed key', async () => {
