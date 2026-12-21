@@ -4,6 +4,28 @@ This page explains when the gateway verifies an upstream, how long a verified re
 
 For field definitions and defaults, see [Configuration reference](configuration-reference.md). For the resulting audit record, see [Attested sessions](attested-session-system.md).
 
+## Keeping verifiers current
+
+Review each weekly Dependabot verifier PR for changes to trust roots, accepted
+measurements, provenance checks and channel binding. Follow the review in
+[#622](https://github.com/Dstack-TEE/private-ai-gateway/pull/622).
+
+The **Verifier canary** checks public Tinfoil router and NEAR AI attestations
+daily, on manual dispatch, and on relevant PRs and pushes to main. Only
+scheduled runs open a tracking issue per failing provider and add one comment
+per day while the failure persists. Check the linked run for a verification
+rejection or exhausted retries. A `degraded` Tinfoil verdict means the bridge
+verified the router but could not confirm both zero GPUs and disabled debug
+mode. The next successful scheduled check comments and closes the issue.
+
+To silence one provider, record the reason in its tracking issue and open a PR
+removing its entry from `PROVIDERS` in `scripts/verifier_canary.py`. Close the
+issue manually after the PR merges, since recovery checks will also stop.
+
+Merge the reviewed SDK bump, confirm a green canary on main, then cut over
+one gateway replica. Verify fresh sessions before rolling out to the rest.
+To roll back, restore the previous gateway revision with its lockfile.
+
 ## Verification freshness and session validity
 
 The verifier cache TTL, `attested_session_ttl_seconds` (default 3600), and
