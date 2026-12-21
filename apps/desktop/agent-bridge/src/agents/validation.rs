@@ -6,7 +6,15 @@ use super::{
     *,
 };
 
-pub(super) const CLAUDE_SWITCH_DRIFT: &str =
+/// Only live validation can request repair. Journal and UI messages are descriptive.
+#[derive(PartialEq, Eq)]
+pub(super) enum Recovery {
+    None,
+    Reproject,
+    ClaudeSwitchDrift,
+}
+
+const CLAUDE_SWITCH_DRIFT: &str =
     "Claude Code's provider switch changed outside the app. Access is paused. Reconnect to restore Private AI Proxy routing.";
 
 impl Projector {
@@ -552,16 +560,25 @@ impl Projector {
         store: &Store,
         catalog: Option<&Catalog>,
     ) -> AgentStatus {
-        self.for_connection(None, store.get(agent.id()))
-            .status_in_environment(agent, store, catalog)
+        self.validate_connection(agent, store, catalog).0
     }
 
-    pub(super) fn status_in_environment(
+    pub(super) fn validate_connection(
         &self,
         agent: Agent,
         store: &Store,
         catalog: Option<&Catalog>,
-    ) -> AgentStatus {
+    ) -> (AgentStatus, Recovery) {
+        self.for_connection(None, store.get(agent.id()))
+            .validate_in_environment(agent, store, catalog)
+    }
+
+    pub(super) fn validate_in_environment(
+        &self,
+        agent: Agent,
+        store: &Store,
+        catalog: Option<&Catalog>,
+    ) -> (AgentStatus, Recovery) {
         let environment_error = self.tool_env.validate(agent, &self.home).err();
         let valid_environment = environment_error.is_none();
         let tool_env = if valid_environment {
@@ -593,16 +610,16 @@ impl Projector {
             if let Some(record) = record {
                 status.config_path = record.config_path.display().to_string();
             }
-            return status;
+            return (status, Recovery::None);
         }
         if agent == Agent::OpenClaw && !installed && record.is_none() {
-            return status;
+            return (status, Recovery::None);
         }
         if let Err(error) = self.require_helper() {
             status.error = Some(error.to_string());
             if agent == Agent::OpenClaw {
                 status.attention = Some(error.to_string());
-                return status;
+                return (status, Recovery::None);
             }
         }
         if agent == Agent::OpenClaw && (installed || record.is_some()) {
@@ -610,7 +627,7 @@ impl Projector {
                 .and_then(|()| self.openclaw_helper());
             if let Err(attention) = valid {
                 status.attention = Some(attention);
-                return status;
+                return (status, Recovery::None);
             }
         }
         let current_path = self.action_path(agent, record, true);
@@ -619,7 +636,7 @@ impl Projector {
                 status.config_path = path.display().to_string();
             }
             status.attention = Some(attention.clone());
-            return status;
+            return (status, Recovery::None);
         }
         // A broken config is reported, never hidden behind "not connected";
         // the record, the attention line, and Disconnect all stay available.
@@ -638,11 +655,11 @@ impl Projector {
             },
         };
         let Some(record) = record else {
-            return status;
+            return (status, Recovery::None);
         };
         if record.disconnected() {
             status.recorded = false;
-            return status;
+            return (status, Recovery::None);
         }
         if !record.suspended {
             status.attention = record.attention.clone();
@@ -667,7 +684,7 @@ impl Projector {
                         .to_string(),
                 );
             }
-            return status;
+            return (status, Recovery::None);
         }
         let managed = doc.as_ref().is_some_and(|doc| {
             record
@@ -702,6 +719,7 @@ impl Projector {
             });
         status.connected = managed && token && !claude_switch_drift;
         status.authorized = !record.disabled && status.connected && !legacy_claude;
+        let mut recovery = Recovery::None;
         if record.cleanup_pending {
             status.repair_action = Some(AgentRepairAction::Disconnect);
             status.attention = Some(
@@ -714,9 +732,11 @@ impl Projector {
             status.attention =
                 Some("This connection is disabled; Disconnect to restore your config".to_string());
         } else if claude_switch_drift {
+            recovery = Recovery::ClaudeSwitchDrift;
             status.repair_action = Some(AgentRepairAction::Reconnect);
             status.attention = Some(CLAUDE_SWITCH_DRIFT.into());
         } else if helper_stale {
+            recovery = Recovery::Reproject;
             status.repair_action = Some(AgentRepairAction::Reconnect);
             status.connected = false;
             status.authorized = false;
@@ -725,6 +745,7 @@ impl Projector {
                     .to_string(),
             );
         } else if legacy_claude {
+            recovery = Recovery::Reproject;
             status.repair_action = Some(AgentRepairAction::Reconnect);
             status.attention = Some("Legacy Claude Code provider-switch settings require migration; reconnecting will remove them and preserve their originals.".into());
         } else if !managed {
@@ -823,6 +844,7 @@ impl Projector {
                 refusal = openclaw::validate_config(doc, Some(record)).err();
                 let staged = self.active_helper();
                 if refusal.is_none() && openclaw::stale_credentials(record, staged, &token, file) {
+                    recovery = Recovery::Reproject;
                     refusal =
                         Some("The OpenClaw helper changed; Disconnect, then Connect again".into());
                 }
@@ -834,7 +856,12 @@ impl Projector {
                 status.repair_action = repair.or(status.repair_action);
             }
         }
-        status
+        // Reprojection can issue a token. An interrupted disconnect may have
+        // revoked it before the journal could be marked disabled.
+        if !token && recovery == Recovery::Reproject {
+            recovery = Recovery::None;
+        }
+        (status, recovery)
     }
 
     /// Lenient read for flows that must survive a broken config (status,
@@ -908,7 +935,7 @@ pub(super) fn opencode_system_config_dir(os: &str, tool_env: &ToolEnvironment) -
     }
 }
 
-pub(super) fn legacy_claude_journal(record: &Connection) -> bool {
+fn legacy_claude_journal(record: &Connection) -> bool {
     // providers.rs@desktop-v0.9.0 owned the env model and omitted the provider
     // switches. A live switch alone is drift in a current journal.
     record

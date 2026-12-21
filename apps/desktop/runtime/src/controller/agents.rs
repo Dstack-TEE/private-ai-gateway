@@ -80,7 +80,7 @@ impl DesktopRuntime {
         if !self.state().session_active {
             all_applied(projector.reconcile(None)?)?;
         }
-        self.publish_agent_tokens(projector.scan(None)?.1)?;
+        self.publish_agent_tokens(projector.authorized_tokens(None)?)?;
         Ok(())
     }
 
@@ -218,7 +218,7 @@ impl DesktopRuntime {
         let applied = projector.apply(agent, connect, &revision, catalog.as_ref(), &options);
         self.manager.agents_changed();
         let mut status = applied?;
-        status.authorized &= self.publish_agent_tokens(projector.scan(None)?.1)?;
+        status.authorized &= self.publish_agent_tokens(projector.authorized_tokens(None)?)?;
         Ok(status)
     }
 
@@ -301,7 +301,7 @@ impl DesktopRuntime {
         // API, which refuses them while protection is not verified: during a
         // restart, a network loss, or a verification failure or block.
         if !protected && state.session_active {
-            self.publish_agent_tokens(self.current_projector()?.scan(None)?.1)?;
+            self.publish_agent_tokens(self.current_projector()?.authorized_tokens(None)?)?;
             return Ok(());
         }
         let catalog = if protected { session.catalog } else { None };
@@ -327,7 +327,7 @@ impl DesktopRuntime {
         for (agent, reason) in &failures {
             tracing::warn!(agent = %agent, reason = %reason, "agent reconciliation failed");
         }
-        self.publish_agent_tokens(projector.scan(catalog.as_ref())?.1)?;
+        self.publish_agent_tokens(projector.authorized_tokens(catalog.as_ref())?)?;
         Ok(all_applied(failures)?)
     }
 
