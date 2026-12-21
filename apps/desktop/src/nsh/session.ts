@@ -6,6 +6,7 @@ import { newerState, readState } from "../shared/lib/app-state";
 import { returnPath } from "../shared/lib/return-path";
 import { unavailableState } from "../shared/lib/protection";
 import { notify } from "./ui/Notifications";
+import { formatUsageSearch, type UsageFilters } from "./pages/usage-search";
 
 export { notify };
 export const isWeb = platform.os === "web";
@@ -13,13 +14,14 @@ export const pages = ["overview", "agents", "usage", "models", "settings"] as co
 export type Page = typeof pages[number];
 export type Destination = Exclude<NavigationTarget, "confirm-stop-all" | "confirm-codex-service-stop">;
 export type Panel = "profiles" | "profile-setup" | "local-api" | "web-ui" | "notifications" | "privacy";
-const currentPage = signal<Page>("overview");
+const currentPage = signal<{ name: Page; usageFilters?: UsageFilters }>({ name: "overview" });
 const currentSection = signal("");
 const appState = signal<AppState>(LOADING_STATE);
 const currentAppearance = signal<Appearance | undefined>(undefined);
 export const appearance = () => currentAppearance();
 const connectionStatus = signal<"loading" | "signIn" | "ready" | "failed">("loading");
-export const page = () => currentPage();
+export const page = computed(() => currentPage().name);
+export const desktopUsageFilters = () => currentPage().usageFilters;
 export const section = () => currentSection();
 export const state = () => appState();
 export const backendConnected = computed(() => state().backendConnected !== false);
@@ -50,7 +52,7 @@ function readLocation() {
   }
   const route = address.pathname.slice(1);
   batch(() => {
-    currentPage.set(pages.find((candidate) => candidate === route) ?? "overview");
+    currentPage.set({ name: pages.find((candidate) => candidate === route) ?? "overview" });
     currentSection.set(address.searchParams.get("section") ?? "");
   });
 }
@@ -69,7 +71,7 @@ export function setPanel(panel: Panel | "") {
   currentSection.set(panel);
 }
 
-export function navigate(next: Page) {
+export function navigate(next: Page, usageFilters?: UsageFilters) {
   if (next === page()) {
     setPanel("");
     return;
@@ -77,11 +79,12 @@ export function navigate(next: Page) {
   if (isWeb) {
     const path = next === "overview" ? "/" : "/" + next;
     // Closing a Dialog already pops its own entry. Keep the originating page behind the new one.
-    UrlScheme.setUrl(path, { history: "push" });
+    const search = next === "usage" && usageFilters ? formatUsageSearch(usageFilters) : "";
+    UrlScheme.setUrl(path + search, { history: "push" });
   }
   batch(() => {
     currentSection.set("");
-    currentPage.set(next);
+    currentPage.set({ name: next, usageFilters: isWeb ? undefined : usageFilters });
     notify("");
   });
 }

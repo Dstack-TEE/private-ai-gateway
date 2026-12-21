@@ -19,9 +19,10 @@ interface SelectionProps<T extends string> {
   onChange: (value: T) => void;
 }
 
-export function Segmented<T extends string>(props: SelectionProps<T> & { iconOnly?: boolean }): JSX.Element {
+export function Segmented<T extends string>(props: SelectionProps<T> & { iconOnly?: boolean; fullWidth?: boolean }): JSX.Element {
   return (
-    <RadioGroup accessibilityLabel={props.label} class="max-w-full flex-row flex-wrap self-start rounded-2xl bg-muted p-0.5">
+    <RadioGroup accessibilityLabel={props.label} class="max-w-full flex-row flex-wrap rounded-2xl bg-muted p-0.5"
+      classList={{ "w-full": !!props.fullWidth, "self-start": !props.fullWidth }}>
       <Each of={props.options} key={(option) => option.value}>
         {(option) => (
           <Radio
@@ -32,8 +33,12 @@ export function Segmented<T extends string>(props: SelectionProps<T> & { iconOnl
             onChange={() => {
               if (props.value !== option().value) props.onChange(option().value);
             }}
-            class="min-h-7 flex-row items-center gap-1.5 justify-center rounded-(--radius-control) px-3 checked:bg-primary checked:shadow-sm focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
-            classList={{ "hover:bg-border": props.value !== option().value }}
+            class="flex-row items-center gap-1.5 justify-center rounded-(--radius-control) checked:bg-primary checked:shadow-sm focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+            classList={{
+              "min-h-8 min-w-20 flex-1 px-1": !!props.fullWidth,
+              "min-h-7 px-3": !props.fullWidth,
+              "hover:bg-border": props.value !== option().value,
+            }}
           >
             <If when={option().mark}>{(mark) => <BrandMark source={mark()} selected={props.value === option().value} />}</If>
             <If when={option().icon}>

@@ -72,6 +72,10 @@ test("workspace dialogs retain the originating page and its filters", async ({ p
   await page.goto(usage);
   await button("Usage").click();
   await expect(page).toHaveURL(usage);
+  await button("Models").click();
+  await button("Usage").click();
+  await expect(page).toHaveURL(usage);
+  await expect(page.getByText("Last 30 days", { exact: true })).toBeVisible();
   await button("Add Profile…").click();
   await expect(button("Sign In to RedPill")).toBeVisible();
   await page.keyboard.press("Escape");
@@ -236,6 +240,40 @@ test("changing pages resets scroll and keeps every model filter reachable on a p
   await expect(page).toHaveURL("https://pap.test/settings");
 });
 
+test("long model names keep badges together and leave the ID and price columns aligned", async ({ page }) => {
+  const models = [
+    ["phala/deepseek-v4.1-flash-1214-uncensored", "Phala: DeepSeek V4.1 Flash 1214 Uncensored"],
+    ["phala/kimi-k3.1-pro-uncensored", "Phala: Kimi K3.1 Pro Uncensored"],
+    ["qwen/coder", "Qwen Coder"],
+  ].map(([id, name]) => ({
+    id, name, kind: "chat", isTee: true, uncensored: name.endsWith("Uncensored"),
+    inputPricePerMillion: 0.3, outputPricePerMillion: 1, cacheReadPricePerMillion: 0.1,
+    inputModalities: ["text"], outputModalities: ["text"], capabilities: [], supportedEndpoints: ["/v1/chat/completions"],
+  }));
+  await serveApp(page, { catalog: { revision: "one", fetchedAt: 1, models, removed: [] } });
+  await page.setViewportSize({ width: 1052, height: 844 });
+  await page.goto("https://pap.test/");
+  await page.getByRole("button", { name: "Models", exact: true }).click();
+  const rows = page.getByRole("row").filter({ hasText: "TEE" });
+  await expect(rows).toHaveCount(3);
+  const heights = await rows.evaluateAll((items) => items.map((row) => row.getBoundingClientRect().height));
+  expect(new Set(heights).size).toBe(1);
+  const row = rows.first();
+  const title = row.getByText("Phala: DeepSeek V4.1 Flash 1214", { exact: true });
+  const badge = row.getByText("Uncensored", { exact: true });
+  const middle = async (locator) => {
+    const box = await locator.boundingBox();
+    return box.y + box.height / 2;
+  };
+  expect(await middle(title)).toBe(await middle(badge));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect.poll(async () => (await middle(badge)) - (await middle(title))).toBeGreaterThan(16);
+  await expect(row.getByRole("button", { name: "Copy " + models[0].id })).toBeInViewport({ ratio: 1 });
+  await title.click();
+  await expect(page.getByRole("dialog")).toContainText(models[0].name);
+  await expect(page.getByRole("dialog")).toContainText("Cache read");
+});
+
 test("Overview aligns the controls above recent usage and keeps narrow session costs readable", async ({ page }) => {
   const profile = { id: "work", name: "Work", provider: "phala", remoteUrl: "https://example.test", auth: { kind: "apiKey" } };
   await serveApp(page, {
@@ -247,7 +285,9 @@ test("Overview aligns the controls above recent usage and keeps narrow session c
   const detected = Promise.withResolvers();
   await page.route("**/api/rpc/list_agents", async (route) => {
     await detected.promise;
-    return route.fulfill({ json: { result: [{ id: "codex", name: "Codex", installed: true }] } });
+    const result = [["claude-code", "Claude Code"], ["codex", "Codex"], ["pi", "Pi"], ["opencode", "OpenCode"]]
+      .map(([id, name]) => ({ id, name, installed: true, recorded: id === "pi", connected: id === "pi" }));
+    return route.fulfill({ json: { result } });
   });
   await page.setViewportSize({ width: 1052, height: 844 });
   await page.goto("https://pap.test/");
@@ -264,7 +304,9 @@ test("Overview aligns the controls above recent usage and keeps narrow session c
   const picker = await page.getByRole("button", { name: "Profiles: Work" }).boundingBox();
   expect(figures.y + figures.height).toBe(picker.y + picker.height);
   detected.resolve();
-  await expect(page.getByRole("switch", { name: "Codex connection" })).toBeVisible();
+  const connections = page.getByRole("switch", { name: / connection$/ });
+  await expect(connections).toHaveCount(3);
+  await expect(page.getByRole("switch", { name: "Pi connection" })).toBeChecked();
   const reveal = page.getByRole("button", { name: "Show Local API token" });
   const examples = page.getByRole("button", { name: "Local API examples" });
   const examplesBefore = await examples.boundingBox();
@@ -297,6 +339,8 @@ test("Overview aligns the controls above recent usage and keeps narrow session c
   const hide = await page.getByRole("button", { name: "Hide Local API token" }).boundingBox();
   expect(key.x + key.width).toBeLessThanOrEqual(hide.x);
   expect(key.y + key.height).toBeLessThanOrEqual((await examples.boundingBox()).y);
+  await page.getByRole("button", { name: "View all agents" }).click();
+  await expect(page.getByRole("switch", { name: "OpenCode connection" })).toBeVisible();
 });
 
 test("the example model mark follows the selected model and generated code", async ({ page }) => {
@@ -321,6 +365,101 @@ test("the example model mark follows the selected model and generated code", asy
     await expect(picker.locator("img").first()).toHaveAttribute("src", mark);
     await expect(sheet).toContainText(model.id);
   }
+});
+
+test("Usage keeps the chart and history in place on return while refreshing the same query", async ({ page }) => {
+  await serveApp(page, { backendInstance: "service", usageRevision: 1 });
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const history = page.getByRole("heading", { name: "Usage history" });
+  const first = Promise.withResolvers();
+  const refresh = Promise.withResolvers();
+  let reads = 0;
+  await page.route("**/api/rpc/query_usage", async (route) => {
+    const requests = ++reads;
+    await (requests === 1 ? first : refresh).promise;
+    const item = { id: "example", at: Date.now() / 1000, model: "qwen/coder", agent: "codex", status: 200, inputTokens: 10 };
+    return route.fulfill({ json: { result: {
+      items: [item], nextCursor: null, summary: { ...LOADING_STATE.sessionUsage, requests },
+      series: [], modelSeries: [], agents: [item.agent], models: [item.model],
+    } } });
+  });
+  await page.setViewportSize({ width: 1052, height: 844 });
+  await page.goto("https://pap.test/");
+  await button("Usage").click();
+  await expect(page.getByText("Loading usage…")).toBeVisible();
+  await expect(history).toHaveCount(0);
+  first.resolve();
+  await expect(page.getByText("1 record · kept on this device")).toBeVisible();
+  const position = await history.boundingBox();
+  await button("Agents").click();
+  await expect(history).toHaveCount(0);
+  await button("Usage").click();
+  await expect.poll(() => reads).toBe(2);
+  await expect(page.getByRole("heading", { name: "Usage by model" })).toBeVisible();
+  expect(await history.boundingBox()).toEqual(position);
+  refresh.resolve();
+  await expect(page.getByText("2 records · kept on this device")).toBeVisible();
+  expect(await history.boundingBox()).toEqual(position);
+});
+
+test("View all usage starts unfiltered and hides the filtered page while loading", async ({ page }) => {
+  await serveApp(page);
+  await page.goto("https://pap.test/usage?range=30d&rows=50");
+  const history = page.getByRole("heading", { name: "Usage history" });
+  await expect(history).toBeVisible();
+  await page.getByRole("button", { name: "Overview", exact: true }).click();
+  const refresh = Promise.withResolvers();
+  await page.route("**/api/rpc/query_usage", async (route) => {
+    await refresh.promise;
+    await route.fallback();
+  });
+  await page.getByRole("button", { name: "View all usage" }).click();
+  await expect(page).toHaveURL("https://pap.test/usage");
+  await expect(page.getByText("Last 7 days", { exact: true })).toBeVisible();
+  await expect(page.getByText("Loading usage…")).toBeVisible();
+  await expect(history).toHaveCount(0);
+  refresh.resolve();
+  await expect(history).toBeVisible();
+});
+
+test("Usage keeps the selected metric but hides records after a history revision", async ({ page }) => {
+  const state = { ...LOADING_STATE, backendConnected: true, backendInstance: "first", usageRevision: 1 };
+  await serveApp(page, state);
+  const change = Promise.withResolvers();
+  const refreshed = Promise.withResolvers();
+  await page.route("**/api/rpc/get_state", (route) => route.fulfill({ json: { result: state } }));
+  await page.route("**/api/events", async (route) => {
+    await change.promise;
+    state.usageRevision++;
+    state.sequence++;
+    state.protection = { ...state.protection, title: "Updated" };
+    await route.fulfill({ contentType: "text/event-stream", body: "retry: 60000\ndata: " + JSON.stringify({ event: STATE_EVENT, payload: state }) + "\n\n" });
+  });
+  await page.route("**/api/rpc/query_usage", async (route) => {
+    const cleared = state.usageRevision > 1;
+    if (cleared) await refreshed.promise;
+    const items = cleared ? [] : [{ id: "one", at: 1700000000, agent: "codex", model: "old/model", status: 200 }];
+    return route.fulfill({ json: { result: {
+      items, nextCursor: null, summary: { ...state.sessionUsage, requests: items.length },
+      series: [], modelSeries: [], agents: [], models: [],
+    } } });
+  });
+  await page.goto("https://pap.test/usage");
+  const metric = page.getByRole("radio", { name: "Cost" });
+  await metric.click();
+  const record = page.getByRole("button", { name: /old\/model.*View receipt/ });
+  await expect(record).toBeVisible();
+  await page.getByRole("button", { name: "Overview", exact: true }).click();
+  change.resolve();
+  await expect(page.getByRole("region", { name: "Protection status" }).getByText("Updated")).toBeVisible();
+  await page.getByRole("button", { name: "Usage", exact: true }).click();
+  await expect(page.getByText("Loading usage…")).toBeVisible();
+  await expect(metric).toBeChecked();
+  await expect(record).toHaveCount(0);
+  await expect(page.getByText("1 record · kept on this device")).toHaveCount(0);
+  refreshed.resolve();
+  await expect(page.getByText("0 records · kept on this device")).toBeVisible();
+  await expect(metric).toHaveCount(0);
 });
 
 test("usage separates agent and model and keeps media, tokens and cost visible on narrow screens", async ({ page }) => {
@@ -505,6 +644,94 @@ test("web sign-in can reopen a secure login page while authorization is pending"
   await button("Sign In to RedPill").click();
   await expect(button("Copy Sign-In Link")).toBeVisible();
   await expect(button("Open Sign-In Page")).toHaveCount(0);
+});
+
+for (const personal of [false, true]) {
+  test(`RedPill rechecks billing when switching to a ${personal ? "personal plan at 0%" : "team organization"}`, async ({ page }) => {
+    const savedScope = { organizationId: "personal", organization: "Personal", workspaceId: 2, workspace: "Default" };
+    const saved = { kind: "oauth", accountId: "user", scope: savedScope, funding: "subscription", overflowToCredits: true };
+    const profile = { id: "work", name: "Work", provider: "redpill", remoteUrl: "https://rapid.api.redpill.ai", credentialSaved: true, auth: saved };
+    const scope = { organizationId: personal ? "personal" : "team", organization: "Phala" };
+    const auth = { kind: "oauth", accountId: "user", scope };
+    const workspaces = [{ id: 7, name: "Default", isDefault: true }];
+    const billing = Promise.withResolvers();
+    await serveApp(page, { profiles: [profile], activeProfileId: profile.id, apiKeySaved: true });
+    await page.route("**/api/rpc/get_account_details", (route) => route.fulfill({ json: { result: { auth: saved, workspaces: [{ id: 2, name: "Default" }] } } }));
+    await page.route("**/api/rpc/begin_account_login", (route) => route.fulfill({ json: { result: { id: "new", url: "https://pap.test/login" } } }));
+    await page.route("**/api/rpc/poll_account_login", (route) => route.fulfill({ json: { result: { auth, workspaces } } }));
+    await page.route("**/api/rpc/get_account_balance", async (route) => {
+      const login = route.request().postDataJSON().target.kind === "login";
+      if (login) await billing.promise;
+      return route.fulfill({ json: { result: { scope: login ? scope : savedScope, balanceUsd: "7", usedPercent: login && !personal ? null : 0 } } });
+    });
+    const saves = [];
+    await page.route("**/api/rpc/save_account_login", (route) => {
+      saves.push(route.request().postDataJSON());
+      return route.fulfill({ json: { result: { ...LOADING_STATE, sequence: 1, backendConnected: true, profiles: [profile] } } });
+    });
+    await page.goto("https://pap.test/settings?section=profiles");
+    const sheet = page.getByRole("dialog");
+    const button = (name) => sheet.getByRole("button", { name, exact: true });
+    const subscription = sheet.getByRole("radio", { name: "Subscription" });
+    const overflow = sheet.getByRole("switch", { name: "Use balance beyond the plan" });
+    await button("Edit Work").click();
+    await button("Switch").click();
+    await expect(sheet.getByText("Loading billing details…")).toBeVisible();
+    await expect(button("Save")).toBeDisabled();
+    await expect(subscription).toHaveCount(0);
+    billing.resolve();
+    await expect(sheet.getByRole("radio", { name: "RedPill" })).toBeChecked();
+    await expect(sheet.getByText("Organization", { exact: true })).toBeVisible();
+    await expect(sheet.getByRole("combobox", { name: "Workspace" })).toHaveText("Default");
+    await expect(button("Save")).toBeEnabled();
+    if (personal) {
+      await expect(subscription).toBeChecked();
+      await expect(overflow).toBeChecked();
+      await sheet.getByRole("radio", { name: "Balance" }).click();
+      await expect(overflow).toHaveCount(0);
+      await subscription.click();
+    } else {
+      await expect(subscription).toHaveCount(0);
+      await expect(overflow).toHaveCount(0);
+      await expect(sheet.getByText("$7.00")).toBeVisible();
+    }
+    expect(saves).toHaveLength(0);
+    await button("Save").click();
+    await expect.poll(() => saves.length).toBe(1);
+    expect(saves[0]).toMatchObject({ workspaceId: 7, funding: personal ? "subscription" : "credits" });
+    expect(saves[0].overflowToCredits).toBe(personal ? true : undefined);
+  });
+}
+
+test("RedPill can retry missing billing details and explicitly save with Balance", async ({ page }) => {
+  await serveApp(page);
+  const scope = { organizationId: "team", organization: "Phala" };
+  const auth = { kind: "oauth", accountId: "user", scope };
+  const workspaces = [{ id: 7, name: "Default", isDefault: true }];
+  await page.route("**/api/rpc/begin_account_login", (route) => route.fulfill({ json: { result: { id: "login", url: "https://pap.test/login" } } }));
+  await page.route("**/api/rpc/poll_account_login", (route) => route.fulfill({ json: { result: { auth, workspaces } } }));
+  const retry = Promise.withResolvers();
+  await page.route("**/api/rpc/get_account_balance", async (route) => {
+    await retry.promise;
+    return route.fulfill({ json: { result: { scope, usedPercent: null, balanceUsd: null } } });
+  });
+  await page.route("**/api/rpc/get_account_balance", (route) => route.abort(), { times: 1 });
+  await page.route("**/api/rpc/save_account_login", (route) => route.fulfill({ json: { result: { ...LOADING_STATE, sequence: 1, backendConnected: true } } }));
+  await page.goto("https://pap.test/settings?section=profile-setup");
+  const dialog = page.getByRole("dialog");
+  const button = (name) => dialog.getByRole("button", { name, exact: true });
+  await button("Sign In to RedPill").click();
+  await expect(dialog.getByText("Could not load balance")).toBeVisible();
+  await button("Retry").click();
+  await expect(dialog.getByRole("button", { name: /^Save/ })).toBeDisabled();
+  retry.resolve();
+  await expect(dialog.getByText("Balance unavailable")).toBeVisible();
+  await expect(dialog.getByRole("radio", { name: "Subscription" })).toHaveCount(0);
+  const saving = page.waitForRequest("**/api/rpc/save_account_login");
+  await button("Save with Balance").click();
+  const payload = (await saving).postDataJSON();
+  expect(payload).toMatchObject({ workspaceId: 7, funding: "credits" });
+  expect(payload.overflowToCredits).toBeUndefined();
 });
 
 test("RedPill accounts show the reset time and can manage the saved organization without a billing URL", async ({ page }) => {

@@ -8,6 +8,15 @@ import { modelChartData, parseDay, type ChartRow, type UsageMetric } from "./usa
 
 const shortDay = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 const shortMonth = new Intl.DateTimeFormat(undefined, { month: "short", year: "numeric" });
+const PLOT_SIZE = "mb-5 ml-12 h-52 @max-[480px]/usage:h-40";
+
+export function UsageChartPlaceholder(): JSX.Element {
+  return <View class="gap-3" role="status">
+    <Text class="text-xs text-muted-foreground">Loading usage…</Text>
+    <View class={`${PLOT_SIZE} rounded-md bg-muted`} />
+    <View class="h-4 w-24 rounded-md bg-muted" />
+  </View>;
+}
 
 export function formatUsageValue(metric: UsageMetric, value: number): string {
   return metric === "cost" ? formatMoney(value) : formatCount(value);
@@ -41,7 +50,7 @@ export function UsageChart(props: { page: UsagePage; metric: UsageMetric; bounds
         accessibilityLabel={`${props.metric} usage by model${chart().monthly ? " per month" : " per day"}`}
         accessibilityValue={{ text: summary() }}
         onHoverChange={({ index }) => hover.set(index)}
-        class="mb-5 ml-12 h-52 @max-[480px]/usage:h-40"
+        class={PLOT_SIZE}
       >
         <Grid ticks={4} class="stroke-muted" />
         <Each of={chart().series} key={(entry) => entry.key}>

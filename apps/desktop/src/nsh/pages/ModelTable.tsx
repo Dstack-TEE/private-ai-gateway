@@ -32,7 +32,10 @@ export function ModelTable(props: ModelTableProps) {
 
 const FIGURE = "w-24 px-2 @max-[420px]/models:w-auto @max-[420px]/models:px-0";
 // A narrow table keeps the model and its price columns.
-const SECONDARY = "@max-[640px]/models:hidden";
+function figureClass(column: ModelColumn) {
+  if (column.optional) return FIGURE + " @max-[920px]/models:hidden";
+  return column.secondary ? FIGURE + " @max-[640px]/models:hidden" : FIGURE;
+}
 
 function HeaderRow(props: { columns: ModelColumn[] }): JSX.Element {
   return (
@@ -40,7 +43,7 @@ function HeaderRow(props: { columns: ModelColumn[] }): JSX.Element {
       <TableHead class="min-w-0 flex-1"><Text class="text-xs font-medium text-muted-foreground">Model</Text></TableHead>
       <Each of={props.columns} key={(column) => column.label}>
         {(column) => (
-          <TableHead class={`${FIGURE} ${column().secondary ? SECONDARY : ""}`}>
+          <TableHead class={figureClass(column())}>
             <Text class="text-right text-xs font-medium text-muted-foreground">{column().label}</Text>
           </TableHead>
         )}
@@ -51,19 +54,23 @@ function HeaderRow(props: { columns: ModelColumn[] }): JSX.Element {
 
 function ModelRow(props: { model: ModelSummary; columns: ModelColumn[]; copied: boolean; onCopy: () => void; onOpen: () => void }): JSX.Element {
   const lifecycle = () => modelLifecycle(props.model);
+  const title = () => {
+    const name = displayName(props.model);
+    return props.model.uncensored ? name.replace(/ Uncensored(?= |$)/, "") : name;
+  };
   return (
     <TableRow class="items-center border-t border-border px-2 py-2 hover:bg-accent/60 @max-[420px]/models:flex-wrap @max-[420px]/models:gap-x-4 @max-[420px]/models:gap-y-1.5">
       <TableCell class="min-w-0 flex-1 flex-row items-center gap-2 @max-[420px]/models:min-w-full">
         <View onPress={props.onOpen} focusable={false}>
           <ModelMark id={props.model.id} />
         </View>
-        <View class="min-w-0 flex-1">
+        <View class="@container/identity min-w-0 flex-1">
           <PressTarget
             accessibilityLabel={`${displayName(props.model)}. View details`}
             onPress={props.onOpen}
-            class="flex-row flex-wrap items-center gap-x-1.5 gap-y-1 rounded-md active:bg-accent"
+            class="flex-row items-center gap-x-1.5 gap-y-1 rounded-md active:bg-accent @max-[320px]/identity:flex-wrap"
           >
-            <Text class="min-w-0 max-w-full line-clamp-2 text-sm font-medium text-foreground" tooltip={displayName(props.model)}>{displayName(props.model)}</Text>
+            <Text class="min-w-0 shrink truncate text-sm font-medium text-foreground @max-[320px]/identity:w-full" tooltip={displayName(props.model)}>{title()}</Text>
             <If when={props.model.isTee}><Badge text="TEE" /></If>
             <If when={props.model.uncensored}><Badge text="Uncensored" /></If>
             <If when={lifecycle()}>
@@ -82,7 +89,7 @@ function ModelRow(props: { model: ModelSummary; columns: ModelColumn[]; copied: 
       </TableCell>
       <Each of={props.columns} key={(column) => column.label}>
         {(column) => (
-          <TableCell class={`${FIGURE} ${column().secondary ? SECONDARY : ""}`}>
+          <TableCell class={figureClass(column())}>
             <View onPress={props.onOpen} focusable={false} class="items-end @max-[420px]/models:flex-row @max-[420px]/models:items-center @max-[420px]/models:gap-1">
               <Text class="hidden text-xs text-muted-foreground @max-[420px]/models:flex">{column().label}</Text>
               <Text class={column().value(props.model) ? "text-right text-sm text-foreground" : "text-right text-sm text-muted-foreground/60"} style={{ fontVariant: ["tabular-nums"] }}>

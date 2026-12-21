@@ -42,7 +42,7 @@ export function Models(): JSX.Element {
                 onChange={(value) => selected.set(value)}
               />
             </If>
-            <View class="h-9 w-60 flex-row items-center gap-2 rounded-(--radius-control) border border-input bg-muted px-3 @max-[640px]/models:w-full">
+            <View class="h-9 w-60 grow flex-row items-center gap-2 rounded-(--radius-control) border border-input bg-muted px-3 @max-[640px]/models:w-full">
               <Icon source={icons.search} muted />
               <Input
                 value={search()}
