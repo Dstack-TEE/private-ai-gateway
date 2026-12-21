@@ -9,7 +9,7 @@ import { reportTranscript, type ReportTranscript } from '../transcript.js';
 import type { AttestationReport, WorkloadKeyset } from '../types.js';
 import { OHTTP_KEY_ALGO } from './algo.js';
 import { OhttpError } from './errors.js';
-import { concat, openResponse, parseKeyList, relayChunks, seal, type GatewayKey, type InnerRequest } from './wire.js';
+import { concat, gatewayKey, openResponse, relayChunks, seal, type GatewayKey, type InnerRequest } from './wire.js';
 
 const GATEWAY_PATH = '/.well-known/ohttp-gateway';
 /** Nothing that identifies the user travels with the outer request. */
@@ -98,6 +98,8 @@ export function ohttpClient(options: OhttpFetchOptions, accept: Accept): OhttpCl
   const relay = options.relay;
   const target = `${relay ? new URL(relay.origin).origin : gateway.origin}${GATEWAY_PATH}`;
   const cacheSalt = toHex(globalThis.crypto.getRandomValues(new Uint8Array(16)));
+  /** The gateway clock minus ours, learned only from responses sealed under a confirmed key. */
+  const clock = { offsetMs: 0 };
 
   // Plain refusals (§4.3) throw.
   const post = async (key: GatewayKey, inner: InnerRequest, outer: Headers, signal: AbortSignal): Promise<Response | 'ohttp-key'> => {
@@ -119,12 +121,13 @@ export function ohttpClient(options: OhttpFetchOptions, accept: Accept): OhttpCl
     const signal = AbortSignal.timeout(DEFAULT_ARTIFACT_TIMEOUT_MS);
     const keys = await baseFetch(target, { ...OUTER_INIT, signal });
     if (!keys.ok) throw new OhttpError('refused', `the key configuration fetch failed: HTTP ${keys.status}`, keys.status);
-    const [key] = parseKeyList(new Uint8Array(await keys.arrayBuffer()));
-    if (!key) throw new OhttpError('ohttp-key', 'the gateway lists no X-Wing key configuration');
+    const key = gatewayKey(new Uint8Array(await keys.arrayBuffer()));
     const nonce = toHex(globalThis.crypto.getRandomValues(new Uint8Array(32)));
     const path = `/v1/aci/attestation?nonce=${nonce}`;
-    const response = await send((date) =>
-      post(key, { method: 'GET', authority: gateway.host, path, headers: new Headers({ date }), body: new Uint8Array() }, outerHeaders(), signal),
+    // The key is not confirmed yet, so its date problem does not move the clock.
+    const response = await send(
+      (date) => post(key, { method: 'GET', authority: gateway.host, path, headers: new Headers({ date }), body: new Uint8Array() }, outerHeaders(), signal),
+      { offsetMs: 0 },
     );
     if (response === 'ohttp-key') throw new OhttpError('ohttp-key', 'the gateway refused the key it lists');
     if (response.status !== 200) throw new OhttpError('attestation', `the attestation request failed: HTTP ${response.status}`);
@@ -133,11 +136,9 @@ export function ohttpClient(options: OhttpFetchOptions, accept: Accept): OhttpCl
       channel: { e2ee: OHTTP_KEY_ALGO, publicKey: key.hex },
       online: true,
     });
-    const keyset = transcript.verification.keyset;
-    if (!keyset || !accept(transcript)) {
-      throw new OhttpError('attestation', `the gateway key is not confirmed: ${transcript.verdict.line}`);
-    }
-    return { key, keyConfig: key.hex, keyset, transcript };
+    if (!accept(transcript)) throw new OhttpError('attestation', `the gateway key is not confirmed: ${transcript.verdict.line}`);
+    // Accepting needs id-6, which needs the decoded keyset.
+    return { key, keyConfig: key.hex, keyset: transcript.verification.keyset!, transcript };
   };
 
   type Confirmed = Awaited<ReturnType<typeof confirmKey>>;
@@ -168,7 +169,7 @@ export function ohttpClient(options: OhttpFetchOptions, accept: Accept): OhttpCl
       const headers = new Headers(inner.headers);
       headers.set('date', date);
       return post(key, { ...inner, headers }, outer, request.signal);
-    });
+    }, clock);
     if (response !== 'ohttp-key') return response;
     // §7: the problem is unsealed, so anyone on the path can fake it to make a
     // held-back request run twice. Never resend; confirm again for later requests.
@@ -189,20 +190,25 @@ export function ohttpClient(options: OhttpFetchOptions, accept: Accept): OhttpCl
  * Send a request under the §7 date rule: re-seal once, with the gateway's
  * `Date`, only if that is more than 301 seconds ahead of the request's own
  * `Date` plus the time since it was sent. Otherwise the request may have run,
- * or may still run, so it fails without a resend.
+ * or may still run, so it fails without a resend. A re-seal keeps the
+ * gateway's clock in `clock`, so later requests do not need one.
  */
-async function send(post: (date: string) => Promise<Response | 'ohttp-key'>): Promise<Response | 'ohttp-key'> {
-  for (let dateMs = Date.now(), retried = false; ; retried = true) {
-    const sentMs = Math.floor(dateMs / 1000) * 1000;
+async function send(
+  post: (date: string) => Promise<Response | 'ohttp-key'>,
+  clock: { offsetMs: number },
+): Promise<Response | 'ohttp-key'> {
+  for (let retried = false; ; retried = true) {
+    const sentMs = Math.floor((Date.now() + clock.offsetMs) / 1000) * 1000;
     const started = performance.now();
     const response = await post(new Date(sentMs).toUTCString());
     // Reading the problem in full authenticates the whole response, `Date` included.
     if (response === 'ohttp-key' || response.status !== 400 || mediaType(response.headers) !== PROBLEM_JSON) return response;
     if (problemType(await response.clone().text()) !== DATE_PROBLEM) return response;
-    dateMs = Date.parse(response.headers.get('date') ?? '');
-    if (retried || !(dateMs - (sentMs + performance.now() - started) > CLOCK_BEHIND_MS)) {
+    const gatewayMs = Date.parse(response.headers.get('date') ?? '');
+    if (retried || !(gatewayMs - (sentMs + performance.now() - started) > CLOCK_BEHIND_MS)) {
       throw new OhttpError('date', 'the gateway refused the request Date; the request may still run, so it was not resent');
     }
+    clock.offsetMs = gatewayMs - Date.now();
   }
 }
 
@@ -247,7 +253,11 @@ async function modelOf(
   let model: unknown;
   let json: Record<string, unknown> | undefined;
   if (type === 'application/json') {
-    json = JSON.parse(new TextDecoder().decode(body)) as Record<string, unknown>;
+    try {
+      json = JSON.parse(new TextDecoder().decode(body)) as Record<string, unknown>;
+    } catch {
+      throw new OhttpError('unsupported-request', 'the request body is not JSON');
+    }
     model = json?.model;
   } else if (type === 'multipart/form-data' && contentType) {
     const form = await new Response(body as BufferSource, { headers: { 'content-type': contentType } }).formData();

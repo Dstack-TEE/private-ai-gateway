@@ -7,7 +7,7 @@ import { AEAD_AES_256_GCM, CipherSuite, KDF_HKDF_SHA256 } from 'hpke';
 import { KEM_MLKEM768_X25519 } from '@panva/hpke-noble';
 import { ChunkedOHTTPServer, KeyConfig } from 'ohttp-ts';
 import type { KeyConfigWithPrivate } from 'ohttp-ts';
-import { computeKeysetDigest, computeReportData, toHex } from '../src/index.js';
+import { computeKeysetDigest, computeReportData, toBase64, toHex } from '../src/index.js';
 import type { AttestationReport, ReportTranscript, WorkloadKeyset } from '../src/index.js';
 import { OHTTP_KEY_ALGO } from '../src/ohttp.js';
 import { ohttpClient, type OhttpFetchOptions } from '../src/ohttp/client.js';
@@ -47,6 +47,8 @@ export class MockGateway {
   handler: (inner: Inner) => Response = () => Response.json({});
   /** Plain answer to the next POST, instead of decrypting it. */
   refuse: Response | undefined;
+  /** Answer as the §5.2 event stream a relay that holds the API key receives. */
+  eventStream = false;
   /** Every decrypted request, including attestation requests. */
   readonly seen: Inner[] = [];
 
@@ -72,7 +74,8 @@ export class MockGateway {
     if (refuse) return refuse;
     let decapsulated;
     try {
-      decapsulated = await new ChunkedOHTTPServer(this.keys).decapsulateRequest(request);
+      // No padding, so each write is sealed and sent as it comes.
+      decapsulated = await new ChunkedOHTTPServer(this.keys, { padding: 0 }).decapsulateRequest(request);
     } catch {
       return keyProblem();
     }
@@ -86,7 +89,14 @@ export class MockGateway {
       outer: request.headers,
     };
     this.seen.push(inner);
-    return decapsulated.context.encapsulateResponse(await this.reply(inner));
+    const sealed = await decapsulated.context.encapsulateResponse(await this.reply(inner));
+    if (!this.eventStream) return sealed;
+    const events = sealed.body!.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        transform: (chunk, controller) => controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ chunk: toBase64(chunk) })}\n\n`)),
+      }),
+    );
+    return new Response(events, { headers: { 'content-type': 'text/event-stream' } });
   };
 
   private async reply(inner: Inner): Promise<Response> {

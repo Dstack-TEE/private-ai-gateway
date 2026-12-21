@@ -6,8 +6,8 @@
 
 import { AEAD_AES_256_GCM, CipherSuite, KDF_HKDF_SHA256 } from 'hpke';
 import { KEM_MLKEM768_X25519 } from '@panva/hpke-noble';
-import { BHttpDecoder, BHttpRequestStreamEncoder } from 'bhttp-ts';
-import { ChunkedOHTTPClient, KemId, KeyConfig, Limits, frameChunk, parseFramedChunk } from 'ohttp-ts';
+import { BHttpDecoder, BHttpError, BHttpRequestStreamEncoder } from 'bhttp-ts';
+import { ChunkedOHTTPClient, KeyConfig, Limits, frameChunk, parseFramedChunk } from 'ohttp-ts';
 import type { ChunkedRequestContext, ChunkedResponseContext } from 'ohttp-ts';
 import { fromBase64, toHex } from '../crypto.js';
 import { OhttpError } from './errors.js';
@@ -23,11 +23,15 @@ export interface GatewayKey {
   readonly client: ChunkedOHTTPClient;
 }
 
-/** The X-Wing keys of an `application/ohttp-keys` list (RFC 9458 §3.2). */
-export function parseKeyList(list: Uint8Array): GatewayKey[] {
-  return KeyConfig.parseMultiple(list)
-    .filter((config) => config.kemId === KemId.MLKEM768_X25519)
-    .map((config) => ({ hex: toHex(KeyConfig.serialize(config)), client: new ChunkedOHTTPClient(SUITE, config) }));
+/** The first key in an `application/ohttp-keys` list (RFC 9458 §3.2) that the suite can use. */
+export function gatewayKey(list: Uint8Array): GatewayKey {
+  let config;
+  try {
+    config = KeyConfig.select(SUITE, KeyConfig.parseMultiple(list));
+  } catch {
+    throw new OhttpError('ohttp-key', 'the gateway lists no usable X-Wing key configuration');
+  }
+  return { hex: toHex(KeyConfig.serialize(config)), client: new ChunkedOHTTPClient(SUITE, config) };
 }
 
 /** The API request a sealed Binary HTTP message carries (§3.2). */
@@ -71,7 +75,7 @@ export async function seal(key: GatewayKey, request: InnerRequest): Promise<{ bo
  * only once their chunk authenticates, and the body ends only at the final
  * chunk: a stream cut short errors with `incomplete`.
  */
-export function openResponse(
+export async function openResponse(
   context: Pick<ChunkedRequestContext, 'createResponseContext'>,
   body: ReadableStream<Uint8Array>,
 ): Promise<Response> {
@@ -110,7 +114,23 @@ export function openResponse(
       if (!final) throw incomplete();
     },
   });
-  return new BHttpDecoder().decodeResponseStream(body.pipeThrough(plaintext));
+  const decoded = await new BHttpDecoder().decodeResponseStream(body.pipeThrough(plaintext)).catch(malformed);
+  if (!decoded.body) return decoded;
+  const reader = decoded.body.getReader();
+  const stream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const { done, value } = await reader.read().catch(malformed);
+      if (done) controller.close();
+      else controller.enqueue(value);
+    },
+    cancel: (reason) => reader.cancel(reason),
+  });
+  return new Response(stream, decoded);
+}
+
+/** Binary HTTP that does not decode, inside an authenticated response. */
+function malformed(error: unknown): never {
+  throw error instanceof BHttpError ? new OhttpError('invalid-response', 'the response is not valid Binary HTTP') : error;
 }
 
 function incomplete(): OhttpError {
@@ -127,7 +147,12 @@ export function relayChunks(): TransformStream<Uint8Array, Uint8Array> {
       const lines = text.split('\n');
       text = lines.pop() ?? '';
       for (const line of lines) {
-        if (line.startsWith('data:')) controller.enqueue(fromBase64((JSON.parse(line.slice(5)) as { chunk: string }).chunk));
+        if (!line.startsWith('data:')) continue;
+        try {
+          controller.enqueue(fromBase64((JSON.parse(line.slice(5)) as { chunk: string }).chunk));
+        } catch {
+          throw new OhttpError('invalid-response', 'malformed relay event');
+        }
       }
     },
   });

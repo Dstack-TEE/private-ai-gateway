@@ -58,15 +58,17 @@ test('ohttp: a key that is not confirmed is never used for an API request', asyn
   assert.equal(unverified.apiRequests().length, 0);
 });
 
-test('ohttp: a clock behind the gateway re-seals once with the gateway Date', async () => {
+test('ohttp: a clock behind the gateway re-seals once and remembers the offset', async () => {
   const gateway = await MockGateway.create();
   const ohttp = client(gateway);
   await ohttp.confirm();
   gateway.now = () => Date.now() + 600_000;
   assert.equal((await ohttp.fetch(CHAT, chat())).status, 200);
+  assert.equal((await ohttp.fetch(CHAT, chat())).status, 200);
   const dates = gateway.apiRequests().map((inner) => Date.parse(inner.headers.get('date')!) - Date.now());
-  assert.equal(dates.length, 2);
-  assert.ok(Math.abs(dates[0]!) < 2_000 && dates[1]! > 595_000, String(dates));
+  assert.equal(dates.length, 3);
+  // The first Date is the local clock; the re-seal and the next request use the gateway's.
+  assert.ok(Math.abs(dates[0]!) < 2_000 && dates[1]! > 595_000 && dates[2]! > 595_000, String(dates));
 });
 
 test('ohttp: a clock ahead of the gateway fails without a resend', async () => {
@@ -130,6 +132,38 @@ test('ohttp: behind a relay that holds the API key, the credential and relay hea
   assert.equal(api!.outer.get('e2ee-model'), 'tee/model');
   assert.equal(api!.outer.get('e2ee-path'), '/v1/chat/completions');
   assert.match(dec.decode(api!.body), /^\{"cache_salt":"[0-9a-f]{32}","model":"tee\/model","messages":\[\]\}$/);
+});
+
+test('ohttp: a streamed response reaches the caller chunk by chunk', async () => {
+  const gateway = await MockGateway.create();
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const enc = new TextEncoder();
+  gateway.handler = () =>
+    new Response(
+      new ReadableStream({
+        async start(controller) {
+          controller.enqueue(enc.encode('data: 1\n\n'));
+          await held;
+          controller.enqueue(enc.encode('data: 2\n\n'));
+          controller.close();
+        },
+      }),
+      { headers: { 'content-type': 'text/event-stream' } },
+    );
+  const reader = (await client(gateway).fetch(CHAT, chat())).body!.getReader();
+  assert.equal(dec.decode((await reader.read()).value), 'data: 1\n\n');
+  release();
+  assert.equal(dec.decode((await reader.read()).value), 'data: 2\n\n');
+  assert.equal((await reader.read()).done, true);
+});
+
+test('ohttp: a relay that holds the API key may pass on the gateway event stream', async () => {
+  const gateway = await MockGateway.create();
+  gateway.eventStream = true;
+  gateway.handler = () => Response.json({ ok: true });
+  const response = await client(gateway, { relay: { origin: GATEWAY, holdsApiKey: true } }).fetch(CHAT, chat());
+  assert.deepEqual(await response.json(), { ok: true });
 });
 
 test('ohttp: a relay reads the model of a multipart request', async () => {
