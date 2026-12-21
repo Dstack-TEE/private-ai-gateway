@@ -4,6 +4,22 @@ This page explains when the gateway verifies an upstream, how long a verified re
 
 For field definitions and defaults, see [Configuration reference](configuration-reference.md). For the resulting audit record, see [Attested sessions](attested-session-system.md).
 
+## Keeping verifiers current
+
+Review each weekly Dependabot verifier PR for changes to trust roots, accepted
+measurements, provenance checks and channel binding. Follow the review in
+[#622](https://github.com/Dstack-TEE/private-ai-gateway/pull/622).
+
+The **Verifier canary** checks public Tinfoil router and NEAR AI attestations
+daily, on relevant PRs and on manual dispatch. Only scheduled runs open or
+update a tracking issue per failing provider. Check the linked run for a
+verification rejection or exhausted network retries. The next successful
+scheduled check comments and closes the issue.
+
+Merge the reviewed SDK bump, confirm a green canary on main, then cut over
+one gateway replica. Verify fresh sessions before rolling out to the rest.
+To roll back, restore the previous gateway revision with its lockfile.
+
 ## Verification freshness and session validity
 
 The verifier cache TTL, `attested_session_ttl_seconds` (default 3600), and
