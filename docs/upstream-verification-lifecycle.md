@@ -169,6 +169,15 @@ For a constrained request, the gateway follows this sequence:
    lease while the response or draft is pending, then extend session retention
    through the receipt's actual publication deadline before storing the receipt.
 
+If evidence expires between verification and admission, including while the
+session store acquires a lease, the gateway drops the leases and retries
+verification once through the normal single-flight path. A concurrent refresh
+can supply the replacement. Admission checks the replacement against the same
+session pins before sending any request. A failed retry or another expired
+result follows normal verification failure handling (HTTP 503). A fresh
+session outside the supplied pins yields HTTP 412. Expired caller-supplied
+events fail verification directly. Session listings omit expired evidence.
+
 TLS SPKI bindings are enforced by the pinned TLS client. Chutes and 0G E2EE public-key bindings are enforced by the provider backend when it selects and encrypts to a verified instance.
 
 ## Binding mismatch and reverification

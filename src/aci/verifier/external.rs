@@ -41,6 +41,22 @@ fn freshness_deadline(unix_seconds: u64) -> Option<Instant> {
         .filter(|end| *end > Instant::now())
 }
 
+// Admission checks wall time. A clock jump must not let an expiry retry
+// retrieve the same stale event from a still-live monotonic cache entry.
+fn cache_lifetime(entry: &CachedProviderEvent) -> Option<Duration> {
+    if entry
+        .event
+        .freshness_expires_at
+        .is_some_and(|end| super::current_unix_secs() >= end)
+    {
+        return None;
+    }
+    entry
+        .expires_at
+        .checked_duration_since(Instant::now())
+        .filter(|remaining| !remaining.is_zero())
+}
+
 type VerifyLocks = HashMap<Option<ExternalProviderVerifierCacheKey>, Weak<AsyncMutex<()>>>;
 
 #[derive(Debug, thiserror::Error)]
@@ -296,9 +312,8 @@ impl ExternalProviderVerifier {
             .expect("external provider verifier cache poisoned")
             .get(&cache_key)
             .cloned();
-        let now = Instant::now();
         match cached {
-            Some(cached) if now < cached.expires_at => Some(cached.event_for(request)),
+            Some(cached) if cache_lifetime(&cached).is_some() => Some(cached.event_for(request)),
             Some(_) => {
                 let mut cache = self
                     .cache
@@ -306,7 +321,7 @@ impl ExternalProviderVerifier {
                     .expect("external provider verifier cache poisoned");
                 if cache
                     .get(&cache_key)
-                    .is_some_and(|entry| entry.expires_at <= now)
+                    .is_some_and(|entry| cache_lifetime(entry).is_none())
                 {
                     cache.remove(&cache_key);
                 }
@@ -328,10 +343,7 @@ impl ExternalProviderVerifier {
         if entry.event.result != VerificationResult::Verified {
             return None;
         }
-        entry
-            .expires_at
-            .checked_duration_since(Instant::now())
-            .filter(|remaining| !remaining.is_zero())
+        cache_lifetime(entry)
     }
 
     pub(super) async fn refresh(
