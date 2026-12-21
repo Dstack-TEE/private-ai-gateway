@@ -11,6 +11,7 @@ import { computeKeysetDigest, computeReportData, toBase64, toHex } from '../src/
 import type { AttestationReport, ReportTranscript, WorkloadKeyset } from '../src/index.js';
 import { OHTTP_KEY_ALGO } from '../src/ohttp.js';
 import { ohttpClient, type OhttpFetchOptions } from '../src/ohttp/client.js';
+import { concat } from '../src/ohttp/wire.js';
 
 const SUITE = new CipherSuite(KEM_MLKEM768_X25519, KDF_HKDF_SHA256, AEAD_AES_256_GCM);
 export const GATEWAY = 'https://api.example.com';
@@ -49,6 +50,8 @@ export class MockGateway {
   refuse: Response | undefined;
   /** Answer as the §5.2 event stream a relay that holds the API key receives. */
   eventStream = false;
+  /** End each sealed response cleanly without its final chunk: ohttp-ts seals it empty, so 17 bytes. */
+  dropFinalChunk = false;
   /** Every decrypted request, including attestation requests. */
   readonly seen: Inner[] = [];
 
@@ -89,7 +92,20 @@ export class MockGateway {
       outer: request.headers,
     };
     this.seen.push(inner);
-    const sealed = await decapsulated.context.encapsulateResponse(await this.reply(inner));
+    let sealed = await decapsulated.context.encapsulateResponse(await this.reply(inner));
+    if (this.dropFinalChunk) {
+      let held = new Uint8Array(0);
+      const body = sealed.body!.pipeThrough(
+        new TransformStream<Uint8Array, Uint8Array>({
+          transform: (chunk, controller) => {
+            const bytes = concat([held, chunk]);
+            controller.enqueue(bytes.subarray(0, Math.max(0, bytes.length - 17)));
+            held = bytes.subarray(bytes.length - Math.min(17, bytes.length));
+          },
+        }),
+      );
+      sealed = new Response(body, sealed);
+    }
     if (!this.eventStream) return sealed;
     const events = sealed.body!.pipeThrough(
       new TransformStream<Uint8Array, Uint8Array>({

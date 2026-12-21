@@ -6,7 +6,7 @@
 
 import { AEAD_AES_256_GCM, CipherSuite, KDF_HKDF_SHA256 } from 'hpke';
 import { KEM_MLKEM768_X25519 } from '@panva/hpke-noble';
-import { BHttpDecoder, BHttpError, BHttpRequestStreamEncoder } from 'bhttp-ts';
+import { BHttpDecoder, BHttpRequestStreamEncoder } from 'bhttp-ts';
 import { ChunkedOHTTPClient, KeyConfig, Limits, frameChunk, parseFramedChunk } from 'ohttp-ts';
 import type { ChunkedRequestContext, ChunkedResponseContext } from 'ohttp-ts';
 import { fromBase64, toHex } from '../crypto.js';
@@ -73,7 +73,7 @@ export async function seal(key: GatewayKey, request: InnerRequest): Promise<{ bo
 /**
  * Open a chunked OHTTP response (§4) as it streams. Body bytes are released
  * only once their chunk authenticates, and the body ends only at the final
- * chunk: a stream cut short errors with `incomplete`.
+ * chunk: a stream that ends without it errors with `incomplete`.
  */
 export async function openResponse(
   context: Pick<ChunkedRequestContext, 'createResponseContext'>,
@@ -114,23 +114,7 @@ export async function openResponse(
       if (!final) throw incomplete();
     },
   });
-  const decoded = await new BHttpDecoder().decodeResponseStream(body.pipeThrough(plaintext)).catch(malformed);
-  if (!decoded.body) return decoded;
-  const reader = decoded.body.getReader();
-  const stream = new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      const { done, value } = await reader.read().catch(malformed);
-      if (done) controller.close();
-      else controller.enqueue(value);
-    },
-    cancel: (reason) => reader.cancel(reason),
-  });
-  return new Response(stream, decoded);
-}
-
-/** Binary HTTP that does not decode, inside an authenticated response. */
-function malformed(error: unknown): never {
-  throw error instanceof BHttpError ? new OhttpError('invalid-response', 'the response is not valid Binary HTTP') : error;
+  return new BHttpDecoder().decodeResponseStream(body.pipeThrough(plaintext));
 }
 
 function incomplete(): OhttpError {
@@ -148,11 +132,7 @@ export function relayChunks(): TransformStream<Uint8Array, Uint8Array> {
       text = lines.pop() ?? '';
       for (const line of lines) {
         if (!line.startsWith('data:')) continue;
-        try {
-          controller.enqueue(fromBase64((JSON.parse(line.slice(5)) as { chunk: string }).chunk));
-        } catch {
-          throw new OhttpError('invalid-response', 'malformed relay event');
-        }
+        controller.enqueue(fromBase64((JSON.parse(line.slice(5)) as { chunk: string }).chunk));
       }
     },
   });

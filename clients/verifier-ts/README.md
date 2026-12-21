@@ -161,9 +161,10 @@ inference request's model and endpoint.
 [`examples/ohttp-relay.mjs`](examples/ohttp-relay.mjs) is a reference relay.
 
 A streamed body is released chunk by chunk as each chunk authenticates. A
-stream cut before its final chunk errors with `incomplete`, so do not act on
-a partial response, such as a tool call, before the stream ends. Failures
-throw `OhttpError` with a `code`.
+stream cut before its final chunk always errors, so do not act on a partial
+response, such as a tool call, before the stream ends. Protocol failures
+throw `OhttpError` with a `code`; other errors, such as network errors, pass
+through unchanged, as with `fetch`.
 
 ### Runtime SDK and agent frameworks
 

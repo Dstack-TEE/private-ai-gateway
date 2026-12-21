@@ -9,6 +9,7 @@ import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 
 /** A Node request handler. `users` maps relay tokens to user names. */
+// `upstream` should be a verified fetch, such as `connectAci(...).fetch`.
 export function createRelay({ gateway, apiKey, users, upstream = fetch, onUsage = console.log }) {
   const target = new URL('/.well-known/ohttp-gateway', gateway).href;
   return async (req, res) => {
@@ -29,9 +30,11 @@ export function createRelay({ gateway, apiKey, users, upstream = fetch, onUsage 
       }
       // The sealed body is forwarded unchanged.
       const body = Buffer.concat(await req.toArray());
-      const response = await upstream(target, { method: 'POST', headers, body });
-      // The latest usage is what the service bills. A stream without `final` has failed.
-      await pipe(res, response, bill).finally(() => bill && onUsage(bill));
+      // The latest usage is what the service bills. A stream without `final` has
+      // failed, and a request whose upstream call failed may still have run.
+      await upstream(target, { method: 'POST', headers, body })
+        .then((response) => pipe(res, response, bill))
+        .finally(() => bill && onUsage(bill));
     } catch {
       if (res.headersSent) res.destroy();
       else res.writeHead(502).end();

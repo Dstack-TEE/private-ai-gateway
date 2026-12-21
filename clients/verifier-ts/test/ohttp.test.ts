@@ -145,7 +145,7 @@ test('ohttp: behind a relay that holds the API key, the credential and relay hea
   assert.match(dec.decode(api!.body), /^\{"cache_salt":"[0-9a-f]{32}","model":"tee\/model","messages":\[\]\}$/);
 });
 
-test('ohttp: a streamed response reaches the caller chunk by chunk', async () => {
+test('ohttp: a streamed response reaches the caller chunk by chunk', { timeout: 5000 }, async () => {
   const gateway = await MockGateway.create();
   let release!: () => void;
   const held = new Promise<void>((resolve) => (release = resolve));
@@ -169,12 +169,20 @@ test('ohttp: a streamed response reaches the caller chunk by chunk', async () =>
   assert.equal((await reader.read()).done, true);
 });
 
-test('ohttp: a relay that holds the API key may pass on the gateway event stream', async () => {
+test('ohttp: a response in the relay event stream opens', async () => {
   const gateway = await MockGateway.create();
   gateway.eventStream = true;
   gateway.handler = () => Response.json({ ok: true });
   const response = await client(gateway, { relay: { origin: GATEWAY, holdsApiKey: true } }).fetch(CHAT, chat());
   assert.deepEqual(await response.json(), { ok: true });
+});
+
+test('ohttp: a response that ends without its final chunk fails with incomplete', async () => {
+  const gateway = await MockGateway.create();
+  const ohttp = client(gateway);
+  await ohttp.confirm();
+  gateway.dropFinalChunk = true;
+  await rejects(ohttp.fetch(CHAT, chat()).then((response) => response.text()), 'incomplete');
 });
 
 test('ohttp: a relay reads the model of a multipart request', async () => {

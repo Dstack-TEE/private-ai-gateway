@@ -255,11 +255,7 @@ async function modelOf(
   let model: unknown;
   let json: Record<string, unknown> | undefined;
   if (type === 'application/json') {
-    try {
-      json = JSON.parse(new TextDecoder().decode(body)) as Record<string, unknown>;
-    } catch {
-      throw new OhttpError('unsupported-request', 'the request body is not JSON');
-    }
+    json = JSON.parse(new TextDecoder().decode(body)) as Record<string, unknown>;
     model = json?.model;
   } else if (type === 'multipart/form-data' && contentType) {
     const form = await new Response(body as BufferSource, { headers: { 'content-type': contentType } }).formData();
