@@ -10,6 +10,11 @@ from ..types import AttestationReport
 from ..verifiers import Verifier
 from ..verifiers.chutes import ChutesVerifier
 
+if __package__ == "scripts.confidential_verifier.providers":
+    from ...verifier_dcap import verify_tdx_quote
+else:
+    from verifier_dcap import verify_tdx_quote
+
 logger = logging.getLogger(__name__)
 
 NRAS_URL = "https://nras.attestation.nvidia.com/v3/attest/gpu"
@@ -198,7 +203,6 @@ class ChutesProvider(ServiceProvider):
                 - error: Error message if failed
         """
         try:
-            import dcap_qvl
             import asyncio
             import json
             from concurrent.futures import ThreadPoolExecutor
@@ -211,9 +215,7 @@ class ChutesProvider(ServiceProvider):
                 loop = asyncio.new_event_loop()
                 asyncio.set_event_loop(loop)
                 try:
-                    return loop.run_until_complete(
-                        dcap_qvl.get_collateral_and_verify(quote_bytes)
-                    )
+                    return loop.run_until_complete(verify_tdx_quote(quote_bytes))
                 finally:
                     loop.close()
 

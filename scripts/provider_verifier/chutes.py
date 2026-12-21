@@ -37,6 +37,7 @@ from .common import (
     sha256_base64_key,
     tdx_debug_enabled,
     tdx_session_material,
+    verify_tdx_quote,
 )
 
 NRAS_ORIGIN = "https://nras.attestation.nvidia.com"
@@ -424,8 +425,6 @@ async def chutes_verify_instance(
     e2e_pubkey: str,
     measurements: list[dict[str, Any]],
 ) -> tuple[dict[str, Any], str, list[dict[str, Any]] | None]:
-    import dcap_qvl
-
     instance_id = evidence.get("instance_id")
     quote_b64 = evidence.get("quote")
     if not instance_id or not quote_b64:
@@ -439,7 +438,7 @@ async def chutes_verify_instance(
     if chutes_debug_enabled(quote_bytes):
         raise ValueError("Chutes TDX quote has debug mode enabled")
 
-    verified_report = await dcap_qvl.get_collateral_and_verify(quote_bytes)
+    verified_report = await verify_tdx_quote(quote_bytes)
     dcap_result = json.loads(verified_report.to_json())
     # TCB freshness is recorded, not gated: a stale TCB surfaces as a refuted
     # tcb_up_to_date claim in the session layer rather than failing the instance.

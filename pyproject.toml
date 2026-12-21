@@ -12,9 +12,8 @@ dependencies = [
   # (no sibling private-ai-verifier checkout required). See
   # scripts/confidential_verifier/VENDOR.md.
   "cryptography>=46.0.3",
-  # Pinned to the 0.3.x line the vendored verifier code was validated against
-  # (0.5.x changed the dcap_qvl surface; revisit as a deliberate upgrade).
-  "dcap-qvl>=0.3.13,<0.4",
+  # Pin exactly because DCAP quote and collateral verification determines admission.
+  "dcap-qvl==0.7.1",
   "pydantic>=2.0",
   "pyyaml>=6.0.3",
   "python-dotenv>=1.0.1",

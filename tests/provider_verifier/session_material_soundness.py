@@ -39,7 +39,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 from cryptography.x509.oid import NameOID
-from provider_verifier.common import tdx_session_material
+from provider_verifier.common import tdx_session_material, verify_tdx_quote
 from provider_verifier import chutes
 import private_ai_provider_verifier as bridge
 import soundness_phala_direct as phala
@@ -276,6 +276,40 @@ def profile_fixtures():
 
 
 class SessionMaterialTests(unittest.TestCase):
+    def test_dcap_requires_embedded_pck_chain(self):
+        # Replace the inner certification type 5 with encrypted PPID type 3.
+        quote = quote_fixture()[:-6] + struct.pack("<HI", 3, 0)
+        with self.assertRaisesRegex(ValueError, "Failed to get FMSPC"):
+            asyncio.run(verify_tdx_quote(quote))
+
+    def test_dcap_rejects_each_tud_bit_before_collateral_fetch(self):
+        with patch.object(dcap_qvl, "get_collateral_and_verify", new_callable=AsyncMock) as verify:
+            for bit in range(8):
+                with self.subTest(bit=bit):
+                    attributes = ((1 << 28) | (1 << bit)).to_bytes(8, "little")
+                    quote = quote_fixture(changes={"td_attributes": attributes})
+                    with self.assertRaisesRegex(ValueError, "Debug mode is enabled"):
+                        asyncio.run(verify_tdx_quote(quote))
+            verify.assert_not_awaited()
+
+    def test_dcap_rejects_reserved_td_attributes(self):
+        for bit in (16, 18, 27, 39, 62, 63):
+            with self.subTest(bit=bit):
+                attributes = ((1 << 28) | (1 << bit)).to_bytes(8, "little")
+                quote = quote_fixture(changes={"td_attributes": attributes})
+                with self.assertRaisesRegex(ValueError, "Reserved bits"):
+                    asyncio.run(verify_tdx_quote(quote))
+
+    def test_dcap_rejects_unprojected_td15ex(self):
+        # Quote v5 body type 4 extends the 648-byte TD15 body to 885 bytes.
+        quote = quote_fixture(td15=True)
+        body_end = 48 + 6 + 648
+        extended = (quote[:48] + struct.pack("<HI", 4, 885) + quote[54:body_end]
+                    + bytes(885 - 648) + quote[body_end:])
+        self.assertIsInstance(dcap_qvl.Quote.parse(extended).report, dcap_qvl.TdReport15Ex)
+        with self.assertRaisesRegex(ValueError, "Unsupported TDX report type"):
+            asyncio.run(verify_tdx_quote(extended))
+
     def test_each_tdx_security_field_and_freshness(self):
         for td15 in (False, True):
             base = tdx_session_material(quote_fixture(td15=td15))
