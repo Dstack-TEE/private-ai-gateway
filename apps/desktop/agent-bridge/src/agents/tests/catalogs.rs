@@ -76,7 +76,7 @@ fn pi_and_hermes_use_verified_model_discovery() {
         let record_before = fs::read(sandbox.projector.store_path()).unwrap();
         let token_before = fs::read(sandbox.projector.tokens.path("pi")).unwrap();
         let (statuses, tokens) = sandbox.projector.scan(None).unwrap();
-        let pi = statuses.iter().find(|status| status.id == "pi").unwrap();
+        let pi = agent_status(&statuses, Agent::Pi);
         assert!(pi.recorded && !pi.connected && !pi.authorized);
         assert!(pi
             .attention
@@ -103,7 +103,7 @@ fn pi_and_hermes_use_verified_model_discovery() {
         write(&config_path, &config.render().unwrap());
         let edited = fs::read(&config_path).unwrap();
         let (statuses, tokens) = sandbox.projector.scan(None).unwrap();
-        let pi = statuses.iter().find(|status| status.id == "pi").unwrap();
+        let pi = agent_status(&statuses, Agent::Pi);
         assert!(pi.recorded && !pi.connected && !pi.authorized);
         assert!(pi.attention.is_some());
         assert!(matches!(
@@ -126,20 +126,7 @@ fn pi_and_hermes_use_verified_model_discovery() {
     let options = claude_options();
     let path = Agent::Hermes.config_path(&sandbox.home, &sandbox.projector.tool_env);
     write(&path, "# keep this comment\ntheme: dark\n");
-    let preview = sandbox
-        .projector
-        .preview(Agent::Hermes, true, Some(&catalog), &options)
-        .unwrap();
-    sandbox
-        .projector
-        .apply(
-            Agent::Hermes,
-            true,
-            &preview.revision,
-            Some(&catalog),
-            &options,
-        )
-        .unwrap();
+    apply_connect(&sandbox, Agent::Hermes, &catalog, &options);
     let hermes = doc(&sandbox, Agent::Hermes);
     assert_eq!(
         hermes.get_value(&["providers", "private-ai-proxy", "discover_models"]),
@@ -167,20 +154,7 @@ fn pi_and_hermes_use_verified_model_discovery() {
             &ConnectOptions::default()
         )
         .is_ok());
-    let preview = fresh
-        .projector
-        .preview(Agent::Hermes, true, Some(&catalog), &options)
-        .unwrap();
-    fresh
-        .projector
-        .apply(
-            Agent::Hermes,
-            true,
-            &preview.revision,
-            Some(&catalog),
-            &options,
-        )
-        .unwrap();
+    apply_connect(&fresh, Agent::Hermes, &catalog, &options);
     let hermes = doc(&fresh, Agent::Hermes);
     assert_eq!(
         hermes

@@ -48,6 +48,14 @@ fn agent_status(statuses: &[AgentStatus], agent: Agent) -> &AgentStatus {
         .unwrap()
 }
 
+fn provider_roots(record: &Connection) -> BTreeSet<Vec<String>> {
+    record
+        .fields
+        .iter()
+        .filter_map(|field| provider_namespace(&field.path).map(|path| path.to_vec()))
+        .collect()
+}
+
 pub(super) struct Sandbox {
     pub(super) home: PathBuf,
     pub(super) projector: Projector,
@@ -137,21 +145,7 @@ fn claude_options() -> ConnectOptions {
 }
 
 fn connect(sandbox: &Sandbox) -> AgentStatus {
-    let catalog = catalog();
-    let preview = sandbox
-        .projector
-        .preview(Agent::ClaudeCode, true, Some(&catalog), &claude_options())
-        .unwrap();
-    sandbox
-        .projector
-        .apply(
-            Agent::ClaudeCode,
-            true,
-            &preview.revision,
-            Some(&catalog),
-            &claude_options(),
-        )
-        .unwrap()
+    apply_connect(sandbox, Agent::ClaudeCode, &catalog(), &claude_options())
 }
 
 pub(super) fn disconnect(sandbox: &Sandbox, agent: Agent) -> AgentStatus {
