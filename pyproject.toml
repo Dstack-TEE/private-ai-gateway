@@ -6,7 +6,7 @@ dependencies = [
   "requests>=2.32.5",
   # secp256k1 public-key recovery and Keccak-256 for scripts/gateway_measurements.py
   # (cryptography cannot recover a public key from a recoverable signature).
-  "eth-keys>=0.7.0",
+  "eth-keys>=0.8.0",
   # Runtime deps of the vendored `scripts/confidential_verifier` package, so the
   # provider-verifier bridge runs entirely from the gateway's own uv environment
   # (no sibling private-ai-verifier checkout required). See
@@ -14,12 +14,12 @@ dependencies = [
   "cryptography>=46.0.3",
   # Pin exactly because DCAP quote and collateral verification determines admission.
   "dcap-qvl==0.7.1",
-  "pydantic>=2.0",
-  "pyyaml>=6.0.3",
-  "python-dotenv>=1.0.1",
+  "pydantic>=2.14.4",
+  "pyyaml>=6.0.5",
+  "python-dotenv>=1.2.4",
   "PyJWT>=2.10.1",
   # accepted_releases.py verifies signed release lists directly.
-  "sigstore==4.3.0",
+  "sigstore==4.6.0",
   # Pin the reference verifier for nonce-bound v3 evidence, hardware policy,
   # release or registry provenance and TLS key binding. See
   # docs/upstream-verification-lifecycle.md.
