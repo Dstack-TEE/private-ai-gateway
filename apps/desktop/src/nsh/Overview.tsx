@@ -39,7 +39,7 @@ export function Overview(): JSX.Element {
   const available = () => protectedNow() && Boolean(state().proxyUrl);
   const sessionShown = () => protectedNow() || state().sessionActive || state().reconnecting;
   const recent = () => sessionShown() ? state().activity.slice(0, 10) : [];
-  const previewAgents = () => agentsView.agents().filter((agent) => agent.installed).slice(0, 4);
+  const previewAgents = () => agentsView.agents().filter((agent) => agent.installed).slice(0, 3);
   const recentEmpty = () => backendDown()
     ? "Requests appear here once the background service is running."
     : state().protection.action.operation === "stop" || state().sessionActive ? "No requests in this session yet." : "Start protection to begin a new session.";

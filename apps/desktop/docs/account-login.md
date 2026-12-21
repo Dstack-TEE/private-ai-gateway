@@ -110,9 +110,13 @@ that organization. One workspace is preselected; multiple workspaces require a
 choice. Save sends that workspace ID and the API rechecks its ownership and membership. The saved profile retains non-secret
 organization/workspace names. Changing organization requires signing in again;
 saved RedPill profiles load their workspace options using their managed key.
-Choosing another workspace and clicking Save starts fresh authorization. A
-RedPill account with an active subscription can review its billing method
-before saving. Use **Switch**
+Choosing another workspace and clicking Save starts fresh authorization.
+Review the organization and workspace, then click **Save** to finish.
+Only a personal organization with an active plan can choose Subscription
+and optionally use balance beyond the plan. RedPill reports weekly usage
+for these plans, including 0% at the start of a week. Other organizations
+use Balance. If billing details are unavailable, retry the lookup or choose
+**Save with Balance**. Use **Switch**
 in the account menu to reconnect with a different billing method. Subscription
 and balance use separate RedPill keys for the same installation UUID. A
 subscription key counts toward the plan's key limit. Cancellation or failure

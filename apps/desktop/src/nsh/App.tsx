@@ -16,7 +16,7 @@ import { cancelConfirmations } from "./confirm";
 import { Overview } from "./Overview";
 import { Models } from "./Models";
 import { Agents } from "./Agents";
-import { Usage } from "./Usage";
+import { Usage, type UsageCache } from "./Usage";
 import { RestartButton } from "./settings/Updates";
 import { checkForUpdates, checks, startUpdates } from "./settings/update-state";
 import { createMenuNavigation, Settings, WorkspaceDialog } from "./Settings";
@@ -140,6 +140,7 @@ function Workspace(props: { focus?: () => void }) {
   });
   cleanup(cancelConfirmations);
   followAgents();
+  const usageCache: UsageCache = {};
   const { request, resume, registerPageSheet } = createMenuNavigation();
   effect(resume);
   if (isWeb) keymap.bind("mod+,", () => request("settings"));
@@ -162,7 +163,7 @@ function Workspace(props: { focus?: () => void }) {
         <PageSheets.Provider value={registerPageSheet}>
           <If when={page() === "overview"}><PageContent><Overview /></PageContent></If>
           <If when={page() === "agents"}><PageContent><Agents /></PageContent></If>
-          <If when={page() === "usage"}><PageContent><Usage /></PageContent></If>
+          <If when={page() === "usage"}><PageContent><Usage cache={usageCache} /></PageContent></If>
           <If when={page() === "models"}><PageContent><Models /></PageContent></If>
           <If when={page() === "settings"}><PageContent><Settings /></PageContent></If>
         </PageSheets.Provider>

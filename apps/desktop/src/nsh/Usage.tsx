@@ -30,9 +30,13 @@ function addressFilters(): UsageFilters {
   return isWeb && webAddress().pathname === USAGE_PATH ? parseUsageSearch(webAddress().search) : DEFAULT_FILTERS;
 }
 
+/** A single first page, owned by the signed-in workspace and discarded on sign-out. */
+export interface UsageCache {
+  first?: { key: string; revision: number; page: UsagePage };
+}
+
 /** Usage history: filters, totals, a chart by model and the paged records with their receipts. */
-export function Usage(): JSX.Element {
-  // The page's own state, made again each time it mounts: nothing outlives a sign-out.
+export function Usage(props: { cache: UsageCache }): JSX.Element {
   const current = signal<UsageFilters>(addressFilters());
   const metric = signal<UsageMetric>("tokens");
   const receipt = receiptSheet();
@@ -72,9 +76,16 @@ export function Usage(): JSX.Element {
   const query = computed(() => ({ key: pageKey(), revision: state().usageRevision }), {
     equals: (a, b) => a.key === b.key && a.revision === b.revision,
   });
-  const result = resource(query, async ({ key }) => ({
-    key, page: await api.queryUsage({ ...filters(), cursor: cursors().at(-1) }),
-  }));
+  // Revalidate on every visit, starting from an exact match so the chart stays in place.
+  const cached = props.cache.first;
+  const initialValue = cached?.key === pageKey() && cached.revision === query().revision ? cached : undefined;
+  const result = resource(query, async ({ key, revision }, { signal }) => {
+    const cursor = cursors().at(-1);
+    const page = await api.queryUsage({ ...filters(), cursor });
+    const response = { key, revision, page };
+    if (!cursor && !signal.aborted) props.cache.first = response;
+    return response;
+  }, { initialValue });
   const page = () => result()?.key === pageKey() ? result()?.page : undefined;
   const loading = () => result.loading();
   const bounds = () => {
@@ -185,39 +196,45 @@ export function Usage(): JSX.Element {
           </Card>
         )}
       </If>
-      <Card>
-        <CardHeader title="Usage history" description={loading() && !page() ? "Loading" : page() ? `${countOf(page()?.summary.requests ?? 0, "record", "records")} · kept on this device` : undefined} />
-        <If when={result.error() && !loading()}>
-          <Empty text={page() ? "Could not refresh usage." : "Could not load usage."}>
-            <Button label="Retry" onPress={result.refetch} />
-          </Empty>
-        </If>
-        <If when={page()?.items.length === 0}>
-          <If when={filtered()} else={<Empty text={`No requests in the ${usageDateLabel(range()).toLowerCase()}. Requests appear here once your agents or tools use the Local API with protection on.`} />}>
-            <Empty text="No requests match these filters."><Button label="Clear Filters" onPress={clearFilters} /></Empty>
+      <If when={page() || result.error() && !loading()} else={
+        <View class="h-52 items-center justify-center rounded-(--radius-card) bg-card" role="status">
+          <Text class="text-sm text-muted-foreground">Loading usage…</Text>
+        </View>
+      }>
+        <Card>
+          <CardHeader title="Usage history" description={page() ? `${countOf(page()?.summary.requests ?? 0, "record", "records")} · kept on this device` : undefined} />
+          <If when={result.error() && !loading()}>
+            <Empty text={page() ? "Could not refresh usage." : "Could not load usage."}>
+              <Button label="Retry" onPress={result.refetch} />
+            </Empty>
           </If>
-        </If>
-        <If when={(page()?.items.length ?? 0) > 0}>
-          <UsageList items={page()?.items ?? []} onOpen={receipt.open} />
-        </If>
-        <If when={page()?.items.length || cursors().length > 1}>
-          <View class="flex-row flex-wrap items-center justify-center gap-3 pt-1">
-            <View class="w-36">
-              <Select label="Rows per page" value={String(pageSize())} disabled={loading()}
-                options={USAGE_PAGE_SIZES.map((size) => ({ value: String(size), label: String(size) }))}
-                onChange={(value) => { const size = USAGE_PAGE_SIZES.find((entry) => String(entry) === value); if (size) update({ rows: size }); }} />
+          <If when={page()?.items.length === 0}>
+            <If when={filtered()} else={<Empty text={`No requests in the ${usageDateLabel(range()).toLowerCase()}. Requests appear here once your agents or tools use the Local API with protection on.`} />}>
+              <Empty text="No requests match these filters."><Button label="Clear Filters" onPress={clearFilters} /></Empty>
+            </If>
+          </If>
+          <If when={(page()?.items.length ?? 0) > 0}>
+            <UsageList items={page()?.items ?? []} onOpen={receipt.open} />
+          </If>
+          <If when={page()?.items.length || cursors().length > 1}>
+            <View class="flex-row flex-wrap items-center justify-center gap-3 pt-1">
+              <View class="w-36">
+                <Select label="Rows per page" value={String(pageSize())} disabled={loading()}
+                  options={USAGE_PAGE_SIZES.map((size) => ({ value: String(size), label: String(size) }))}
+                  onChange={(value) => { const size = USAGE_PAGE_SIZES.find((entry) => String(entry) === value); if (size) update({ rows: size }); }} />
+              </View>
+              <View class="flex-row items-center gap-2">
+                <IconButton label="Previous usage page" icon={icons.chevronLeft} disabled={loading() || cursors().length === 1} onPress={() => cursors.update((stack) => stack.slice(0, -1))} />
+                <Text role="status" class="min-w-32 text-center text-sm text-muted-foreground">{position()}</Text>
+                <IconButton label="Next usage page" icon={icons.chevronRight} disabled={loading() || !page()?.nextCursor} onPress={() => {
+                  const next = page()?.nextCursor;
+                  if (next) cursors.update((stack) => [...stack, next]);
+                }} />
+              </View>
             </View>
-            <View class="flex-row items-center gap-2">
-              <IconButton label="Previous usage page" icon={icons.chevronLeft} disabled={loading() || cursors().length === 1} onPress={() => cursors.update((stack) => stack.slice(0, -1))} />
-              <Text role="status" class="min-w-32 text-center text-sm text-muted-foreground">{position()}</Text>
-              <IconButton label="Next usage page" icon={icons.chevronRight} disabled={loading() || !page()?.nextCursor} onPress={() => {
-                const next = page()?.nextCursor;
-                if (next) cursors.update((stack) => [...stack, next]);
-              }} />
-            </View>
-          </View>
-        </If>
-      </Card>
+          </If>
+        </Card>
+      </If>
       {receipt.view()}
     </View>
   );

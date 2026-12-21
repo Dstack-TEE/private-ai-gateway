@@ -2,7 +2,7 @@ import { cleanup, computed, linkedSignal, resource, signal, Text, untracked, Vie
 import type { JSX } from "nsh";
 import { Avatar } from "nsh/base";
 import { api, applyState, capabilities, isWeb, notify, refresh, report, section, state } from "../session";
-import { BrandMark, providerMark, Button, Icon, IconButton, icons, SheetContent, SheetFrame, Field, Muted, Segmented, Select, PressTarget } from "../ui";
+import { BrandMark, providerMark, Button, Icon, IconButton, icons, SheetContent, SheetFrame, Field, Label, Muted, Segmented, toneColor, Select, PressTarget } from "../ui";
 import {
   DEFAULT_SERVICE_PROVIDER, SERVICE_PROVIDERS,
   type AccountBalanceTarget, type AccountFunding, type AccountLoginDetails, type AppState, type ConfidentialProfile,
@@ -13,13 +13,19 @@ import { countOf, formatMoney, serviceHost } from "../../shared/lib/format";
 import { activeProfile, profileIsAvailable } from "../../shared/lib/protection";
 import { followBalance, weeklyUsage } from "../pages/account-balance";
 import { openAllowed } from "../web-links";
-import { confirm, failure, Notice, operation, Row, Toggle } from "./controls";
+import { confirm, failure, List, Notice, operation, Row, Toggle } from "./controls";
 
 const PROVIDERS = Object.values(SERVICE_PROVIDERS).map((provider) => ({ value: provider.id, label: provider.label, mark: providerMark(provider.id) }));
 
 function connectionRequirement(profile: Pick<ConfidentialProfile, "provider">): string {
   const provider = SERVICE_PROVIDERS[profile.provider];
   return provider.accountLogin ? `Sign in to ${provider.label} or add an API key` : "Add an API key";
+}
+
+function profileScope(profile: ConfidentialProfile): string {
+  if (profile.auth.kind !== "oauth") return "";
+  const scope = profile.auth.scope;
+  return [scope?.organization, scope?.workspace].filter(Boolean).join(" / ");
 }
 
 /** A v4 UUID from the platform; profile ids need only be unique. */
@@ -97,35 +103,38 @@ export function Profiles(props: { onClose: () => void }): JSX.Element {
         <Button label="Add Profile…" variant="primary" disabled={busy()} onPress={() => editing.set({ startAfterSave: state().profiles.length === 0 })} />
       </>
     }>
-      <Text class="mb-3 text-sm text-foreground">Choose the provider used when protection starts.</Text>
-      <If when={!profileIsAvailable(activeProfile(state()), state())}>
-        <Notice tone="warning" text={activeProfile(state()) ? `${connectionRequirement(activeProfile(state()) ?? { provider: DEFAULT_SERVICE_PROVIDER })} for “${activeProfile(state())?.name ?? ""}” to start protection.` : "Add a profile to start protection."} />
-      </If>
-      <If when={state().profiles.length > 0}>
-        <View>
-          <Each of={state().profiles} key={(profile) => profile.id}>
-            {(profile) => <View class={`flex-row flex-wrap items-center gap-3 border-b border-border px-4 py-3 last:border-b-0 ${profile().id === state().activeProfileId ? "bg-muted" : ""}`}>
-              <PressTarget
-                class="min-w-40 flex-1 flex-row items-center gap-2 rounded-md"
-                accessibilityLabel={`Use ${profile().name}`}
-                selected={profile().id === state().activeProfileId}
-                disabled={busy()}
-                onPress={() => select(profile())}
-              >
-                <If when={providerMark(profile().provider)}>{(mark) => <BrandMark large source={mark()} />}</If>
-                <View class="min-w-0 flex-1 gap-0.5">
-                  <Text class="text-sm font-semibold text-card-foreground">{profile().name}</Text>
-                  <Text class="text-xs text-muted-foreground">{`${serviceHost(profile().remoteUrl)} · ${profileIsAvailable(profile(), state()) ? "Ready" : connectionRequirement(profile())}`}</Text>
-                </View>
-                <If when={profile().id === state().activeProfileId}><Icon source={icons.check} /></If>
-              </PressTarget>
-              <IconButton ghost size="sm" icon={icons.pencil} label={`Edit ${profile().name}`} disabled={busy()} onPress={() => editing.set({ profileId: profile().id })} />
-            </View>}
-          </Each>
-        </View>
-      </If>
-      <Notice text={ops.error()} />
-      <Notice tone="neutral" text={message()} />
+      <View class="min-h-40 gap-4">
+        <Muted text="Choose a profile to use when protection starts." />
+        <If when={!profileIsAvailable(activeProfile(state()), state())}>
+          <Notice tone="warning" text={activeProfile(state()) ? `${connectionRequirement(activeProfile(state()) ?? { provider: DEFAULT_SERVICE_PROVIDER })} for “${activeProfile(state())?.name ?? ""}” to start protection.` : "Add a profile to start protection."} />
+        </If>
+        <If when={state().profiles.length > 0}>
+          <List>
+            <Each of={state().profiles} key={(profile) => profile.id}>
+              {(profile) => <View class={`min-h-20 flex-row items-center gap-3 border-b border-border px-4 last:border-b-0 ${profile().id === state().activeProfileId ? "bg-muted" : "hover:bg-muted/50"}`}>
+                <PressTarget
+                  class="min-w-0 flex-1 flex-row items-center gap-3 rounded-md py-4"
+                  accessibilityLabel={`Use ${profile().name}`}
+                  selected={profile().id === state().activeProfileId}
+                  disabled={busy()}
+                  onPress={() => select(profile())}
+                >
+                  <If when={providerMark(profile().provider)}>{(mark) => <BrandMark large source={mark()} />}</If>
+                  <View class="min-w-0 flex-1 gap-0.5">
+                    <Text class="text-sm font-semibold text-card-foreground">{profile().name}</Text>
+                    <If when={profileScope(profile())}>{(scope) => <Text class="text-sm text-card-foreground">{scope()}</Text>}</If>
+                    <Text class="text-xs text-muted-foreground">{`${serviceHost(profile().remoteUrl)} · ${profileIsAvailable(profile(), state()) ? "Ready" : connectionRequirement(profile())}`}</Text>
+                  </View>
+                  <If when={profile().id === state().activeProfileId}><Icon source={icons.check} color={toneColor("success")} /></If>
+                </PressTarget>
+                <IconButton ghost size="sm" icon={icons.pencil} label={`Edit ${profile().name}`} disabled={busy()} onPress={() => editing.set({ profileId: profile().id })} />
+              </View>}
+            </Each>
+          </List>
+        </If>
+        <Notice text={ops.error()} />
+        <Notice tone="neutral" text={message()} />
+      </View>
     </SheetContent>}>
       {(open) => <ProfileEditor
         profile={state().profiles.find((profile) => profile.id === open().profileId)}
@@ -150,11 +159,9 @@ function accountLogin(onError: (error: unknown) => void) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let generation = 0;
   let disposed = false;
-  let firstBalance: ReturnType<typeof api.getAccountBalance> | undefined;
   let waiting: ((value: AccountLoginDetails | null) => void) | undefined;
   const stop = () => {
     generation++;
-    firstBalance = undefined;
     if (timer !== undefined) clearTimeout(timer);
     timer = undefined;
     waiting?.(null);
@@ -174,10 +181,6 @@ function accountLogin(onError: (error: unknown) => void) {
   return {
     login,
     details,
-    initialBalance(id: string) {
-      if (login()?.id !== id) return null;
-      return firstBalance ??= api.getAccountBalance({ kind: "login", id }).catch(() => null);
-    },
     /** Resolves with the account once signed in, or `null` when cancelled. */
     async authorize(profile: ConfidentialProfileInput): Promise<{ login: LoginPresentation; details: AccountLoginDetails } | null> {
       if (disposed) return null;
@@ -230,6 +233,7 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
     provider: initialProvider.id,
     remoteUrl: original?.remoteUrl ?? initialProvider.presetUrl ?? "",
   });
+  const saving = signal(false);
   const apiKey = signal("");
   const method = signal<"account" | "apiKey">(original?.auth.kind === "apiKey" || !initialProvider.accountLogin ? "apiKey" : "account");
   const workspaceId = signal<number | undefined>(undefined);
@@ -252,7 +256,6 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
   const authorized = () => account.details()?.auth.kind === "oauth" ? account.details() : undefined;
   const hasCredential = () => Boolean(authorized() || savedCredentialApplies() || (method() === "apiKey" && apiKey().trim()));
   const redpillLogin = () => draft().provider === "redpill" && Boolean(authorized());
-  const chosenFunding = () => funding() ?? savedAuth()?.funding ?? (balance()?.usedPercent != null ? "subscription" : "credits");
   /** The saved account's workspaces, to choose another one, which needs a new sign-in. */
   const savedDetails = signal<AccountLoginDetails | undefined>(undefined);
   const savedDetailsError = signal<string | undefined>(undefined);
@@ -266,23 +269,34 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
     : savedWorkspaceId());
   const needsWorkspace = () => Boolean(authorized() && provider().workspaces && workspaces().length && chosenWorkspace() === undefined);
 
-  // The login flow and the summary share the first balance request for a new account.
   const balanceTarget = computed((): AccountBalanceTarget | undefined => {
     const login = account.login();
     if (authorized() && login) return { kind: "login", id: login.id };
     if (savedAuth() && savedCredentialApplies() && original) return { kind: "profile", profileId: original.id };
     return undefined;
   }, { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
-  const balances = resource(balanceTarget, async (target, { refetching }) => {
-    const result = target.kind === "login" && !refetching
-      ? await account.initialBalance(target.id)
-      : await api.getAccountBalance(target);
-    return { target, result };
-  });
+  const balances = resource(balanceTarget, async (target) => ({
+    target, result: await api.getAccountBalance(target).catch(() => null),
+  }));
   const balance = () => balances()?.target === balanceTarget() ? balances()?.result : undefined;
+  const checkingBilling = () => redpillLogin() && balance() === undefined;
+  // Only active personal plans return weekly usage, including 0% at the start of a week.
+  const eligible = () => redpillLogin() && balance()?.usedPercent != null;
+  const previousBilling = () => {
+    const current = authorized()?.auth;
+    const saved = savedAuth();
+    if (current?.kind !== "oauth" || !current.scope?.organizationId) return undefined;
+    return saved?.accountId === current.accountId && saved.scope?.organizationId === current.scope.organizationId ? saved : undefined;
+  };
+  const chosenFunding = () => {
+    if (!redpillLogin()) return savedCredentialApplies() ? savedAuth()?.funding : undefined;
+    return eligible() ? funding() ?? previousBilling()?.funding ?? "subscription" : "credits";
+  };
+  const useOverflow = () => overflow() ?? previousBilling()?.overflowToCredits ?? false;
   followBalance(() => Boolean(balanceTarget()), balances);
 
   const chooseProvider = async (next: ServiceProvider) => {
+    ops.clear();
     await account.cancel();
     const current = draft();
     const from = SERVICE_PROVIDERS[current.provider];
@@ -303,7 +317,8 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
   const finish = async (save: Promise<AppState>) => {
     const id = draft().id;
     const start = props.startAfterSave;
-    const saved = await applyState(save);
+    saving.set(true);
+    const saved = await applyState(save).finally(() => saving.set(false));
     notify(props.isNew ? "Profile added" : "Profile saved");
     props.onClose();
     // A failed start must not leave a successfully saved profile looking unsaved.
@@ -311,59 +326,51 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
   };
   const saveLogin = (login: LoginPresentation) => finish((async () => {
     const workspace = chosenWorkspace();
-    const billing = draft().provider === "redpill" ? chosenFunding() : undefined;
-    const saved = await api.saveAccountLogin(login.id, draft(), workspace, billing, billing === "subscription" ? overflow() ?? savedAuth()?.overflowToCredits ?? false : undefined);
+    if (checkingBilling()) throw new AuthoredError("Wait for the billing method to load.");
+    const billing = redpillLogin() ? chosenFunding() : undefined;
+    const saved = await api.saveAccountLogin(login.id, draft(), workspace, billing, billing === "subscription" ? useOverflow() : undefined);
     account.consume();
     return saved;
   })());
 
-  /**
-   * Signs in, then saves unless a workspace or billing method is left to
-   * choose. With `workspace`, the saved account moves to that workspace,
-   * keeping its billing method.
-   */
+  /** Review RedPill billing and workspace before Save. Phala selects its workspace in the browser. */
   const signInFlow = async (workspace?: number): Promise<void> => {
-    if (running() && !await confirm(workspace === undefined
-      ? { title: "Sign in and restart protection?", message: "Signing in to this account restarts protection. In-flight requests may be interrupted.", confirmLabel: "Continue" }
-      : { title: "Save and restart protection?", message: "Saving this active profile restarts protection. In-flight requests may be interrupted.", confirmLabel: "Save and Restart" })) return;
+    if (running() && draft().provider === "phala" && !await confirm({
+      title: "Sign in and restart protection?",
+      message: "Signing in to this account restarts protection. In-flight requests may be interrupted.",
+      confirmLabel: "Continue",
+    })) return;
     if (workspace === undefined) workspaceId.set(undefined);
     funding.set(undefined);
     overflow.set(undefined);
     const signedIn = await account.authorize(draft());
     if (!signedIn || account.login()?.id !== signedIn.login.id) return;
-    const offered = signedIn.details.workspaces;
-    if (workspace !== undefined) {
-      if (!offered.some((item) => item.id === workspace)) {
-        workspaceId.set(undefined);
-        throw new AuthoredError("The selected workspace is no longer available. Choose a workspace and save again.");
-      }
-      await saveLogin(signedIn.login);
-      return;
+    if (workspace !== undefined && !signedIn.details.workspaces.some((item) => item.id === workspace)) {
+      workspaceId.set(undefined);
+      throw new AuthoredError("The selected workspace is no longer available. Choose a workspace and save again.");
     }
-    // Ask when there is a workspace or a billing method to choose; otherwise save.
-    if (provider().workspaces && offered.length > 1) return;
-    if (draft().provider === "redpill") {
-      const next = await account.initialBalance(signedIn.login.id);
-      if (account.login()?.id !== signedIn.login.id || next?.usedPercent != null) return;
-    }
-    await saveLogin(signedIn.login);
+    if (draft().provider !== "redpill") await saveLogin(signedIn.login);
   };
   const signIn = () => ops.run(() => signInFlow());
 
   const save = () => ops.run(async () => {
+    // Another workspace of the saved account needs a new sign-in.
+    const workspace = workspaceId();
+    if (!authorized() && method() === "account" && provider().workspaces && savedCredentialApplies() && workspace !== undefined && workspace !== savedWorkspaceId()) {
+      await signInFlow(workspace);
+      return;
+    }
+    if (running() && !await confirm({
+      title: "Save and restart protection?",
+      message: "Saving makes this profile active and restarts protection. In-flight requests may be interrupted.",
+      confirmLabel: "Save and Restart",
+    })) return;
     const login = account.login();
     if (authorized() && login && method() === "account") {
       if (needsWorkspace()) throw new AuthoredError("Choose a workspace.");
       await saveLogin(login);
       return;
     }
-    // Another workspace of the saved account needs a new sign-in.
-    const workspace = workspaceId();
-    if (method() === "account" && provider().workspaces && savedCredentialApplies() && workspace !== undefined && workspace !== savedWorkspaceId()) {
-      await signInFlow(workspace);
-      return;
-    }
-    if (running() && original?.id === state().activeProfileId && !await confirm({ title: "Save and restart protection?", message: "Saving this active profile restarts protection. In-flight requests may be interrupted.", confirmLabel: "Save and Restart" })) return;
     const key = method() === "apiKey" || !provider().accountLogin ? apiKey().trim() || undefined : undefined;
     if (!key && !savedCredentialApplies()) throw new AuthoredError(provider().accountLogin ? `Sign in to ${provider().label} or paste an API key.` : "Paste an API key.");
     await finish(api.saveConfiguration(draft(), key));
@@ -396,8 +403,7 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
   const accountName = () => {
     const auth = accountAuth();
     if (!auth) return undefined;
-    const scope = balance()?.scope ?? auth.scope;
-    return scope?.organization ?? scope?.workspace ?? auth.accountName ?? "Account";
+    return balance()?.scope.organization ?? auth.scope?.organization ?? balance()?.scope.workspace ?? auth.scope?.workspace ?? auth.accountName ?? "Account";
   };
 
   return <SheetContent footer={
@@ -407,30 +413,37 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
       </If>
       <View class="ml-auto flex-row flex-wrap gap-2">
         <Button label="Cancel" disabled={ops.busy()} onPress={() => void close()} />
-        <If when={!(method() === "account" && provider().accountLogin && !authorized() && !(savedCredentialApplies() && savedAuth()))}>
-          <Button label={ops.busy() || frozen() ? "Saving…" : "Save"} variant="primary"
-            disabled={working() || frozen() || !draft().name.trim() || !draft().remoteUrl.trim() || needsWorkspace() || !hasCredential()}
+        <If when={method() === "apiKey" || Boolean(authorized()) || (savedCredentialApplies() && !account.login())}>
+          <Button label={saving() ? "Saving…" : redpillLogin() && balance() === null ? "Save with Balance" : "Save"} loading={saving()} variant="primary"
+            disabled={working() || frozen() || !draft().name.trim() || !draft().remoteUrl.trim() || needsWorkspace() || checkingBilling() || !hasCredential()}
             onPress={() => void save()} />
         </If>
       </View>
     </View>
   }>
-    <View class="gap-3">
-      <View class="gap-1.5">
-        <Text class="text-sm font-medium text-foreground">Provider</Text>
-        <Segmented label="Provider" value={draft().provider} options={PROVIDERS} disabled={frozen() || working()} onChange={(next) => { void chooseProvider(next); }} />
+    <View class="gap-4">
+      <View class="gap-2">
+        <Label text="Provider" />
+        <Segmented fullWidth label="Provider" value={draft().provider} options={PROVIDERS} disabled={frozen() || working()} onChange={(next) => { void chooseProvider(next); }} />
       </View>
-      <Field disabled={working() || frozen()} label="Profile name" value={draft().name} onChange={(name) => draft.set({ ...draft(), name })} />
+      <View class="flex-row flex-wrap gap-4">
+        <View class="min-w-48 flex-1">
+          <Field disabled={working() || frozen()} label="Profile name" value={draft().name} onChange={(name) => draft.set({ ...draft(), name })} />
+        </View>
+        <If when={provider().accountLogin}>
+          <View class="min-w-48 flex-1 gap-2">
+            <Label text="Authentication method" />
+            <Segmented fullWidth label="Authentication method" value={method()} options={[{ value: "account", label: "Account" }, { value: "apiKey", label: "API key" }]} disabled={frozen() || working()}
+              onChange={(next) => { ops.clear(); void account.cancel().then(() => method.set(next)); }} />
+          </View>
+        </If>
+      </View>
       <If when={!provider().presetUrl}>
         <Field disabled={working() || frozen()} label="Endpoint URL" value={draft().remoteUrl} placeholder="https://" onChange={(remoteUrl) => draft.set({ ...draft(), remoteUrl })} />
         <View class="flex-row flex-wrap items-center gap-1">
           <Muted text="Requires ACI support." />
           <Button label="About ACI" variant="link" size="sm" trailingIcon={icons.externalLink} onPress={() => void ops.run(() => api.openAboutLink("aci"))} />
         </View>
-      </If>
-      <If when={provider().accountLogin}>
-        <Segmented label="Authentication method" value={method()} options={[{ value: "account", label: "Account" }, { value: "apiKey", label: "API key" }]} disabled={frozen() || working()}
-          onChange={(next) => { void account.cancel().then(() => method.set(next)); }} />
       </If>
       <If when={method() === "account" && provider().accountLogin} else={<View class="gap-1.5">
         <Field disabled={working() || frozen()} label={provider().keyLabel} secret value={apiKey()} placeholder={savedCredentialApplies() ? "Leave blank to keep the saved key" : `Paste your ${provider().keyLabel}`} onChange={(next) => apiKey.set(next)} />
@@ -442,7 +455,7 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
         </If>
       </View>}>
         <If when={account.login() && !account.details() ? account.login() : undefined} else={<AccountSummary />}>
-          {(login) => <View class="gap-2" role="status">
+          {(login) => <View class="gap-3 rounded-(--radius-group) bg-muted p-4" role="status">
             <Text class="text-sm text-foreground">Continue in your browser</Text>
             <If when={login().userCode}>{(code) => <Text class="select-text font-mono text-sm text-muted-foreground">{code()}</Text>}</If>
             <View class="flex-row flex-wrap gap-2">
@@ -481,23 +494,22 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
     return <If when={accountName()} else={
       <Button label={`Sign In to ${provider().label}`} mark={providerMark(draft().provider)} variant="primary" disabled={working() || frozen() || !draft().name.trim()} onPress={() => void signIn()} />
     }>
-      {(name) => <View class="gap-2">
-        <View>
-          <Row title={name()} description={usage()} leading={
+      {(name) => <View class="gap-4">
+        <View class="flex-row flex-wrap items-center gap-3">
+          <View class="min-w-32 flex-1 flex-row items-center gap-3">
             <Avatar name={name()} src={accountAuth()?.images?.organization} accessibilityLabel="" class="size-8 rounded-full"
               imageClass="rounded-full" fallbackClass="items-center justify-center rounded-full bg-muted text-xs text-muted-foreground" />
-          }>
-            <If when={balance()?.balanceUsd != null && chosenFunding() !== "subscription"}>
-              <Text class="text-sm tabular-nums text-card-foreground">{formatMoney(Number(balance()?.balanceUsd ?? 0))}</Text>
-            </If>
-            <If when={billing()}>
-              {(slug) => <Button label="Billing" disabled={working() || frozen()} onPress={() => void ops.run(() => api.openTopUp(draft().provider, slug()))} />}
-            </If>
+            <View class="min-w-0 flex-1 gap-0.5">
+              <Text class="text-xs text-muted-foreground">{provider().workspaces ? "Organization" : "Workspace"}</Text>
+              <Text class="text-sm font-semibold text-foreground">{name()}</Text>
+            </View>
+          </View>
+          <View class="flex-row gap-2">
             <If when={organization()}>
               {(slug) => <Button label="Manage" disabled={working() || frozen()} onPress={() => void ops.run(() => api.openOrganization(slug()))} />}
             </If>
             <Button label="Switch" disabled={working() || frozen()} onPress={() => void signIn()} />
-          </Row>
+          </View>
         </View>
         <If when={provider().workspaces && workspaces().length > 0}>
           <Select
@@ -506,25 +518,48 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
             options={workspaces().map((workspace) => ({ value: String(workspace.id), label: workspace.name }))}
             value={chosenWorkspace() === undefined ? "" : String(chosenWorkspace())}
             disabled={working() || frozen()}
-            onChange={(value) => workspaceId.set(value === "" ? undefined : Number(value))}
+            onChange={(value) => { ops.clear(); workspaceId.set(value === "" ? undefined : Number(value)); }}
           />
         </If>
-        <If when={!authorized() && workspaces().length === 0 ? savedAuth()?.scope?.workspace : undefined}>
+        <If when={provider().workspaces && !authorized() && workspaces().length === 0 ? savedAuth()?.scope?.workspace : undefined}>
           {(workspace) => <Muted text={`Workspace · ${workspace()}`} />}
         </If>
-        <If when={!authorized() ? savedDetailsError() : undefined}>
+        <If when={provider().workspaces && !authorized() && !savedDetails() && !savedDetailsError()}>
+          <Muted text="Loading workspaces…" />
+        </If>
+        <If when={provider().workspaces && !authorized() ? savedDetailsError() : undefined}>
           {(error) => <Notice text={error()} />}
         </If>
-        <If when={redpillLogin()}>
-          <Row title="Billing method">
-            <Segmented label="Billing method" value={chosenFunding()} options={[{ value: "subscription", label: "Subscription" }, { value: "credits", label: "Balance" }]} disabled={working() || frozen()} onChange={(next) => funding.set(next)} />
-          </Row>
-          <If when={chosenFunding() === "subscription"}>
-            <Toggle title="Use balance beyond the plan" description="Other models, and use after the weekly limit, bill your credits up to an optional spending limit." checked={overflow() ?? savedAuth()?.overflowToCredits ?? false} disabled={working() || frozen()} onToggle={() => overflow.set(!(overflow() ?? savedAuth()?.overflowToCredits ?? false))} />
-          </If>
-        </If>
-        <If when={!redpillLogin() && savedAuth()?.funding}>
-          {(saved) => <Muted text={`Billing method · ${saved() === "subscription" ? `Subscription${savedAuth()?.overflowToCredits ? " · Balance use on" : ""}` : "Balance"}`} />}
+        <If when={balance() === undefined} else={
+          <List>
+            <If when={eligible() || chosenFunding() === "subscription"}>
+              <Row title="Billing method" description={usage()}>
+                <If when={eligible()} else={
+                  <Text class="text-sm text-foreground">{savedAuth()?.overflowToCredits ? "Subscription · Balance use on" : "Subscription"}</Text>
+                }>
+                  <Segmented label="Billing method" value={chosenFunding()} options={[{ value: "subscription", label: "Subscription" }, { value: "credits", label: "Balance" }]} disabled={working() || frozen()} onChange={(next) => { ops.clear(); funding.set(next); }} />
+                </If>
+              </Row>
+            </If>
+            <If when={eligible() && chosenFunding() === "subscription"}>
+              <Toggle title="Use balance beyond the plan" description="Pay for other models and usage above the weekly limit with your balance." checked={useOverflow()} disabled={working() || frozen()} onToggle={() => overflow.set(!useOverflow())} />
+            </If>
+            <If when={chosenFunding() !== "subscription" && balance()?.balanceUsd != null}>
+              <Row title="Balance" description={eligible() ? undefined : usage()}>
+                <Text class="text-sm tabular-nums text-card-foreground">{formatMoney(Number(balance()?.balanceUsd))}</Text>
+                <If when={billing()}>
+                  {(slug) => <Button label="Billing" disabled={working() || frozen()} onPress={() => void ops.run(() => api.openTopUp(draft().provider, slug()))} />}
+                </If>
+              </Row>
+            </If>
+            <If when={balance() === null}>
+              <Row title="Balance unavailable">
+                <Button label="Retry" disabled={working() || balances.loading()} onPress={() => balances.refetch()} />
+              </Row>
+            </If>
+          </List>
+        }>
+          <Muted text="Loading billing details…" />
         </If>
       </View>}
     </If>;

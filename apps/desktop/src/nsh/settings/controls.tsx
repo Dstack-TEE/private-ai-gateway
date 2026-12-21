@@ -1,6 +1,6 @@
 import { context, signal, Text, View } from "nsh";
 import type { ImageAsset, JSX } from "nsh";
-import { BrandMark, Icon, icons, type IconSource, Switch, PressTarget } from "../ui";
+import { BrandMark, Icon, icons, type IconSource, Switch, PressTarget, toneColor } from "../ui";
 import { errorMessage } from "../../shared/lib/error-message";
 
 export { ask as confirm } from "../confirm";
@@ -103,7 +103,9 @@ export function Notice(props: { icon?: IconSource; text: string | undefined; ton
   } as const;
   return <If when={Boolean(props.text)}>
     <View class={`my-2 flex-row items-start gap-2 rounded-lg border px-3 py-2 ${tones[props.tone ?? "danger"]}`} role={props.tone === "danger" || !props.tone ? "alert" : "status"}>
-      <If when={props.icon}>{(source) => <Icon source={source()} />}</If>
+      <If when={props.icon}>{(source) => <View class="h-5 justify-center">
+        <Icon source={source()} color={toneColor(props.tone ?? "danger")} />
+      </View>}</If>
       <Text class="min-w-0 flex-1 select-text text-sm">{props.text ?? ""}</Text>
     </View>
   </If>;
