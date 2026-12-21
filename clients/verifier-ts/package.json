@@ -102,7 +102,7 @@
     "@phala/dcap-qvl": "^0.7.5",
     "bhttp-ts": "1.0.0",
     "hpke": "1.1.10",
-    "ohttp-ts": "0.7.3",
+    "ohttp-ts": "1.0.0",
     "undici": "7.30.5"
   }
 }
