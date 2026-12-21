@@ -87,7 +87,6 @@ export function startUpdates(api: UpdateApi, enabled: boolean): () => void {
   void api.getAppVersion().then((version) => {
     if (active === session) store.installedVersion.set(version);
   }, () => undefined);
-  void checkForUpdates();
   return () => {
     if (active !== session) return;
     active = undefined;

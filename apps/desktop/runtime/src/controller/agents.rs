@@ -47,20 +47,21 @@ impl DesktopRuntime {
         self.projector(&self.manager.local_api()?.endpoint)
     }
 
+    fn agent_session_state(&self) -> (bool, bool) {
+        self.manager
+            .read_state(|state| (state.session_active, state.is_protected()))
+    }
+
     /// Publishes scanned agent tokens for as long as the user's protection
     /// session lasts, verified or not: the Local API refuses a recognized
     /// agent with `gateway_not_verified` until verification succeeds, rather
     /// than telling it to reconnect. Returns whether requests are admitted
     /// now. Call under [`Self::lock_agents`].
     pub(super) fn publish_agent_tokens(&self, tokens: TokenSet) -> Result<bool, Error> {
-        let state = self.state();
-        let tokens = if state.session_active {
-            tokens
-        } else {
-            TokenSet::default()
-        };
+        let (active, protected) = self.agent_session_state();
+        let tokens = if active { tokens } else { TokenSet::default() };
         self.proxy.set_tokens(self.credentials.with_token(tokens)?);
-        Ok(state.is_protected() && self.proxy.session().verified)
+        Ok(protected && self.proxy.session_snapshot().verified)
     }
 
     /// Leaves the Local API accepting only the client key.
@@ -77,10 +78,10 @@ impl DesktopRuntime {
         let projector = self.current_projector()?;
         projector.initialize_store()?;
         // Only a session the user ended restores the agents' configuration.
-        if !self.state().session_active {
+        if !self.manager.read_state(|state| state.session_active) {
             all_applied(projector.reconcile(None)?)?;
         }
-        self.publish_agent_tokens(projector.scan(None)?.1)?;
+        self.publish_agent_tokens(projector.authorized_tokens(None)?)?;
         Ok(())
     }
 
@@ -146,14 +147,14 @@ impl DesktopRuntime {
         // Publish the scan under the same lock as connect/disconnect and key
         // rotation, so an older scan cannot restore revoked credentials.
         let _guard = self.lock_agents()?;
-        let session = self.proxy.session();
-        let catalog = session.verified.then_some(session.catalog).flatten();
+        let session = self.proxy.session_snapshot();
+        let catalog = session.catalog.as_ref().filter(|_| session.verified);
         let projector = self.current_projector()?;
         let mut statuses = match environments {
-            Some(environments) => projector.inspect(catalog.as_ref(), environments)?,
-            None => projector.scan(catalog.as_ref())?.0,
+            Some(environments) => projector.inspect(catalog, environments)?,
+            None => projector.scan(catalog)?.0,
         };
-        if !self.state().is_protected() || !session.verified {
+        if !self.manager.read_state(AppState::is_protected) || !session.verified {
             for status in &mut statuses {
                 status.authorized = false;
             }
@@ -186,10 +187,9 @@ impl DesktopRuntime {
     ) -> Result<AgentPreview, crate::Error> {
         self.require_agent_access()?;
         let agent = Agent::from_id(&agent_id)?;
-        let catalog = self.connection_catalog(agent, connect, &options)?;
-        Ok(self
-            .current_projector()?
-            .preview(agent, connect, catalog.as_ref(), &options)?)
+        let (projector, session) = self.agent_projection(agent, connect, &options)?;
+        let catalog = session.as_ref().and_then(|s| s.catalog.as_ref());
+        Ok(projector.preview(agent, connect, catalog, &options)?)
     }
 
     pub fn apply_agent(
@@ -209,16 +209,16 @@ impl DesktopRuntime {
             return Err("Another app instance owns the agent configurations".into());
         }
         let agent = Agent::from_id(&agent_id)?;
-        let catalog = self.connection_catalog(agent, connect, &options)?;
-        let projector = self.current_projector()?;
+        let (projector, session) = self.agent_projection(agent, connect, &options)?;
+        let catalog = session.as_ref().and_then(|s| s.catalog.as_ref());
         if !connect {
             self.proxy
                 .set_tokens(self.proxy.tokens().without(agent.id()));
         }
-        let applied = projector.apply(agent, connect, &revision, catalog.as_ref(), &options);
+        let applied = projector.apply(agent, connect, &revision, catalog, &options);
         self.manager.agents_changed();
         let mut status = applied?;
-        status.authorized &= self.publish_agent_tokens(projector.scan(None)?.1)?;
+        status.authorized &= self.publish_agent_tokens(projector.authorized_tokens(None)?)?;
         Ok(status)
     }
 
@@ -294,30 +294,26 @@ impl DesktopRuntime {
         if self.instance.is_none() {
             return Ok(());
         }
-        let state = self.state();
-        let session = self.proxy.session();
-        let protected = state.is_protected() && session.verified;
-        // Until the user ends the session, agents stay pointed at the Local
-        // API, which refuses them while protection is not verified: during a
-        // restart, a network loss, or a verification failure or block.
-        if !protected && state.session_active {
-            self.publish_agent_tokens(self.current_projector()?.scan(None)?.1)?;
-            return Ok(());
-        }
-        let catalog = if protected { session.catalog } else { None };
-        if let (Some(catalog), Ok(mut verified)) = (&catalog, self.verified_catalog.lock()) {
-            *verified = Some(catalog.clone());
-        }
-        if protected && !self.recovery.agents_ready() {
-            return Ok(());
+        let (active, protected) = self.agent_session_state();
+        let session = self.proxy.session_snapshot();
+        let protected = protected && session.verified;
+        let catalog = session.catalog.as_ref().filter(|_| protected);
+        if let (Some(catalog), Ok(mut verified)) = (catalog, self.verified_catalog.lock()) {
+            if verified.as_ref().is_none_or(|old| {
+                old.revision != catalog.revision || old.fetched_at != catalog.fetched_at
+            }) {
+                *verified = Some(catalog.clone());
+            }
         }
         let projector = self.current_projector()?;
-        if let Some(catalog) = catalog.as_ref() {
-            projector
-                .sync_codex_catalog(catalog)
-                .map_err(|error| format!("Codex model metadata could not be refreshed: {error}"))?;
+        // Keep routes during a protection restart. While repairs are paused
+        // or backing off, still check for revocations on every scan.
+        let paused = active && !protected;
+        if paused || (protected && !self.recovery.agents_ready()) {
+            self.publish_agent_tokens(projector.authorized_tokens(catalog)?)?;
+            return Ok(());
         }
-        let outcome = projector.reconcile(catalog.as_ref());
+        let outcome = projector.reconcile(catalog);
         self.recovery.agents_finished(
             outcome
                 .as_ref()
@@ -327,7 +323,7 @@ impl DesktopRuntime {
         for (agent, reason) in &failures {
             tracing::warn!(agent = %agent, reason = %reason, "agent reconciliation failed");
         }
-        self.publish_agent_tokens(projector.scan(catalog.as_ref())?.1)?;
+        self.publish_agent_tokens(projector.authorized_tokens(catalog)?)?;
         Ok(all_applied(failures)?)
     }
 
@@ -354,23 +350,20 @@ impl DesktopRuntime {
         Ok(all_applied(failures)?)
     }
 
-    pub(super) fn connection_catalog(
+    fn agent_projection(
         &self,
         agent: Agent,
         connect: bool,
         options: &ConnectOptions,
-    ) -> Result<Option<Catalog>, Error> {
-        if !connect {
-            return Ok(None);
-        }
-        if !self.state().is_protected()
-            || !self
-                .current_projector()?
-                .connection_installed(agent, options)?
+    ) -> Result<(Projector, Option<Arc<proxy::Session>>), Error> {
+        let projector = self.current_projector()?;
+        if !connect
+            || !self.manager.read_state(AppState::is_protected)
+            || !projector.connection_installed(agent, options)?
         {
-            return Ok(None);
+            return Ok((projector, None));
         }
-        let session = self.proxy.session();
-        Ok(session.verified.then_some(session.catalog).flatten())
+        let session = self.proxy.session_snapshot();
+        Ok((projector, session.verified.then_some(session)))
     }
 }

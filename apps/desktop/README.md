@@ -10,6 +10,12 @@ supported coding agents without giving those agents the provider credential.
 It ships as a desktop app and the `pap` CLI, which both manage one per-user
 background service. This directory holds all of them and their packaging.
 
+On macOS, closing the main window with the red button or ⌘W keeps Private AI
+Proxy in the menu bar and removes it from the app switcher and Dock. Pinned
+Dock shortcuts stay in place. Choose **Open Private AI Proxy** in the menu
+bar to restore the window and Dock icon. Minimize (⌘M) and Hide (⌘H) keep
+the Dock icon.
+
 For help with Private AI Proxy, email [support@redpill.ai](mailto:support@redpill.ai).
 
 Private AI Proxy and the remote Private AI Gateway are independent projects that
@@ -214,7 +220,7 @@ to embed the site. See [Web UI](docs/cli.md#web-ui) for sign-in and
 
 ## Native Shell components
 
-Screens import shared controls from `src/nsh/ui`. The controls use `nsh/base` for keyboard, focus and accessibility behavior. Reuse the icon registry in `ui/icons.ts` and semantic tokens in `src/nsh/theme.json`. The manifest supplies the same light and dark theme on macOS, Windows, Linux and Web. Adapt layout to the available width and gate features on capabilities. Keep API calls in the screens and their domain helpers.
+Screens import shared controls from `src/nsh/ui`. The controls use `nsh/base` for keyboard, focus and accessibility behavior. Reuse the icon registry in `ui/icons.ts` and the bundled publisher and provider marks in `ui/Marks.tsx`. Model IDs use the publisher before the first slash, with a generic icon for unknown publishers. Keep neutral surfaces, borders and inputs on the NSH default palette and define app tokens in `src/nsh/theme.json`. The manifest supplies the same light and dark theme on macOS, Windows, Linux and Web. Adapt layout to the available width and gate features on capabilities. Keep API calls in the screens and their domain helpers.
 
 Run `npm run dev:ui` from `apps/desktop` to open the standalone component preview. The root `Preview.tsx` entry loads the same manifest and theme as the application. Use the appearance selector to compare light and dark modes. CI renders both in Chromium. The examples use local state and work independently of the service. Add examples for new controls and states in `src/nsh/Preview.tsx`.
 
@@ -241,6 +247,15 @@ The Rust suites cover protocol verification, local proxy behavior, lifecycle,
 configuration transactions, recovery, usage, and native command boundaries.
 Run `npm run test:ui` with the Chromium build for the locked Playwright version. The tests package the web app and preview, verify sign-in cancellation, compare both appearance screenshots, and exercise keyboard selection, form controls and dialog dismissal at phone width. The desktop workflow uses the pinned Playwright Noble image to keep fonts and browser versions reproducible. For intentional changes, run `npm run build:web` and `npm run build:ui` first. In the workflow’s Playwright image, mount `apps/desktop` as the working directory and run `node_modules/.bin/playwright test --config tests/ui/playwright.config.mjs --update-snapshots`. Inspect the changes in `tests/ui/screenshots` before committing. The WebKit sign-in check runs against the packaged application under its Content Security Policy.
 
+## Overview And Usage
+
+Overview shows up to three installed agents. Choose **View all** to manage
+the full list. Returning through the Usage tab restores the selected filters
+and chart metric. **View all** in Recent usage opens the unfiltered view.
+The last matching first page stays visible during refresh.
+When the history has changed, the chart reserves its space while loading
+fresh data. Signing out clears these in-memory selections and results.
+
 ## Profiles And Credentials
 
 Profiles contain a name, provider, endpoint URL, and authentication method.
@@ -251,6 +266,10 @@ configuration, command arguments, and diagnostics never receive the raw saved
 credential.
 
 ## Model Catalog
+
+Open a model to see its full name, ID and prices. The catalog keeps the main
+prices visible as the window narrows and moves cache prices and context
+length into the model details.
 
 The verified live catalog (`GET /v1/models` through the ACI verifier) supplies
 the app's model list. Every listed model is offered on the Chat Completions,

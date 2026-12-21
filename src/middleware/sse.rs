@@ -96,6 +96,8 @@ pub(crate) struct StreamReport {
     pub prefix_hash: Option<String>,
     pub session_kind: Option<SessionKind>,
     pub started: Instant,
+    /// The relay paying for the request, told how the stream failed.
+    pub relay: Option<super::Relay>,
 }
 
 impl StreamReport {
@@ -295,16 +297,25 @@ impl AccountingHandle {
         };
         filter_observed_usage(Some(&mut usage), protocol, Some(&state.report.endpoint));
         response_transform::normalize_reasoning_usage_value(&mut usage);
-        if protocol == SseProtocol::AnthropicMessages {
-            if message_start_usage(body).is_some() {
-                state.start_usage = Some(usage.clone());
-            } else if body.get("type").and_then(Value::as_str) == Some("message_delta") {
-                if let Some(start) = &state.start_usage {
-                    usage = complete_usage(start.clone(), &usage);
-                }
-            }
+        let state = &mut *state;
+        state.last_usage = Some(cumulative_usage(
+            &mut state.start_usage,
+            body,
+            usage,
+            protocol,
+        ));
+    }
+    /// Tell the paying relay how the stream failed, in the service's error
+    /// classification: the type for its status, narrowed by its class.
+    pub(crate) fn report_relay_failure(&self, failure: StreamFailure) {
+        let state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(relay) = &state.report.relay {
+            let surface = super::errors::surface_for_path(&state.report.endpoint);
+            relay.report_error(
+                super::errors::error_type(surface, failure.status),
+                serde_json::json!(failure.class),
+            );
         }
-        state.last_usage = Some(usage);
     }
     pub fn selected(
         &self,
@@ -395,8 +406,9 @@ impl AccountingHandle {
     }
 }
 
-/// Extract reported usage from the source payload, never a converted envelope.
-/// Control classification does not change the payload's usage schema.
+/// The usage a payload of `protocol` reports. Accounting reads the source
+/// payload, never a converted envelope; the OHTTP gateway reads what a relay's
+/// client receives. Control classification does not change the usage schema.
 pub(crate) fn source_usage(body: &Value, protocol: SseProtocol) -> Option<Value> {
     let usage = match protocol {
         SseProtocol::AnthropicMessages => message_start_usage(body).or_else(|| body.get("usage")),
@@ -404,6 +416,36 @@ pub(crate) fn source_usage(body: &Value, protocol: SseProtocol) -> Option<Value>
         SseProtocol::OpenaiResponses => body.get("response").unwrap_or(body).get("usage"),
     };
     usage.filter(|usage| usage.is_object()).cloned()
+}
+
+/// The usage a complete JSON body of `protocol` reports, building only the
+/// members [`source_usage`] reads and skipping the rest of the body.
+pub(crate) fn body_usage(body: impl std::io::Read, protocol: SseProtocol) -> Option<Value> {
+    struct UsageMembers;
+    impl<'de> serde::de::Visitor<'de> for UsageMembers {
+        type Value = serde_json::Map<String, Value>;
+        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+            formatter.write_str("a JSON object")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut members = serde_json::Map::new();
+            while let Some(key) = map.next_key::<String>()? {
+                if ["type", "message", "usage", "response"].contains(&key.as_str()) {
+                    members.insert(key, map.next_value()?);
+                } else {
+                    map.next_value::<serde::de::IgnoredAny>()?;
+                }
+            }
+            Ok(members)
+        }
+    }
+    let mut body = serde_json::Deserializer::from_reader(body);
+    let members = serde::Deserializer::deserialize_map(&mut body, UsageMembers).ok()?;
+    body.end().ok()?;
+    source_usage(&Value::Object(members), protocol)
 }
 
 pub(super) fn message_start_usage(value: &Value) -> Option<&Value> {
@@ -416,6 +458,28 @@ pub(super) fn message_start_usage(value: &Value) -> Option<&Value> {
         .get("message")?
         .get("usage")
         .filter(|usage| usage.is_object())
+}
+
+/// The stream's cumulative usage once `body` reports `usage`. A Messages
+/// `message_delta` reports only what changed, so it completes the usage its
+/// `message_start` reported, kept in `start`.
+pub(crate) fn cumulative_usage(
+    start: &mut Option<Value>,
+    body: &Value,
+    usage: Value,
+    protocol: SseProtocol,
+) -> Value {
+    if protocol != SseProtocol::AnthropicMessages {
+        return usage;
+    }
+    if message_start_usage(body).is_some() {
+        *start = Some(usage.clone());
+    } else if body.get("type").and_then(Value::as_str) == Some("message_delta") {
+        if let Some(start) = start {
+            return complete_usage(start.clone(), &usage);
+        }
+    }
+    usage
 }
 
 fn complete_usage(mut start: Value, delta: &Value) -> Value {

@@ -34,7 +34,7 @@ use desktop_core::{
     config::{
         self, Config, Invalid, Parsed, CONFIG_FILE, CONFIG_HEADER, CREDENTIALS_FILE, SCHEMA_FILE,
     },
-    contracts::{ConfidentialProfile, ConfigFiles, ServiceProvider},
+    contracts::{ConfidentialProfile, ConfigFiles, ProfileAuth, ServiceProvider},
     private_fs,
 };
 use indexmap::IndexMap;
@@ -65,7 +65,48 @@ pub struct Credentials {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct ProfileCredential {
-    pub api_key: String,
+    api_key: String,
+    /// Absent on legacy and hand-written keys.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target: Option<CredentialTarget>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct CredentialTarget {
+    provider: ServiceProvider,
+    remote_url: String,
+    account_id: Option<String>,
+    organization_id: Option<String>,
+    workspace_id: Option<i64>,
+}
+
+impl CredentialTarget {
+    // Both resolve_profile and config validation normalize the URL.
+    fn from_profile(profile: &config::Profile) -> Self {
+        let (account_id, scope) = match &profile.auth {
+            ProfileAuth::ApiKey => (None, None),
+            ProfileAuth::OAuth {
+                account_id, scope, ..
+            } => (Some(account_id.clone()), scope.as_deref()),
+        };
+        Self {
+            provider: profile.provider,
+            remote_url: profile.remote_url.clone(),
+            account_id,
+            organization_id: scope.and_then(|scope| scope.organization_id.clone()),
+            workspace_id: scope.and_then(|scope| scope.workspace_id),
+        }
+    }
+}
+
+impl ProfileCredential {
+    pub fn bound(api_key: String, profile: &config::Profile) -> Self {
+        Self {
+            api_key,
+            target: Some(CredentialTarget::from_profile(profile)),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,6 +140,48 @@ impl WebUiCredential {
 pub struct Snapshot {
     pub config: Config,
     pub credentials: Credentials,
+}
+
+impl Snapshot {
+    /// A credential may have reached disk before its matching profile.
+    pub fn profile_key(&self, id: &str) -> Option<&str> {
+        let credential = self.credentials.profiles.get(id)?;
+        if let Some(target) = &credential.target {
+            if *target != CredentialTarget::from_profile(self.config.profiles.get(id)?) {
+                return None;
+            }
+        }
+        Some(&credential.api_key)
+    }
+
+    pub fn active_key(&self) -> Option<&str> {
+        self.profile_key(&self.config.active_profile)
+    }
+
+    pub(crate) fn target_mismatch(&self, id: &str) -> bool {
+        self.config.profiles.contains_key(id)
+            && self.credentials.profiles.contains_key(id)
+            && self.profile_key(id).is_none()
+    }
+
+    /// A queued revocation can refer to the same key under another ID.
+    pub(crate) fn withheld_key(&self, key: &str) -> bool {
+        self.credentials
+            .profiles
+            .iter()
+            .any(|(id, credential)| credential.api_key == key && self.profile_key(id).is_none())
+    }
+
+    fn target_error(&self) -> Option<String> {
+        let id = self
+            .config
+            .profiles
+            .keys()
+            .find(|id| self.target_mismatch(id))?;
+        Some(format!(
+            "credentials.toml: Credential for profile '{id}' does not match config.toml. Restore the matching profile, re-enter the key or sign in again."
+        ))
+    }
 }
 
 #[derive(Clone, Default)]
@@ -169,6 +252,15 @@ impl Settings {
         Ok(self.lock()?.current.clone())
     }
 
+    /// Cleanup needs a complete view of both files, including inactive keys.
+    pub(crate) fn cleanup_snapshot(&self) -> Result<Option<Snapshot>, String> {
+        let applied = self.lock()?;
+        if applied.config_error.is_some() || applied.credentials_error.is_some() {
+            return Ok(None);
+        }
+        Ok(Some(applied.current.clone()))
+    }
+
     pub fn config(&self) -> Result<Config, String> {
         Ok(self.lock()?.current.config.clone())
     }
@@ -176,11 +268,15 @@ impl Settings {
     pub fn files(&self) -> ConfigFiles {
         let (error, warnings, revision) = match self.lock() {
             Ok(applied) => (
-                [&applied.config_error, &applied.credentials_error]
-                    .into_iter()
-                    .flatten()
-                    .cloned()
-                    .reduce(|left, right| format!("{left}\n{right}")),
+                [
+                    &applied.config_error,
+                    &applied.credentials_error,
+                    &applied.current.target_error(),
+                ]
+                .into_iter()
+                .flatten()
+                .cloned()
+                .reduce(|left, right| format!("{left}\n{right}")),
                 applied
                     .config_unknown
                     .iter()
@@ -208,20 +304,18 @@ impl Settings {
         Ok(self
             .lock()?
             .current
-            .credentials
-            .profiles
-            .get(profile_id)
-            .map(|credential| credential.api_key.clone()))
+            .profile_key(profile_id)
+            .map(str::to_owned))
     }
 
     /// The profiles as clients see them. A saved key's identity changes with
     /// the key (clients drop cached account data) but reveals nothing about it.
     pub fn profile_views(&self, snapshot: &Snapshot) -> Vec<ConfidentialProfile> {
         snapshot.config.profile_views(|id| {
-            snapshot.credentials.profiles.get(id).map(|credential| {
+            snapshot.profile_key(id).map(|key| {
                 let digest = Sha256::new()
                     .chain_update(self.identity_key)
-                    .chain_update(credential.api_key.as_bytes())
+                    .chain_update(key.as_bytes())
                     .finalize();
                 format!("credential-{}", hex::encode(&digest[..8]))
             })
@@ -268,7 +362,20 @@ impl Settings {
                 CREDENTIALS_HEADER,
                 &applied.current.credentials,
                 &next,
-                parse_credentials,
+                |text| {
+                    let parsed = parse_credentials(text)?;
+                    // Patching just the key after an external edit must never
+                    // pair it with a removed or changed target (or vice versa).
+                    if next.profiles != applied.current.credentials.profiles
+                        && parsed.value.profiles != next.profiles
+                    {
+                        return Err(
+                            "credentials.toml changed on disk. Review the profiles and retry"
+                                .into(),
+                        );
+                    }
+                    Ok(parsed)
+                },
             )?;
             applied.current.credentials = next;
             applied.credentials_error = None;
@@ -374,7 +481,7 @@ pub(crate) fn write<T: Serialize>(
     header: &str,
     from: &T,
     to: &T,
-    parse: fn(&str) -> Result<Parsed<T>, String>,
+    parse: impl Fn(&str) -> Result<Parsed<T>, String>,
 ) -> Result<(), Error> {
     let path = dir.join(name);
     let encode =
@@ -391,7 +498,7 @@ pub(crate) fn write<T: Serialize>(
     };
     // The file's own errors name it with a position; the user fixes them.
     let text = edit(editable_current.as_deref(), header, &from, &to).map_err(|()| {
-        Error::invalid_state(match current.as_deref().map(parse) {
+        Error::invalid_state(match current.as_deref().map(&parse) {
             Some(Err(error)) => format!("{error}. Fix {name} before changing settings."),
             _ => format!("{name} is not valid TOML. Fix it before changing settings."),
         })

@@ -1,6 +1,6 @@
-import { signal, Text, View } from "nsh";
-import type { JSX } from "nsh";
-import { Icon, icons, Switch, PressTarget } from "../ui";
+import { context, signal, Text, View } from "nsh";
+import type { ImageAsset, JSX } from "nsh";
+import { BrandMark, Icon, icons, type IconSource, Switch, PressTarget, toneColor } from "../ui";
 import { errorMessage } from "../../shared/lib/error-message";
 
 export { ask as confirm } from "../confirm";
@@ -44,15 +44,21 @@ export function SectionTitle(props: { title: string; detail?: string }): JSX.Ele
   </View>;
 }
 
-/** A card of rows divided by separators, as the original `SettingsList`. */
+// Sheets already inset their content. Inside a list, each row owns its padding
+// so the entire width inside the rounded border responds to a press.
+const InList = context(false);
+
 export function List(props: { children?: JSX.Element }): JSX.Element {
-  return <View class="w-full overflow-hidden rounded-(--radius-group) border border-border bg-card">{props.children}</View>;
+  return <View class="w-full overflow-hidden rounded-(--radius-group) border border-border bg-card">
+    <InList.Provider value={true}>{props.children}</InList.Provider>
+  </View>;
 }
 
 /** A row of a `List`: title and description, controls at the end (`SettingsItem`). */
-export function Row(props: { title: string; description?: string; children?: JSX.Element }): JSX.Element {
-  return <View class="min-h-(--height-row) flex-row flex-wrap items-center gap-3.5 border-b border-border px-4 py-2.5 last:border-b-0">
-    <View class="min-w-40 flex-1 gap-1">
+export function Row(props: { title: string; leading?: JSX.Element; description?: string; children?: JSX.Element }): JSX.Element {
+  return <View class="min-h-(--height-row) flex-row flex-wrap items-center gap-x-3 gap-y-2 border-b border-border py-2.5 last:border-b-0" classList={{ "px-4": InList() }}>
+    {props.leading}
+    <View class="min-w-32 flex-1 gap-1">
       <Text class="text-sm font-medium text-card-foreground">{props.title}</Text>
       <If when={Boolean(props.description)}><Text class="select-text text-sm text-muted-foreground">{props.description ?? ""}</Text></If>
     </View>
@@ -61,14 +67,15 @@ export function Row(props: { title: string; description?: string; children?: JSX
 }
 
 /** A row that opens a dialog or a link (`SettingsLink`); an `action` row works in place, without a chevron. */
-export function Link(props: { title: string; description?: string; external?: boolean; action?: boolean; disabled?: boolean; onPress: () => void }): JSX.Element {
+export function Link(props: { title: string; description?: string; mark?: ImageAsset; external?: boolean; action?: boolean; disabled?: boolean; onPress: () => void }): JSX.Element {
   return <PressTarget
     role={props.external ? "link" : undefined}
     accessibilityLabel={props.title}
     disabled={props.disabled}
     onPress={() => props.onPress()}
-    class="min-h-(--height-row) flex-row items-center gap-3.5 border-b border-border px-4 py-2.5 last:border-b-0 hover:bg-muted focus-visible:bg-muted disabled:opacity-50"
+    class="min-h-(--height-row) flex-row items-center gap-3.5 border-b border-border px-4 py-2.5 last:border-b-0 first:rounded-t-(--radius-group) last:rounded-b-(--radius-group) hover:bg-muted focus-visible:bg-muted disabled:opacity-50"
   >
+    <If when={props.mark}>{(mark) => <BrandMark source={mark()} />}</If>
     <View class="min-w-0 flex-1 gap-1">
       <Text class="text-sm font-medium text-card-foreground">{props.title}</Text>
       <If when={Boolean(props.description)}><Text class="text-sm text-muted-foreground">{props.description ?? ""}</Text></If>
@@ -77,15 +84,17 @@ export function Link(props: { title: string; description?: string; external?: bo
   </PressTarget>;
 }
 
-/** An on/off switch row. */
-export function Toggle(props: { title: string; description?: string; checked: boolean; disabled?: boolean; busy?: boolean; onToggle: () => void }): JSX.Element {
+/** Mount the switch at its saved position once the first read completes. */
+export function Toggle(props: { title: string; description?: string; checked: boolean | undefined; disabled?: boolean; busy?: boolean; onToggle: () => void }): JSX.Element {
   return <Row title={props.title} description={props.description}>
-    <Switch label={props.title} checked={props.checked} disabled={props.disabled} busy={props.busy} onToggle={() => props.onToggle()} />
+    <If when={props.checked !== undefined} else={<View class="h-6 w-11 rounded-full bg-muted" />}>
+      <Switch label={props.title} checked={props.checked === true} disabled={props.disabled} busy={props.busy} onToggle={() => props.onToggle()} />
+    </If>
   </Row>;
 }
 
 /** A status line: an error, a warning or a note. */
-export function Notice(props: { text: string | undefined; tone?: "danger" | "warning" | "success" | "neutral" }): JSX.Element {
+export function Notice(props: { icon?: IconSource; text: string | undefined; tone?: "danger" | "warning" | "success" | "neutral" }): JSX.Element {
   const tones = {
     danger: "border-destructive/40 bg-destructive/10 text-destructive",
     warning: "border-warning/40 bg-warning/10 text-warning",
@@ -93,8 +102,11 @@ export function Notice(props: { text: string | undefined; tone?: "danger" | "war
     neutral: "border-border bg-muted text-muted-foreground",
   } as const;
   return <If when={Boolean(props.text)}>
-    <View class={`my-2 rounded-lg border px-3 py-2 ${tones[props.tone ?? "danger"]}`} role={props.tone === "danger" || !props.tone ? "alert" : "status"}>
-      <Text class="select-text text-sm">{props.text ?? ""}</Text>
+    <View class={`my-2 flex-row items-start gap-2 rounded-lg border px-3 py-2 ${tones[props.tone ?? "danger"]}`} role={props.tone === "danger" || !props.tone ? "alert" : "status"}>
+      <If when={props.icon}>{(source) => <View class="h-5 justify-center">
+        <Icon source={source()} color={toneColor(props.tone ?? "danger")} />
+      </View>}</If>
+      <Text class="min-w-0 flex-1 select-text text-sm">{props.text ?? ""}</Text>
     </View>
   </If>;
 }

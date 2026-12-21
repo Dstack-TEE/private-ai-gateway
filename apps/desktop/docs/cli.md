@@ -921,7 +921,9 @@ transcription models), capabilities, and every price that applies.
 protected share of forwarded requests), then shows each record's id, local
 time, agent (`Local API` for the Local API's own key), model (or path), usage,
 reported cost and result (as the app shows it, such as `Protected`, `Cancelled`
-or `Upstream failed`). Usage is billed images, audio duration, or speech
+or `Upstream failed`). When a client cancels before a response arrives,
+the record has status 0 because no HTTP status was received. Delivery to the
+service is unconfirmed. Usage is billed images, audio duration, or speech
 characters of a media request, then its token count. `usage show <id>` prints
 the receipt dialog: verdict, request, outcome, network, usage, cost, receipt
 ID, notes and verification details. `status` adds a `Media` line to the
@@ -947,7 +949,9 @@ and `speech_characters` columns. Exports refuse existing destination files.
 the record's audit checked, byte for byte as the service returned it, to archive
 or re-verify offline with `pap audit --receipt`. Receipts hold hashes and
 verification metadata, never request or response content. They stay in the
-local usage database, and `usage clear` deletes them with the records. An audit
+local usage database, and `usage clear` deletes them with the records.
+Requests already forwarded when you clear history can finish, but their late
+usage reports and receipts stay out of the cleared history. An audit
 reads at most 64 KiB of a receipt (the spec's test vector is under 1 KiB); a
 larger document fails the audit without being checked or saved, so `--receipt`
 reports that no receipt is saved, as it does before the audit finishes.

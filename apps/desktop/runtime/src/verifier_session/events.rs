@@ -145,50 +145,54 @@ pub(super) fn parse_checks(value: Option<&Value>) -> Vec<VerificationCheck> {
         .collect()
 }
 
-pub(super) fn merge_activity(state: &mut AppState, mut incoming: RequestActivity) {
-    if incoming.path == "/v1/models" {
-        return;
+pub(super) fn activity_record(event: ProxyEvent) -> (RequestActivity, Option<String>) {
+    // The only trace of a request an agent saw fail, next to the session
+    // changes around it.
+    if event.status >= 400 && !event.detail.is_empty() {
+        tracing::warn!(
+            "Local API {} {} -> {} for {}: {}",
+            event.method,
+            event.path,
+            event.status,
+            event.agent.as_deref().unwrap_or("an unknown client"),
+            event.detail
+        );
     }
-    if let Some(existing) = state
-        .activity
-        .iter_mut()
-        .find(|item| item.id == incoming.id)
-    {
-        incoming.at = existing.at.min(incoming.at);
-        incoming.agent = incoming.agent.or_else(|| existing.agent.clone());
-        incoming.model = incoming.model.or_else(|| existing.model.clone());
-        incoming.receipt_id = incoming.receipt_id.or_else(|| existing.receipt_id.clone());
-        incoming.verified = incoming.verified.or(existing.verified);
-        incoming.response_interruption = incoming
-            .response_interruption
-            .max(existing.response_interruption);
-        let failed = existing.status != 0 && !(200..300).contains(&existing.status);
-        if failed {
-            incoming.status = existing.status;
-        }
-        if incoming.detail.is_empty() || (failed && !existing.detail.is_empty()) {
-            incoming.detail = existing.detail.clone();
-        }
-        incoming.local_policy_applied = incoming
-            .local_policy_applied
-            .or(existing.local_policy_applied);
-        incoming.rewritten = incoming.rewritten.or(existing.rewritten);
-        incoming.left_device |= existing.left_device;
-        incoming.input_tokens = incoming.input_tokens.or(existing.input_tokens);
-        incoming.output_tokens = incoming.output_tokens.or(existing.output_tokens);
-        incoming.cache_read_tokens = incoming.cache_read_tokens.or(existing.cache_read_tokens);
-        incoming.cache_write_tokens = incoming.cache_write_tokens.or(existing.cache_write_tokens);
-        incoming.cost_usd = incoming.cost_usd.or(existing.cost_usd);
-        incoming.image_count = incoming.image_count.or(existing.image_count);
-        incoming.audio_seconds = incoming.audio_seconds.or(existing.audio_seconds);
-        incoming.speech_characters = incoming.speech_characters.or(existing.speech_characters);
-        *existing = incoming;
-    } else {
-        state.activity.insert(0, incoming);
-    }
+    let activity = RequestActivity {
+        id: event.request_id,
+        session_id: event.session_id,
+        method: event.method,
+        path: event.path,
+        model: event.model,
+        status: event.status,
+        streamed: event.streamed,
+        receipt_id: event.receipt_id,
+        verified: event.verified,
+        response_interruption: event.response_interruption,
+        detail: event.detail,
+        at: event.at,
+        agent: event.agent,
+        local_policy_applied: event.local_policy_applied,
+        rewritten: event.rewritten,
+        left_device: event.left_device,
+        input_tokens: event.input_tokens,
+        output_tokens: event.output_tokens,
+        cache_read_tokens: event.cache_read_tokens,
+        cache_write_tokens: event.cache_write_tokens,
+        cost_usd: event.cost_usd,
+        image_count: event.image_count,
+        audio_seconds: event.audio_seconds,
+        speech_characters: event.speech_characters,
+    };
+    (activity, event.receipt)
+}
+
+pub(super) fn show_activity(state: &mut AppState, item: RequestActivity) {
+    state.activity.retain(|entry| entry.id != item.id);
+    state.activity.insert(0, item);
     state
         .activity
-        .sort_by_key(|item| std::cmp::Reverse(item.at));
+        .sort_by_key(|entry| std::cmp::Reverse(entry.at));
     state.activity.truncate(MAX_ACTIVITY);
 }
 

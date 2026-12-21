@@ -11,6 +11,11 @@ x64. Linux CLI archives and CLI-only packages are static musl builds and run
 on glibc and musl distributions. Desktop Linux packages include the graphical
 app and require glibc 2.39 or newer, GTK 4.14 or newer and WebKitGTK 6.0.
 
+**Upgrading from 0.15.0 on macOS 13** — Upgrade macOS before installing the
+0.16.0 desktop app. The direct download's updater can offer the new version
+on macOS 13, where the window cannot open. To keep using macOS 13, install
+the [standalone CLI](#native-install-recommended) and use the web UI.
+
 Install commands default to the stable release. The update and uninstall
 instructions apply to 0.12.0 and later. If you are upgrading from 0.1 or an
 early 0.2 prerelease,

@@ -607,28 +607,35 @@ impl AciService {
                     Err(err) => return Err(err),
                 };
 
-                let admission = match self.admit_upstream(
-                    recorded_event,
-                    &req.aci_session_ids,
-                    &prepared.model_id,
-                    Some(&receipt_journal),
-                ) {
+                let admission = match self
+                    .admit_upstream(
+                        recorded_event,
+                        &req.aci_session_ids,
+                        &prepared,
+                        user_model.as_deref(),
+                        caller_supplied_upstream_event,
+                        Some(&receipt_journal),
+                    )
+                    .await
+                {
                     Ok(admission) => admission,
                     Err(error @ ServiceError::EarlyResponseKeysetExpired) => {
                         return Ok(all_failed(failed_attempts, error));
                     }
-                    Err(err) => {
-                        if matches!(
-                            err,
-                            ServiceError::UpstreamVerification(
-                                UpstreamVerificationError::NoEligibleAttestedSession(_)
-                            )
-                        ) {
-                            upgrade_err(&mut aggregated_err, 0, err);
-                            continue;
-                        }
-                        return Err(err);
+                    Err(
+                        err @ ServiceError::UpstreamVerification(
+                            UpstreamVerificationError::NoEligibleAttestedSession(_),
+                        ),
+                    ) => {
+                        upgrade_err(&mut aggregated_err, 0, err);
+                        continue;
                     }
+                    Err(err @ ServiceError::UpstreamVerification(_)) => {
+                        abandon(&mut failed_attempts, 502, None);
+                        upgrade_err(&mut aggregated_err, 3, err);
+                        continue;
+                    }
+                    Err(err) => return Err(err),
                 };
 
                 let forwarded_body = prepared.request.body.clone();

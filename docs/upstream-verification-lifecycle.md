@@ -4,6 +4,28 @@ This page explains when the gateway verifies an upstream, how long a verified re
 
 For field definitions and defaults, see [Configuration reference](configuration-reference.md). For the resulting audit record, see [Attested sessions](attested-session-system.md).
 
+## Keeping verifiers current
+
+Review each weekly Dependabot verifier PR for changes to trust roots, accepted
+measurements, provenance checks and channel binding. Follow the review in
+[#622](https://github.com/Dstack-TEE/private-ai-gateway/pull/622).
+
+The **Verifier canary** checks public Tinfoil router and NEAR AI attestations
+daily, on manual dispatch, and on relevant PRs and pushes to main. Only
+scheduled runs open a tracking issue per failing provider and add one comment
+per day while the failure persists. Check the linked run for a verification
+rejection or exhausted retries. A `degraded` Tinfoil verdict means the bridge
+verified the router but could not confirm both zero GPUs and disabled debug
+mode. The next successful scheduled check comments and closes the issue.
+
+To silence one provider, record the reason in its tracking issue and open a PR
+removing its entry from `PROVIDERS` in `scripts/verifier_canary.py`. Close the
+issue manually after the PR merges, since recovery checks will also stop.
+
+Merge the reviewed SDK bump, confirm a green canary on main, then cut over
+one gateway replica. Verify fresh sessions before rolling out to the rest.
+To roll back, restore the previous gateway revision with its lockfile.
+
 ## Verification freshness and session validity
 
 The verifier cache TTL, `attested_session_ttl_seconds` (default 3600), and
@@ -12,6 +34,15 @@ keep a still-valid cached result, but cannot extend its cache deadline (#399).
 Without usable verification, forwarding fails closed even if historical sessions
 are retained. A session expiring does not force network verification: a still-usable
 cached result can establish a replacement with older evidence.
+
+The external bridge can return an optional top-level `freshness_expires_at`
+in Unix seconds. Tinfoil rounds its SDK deadline down to whole seconds. The
+gateway rejects an expired result even with caching disabled. On completion
+it converts the remaining wall-clock validity to a monotonic deadline and
+uses the earlier of that deadline and verification start plus the configured
+cache TTL. Older results without this field retain the configured TTL. The
+same evidence deadline caps the attested session, so an admission that waits
+until expiry cannot forward using that result.
 
 Before each forwarding attempt the gateway owns the admitted immutable session and
 retention lease. Binding retries acquire a new admission. The committed receipt cites
@@ -84,19 +115,26 @@ after waiting for a background permit, since caches and deadlines can change.
 The period p is a positive `verification_refresh_seconds`, or
 `max(verifier_cache_seconds - verifier_request_timeout_seconds,
 verifier_cache_seconds / 2, 1)` by default (240 seconds with defaults). The
-half-TTL floor limits background verification to at most two starts per cache
+half-TTL floor normally limits background verification to two starts per cache
 TTL, so a long verifier timeout cannot make refresh continuous while leaving
 half the TTL for a replacement verification to finish before expiry. Zero
 disables refresh. The lead is `max(TTL - p, 0)`,
-and warm entries become due at expiry minus lead. Successful external and
-ACI-service cache TTLs begin at verification start. The NEAR AI failure TTL
+and warm entries become due at the capped expiry minus that lead. Successful
+external and ACI-service cache TTLs begin at verification start. The NEAR AI failure TTL
 begins when verification reports the failure. ACI-service caps expiry at keyset `not_after`,
 rechecked when verification completes; appraisal uses the wall clock after the
 response. Cold requests and background refresh share its single-flight lock.
 
 All tasks share `upstream_verification_concurrency` permits (default 4);
-request-time verification is independent. After success, a target cannot start
-again before its previous start plus p, including cacheless verifiers.
+request-time verification is independent. After success the normal next start
+is the previous start plus p. For a cached result with a freshness deadline,
+the earlier of that start and the capped expiry minus the lead wins. With a
+300-second TTL and a 60-second lead, evidence expiring 120 seconds after the
+start triggers refresh at 60 seconds instead of 240. This uses the remaining
+cache lifetime at completion, so verification time counts toward the interval.
+If the previous refresh already started inside the lead window, the next
+attempt waits until the earlier of normal start and expiry to avoid repeatedly
+refreshing the same deadline. Cacheless verifiers keep the normal interval.
 
 A failed refresh with a valid cache entry can retry once before expiry. It samples
 a delay uniformly from one-quarter to one-half of the remaining validity, subject
@@ -130,6 +168,17 @@ For a constrained request, the gateway follows this sequence:
    receipt, with `served_at = admitted_at` for the committed attempt. Keep its
    lease while the response or draft is pending, then extend session retention
    through the receipt's actual publication deadline before storing the receipt.
+
+If evidence expires between verification and admission, including while the
+session store acquires a lease, the gateway drops the leases and retries
+verification once through the normal single-flight path. A concurrent refresh
+can supply the replacement. Admission checks the replacement against the same
+session pins before sending any request. If the verifier reports failure on retry,
+the original route policy applies. Required verification returns HTTP 503.
+Optional verification permits forwarding with a failed verification receipt.
+A replacement that also expires during admission returns HTTP 503. A fresh
+session outside the supplied pins yields HTTP 412. Expired caller-supplied
+events fail verification directly. Session listings omit expired evidence.
 
 TLS SPKI bindings are enforced by the pinned TLS client. Chutes and 0G E2EE public-key bindings are enforced by the provider backend when it selects and encrypts to a verified instance.
 

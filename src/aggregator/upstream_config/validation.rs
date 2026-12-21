@@ -240,14 +240,15 @@ pub(super) fn validate_config(config: &[UpstreamConfig]) -> Result<(), UpstreamC
         }
         if upstream.provider == UpstreamProvider::Tinfoil {
             let subjects = upstream.accepted_subjects.as_deref().unwrap_or_default();
-            for pin in subjects.iter().filter_map(|subject| {
-                subject.strip_prefix(TinfoilProviderVerifier::RELEASE_SUBJECT_PREFIX)
-            }) {
+            for pin in subjects
+                .iter()
+                .filter_map(|subject| TinfoilProviderVerifier::subject_digest(subject))
+            {
                 if !pin.strip_prefix("sha256:").is_some_and(|hex| {
                     hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
                 }) {
                     return Err(UpstreamConfigError::InvalidConfig(format!(
-                        "upstream {:?} provider tinfoil accepted_subjects release pins must be tinfoil-release:sha256:<64 lowercase hex>",
+                        "upstream {:?} provider tinfoil accepted_subjects pins must be tinfoil-release:sha256:<64 lowercase hex> or tinfoil-config:sha256:<64 lowercase hex>",
                         upstream.name
                     )));
                 }

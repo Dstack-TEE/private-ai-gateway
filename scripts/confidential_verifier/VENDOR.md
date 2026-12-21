@@ -42,6 +42,9 @@ Keep this list current so we can diff against upstream and re-sync deliberately.
   before JSON parsing.
   The shared NVIDIA client accepts an optional timeout.
 - `RedpillProvider` is renamed `RedPillProvider`.
+- `verifiers/intel.py` and `providers/chutes.py` share the bridge's
+  `scripts/verifier_dcap.py` guard. It limits dcap-qvl 0.7.1 to TD10 and TD15
+  and preserves the earlier TD attribute and embedded PCK chain requirements.
 
 ## Re-syncing with upstream
 

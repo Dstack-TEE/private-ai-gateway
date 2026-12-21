@@ -221,6 +221,7 @@ fn credentials_stay_owner_only_and_errors_never_quote_values() {
                 "work".into(),
                 ProfileCredential {
                     api_key: "sk-first".into(),
+                    target: None,
                 },
             );
             Ok(())
@@ -286,6 +287,7 @@ fn credential_identities_change_with_the_key_and_hide_it() {
             "work".into(),
             ProfileCredential {
                 api_key: key.into(),
+                target: None,
             },
         );
         settings.profile_views(&snapshot).remove(0)

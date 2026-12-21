@@ -114,6 +114,18 @@ async fn spawn_stub_control() -> String {
             }),
         )
         .route(
+            "/providers",
+            get(|headers: HeaderMap, RawQuery(q): RawQuery| async move {
+                Json(json!({ "data": ["p1"], "source": "control-providers", "query": q, "keyHash": key_hash(&headers) }))
+            }),
+        )
+        .route(
+            "/endpoints/zdr",
+            get(|headers: HeaderMap, RawQuery(q): RawQuery| async move {
+                Json(json!({ "data": ["z1"], "source": "control-zdr-endpoints", "query": q, "keyHash": key_hash(&headers) }))
+            }),
+        )
+        .route(
             "/usage",
             get(|headers: HeaderMap| async move {
                 Json(json!({ "keyHash": key_hash(&headers) }))
@@ -190,9 +202,18 @@ async fn relays_catalogs_from_control() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["source"], "control-sub");
 
-    let (status, body) = get_json(app, "/v1/embeddings/models").await;
+    let (status, body) = get_json(app.clone(), "/v1/embeddings/models").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["source"], "control-embeddings");
+
+    let (status, body) = get_json(app.clone(), "/v1/providers").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["source"], "control-providers");
+
+    let (status, body) = get_json(app, "/v1/endpoints/zdr?zdr=true").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["source"], "control-zdr-endpoints");
+    assert_eq!(body["query"], "zdr=true");
 }
 
 // Catalog filters live in the control plane (`?zdr=true` restricts the catalog
@@ -266,6 +287,8 @@ async fn relays_caller_key_hash_to_control() {
         "/v1/models",
         "/v1/models/my-namespace",
         "/v1/embeddings/models",
+        "/v1/providers",
+        "/v1/endpoints/zdr",
         "/v1/usage",
     ] {
         let request = Request::builder()
@@ -280,6 +303,44 @@ async fn relays_caller_key_hash_to_control() {
 
         let (_, body) = get_json(app.clone(), uri).await;
         assert_eq!(body["keyHash"], Value::Null, "{uri}");
+    }
+}
+
+// A host is TEE-only unless configured otherwise, so a catalog requested there
+// must reach the control plane with `tee=true`, whatever the client asked for.
+#[tokio::test]
+async fn forces_the_tee_filter_on_a_tee_only_host() {
+    let control_url = spawn_stub_control().await;
+    let middleware = Arc::new(
+        new_middleware(&MiddlewareConfig {
+            control_url,
+            control_token: None,
+            control_timeout_ms: Some(2_000),
+            control_post_timeout_ms: Some(2_000),
+            sse_keepalive_ms: None,
+            send_request_features: None,
+            provider_names: Default::default(),
+        })
+        .unwrap(),
+    );
+    let (_directory, service, manager) = build_service();
+    let app = build_router_with_admin_and_middleware(service, manager, None, middleware);
+
+    for path in [
+        "/v1/models",
+        "/v1/embeddings/models",
+        "/v1/providers",
+        "/v1/endpoints/zdr",
+    ] {
+        let request = Request::builder()
+            .uri(format!("{path}?tee=false"))
+            .header("host", "tee.example")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["query"], "tee=true", "{path}");
     }
 }
 
@@ -384,6 +445,8 @@ async fn direct_mode_sub_catalogs_remain_not_found() {
     let (status, _) = get_json(app.clone(), "/v1/embeddings/models").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
-    let (status, _) = get_json(app, "/v1/usage").await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    for uri in ["/v1/providers", "/v1/endpoints/zdr", "/v1/usage"] {
+        let (status, _) = get_json(app.clone(), uri).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+    }
 }

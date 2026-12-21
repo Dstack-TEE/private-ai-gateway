@@ -1,4 +1,4 @@
-import { Text, View, type JSX } from "nsh";
+import { Text, token, View, type JSX } from "nsh";
 import type { Tone } from "../../shared/contracts";
 
 export const TONE_TEXT: Record<Tone, string> = {
@@ -7,6 +7,10 @@ export const TONE_TEXT: Record<Tone, string> = {
   danger: "text-destructive",
   neutral: "text-muted-foreground",
 };
+
+export function toneColor(tone: Tone) {
+  return token(tone === "danger" ? "destructive" : tone === "neutral" ? "muted-foreground" : tone);
+}
 
 const TONE_DOT: Record<Tone, string> = {
   success: "bg-primary",
@@ -18,9 +22,9 @@ const TONE_DOT: Record<Tone, string> = {
 /** A dot and a short state, such as "Connected" or "Protected". */
 export function StateLabel(props: { tone: Tone; text: string }): JSX.Element {
   return (
-    <View class="h-5 flex-row items-center gap-1 self-start rounded-3xl border border-border px-2" role="status" accessibilityLabel={props.text}>
+    <View class="min-h-5 max-w-full flex-row items-center gap-1 self-start rounded-3xl border border-border px-2" role="status" accessibilityLabel={props.text}>
       <View class={`size-1.5 rounded-full ${TONE_DOT[props.tone]}`} />
-      <Text class="text-xs font-medium text-muted-foreground">{props.text}</Text>
+      <Text class="shrink text-xs font-medium text-muted-foreground">{props.text}</Text>
     </View>
   );
 }
@@ -51,7 +55,7 @@ export function Stat(props: { label: string; value: string; detail?: string }): 
 export function Empty(props: { text: string; children?: JSX.Element }): JSX.Element {
   return (
     <View class="items-center justify-center gap-3 px-4 py-6">
-      <Text class="text-center text-xs text-muted-foreground">{props.text}</Text>
+      <Text class="text-center text-sm text-muted-foreground">{props.text}</Text>
       {props.children}
     </View>
   );
@@ -75,7 +79,7 @@ export function Detail(props: { term: string; children?: JSX.Element }): JSX.Ele
 /** A value in a details list: plain or code. */
 export function Value(props: { text: string; mono?: boolean }): JSX.Element {
   return (
-    <Text class={`select-text text-sm text-foreground ${props.mono ? "font-mono text-xs" : ""}`}>{props.text}</Text>
+    <Text class={`select-text text-foreground ${props.mono ? "font-mono text-xs" : "text-sm"}`}>{props.text}</Text>
   );
 }
 

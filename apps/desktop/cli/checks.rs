@@ -235,6 +235,14 @@ fn event_by_type<'a>(payload: &'a Value, event_type: &str) -> Option<&'a Value> 
     events(payload).find(|event| event["type"].as_str() == Some(event_type))
 }
 
+/// A bare session ID (spec 5.3, spec 8) from command arguments or a request.
+pub(crate) fn valid_session_id(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 /// The session id admitted for the committed forwarding attempt.
 pub fn session_id_from_receipt(payload: &Value) -> Option<String> {
     events(payload)
@@ -1034,6 +1042,17 @@ mod tests {
         )
     }
 
+    fn fixture_upstream(session: &[u8]) -> UpstreamContext<'_> {
+        UpstreamContext {
+            session_bytes: Some(session),
+            no_session_reason: "unused",
+            pinned: None,
+            requires_verified: true,
+            serving: "aggregator",
+            required_claims: &[],
+        }
+    }
+
     #[test]
     fn fixture_receipt_passes_all_receipt_and_upstream_checks() {
         let identity = established_identity(&vector_report()).unwrap();
@@ -1041,18 +1060,7 @@ mod tests {
         let session = vector_session_bytes();
         let mut t = Transcript::default();
         run_receipt_checks(&mut t, fixture_context(&receipt, &identity));
-        run_upstream_checks(
-            &mut t,
-            &receipt,
-            UpstreamContext {
-                session_bytes: Some(&session),
-                no_session_reason: "unused",
-                pinned: None,
-                requires_verified: true,
-                serving: "aggregator",
-                required_claims: &[],
-            },
-        );
+        run_upstream_checks(&mut t, &receipt, fixture_upstream(&session));
         for id in [
             "receipt-1",
             "receipt-2",
@@ -1171,12 +1179,8 @@ mod tests {
             &mut t,
             &receipt,
             UpstreamContext {
-                session_bytes: Some(&session),
-                no_session_reason: "unused",
                 pinned: Some(std::slice::from_ref(&cited)),
-                requires_verified: true,
-                serving: "aggregator",
-                required_claims: &[],
+                ..fixture_upstream(&session)
             },
         );
         assert_eq!(status_of(&t, "upstream-2"), Status::Pass);
@@ -1188,12 +1192,8 @@ mod tests {
             &mut t,
             &receipt,
             UpstreamContext {
-                session_bytes: Some(&session),
-                no_session_reason: "unused",
                 pinned: Some(&["ab".repeat(32)]),
-                requires_verified: true,
-                serving: "aggregator",
-                required_claims: &[],
+                ..fixture_upstream(&session)
             },
         );
         assert_eq!(status_of(&t, "upstream-2"), Status::Fail);
@@ -1276,12 +1276,8 @@ mod tests {
             &mut t,
             &receipt,
             UpstreamContext {
-                session_bytes: Some(&session),
-                no_session_reason: "unused",
-                pinned: None,
-                requires_verified: true,
-                serving: "aggregator",
                 required_claims: &[RequiredClaim::parse("no_unattested_accelerators").unwrap()],
+                ..fixture_upstream(&session)
             },
         );
         assert_eq!(status_of(&t, "upstream-2"), Status::Fail);
@@ -1328,18 +1324,7 @@ mod tests {
         record["verifier_id"] = Value::String("evil/1".to_string());
         let session = serde_json::to_vec(&record).unwrap();
         let mut t = Transcript::default();
-        run_upstream_checks(
-            &mut t,
-            &receipt,
-            UpstreamContext {
-                session_bytes: Some(&session),
-                no_session_reason: "unused",
-                pinned: None,
-                requires_verified: true,
-                serving: "aggregator",
-                required_claims: &[],
-            },
-        );
+        run_upstream_checks(&mut t, &receipt, fixture_upstream(&session));
         assert_eq!(status_of(&t, "upstream-2"), Status::Fail);
     }
 
@@ -1351,28 +1336,13 @@ mod tests {
         let record: Value = serde_json::from_slice(&vector_session_bytes()).unwrap();
         let session = serde_json::to_vec_pretty(&record).unwrap();
         let mut t = Transcript::default();
-        run_upstream_checks(
-            &mut t,
-            &receipt,
-            UpstreamContext {
-                session_bytes: Some(&session),
-                no_session_reason: "unused",
-                pinned: None,
-                requires_verified: true,
-                serving: "aggregator",
-                required_claims: &[],
-            },
-        );
+        run_upstream_checks(&mut t, &receipt, fixture_upstream(&session));
         assert_eq!(status_of(&t, "upstream-2"), Status::Pass);
     }
 
-    #[test]
-    fn session_without_evidence_fails_u_2() {
-        // Strip the evidence member and cite the stripped record's own id, so
-        // the only failing clause is the §9.3(4) evidence check.
-        let mut record: Value = serde_json::from_slice(&vector_session_bytes()).unwrap();
-        record.as_object_mut().unwrap().remove("evidence");
-        let bytes = serde_json::to_vec(&record).unwrap();
+    // Cite the modified record itself so a mismatched ID cannot mask the failure.
+    fn assert_session_rejected(record: &Value, reason: &str) {
+        let bytes = serde_json::to_vec(record).unwrap();
         let payload = serde_json::json!({
             "served_at": SERVED_AT,
             "event_log": [
@@ -1382,21 +1352,17 @@ mod tests {
             ],
         });
         let mut t = Transcript::default();
-        run_upstream_checks(
-            &mut t,
-            &payload,
-            UpstreamContext {
-                session_bytes: Some(&bytes),
-                no_session_reason: "unused",
-                pinned: None,
-                requires_verified: true,
-                serving: "aggregator",
-                required_claims: &[],
-            },
-        );
+        run_upstream_checks(&mut t, &payload, fixture_upstream(&bytes));
         assert_eq!(status_of(&t, "upstream-2"), Status::Fail);
         let u2 = t.checks.iter().find(|c| c.def.id == "upstream-2").unwrap();
-        assert!(u2.detail.contains("no spec 8.2 evidence"), "{}", u2.detail);
+        assert!(u2.detail.contains(reason), "{}", u2.detail);
+    }
+
+    #[test]
+    fn session_without_evidence_fails_u_2() {
+        let mut record: Value = serde_json::from_slice(&vector_session_bytes()).unwrap();
+        record.as_object_mut().unwrap().remove("evidence");
+        assert_session_rejected(&record, "no spec 8.2 evidence");
     }
 
     #[test]
@@ -1412,35 +1378,9 @@ mod tests {
 
     #[test]
     fn foreign_session_api_version_fails_u_2() {
-        // Cite the modified record's own id so the only failing clause is the
-        // Appendix B api_version gate.
         let mut record: Value = serde_json::from_slice(&vector_session_bytes()).unwrap();
         record["api_version"] = Value::String("aci/2".to_string());
-        let bytes = serde_json::to_vec(&record).unwrap();
-        let payload = serde_json::json!({
-            "served_at": SERVED_AT,
-            "event_log": [
-                { "type": "upstream.verified", "result": "verified", "required": true,
-                  "model_id": "m",
-                  "session_id": hex::encode(sha256_raw(&bytes)) },
-            ],
-        });
-        let mut t = Transcript::default();
-        run_upstream_checks(
-            &mut t,
-            &payload,
-            UpstreamContext {
-                session_bytes: Some(&bytes),
-                no_session_reason: "unused",
-                pinned: None,
-                requires_verified: true,
-                serving: "aggregator",
-                required_claims: &[],
-            },
-        );
-        assert_eq!(status_of(&t, "upstream-2"), Status::Fail);
-        let u2 = t.checks.iter().find(|c| c.def.id == "upstream-2").unwrap();
-        assert!(u2.detail.contains("api_version"), "{}", u2.detail);
+        assert_session_rejected(&record, "api_version");
     }
 
     #[test]

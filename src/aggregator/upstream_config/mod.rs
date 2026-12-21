@@ -507,6 +507,16 @@ impl UpstreamConfigManager {
         self.reload.send_replace(());
     }
 
+    /// Whether a configured upstream serves `model` as a public model id.
+    pub fn configures_model(&self, model: &str) -> bool {
+        self.state
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .config
+            .iter()
+            .any(|cfg| cfg.models.contains_key(model))
+    }
+
     pub fn current_verification_requests(
         &self,
         model: Option<&str>,
@@ -872,6 +882,19 @@ async fn refresh_upstream(
             state.succeeded = true;
             state.failing = false;
             state.not_before = refresh_started + period;
+            if event.freshness_expires_at.is_some() {
+                // The verifier already converted the deadline to a monotonic cache cap.
+                if let Some(remaining) = verifier.cache_remaining(&request) {
+                    let expiry = completed + remaining;
+                    // A refresh started inside the lead may return the same deadline.
+                    // In that case retry at expiry instead of immediately looping.
+                    let due = expiry
+                        .checked_sub(lead)
+                        .filter(|due| *due > refresh_started)
+                        .unwrap_or(expiry);
+                    state.not_before = state.not_before.min(due);
+                }
+            }
         } else {
             state.not_before = if let Some(remaining) = verifier.cache_remaining(&request) {
                 let mut delay = remaining;

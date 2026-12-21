@@ -71,6 +71,8 @@ impl VerificationRound {
 pub struct UpstreamVerifiedEvent {
     /// Present only when equal evidence cannot establish equal platform state.
     pub verification_round: Option<VerificationRound>,
+    /// Exclusive evidence deadline in Unix seconds, when supplied by the verifier.
+    pub freshness_expires_at: Option<u64>,
     /// The operator's per-endpoint upstream config `name` (e.g.
     /// "tinfoil-glm53-live").
     pub upstream_name: String,

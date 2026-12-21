@@ -1,28 +1,31 @@
-import { UrlScheme, batch, platform, setColorScheme, signal } from "nsh";
+import { UrlScheme, batch, computed, platform, setColorScheme, signal } from "nsh";
 import { LOADING_STATE, type Appearance, type AppState, type DesktopApi, type DistributionCapabilities, type NavigationTarget } from "../shared/contracts";
 import type { WebSession } from "../shared/backends/create-api";
 import { errorMessage, SessionEndedError } from "../shared/lib/error-message";
 import { newerState, readState } from "../shared/lib/app-state";
 import { returnPath } from "../shared/lib/return-path";
 import { unavailableState } from "../shared/lib/protection";
+import { notify } from "./ui/Notifications";
+import { formatUsageSearch, type UsageFilters } from "./pages/usage-search";
 
+export { notify };
 export const isWeb = platform.os === "web";
 export const pages = ["overview", "agents", "usage", "models", "settings"] as const;
 export type Page = typeof pages[number];
 export type Destination = Exclude<NavigationTarget, "confirm-stop-all" | "confirm-codex-service-stop">;
 export type Panel = "profiles" | "profile-setup" | "local-api" | "web-ui" | "notifications" | "privacy";
-const currentPage = signal<Page>("overview");
+const currentPage = signal<{ name: Page; usageFilters?: UsageFilters }>({ name: "overview" });
 const currentSection = signal("");
 const appState = signal<AppState>(LOADING_STATE);
 const currentAppearance = signal<Appearance | undefined>(undefined);
 export const appearance = () => currentAppearance();
-const currentNotice = signal("");
 const connectionStatus = signal<"loading" | "signIn" | "ready" | "failed">("loading");
-export const page = () => currentPage();
+export const page = computed(() => currentPage().name);
+export const desktopUsageFilters = () => currentPage().usageFilters;
 export const section = () => currentSection();
-export const notice = () => currentNotice();
 export const state = () => appState();
-export const backendUnavailable = () => state().backendConnected === false && state().protection.phase !== "starting";
+export const backendConnected = computed(() => state().backendConnected !== false);
+export const backendUnavailable = () => !backendConnected() && state().protection.phase !== "starting";
 export const status = () => connectionStatus();
 export const titles: Record<Page, string> = { overview: "Overview", agents: "Agents", usage: "Usage", models: "Models", settings: "Settings" };
 
@@ -32,12 +35,8 @@ let session: WebSession | undefined;
 let generation = 0;
 let removeListeners: (() => void)[] = [];
 
-export function notify(message: string) {
-  currentNotice.set(message);
-}
-
 export function report(error: unknown) {
-  if (!(error instanceof SessionEndedError)) notify(errorMessage(error));
+  if (!(error instanceof SessionEndedError)) notify(errorMessage(error), "danger");
 }
 
 export function webAddress() {
@@ -53,7 +52,7 @@ function readLocation() {
   }
   const route = address.pathname.slice(1);
   batch(() => {
-    currentPage.set(pages.find((candidate) => candidate === route) ?? "overview");
+    currentPage.set({ name: pages.find((candidate) => candidate === route) ?? "overview" });
     currentSection.set(address.searchParams.get("section") ?? "");
   });
 }
@@ -72,7 +71,7 @@ export function setPanel(panel: Panel | "") {
   currentSection.set(panel);
 }
 
-export function navigate(next: Page) {
+export function navigate(next: Page, usageFilters?: UsageFilters) {
   if (next === page()) {
     setPanel("");
     return;
@@ -80,17 +79,20 @@ export function navigate(next: Page) {
   if (isWeb) {
     const path = next === "overview" ? "/" : "/" + next;
     // Closing a Dialog already pops its own entry. Keep the originating page behind the new one.
-    UrlScheme.setUrl(path, { history: "push" });
+    const search = next === "usage" && usageFilters ? formatUsageSearch(usageFilters) : "";
+    UrlScheme.setUrl(path + search, { history: "push" });
   }
   batch(() => {
     currentSection.set("");
-    currentPage.set(next);
-    currentNotice.set("");
+    currentPage.set({ name: next, usageFilters: isWeb ? undefined : usageFilters });
+    notify("");
   });
 }
 
 function receive(next: AppState) {
+  const wasConnected = backendConnected();
   appState.set(newerState(state(), next));
+  if (!wasConnected && backendConnected() && status() === "ready") void loadAppearance();
 }
 
 export async function applyState(request: Promise<AppState>) {
@@ -104,8 +106,10 @@ export async function applyState(request: Promise<AppState>) {
 // The header, Overview and tray share the same operation for this session.
 const reconnecting = signal(false);
 const changingProtection = signal(false);
+const resetting = signal(false);
+export const resettingSettings = () => resetting();
 export const startingBackend = () => reconnecting();
-export const protectionPending = () => changingProtection() || reconnecting();
+export const protectionPending = () => changingProtection() || reconnecting() || resetting();
 
 async function runServiceAction(pending: typeof reconnecting, request: () => Promise<AppState>) {
   if (pending()) return;
@@ -134,6 +138,27 @@ export async function toggleProtection() {
   await runServiceAction(changingProtection, () => action.operation === "stop" ? api.stop() : api.start(state().config));
 }
 
+/** A reset outlives the Settings page, but never the session that requested it. */
+export async function resetSettings(onSettled: () => void) {
+  if (protectionPending() || !backendConnected()) return;
+  const started = generation;
+  resetting.set(true);
+  try {
+    await applyState(api.resetSettings());
+    if (started === generation) notify("Settings reset");
+  } catch (error) {
+    if (started !== generation) return;
+    // Login registration can fail after the service has reset its settings.
+    await refresh().catch(report);
+    if (started === generation) report(error);
+  } finally {
+    if (started === generation) {
+      resetting.set(false);
+      onSettled();
+    }
+  }
+}
+
 export function refresh() {
   return applyState(api.getState());
 }
@@ -141,6 +166,19 @@ export function refresh() {
 function applyAppearance(next: Appearance) {
   currentAppearance.set(next);
   setColorScheme(next);
+}
+
+/** The preference event can arrive before the read, or be missing while reconnecting. */
+async function loadAppearance() {
+  if (appearance() !== undefined) return;
+  const started = generation;
+  const current = () => generation === started && backendConnected() && appearance() === undefined;
+  try {
+    const value = await api.getAppearance();
+    if (current()) applyAppearance(value);
+  } catch (error) {
+    if (current()) report(error);
+  }
 }
 
 export async function saveAppearance(next: Appearance) {
@@ -154,6 +192,7 @@ function disconnect() {
   generation++;
   reconnecting.set(false);
   changingProtection.set(false);
+  resetting.set(false);
   for (const remove of removeListeners) remove();
   removeListeners = [];
   currentAppearance.set(undefined);
@@ -176,14 +215,11 @@ async function connect() {
     api.onAppearanceChange(applyAppearance),
     api.onSettingsReset(() => navigate("settings")),
   ];
-  await Promise.all([
-    refresh().catch((error) => {
-      if (generation === started && state() === LOADING_STATE) appState.set(unavailableState(error));
-    }),
-    api.getAppearance().then((value) => {
-      if (generation === started && appearance() === undefined) applyAppearance(value);
-    }).catch((error) => { if (generation === started) report(error); }),
-  ]);
+  await refresh().catch((error) => {
+    if (generation === started && state() === LOADING_STATE) appState.set(unavailableState(error));
+  });
+  if (generation !== started) return;
+  if (backendConnected()) await loadAppearance();
   if (generation !== started) return;
   connectionStatus.set("ready");
   if (isWeb && section()) writePanelAddress(section());
@@ -194,7 +230,7 @@ export async function signIn(password: string) {
   const started = generation;
   await session.signIn(password);
   if (generation !== started) return;
-  currentNotice.set("");
+  notify("");
   await connect();
 }
 
@@ -232,7 +268,7 @@ export function initialize() {
     end = session?.onEnded((message) => {
       connectionStatus.set("signIn");
       disconnect();
-      notify(message);
+      notify(message, "neutral");
     });
     await connect();
   }

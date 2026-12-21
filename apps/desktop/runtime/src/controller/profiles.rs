@@ -1,4 +1,5 @@
 use super::*;
+use crate::settings::ProfileCredential;
 use crate::verifier_session::Reverified;
 
 impl DesktopRuntime {
@@ -71,15 +72,12 @@ impl DesktopRuntime {
                 || existing.auth != candidate.auth
         });
         let replace_key = key.is_some();
-        let stored_key = saved
-            .credentials
-            .profiles
-            .get(&id)
-            .map(|credential| credential.api_key.clone());
+        let previous_credential = saved.credentials.profiles.get(&id).cloned();
+        let stored_key = saved.profile_key(&id);
         let candidate_key = match key {
             Some(key) => settings_config::validate_api_key(&key).map_err(Error::invalid_state)?,
             None if !profile_changed => stored_key
-                .clone()
+                .map(str::to_owned)
                 .ok_or_else(|| Error::invalid_state("Enter an API key"))?,
             None => return Err(Error::invalid_state("Enter an API key for this profile")),
         };
@@ -168,25 +166,39 @@ impl DesktopRuntime {
             self.proxy.set_api_key(None);
         }
 
-        let retiring = existing
-            .as_ref()
-            .zip(stored_key.as_ref())
-            .filter(|_| replace_key);
+        let retiring = existing.as_ref().zip(stored_key).filter(|_| replace_key);
         if let Some((old, old_key)) = retiring {
             self.queue_retired(RetiredCredential {
                 profile_id: id.clone(),
                 action: "revoke".into(),
                 provider: old.provider,
-                key: old_key.clone(),
-                revoke: old_key != &candidate_key && account_key(old.provider, &old.auth),
+                key: old_key.to_owned(),
+                revoke: old_key != candidate_key && account_key(old.provider, &old.auth),
                 extra: Default::default(),
             })
             .map_err(rollback)?;
         }
         if replace_key {
-            self.set_profile_key(&id, Some(&candidate_key))
-                .map_err(rollback)?;
+            self.set_profile_credential(
+                &id,
+                Some(ProfileCredential::bound(candidate_key.clone(), &candidate)),
+            )
+            .map_err(rollback)?;
         }
+        let rollback_save = |error: Error| {
+            let error = rollback(error);
+            if replace_key {
+                if let Err(restore_error) = self.set_profile_credential(&id, previous_credential) {
+                    self.manager.set_config_files(self.settings.files());
+                    self.publish_profiles()?;
+                    return Err(format!(
+                        "{error}. The previous credential could not be restored: {restore_error}"
+                    )
+                    .into());
+                }
+            }
+            Err(error)
+        };
         if replace_key && account_key(candidate.provider, &candidate.auth) {
             if let Err(error) = self.queue_retired(RetiredCredential {
                 profile_id: id.clone(),
@@ -196,8 +208,7 @@ impl DesktopRuntime {
                 revoke: true,
                 extra: Default::default(),
             }) {
-                let restore = self.set_profile_key(&id, stored_key.as_deref());
-                return Err(rollback(restore.err().unwrap_or(error)));
+                return rollback_save(error);
             }
         }
         let saved = self.update_config(|settings| {
@@ -206,18 +217,7 @@ impl DesktopRuntime {
             Ok(())
         });
         if let Err(error) = saved {
-            let restore_error = if replace_key {
-                self.set_profile_key(&id, stored_key.as_deref()).err()
-            } else {
-                None
-            };
-            return Err(rollback(match restore_error {
-                Some(restore_error) => format!(
-                    "{error}. The previous credential could not be restored: {restore_error}"
-                )
-                .into(),
-                None => error,
-            }));
+            return rollback_save(error);
         }
         self.recovery.cancel();
         self.publish_service_configuration(verify)?;
@@ -287,18 +287,13 @@ impl DesktopRuntime {
             .profiles
             .get(&profile_id)
             .ok_or_else(|| Error::invalid_state("Confidential AI profile not found"))?;
-        let removed_key = saved
-            .credentials
-            .profiles
-            .get(&profile_id)
-            .map(|credential| credential.api_key.clone());
         self.retire_removed_key(
             &profile_id,
             removed.provider,
             &removed.auth,
-            removed_key.as_deref(),
+            saved.profile_key(&profile_id),
         )?;
-        self.set_profile_key(&profile_id, None)?;
+        self.set_profile_credential(&profile_id, None)?;
         let deleted = self.update_config(|settings| {
             settings.profiles.shift_remove(&profile_id);
             if settings.active_profile == profile_id {
@@ -307,15 +302,18 @@ impl DesktopRuntime {
             Ok(())
         });
         if let Err(error) = deleted {
-            return Err(
-                match self.set_profile_key(&profile_id, removed_key.as_deref()) {
-                    Ok(()) => error,
-                    Err(restore_error) => format!(
-                        "{error}. The deleted credential could not be restored: {restore_error}"
-                    )
-                    .into(),
-                },
+            let restored = self.set_profile_credential(
+                &profile_id,
+                saved.credentials.profiles.get(&profile_id).cloned(),
             );
+            self.manager.set_config_files(self.settings.files());
+            return Err(match restored {
+                Ok(()) => error,
+                Err(restore_error) => format!(
+                    "{error}. The deleted credential could not be restored: {restore_error}"
+                )
+                .into(),
+            });
         }
         self.proxy.set_api_key(None);
         if affects_active {
@@ -344,7 +342,8 @@ impl DesktopRuntime {
             &profile.auth,
             previous_key.as_deref(),
         )?;
-        self.set_profile_key(&profile.id, None)?;
+        self.set_profile_credential(&profile.id, None)?;
+        self.manager.set_config_files(self.settings.files());
         self.proxy.set_api_key(None);
         self.recovery.cancel();
         self.publish_profiles()?;

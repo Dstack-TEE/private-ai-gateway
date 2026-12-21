@@ -1,17 +1,22 @@
 {
   "name": "Private AI Proxy",
   "id": "org.dstack.private-ai-proxy",
-  "version": "0.16.0-beta.2",
+  "version": "0.16.0-beta.3",
   "entry": "src/nsh/App.tsx",
   "theme": "src/nsh/theme.json",
-  "icon": "src-tauri/icons/icon.png",
+  "icon": {
+    "macos": "src-tauri/icons/icon.png",
+    "windows": "src-tauri/icons/icon.png",
+    "linux": "src-tauri/icons/icon.png",
+    "web": "brand/dstack/icon/default.png"
+  },
   "schemes": [
     "org.dstack.private-ai-proxy"
   ],
   "dependencies": {
     "pap-host": {
       "path": "./ext/pap-host",
-      "version": "0.16.0-beta.2",
+      "version": "0.16.0-beta.3",
       "targets": [
         "macos",
         "windows",

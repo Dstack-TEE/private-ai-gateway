@@ -2,7 +2,7 @@ import { signal, Text, View, type JSX } from "nsh";
 import { Input } from "nsh/base";
 import type { ModelKind, ModelSummary } from "../shared/contracts";
 import { state } from "./session";
-import { Button, Card, CardHeader, Detail, Empty, Icon, IconButton, icons, Segmented, Sheet, Value } from "./ui";
+import { Button, Card, CardHeader, Detail, Empty, Icon, IconButton, icons, ModelMark, Segmented, Sheet, Value } from "./ui";
 import { ModelTable } from "./pages/ModelTable";
 import { useCopy } from "./pages/use-copy";
 import { countOf, formatCalendarDate } from "./pages/format";
@@ -29,7 +29,7 @@ export function Models(): JSX.Element {
     ? `${countOf(models().length, "model", "models")} · ${state().status === "verified" ? "verified service" : "last verified catalog"}`
     : "Unavailable";
   return (
-    <View class="@container/models w-full max-w-[920px] self-center gap-4">
+    <View class="@container/models gap-4">
       <Card>
         <CardHeader title="Catalog" description={description()} />
         <If when={models().length > 0}>
@@ -38,11 +38,11 @@ export function Models(): JSX.Element {
               <Segmented<Filter>
                 label="Model kind"
                 value={filter()}
-                options={[{ value: "all", label: "All" }, ...kinds().map((kind) => ({ value: kind.value as Filter, label: kind.label }))]}
+                options={[{ value: "all", label: "All" }, ...kinds()]}
                 onChange={(value) => selected.set(value)}
               />
             </If>
-            <View class="h-9 w-60 flex-row items-center gap-2 rounded-(--radius-control) border border-input bg-muted px-3 @max-[640px]/models:w-full">
+            <View class="h-9 w-60 grow flex-row items-center gap-2 rounded-(--radius-control) border border-input bg-muted px-3 @max-[640px]/models:w-full">
               <Icon source={icons.search} muted />
               <Input
                 value={search()}
@@ -64,6 +64,7 @@ export function Models(): JSX.Element {
                   <View class="gap-1">
                     <If when={filter() === "all"}>
                       <View class="flex-row items-center gap-1.5 px-2 pb-1">
+                        <Icon source={section().kind.icon} size={14} muted />
                         <Text role="header" class="text-sm font-semibold text-foreground">{section().kind.label}</Text>
                         <Text class="text-sm text-muted-foreground">{section().models.length.toLocaleString()}</Text>
                       </View>
@@ -91,7 +92,7 @@ function ModelSheet(props: { model: ModelSummary; copied: boolean; onCopy: () =>
   const labels = (values: string[]) => values.map(catalogLabel).join(", ");
   const tokens = (count: number) => `${count.toLocaleString()} tokens`;
   return (
-    <Sheet open title={displayName(m())} description={[kind(), m().isTee && "TEE", m().uncensored && "Uncensored"].filter(Boolean).join(" · ")} onClose={props.onClose}>
+    <Sheet open mark={<ModelMark id={m().id} />} title={displayName(m())} description={[kind(), m().isTee && "TEE", m().uncensored && "Uncensored"].filter(Boolean).join(" · ")} onClose={props.onClose}>
       <View class="gap-4">
         <If when={m().description}><Text class="select-text text-sm text-muted-foreground">{m().description}</Text></If>
         <Detail term="Id">

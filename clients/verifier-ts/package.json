@@ -43,6 +43,12 @@
       "import": "./dist/e2ee.js",
       "default": "./dist/e2ee.js"
     },
+    "./ohttp": {
+      "types": "./dist/ohttp.d.ts",
+      "browser": "./dist/aci-ohttp.min.js",
+      "import": "./dist/ohttp.js",
+      "default": "./dist/ohttp.js"
+    },
     "./node": {
       "types": "./dist/node/index.d.ts",
       "import": "./dist/node/index.js",
@@ -72,7 +78,7 @@
   "sideEffects": false,
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "build:bundle": "esbuild src/index.ts --bundle --format=esm --minify --platform=browser --target=es2022 --inject:./browser-shim.js --outfile=dist/aci-verifier.min.js",
+    "build:bundle": "esbuild aci-verifier.min=src/index.ts aci-ohttp.min=src/ohttp.ts --bundle --format=esm --minify --platform=browser --target=es2022 --inject:./browser-shim.js --outdir=dist",
     "test": "tsc -p tsconfig.test.json && node --test dist-test/test/*.test.js",
     "test:bun": "bun test ./test/bun-transport.bun.ts",
     "lint:package": "npm run build && npm run build:bundle && publint && attw --pack --profile esm-only .",
@@ -92,7 +98,11 @@
     "typescript": "^7.0.2"
   },
   "dependencies": {
+    "@panva/hpke-noble": "1.1.9",
     "@phala/dcap-qvl": "^0.7.5",
+    "bhttp-ts": "1.0.0",
+    "hpke": "1.1.10",
+    "ohttp-ts": "1.0.0",
     "undici": "7.30.5"
   }
 }

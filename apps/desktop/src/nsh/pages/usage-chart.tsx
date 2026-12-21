@@ -8,6 +8,15 @@ import { modelChartData, parseDay, type ChartRow, type UsageMetric } from "./usa
 
 const shortDay = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 const shortMonth = new Intl.DateTimeFormat(undefined, { month: "short", year: "numeric" });
+const PLOT_SIZE = "mb-5 ml-12 h-52 @max-[480px]/usage:h-40";
+
+export function UsageChartPlaceholder(): JSX.Element {
+  return <View class="gap-3" role="status">
+    <Text class="text-xs text-muted-foreground">Loading usage…</Text>
+    <View class={`${PLOT_SIZE} rounded-md bg-muted`} />
+    <View class="h-4 w-24 rounded-md bg-muted" />
+  </View>;
+}
 
 export function formatUsageValue(metric: UsageMetric, value: number): string {
   return metric === "cost" ? formatMoney(value) : formatCount(value);
@@ -18,13 +27,11 @@ function periodLabel(period: string, monthly: boolean): string {
   return date ? (monthly ? shortMonth : shortDay).format(date) : period;
 }
 
-/** The x axis' tick, as the React renderer's recharts axis writes it. */
 const axisLabel = (period: string, monthly: boolean) => monthly ? period : period.slice(5);
 
-export function UsageChart(props: { page?: UsagePage; loading: boolean; metric: UsageMetric; bounds: { start?: Date; end?: Date } }): JSX.Element {
+export function UsageChart(props: { page: UsagePage; metric: UsageMetric; bounds: { start?: Date; end?: Date } }): JSX.Element {
   const hover = signal<number | null>(null);
-  const chart = computed(() => modelChartData(props.page ?? { modelSeries: [], series: [], models: [] }, props.metric, props.bounds));
-  const empty = () => props.page?.summary.requests === 0;
+  const chart = computed(() => modelChartData(props.page, props.metric, props.bounds));
   const total = (row: ChartRow) => chart().series.reduce((sum, entry) => sum + Number(row[entry.key] ?? 0), 0);
   const shown = () => chart().rows[hover() ?? chart().rows.length - 1];
   const yLabel = (value: number) => props.metric === "cost" ? `$${formatCompact(value)}` : formatCompact(value);
@@ -35,47 +42,42 @@ export function UsageChart(props: { page?: UsagePage; loading: boolean; metric: 
   };
   return (
     <View class="gap-3">
-      <If when={props.page} else={<View class="h-72 items-center justify-center"><Text class="text-sm text-muted-foreground">{props.loading ? "Loading usage…" : "Usage data unavailable."}</Text></View>}>
-        <If when={!empty()}><Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>{summary()}</Text></If>
-        <Plot
-          data={chart().rows}
-          xScale={{ type: "band", paddingInner: 0.3, paddingOuter: 0.15, maxBandWidth: 48 }}
-          accessibilityLabel={`${props.metric} usage by model${chart().monthly ? " per month" : " per day"}`}
-          accessibilityValue={{ text: summary() }}
-          onHoverChange={({ index }) => hover.set(index)}
-          class="mb-5 ml-12 h-[250px]"
-        >
-          <Grid ticks={4} class="stroke-muted" />
-          <Each of={chart().series} key={(entry) => entry.key}>
-            {(entry) => (
-              <Bar
-                value={(row: ChartRow) => Number(row[entry().key] ?? 0)}
-                stack="models"
-                inactiveOpacity={0.45}
-                style={{ fill: token(entry().color) }}
-              />
-            )}
-          </Each>
-          <If when={!empty()}><PlotAxis placement="left" ticks={4} format={(value) => yLabel(value)} labelClass="w-12 pr-2 text-right text-xs text-muted-foreground" /></If>
-          <PlotAxis ticks={windowSize().width < 520 ? 4 : 7} format={(index) => axisLabel(chart().rows[index]?.period ?? "", chart().monthly)} labelClass="pt-2 text-xs text-muted-foreground" />
-        </Plot>
-        <If when={empty()}>
-          <Text class="text-sm text-muted-foreground">No usage in this range.</Text>
-        </If>
-        <If when={chart().series.length > 0}><View class="flex-row flex-wrap gap-x-4 gap-y-1.5">
-          <Each of={chart().series} key={(entry) => entry.key}>
-            {(entry) => (
-              <View class="max-w-full flex-row items-center gap-1.5">
-                <View class="size-2 rounded-full" style={{ backgroundColor: token(entry().color) }} />
-                <Text class="min-w-0 shrink truncate text-xs text-muted-foreground">{entry().label}</Text>
-                <If when={shown()}>
-                  <Text class="text-xs text-foreground" style={{ fontVariant: ["tabular-nums"] }}>{formatUsageValue(props.metric, Number(shown()?.[entry().key] ?? 0))}</Text>
-                </If>
-              </View>
-            )}
-          </Each>
-        </View></If>
-      </If>
+      <Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>{summary()}</Text>
+      <Plot
+        data={chart().rows}
+        xScale={{ type: "band", paddingInner: 0.3, paddingOuter: 0.15, maxBandWidth: 48 }}
+        accessibilityLabel={`${props.metric} usage by model${chart().monthly ? " per month" : " per day"}`}
+        accessibilityValue={{ text: summary() }}
+        onHoverChange={({ index }) => hover.set(index)}
+        class={PLOT_SIZE}
+      >
+        <Grid ticks={4} class="stroke-muted" />
+        <Each of={chart().series} key={(entry) => entry.key}>
+          {(entry) => (
+            <Bar
+              value={(row: ChartRow) => Number(row[entry().key] ?? 0)}
+              stack="models"
+              inactiveOpacity={0.45}
+              style={{ fill: token(entry().color) }}
+            />
+          )}
+        </Each>
+        <PlotAxis placement="left" ticks={4} format={(value) => yLabel(value)} labelClass="w-12 pr-2 text-right text-xs text-muted-foreground" />
+        <PlotAxis ticks={windowSize().width < 520 ? 4 : 7} format={(index) => axisLabel(chart().rows[index]?.period ?? "", chart().monthly)} labelClass="pt-2 text-xs text-muted-foreground" />
+      </Plot>
+      <If when={chart().series.length > 0}><View class="flex-row flex-wrap gap-x-4 gap-y-2 @max-[480px]/usage:flex-col">
+        <Each of={chart().series} key={(entry) => entry.key}>
+          {(entry) => (
+            <View class="max-w-full flex-row items-center gap-1.5">
+              <View class="size-2 rounded-full" style={{ backgroundColor: token(entry().color) }} />
+              <Text class="min-w-0 shrink truncate text-xs text-muted-foreground" tooltip={entry().label}>{entry().label}</Text>
+              <If when={shown()}>
+                <Text class="text-xs text-foreground @max-[480px]/usage:ml-auto" style={{ fontVariant: ["tabular-nums"] }}>{formatUsageValue(props.metric, Number(shown()?.[entry().key] ?? 0))}</Text>
+              </If>
+            </View>
+          )}
+        </Each>
+      </View></If>
     </View>
   );
 }

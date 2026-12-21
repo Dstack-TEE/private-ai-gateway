@@ -60,9 +60,15 @@ matched the gateway's policy floor on both 2026-07-21 and 2026-11-23 PST.
 ## Verification algorithm
 
 SecretAI support is embedded in `private-ai-verifier` and reports verifier ID
-`private-ai-verifier/secret-ai/v1`. It uses `secretvm-verify==0.12.0`
-internally; the exact wheel and its bundled artifact registries are pinned by
-`uv.lock`.
+`private-ai-verifier/secret-ai/v1`. The [2026-12-21 PST SDK refresh](review.md#verifier-sdk-refresh-2026-12-21-pst)
+pins `secretvm-verify==0.14.0` and its bundled artifact registries in `uv.lock`.
+SecretAI and ArmetAI explicitly request NVIDIA claims version `3.0`, overriding
+any version in the evidence. This matches the NRAS default for requests that
+omitted the version under SDK `0.12.0`. Evidence using the new opaque data
+format requires claims `4.0` and will fail verification with this pin.
+The gateway reads the signed summary fields listed below.
+[NVIDIA GPU v4 API](https://docs.api.nvidia.com/attestation/reference/attestmultigpu),
+[NVIDIA verifier](https://github.com/scrtlabs/secretvm-verify/blob/v0.14.0/python/src/secretvm/verify/nvidia.py)
 
 For each verification, the adapter:
 

@@ -6,6 +6,8 @@ mod autostart;
 mod cli;
 mod clipboard;
 mod distribution;
+#[cfg(target_os = "macos")]
+mod dock;
 mod permission;
 mod supervision;
 mod tray;
@@ -38,6 +40,10 @@ use tokio::{runtime::Runtime, sync::oneshot};
 
 #[native_module("pap-host")]
 fn native(registry: &mut Registry) {
+    // An in-app update or an external package manager can replace the running
+    // executable before Restart App. Linux then reports its path as "(deleted)".
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    nsh_core::restart::remember_program();
     registry.module::<PapHost>();
 }
 
@@ -50,6 +56,17 @@ impl PapHost {
     /// Returns the capabilities of the installed distribution as JSON.
     pub fn distribution() -> String {
         json!(CAPABILITIES).to_string()
+    }
+
+    /// Switch between a menu bar accessory and a regular app at runtime.
+    pub async fn set_dock_visible(visible: bool) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        run_on_main_thread(move || dock::set_dock_visible(visible))
+            .await
+            .map_err(|_| FAILED)??;
+        #[cfg(not(target_os = "macos"))]
+        let _ = visible;
+        Ok(())
     }
 
     /// Authorizes and dispatches a management command with JSON parameters.
@@ -585,6 +602,39 @@ async fn request_access() -> Result<Value, String> {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn restart_targets_the_replacement_after_an_upgrade() {
+        use std::{env, fs, process::Command};
+
+        // Replace only a private copy of this test process, as dpkg and rpm do.
+        let exe = env::current_exe().unwrap();
+        if env::var_os("PAP_RELAUNCH_TEST_CHILD").is_some() {
+            assert_eq!(exe, env::current_dir().unwrap().join("pap"));
+            native(&mut Registry::new());
+            fs::rename("replacement", &exe).unwrap();
+            assert_ne!(env::current_exe().unwrap(), exe);
+            assert_eq!(nsh_core::restart::program_path().unwrap(), exe);
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("pap");
+        fs::copy(exe, &app).unwrap();
+        fs::write(dir.path().join("replacement"), b"updated").unwrap();
+        let status = Command::new(&app)
+            .current_dir(dir.path())
+            .env("PAP_RELAUNCH_TEST_CHILD", "1")
+            .args([
+                "--exact",
+                "tests::restart_targets_the_replacement_after_an_upgrade",
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(fs::read(app).unwrap(), b"updated");
+    }
+
     #[test]
     fn generated_host_contract() {
         let mut registry = Registry::new();
@@ -593,6 +643,7 @@ mod tests {
         for signature in [
             "export declare const PapHost: PapHostModule;",
             "distribution(): string;",
+            "setDockVisible(visible: boolean): Promise<void>;",
             "call(method: string, paramsJson: string): Promise<string>;",
             "drainEvents(background: boolean): Promise<string>;",
         ] {

@@ -432,9 +432,9 @@ impl OpenCodeModel {
         const MODALITIES: &[&str] = &["text", "audio", "image", "video", "pdf"];
         let known = |field: &str| {
             model
-                .string_array(field)
-                .into_iter()
-                .filter(|value| MODALITIES.contains(&value.as_str()))
+                .strings(field)
+                .filter(|value| MODALITIES.contains(value))
+                .map(str::to_owned)
                 .collect::<Vec<_>>()
         };
         // Text when the service lists only the inputs, as for any chat model.

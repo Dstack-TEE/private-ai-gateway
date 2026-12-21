@@ -6,6 +6,18 @@ use tokio::sync::{MappedMutexGuard, MutexGuard as AsyncMutexGuard};
 use super::*;
 use crate::account_login::PendingLogin;
 
+fn save_outcome(result: &watch::Receiver<AccountSaveResult>) -> AccountSaveResult {
+    // Hold the read guard through the closure check so a final send cannot
+    // race with an earlier observation of Running.
+    let outcome = result.borrow();
+    if matches!(*outcome, AccountSaveResult::Running) && result.has_changed().is_err() {
+        return AccountSaveResult::Failed {
+            error: "Account: Save was interrupted. Check the saved profile before retrying.".into(),
+        };
+    }
+    outcome.clone()
+}
+
 impl DesktopRuntime {
     /// The sign-in in progress.
     async fn pending_login(&self) -> Result<MappedMutexGuard<'_, PendingLogin>, Error> {
@@ -65,10 +77,11 @@ impl DesktopRuntime {
             .lock()
             .map_err(|_| "Account save unavailable")?;
         if let Some((previous_id, result)) = operation.as_ref() {
+            let outcome = save_outcome(result);
             if previous_id == &operation_id {
-                return Ok(result.borrow().clone());
+                return Ok(outcome);
             }
-            if matches!(*result.borrow(), AccountSaveResult::Running) {
+            if matches!(outcome, AccountSaveResult::Running) {
                 return Ok(AccountSaveResult::Failed {
                     error: "Account: Another save is in progress. Wait for it to finish.".into(),
                 });
@@ -107,14 +120,7 @@ impl DesktopRuntime {
             .ok_or(Error::account(
                 "Account: Save outcome is unavailable. Check the saved profile before retrying.",
             ))?;
-        let outcome = result.borrow().clone();
-        if matches!(outcome, AccountSaveResult::Running) && result.has_changed().is_err() {
-            return Ok(AccountSaveResult::Failed {
-                error: "Account: Save was interrupted. Check the saved profile before retrying."
-                    .into(),
-            });
-        }
-        Ok(outcome)
+        Ok(save_outcome(result))
     }
 
     pub async fn save_account_login(
@@ -147,15 +153,19 @@ impl DesktopRuntime {
     }
 
     pub async fn account_details(&self, profile_id: String) -> Result<AccountLoginDetails, Error> {
-        let state = self.state();
-        let profile = find_profile(&state, &profile_id).ok_or("Profile not found")?;
+        let snapshot = self.settings.snapshot()?;
+        let profile = snapshot
+            .config
+            .profiles
+            .get(&profile_id)
+            .ok_or("Profile not found")?;
         if !account_key(profile.provider, &profile.auth) {
             return Err("Connect RedPill to select a workspace".into());
         }
-        let key = self
-            .load_profile_key(&profile.id)?
+        let key = snapshot
+            .profile_key(&profile_id)
             .ok_or("This profile has no saved credential")?;
-        crate::account_login::account_details(&key).await
+        crate::account_login::account_details(key).await
     }
 
     pub async fn account_balance(
@@ -180,11 +190,7 @@ impl DesktopRuntime {
                     .into_iter()
                     .find(|profile| profile.id == profile_id)
                     .ok_or("Profile not found")?;
-                let key = snapshot
-                    .credentials
-                    .profiles
-                    .get(&profile_id)
-                    .map(|credential| credential.api_key.as_str());
+                let key = snapshot.profile_key(&profile_id);
                 let credential = profile.credential_ref.as_deref().unwrap_or_default();
                 if profile.auth.is_api_key() {
                     let (Some(key), Some(service)) =

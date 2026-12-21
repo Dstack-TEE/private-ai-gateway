@@ -21,12 +21,14 @@ from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import requests
 import secretvm.verify.workload as workload
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
+import provider_verifier.armet_ai as armet_ai  # noqa: E402
 import provider_verifier.secret_ai as secret_ai  # noqa: E402
 
 ORIGIN = "https://secret.example:21434"
@@ -314,6 +316,17 @@ def _check_cpu_input_policy(failures: list[str]) -> None:
 
 def check() -> list[str]:
     failures: list[str] = []
+    for provider, verify_gpu in (
+        ("SecretAI", secret_ai._check_gpu_attestation),
+        ("ArmetAI", armet_ai.check_gpu_attestation),
+    ):
+        with patch.object(requests, "post") as post:
+            post.return_value.status_code = 400
+            verify_gpu('{"claims_version":"4.0"}')
+            post.assert_called_once()
+            if post.call_args.kwargs["json"].get("claims_version") != "3.0":
+                failures.append(f"{provider}: expected NRAS claims version 3.0")
+
     _check_real_workload_resolvers(failures)
     _check_fetch_policy(failures)
     _check_cpu_input_policy(failures)

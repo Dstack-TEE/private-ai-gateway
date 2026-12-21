@@ -42,21 +42,29 @@ impl DesktopRuntime {
         if state.status == VerificationStatus::Verifying {
             return Err(Error::verifying(&state));
         }
-        self.apply_local_api(config).await
+        self.apply_local_api(config, false).await
     }
 
     /// Saves and rebinds the Local API, pausing protection around the change.
     pub(super) async fn apply_local_api(
         self: &Arc<Self>,
         config: ListenConfig,
+        service_changed: bool,
     ) -> Result<AppState, Error> {
         let previous = self.state();
         let current = self.manager.local_api()?;
         let resolved = settings_config::resolve_local_api(config.clone())?;
-        if current.config == resolved.config && previous.endpoint_error.is_none() {
+        if !service_changed
+            && current.config == resolved.config
+            && previous.endpoint_error.is_none()
+        {
             return Ok(previous);
         }
-        let reconnect = self.manager.is_running()? && !previous.configuration_verification;
+        let reconnect = if service_changed {
+            self.restart_needed(&previous)?
+        } else {
+            self.manager.is_running()? && !previous.configuration_verification
+        };
         // The projections name the Local API URL. While the session goes on,
         // they are rewritten to the new address from the last verified
         // catalog, so agents never fall back to their own provider. Without
@@ -68,6 +76,14 @@ impl DesktopRuntime {
             .then(|| self.verified_catalog.lock().ok()?.clone())
             .flatten();
         self.stop_verifier(reconnecting, !continuing)?;
+        // Stop the old verifier before pairing the new service with its key.
+        // Preserve the session and projected routes across the single rebind.
+        let service = if service_changed {
+            self.recovery.cancel();
+            self.publish_service_configuration(false)?
+        } else {
+            previous.config
+        };
         let result = self.rebind_local_api(config, current, resolved).await;
         if let Some(catalog) = catalog {
             if let Err(error) = self.retarget_agents(&catalog) {
@@ -82,8 +98,8 @@ impl DesktopRuntime {
             result?;
             return Ok(self.state());
         }
-        if (reconnect || previous.reconnecting) && self.state().endpoint_error.is_none() {
-            if let Err(error) = self.start_inner(previous.config) {
+        if reconnecting && self.state().endpoint_error.is_none() {
+            if let Err(error) = self.start_inner(service) {
                 self.manager.cancel_reconnection();
                 return Err(match result {
                     Ok(_) => format!(

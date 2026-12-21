@@ -2,13 +2,27 @@ use super::*;
 
 // A downstream disconnect drops the body without polling it to EOF.
 pub(super) struct UsageReport {
+    // Count a streaming request until EOF, interruption or downstream drop.
+    pub(super) _in_flight: OwnedSemaphorePermit,
     pub(super) capture: Option<UsageCapture>,
-    pub(super) state: Arc<ProxyState>,
+    pub(super) permit: Option<mpsc::OwnedPermit<ProxyEvent>>,
     pub(super) event: ProxyEvent,
+}
+
+impl UsageReport {
+    pub(super) fn reject(mut self, surface: Surface, rejection: Rejection) -> Response {
+        self.event.status = rejection.status.as_u16();
+        self.event.detail.clone_from(&rejection.message);
+        rejection.response(surface)
+    }
 }
 
 impl Drop for UsageReport {
     fn drop(&mut self) {
+        if self.event.status == 0 {
+            self.event.response_interruption = Some(ResponseInterruption::ClientCancelled);
+            self.event.detail = "The request ended before the verifier returned a response.".into();
+        }
         if let Some(capture) = self.capture.take() {
             // Record known billing refusals without altering the response
             // delivered to the agent or logging arbitrary upstream text.
@@ -28,8 +42,9 @@ impl Drop for UsageReport {
             self.event.cache_read_tokens = usage.cache_read_tokens;
             self.event.cache_write_tokens = usage.cache_write_tokens;
             self.event.cost_usd = usage.cost_usd;
-            self.event.at = now_secs();
-            self.state.emit(self.event.clone());
+        }
+        if let Some(permit) = self.permit.take() {
+            permit.send(std::mem::take(&mut self.event));
         }
     }
 }
@@ -69,37 +84,23 @@ pub(super) struct UsageValues {
 }
 
 impl UsageValues {
-    pub(super) fn merge(&mut self, newer: Self) {
-        if newer.input_tokens.is_some() {
-            self.input_tokens = newer.input_tokens;
-        }
-        if newer.output_tokens.is_some() {
-            self.output_tokens = newer.output_tokens;
-        }
-        if newer.cache_read_tokens.is_some() {
-            self.cache_read_tokens = newer.cache_read_tokens;
-        }
-        if newer.cache_write_tokens.is_some() {
-            self.cache_write_tokens = newer.cache_write_tokens;
-        }
-        if newer.cost_usd.is_some() {
-            self.cost_usd = newer.cost_usd;
-        }
-        if newer.image_count.is_some() {
-            self.image_count = newer.image_count;
-        }
-        if newer.audio_seconds.is_some() {
-            self.audio_seconds = newer.audio_seconds;
-        }
+    fn merge(&mut self, newer: Self) {
+        self.input_tokens = newer.input_tokens.or(self.input_tokens);
+        self.output_tokens = newer.output_tokens.or(self.output_tokens);
+        self.cache_read_tokens = newer.cache_read_tokens.or(self.cache_read_tokens);
+        self.cache_write_tokens = newer.cache_write_tokens.or(self.cache_write_tokens);
+        self.cost_usd = newer.cost_usd.or(self.cost_usd);
+        self.image_count = newer.image_count.or(self.image_count);
+        self.audio_seconds = newer.audio_seconds.or(self.audio_seconds);
     }
 }
 
 pub(super) struct UsageCapture {
-    pub(super) streamed: bool,
+    streamed: bool,
     pub(super) body: Vec<u8>,
-    pub(super) lines: DataLines,
+    lines: DataLines,
     pub(super) latest: UsageValues,
-    pub(super) body_overflow: bool,
+    body_overflow: bool,
     max_body_bytes: usize,
     surface: Surface,
 }
@@ -159,19 +160,19 @@ impl UsageCapture {
 }
 
 #[derive(Deserialize)]
-pub(super) struct UsageNode {
-    pub(super) usage: Option<serde_json::Map<String, Value>>,
+struct UsageNode {
+    usage: Option<serde_json::Map<String, Value>>,
 }
 
 #[derive(Deserialize)]
-pub(super) struct UsageEnvelope {
-    pub(super) usage: Option<serde_json::Map<String, Value>>,
-    pub(super) response: Option<UsageNode>,
-    pub(super) message: Option<UsageNode>,
+struct UsageEnvelope {
+    usage: Option<serde_json::Map<String, Value>>,
+    response: Option<UsageNode>,
+    message: Option<UsageNode>,
     /// Counted, not kept: an image body's `data` holds the images themselves.
     /// Anything other than an array counts as no items.
     #[serde(default, deserialize_with = "item_count")]
-    pub(super) data: Option<u64>,
+    data: Option<u64>,
 }
 
 /// The length of an array without keeping its items; `None` for any other value.
@@ -232,20 +233,11 @@ pub(super) fn decode_usage(bytes: &[u8]) -> Option<UsageValues> {
     Some(values)
 }
 
-pub(super) fn parse_usage(usage: &serde_json::Map<String, Value>) -> UsageValues {
+fn parse_usage(usage: &serde_json::Map<String, Value>) -> UsageValues {
+    let cached = |name: &str| usage.get(name)?.get("cached_tokens").and_then(number_u64);
     let cache_read = token(usage, "cache_read_input_tokens")
-        .or_else(|| {
-            usage
-                .get("prompt_tokens_details")
-                .and_then(|details| details.get("cached_tokens"))
-                .and_then(number_u64)
-        })
-        .or_else(|| {
-            usage
-                .get("input_tokens_details")
-                .and_then(|details| details.get("cached_tokens"))
-                .and_then(number_u64)
-        });
+        .or_else(|| cached("prompt_tokens_details"))
+        .or_else(|| cached("input_tokens_details"));
     UsageValues {
         input_tokens: token(usage, "prompt_tokens").or_else(|| token(usage, "input_tokens")),
         output_tokens: token(usage, "completion_tokens").or_else(|| token(usage, "output_tokens")),
@@ -261,11 +253,11 @@ pub(super) fn parse_usage(usage: &serde_json::Map<String, Value>) -> UsageValues
     }
 }
 
-pub(super) fn token(usage: &serde_json::Map<String, Value>, name: &str) -> Option<u64> {
+fn token(usage: &serde_json::Map<String, Value>, name: &str) -> Option<u64> {
     usage.get(name).and_then(number_u64)
 }
 
-pub(super) fn number_u64(value: &Value) -> Option<u64> {
+fn number_u64(value: &Value) -> Option<u64> {
     match value {
         Value::Number(value) => value.as_u64(),
         Value::String(value) => value.parse().ok(),
@@ -273,7 +265,7 @@ pub(super) fn number_u64(value: &Value) -> Option<u64> {
     }
 }
 
-pub(super) fn number_f64(value: &Value) -> Option<f64> {
+fn number_f64(value: &Value) -> Option<f64> {
     let value = match value {
         Value::Number(value) => value.as_f64()?,
         Value::String(value) => value.parse().ok()?,

@@ -457,6 +457,7 @@ async fn verified_upstream_binding_fails_without_persisted_session() {
         provider_claims: None,
         aci_identity: None,
         verification_round: None,
+        freshness_expires_at: None,
     };
 
     let err = svc
@@ -941,6 +942,35 @@ async fn session_listing_propagates_persistence_failure() {
 }
 
 #[tokio::test]
+async fn tinfoil_freshness_caps_sessions_and_blocks_admission_at_expiry() {
+    use admission::{request, Harness};
+    let h = Harness::new(vec![]);
+    {
+        let mut event = h.verifier.0.lock().unwrap();
+        event.provider_type = Some("tinfoil".into());
+        event.freshness_expires_at = Some(105);
+    }
+    let session = h.listed().remove(0);
+    assert_eq!(session.document().expires_at, 105);
+    h.clock.set(105);
+    let result = h
+        .service
+        .forward_chat_completion_request(request(vec![]))
+        .await;
+    let err = result.expect_err("both attempts returned expired evidence");
+    let response = private_ai_gateway::middleware::errors::client_error(
+        private_ai_gateway::middleware::errors::Surface::Openai,
+        &err,
+        None,
+    );
+    assert_eq!(response.status, 503);
+    assert_eq!(response.error_type, "upstream_verification_failed");
+    assert_eq!(response.code, Some("evidence_unavailable"));
+    assert!(h.backend.events.lock().unwrap().is_empty());
+    assert!(h.listed().is_empty());
+}
+
+#[tokio::test]
 async fn buffered_admission_survives_expiry_with_and_without_pins() {
     use admission::{request, Attempt, Harness};
     for pinned in [true, false] {
@@ -1256,9 +1286,11 @@ async fn ttl_changes_affect_only_new_documents_and_receipt_retention_is_independ
         .is_none());
 }
 
-#[tokio::test]
-async fn admission_uses_post_acquisition_time_for_a_concurrently_established_pin() {
-    use admission::{request, Attempt, Harness, TestClock};
+fn resume_after_acquire(
+    clock: Arc<admission::TestClock>,
+    inner: Arc<private_ai_gateway::aggregator::session_store::InMemorySessionStore>,
+) -> Arc<dyn SessionStore> {
+    use admission::TestClock;
     use private_ai_gateway::aggregator::session_store::InMemorySessionStore;
 
     struct ResumeAfterAcquire {
@@ -1287,6 +1319,130 @@ async fn admission_uses_post_acquisition_time_for_a_concurrently_established_pin
         }
     }
 
+    Arc::new(ResumeAfterAcquire { inner, clock })
+}
+
+struct ExpiryVerifier(Mutex<std::vec::IntoIter<UpstreamVerifiedEvent>>);
+#[async_trait]
+impl UpstreamVerifier for ExpiryVerifier {
+    async fn verify(&self, _: UpstreamVerificationRequest) -> UpstreamVerifiedEvent {
+        self.0
+            .lock()
+            .unwrap()
+            .next()
+            .expect("at most one expiry retry")
+    }
+}
+
+fn expiry_harness(
+    replacement: Option<u64>,
+    pin_first: bool,
+) -> (admission::Harness, Vec<String>, Arc<ExpiryVerifier>) {
+    use admission::{Attempt, Harness};
+    let mut h = Harness::new(vec![Attempt::Response {
+        status: 200,
+        at: 102,
+    }]);
+    let mut first = verified_event("admission-test", "model-a");
+    first.provider_type = Some("tinfoil".into());
+    first.freshness_expires_at = Some(101);
+    let pins = if pin_first {
+        *h.verifier.0.lock().unwrap() = first.clone();
+        vec![h.listed()[0].session_id().to_string()]
+    } else {
+        vec![]
+    };
+    let second = match replacement {
+        Some(deadline) => UpstreamVerifiedEvent {
+            freshness_expires_at: Some(deadline),
+            ..first.clone()
+        },
+        None => UpstreamVerifiedEvent {
+            failure: VerificationFailure::QuoteInvalid,
+            provider_type: Some("tinfoil".into()),
+            ..failed_event("admission-test", "model-a")
+        },
+    };
+    let verifier = Arc::new(ExpiryVerifier(Mutex::new(vec![first, second].into_iter())));
+    h.service = AciService::new_with_upstream_verifier(
+        Arc::new(StaticKeyProvider::default()),
+        Arc::new(StubQuoter::default()),
+        h.backend.clone(),
+        verifier.clone(),
+        Arc::new(InMemoryReceiptStore::default()),
+        AciServiceConfig::for_test(),
+        h.clock.clone(),
+    )
+    .unwrap()
+    .with_session_store(resume_after_acquire(h.clock.clone(), Arc::default()));
+    (h, pins, verifier)
+}
+
+#[tokio::test]
+async fn tinfoil_expiry_during_acquisition_reverifies_once_before_forwarding() {
+    use admission::request;
+    use private_ai_gateway::middleware::errors::{client_error, Surface};
+
+    for (replacement, pin_first) in [
+        (Some(110), false),
+        (Some(110), true),
+        (Some(101), false),
+        (None, false),
+    ] {
+        let (h, pins, verifier) = expiry_harness(replacement, pin_first);
+        let result = h
+            .service
+            .forward_chat_completion_request(request(pins))
+            .await;
+        assert_eq!(verifier.0.lock().unwrap().len(), 0);
+        let sent = h.backend.events.lock().unwrap();
+        if replacement == Some(110) && !pin_first {
+            assert_eq!(
+                result.unwrap().receipt.document_json().unwrap()["served_at"],
+                101
+            );
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0].freshness_expires_at, Some(110));
+        } else {
+            let err = result.expect_err("replacement must be fresh, verified and allowed");
+            let response = client_error(Surface::Openai, &err, None);
+            assert_eq!(response.status, if pin_first { 412 } else { 503 });
+            if replacement.is_none() {
+                assert_eq!(response.code, Some("quote_invalid"));
+            }
+            assert!(sent.is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn tinfoil_optional_expiry_retry_failure_forwards_with_failed_receipt() {
+    let (h, pins, verifier) = expiry_harness(None, false);
+    let mut request = admission::request(pins);
+    request.aci_required = false;
+    let result = h
+        .service
+        .forward_chat_completion_request(request)
+        .await
+        .unwrap();
+    assert_eq!(result.upstream_status, 200);
+    assert_eq!(verifier.0.lock().unwrap().len(), 0);
+    let sent = h.backend.events.lock().unwrap();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].result, VerificationResult::Failed);
+    assert_eq!(sent[0].failure, VerificationFailure::QuoteInvalid);
+    assert!(!sent[0].required);
+    let event = payload_event(&result.receipt, "upstream.verified");
+    assert_eq!(event["result"], "failed");
+    assert_eq!(event["required"], false);
+    assert!(event.get("session_id").is_none());
+}
+
+#[tokio::test]
+async fn admission_uses_post_acquisition_time_for_a_concurrently_established_pin() {
+    use admission::{request, Attempt, Harness};
+    use private_ai_gateway::aggregator::session_store::InMemorySessionStore;
+
     let mut h = Harness::new(vec![Attempt::Response {
         status: 200,
         at: 102,
@@ -1297,10 +1453,9 @@ async fn admission_uses_post_acquisition_time_for_a_concurrently_established_pin
     let established = h.listed().remove(0);
     // Resume an older lookup after another caller has established the channel.
     h.clock.set(100);
-    h.service = h.service.with_session_store(Arc::new(ResumeAfterAcquire {
-        inner,
-        clock: h.clock.clone(),
-    }));
+    h.service = h
+        .service
+        .with_session_store(resume_after_acquire(h.clock.clone(), inner));
     let response = h
         .service
         .forward_chat_completion_request(request(vec![established.session_id().to_string()]))

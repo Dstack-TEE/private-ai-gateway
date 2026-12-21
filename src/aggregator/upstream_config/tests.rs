@@ -249,22 +249,26 @@ fn tinfoil_release_pins_are_opt_in_and_must_be_well_formed() {
         }])
         .to_string()
     };
+    let config_pin = format!("tinfoil-config:sha256:{}", "cd".repeat(32));
     let pin = format!("tinfoil-release:sha256:{}", "ab".repeat(32));
     for subjects in [
         serde_json::Value::Null,
         serde_json::json!([]),
         serde_json::json!(["app-id:0xabc"]),
-        serde_json::json!(["app-id:0xabc", pin]),
+        serde_json::json!(["app-id:0xabc", pin, config_pin]),
     ] {
         parse_config_text(&config_with(subjects)).expect("valid Tinfoil configuration");
     }
     for bad in [
+        "tinfoil-config:sha256:ab".to_string(),
+        format!("tinfoil-config:sha256:{}", "AB".repeat(32)),
+        format!("tinfoil-config:sha384:{}", "ab".repeat(32)),
         "tinfoil-release:sha256:ab".to_string(),
         format!("tinfoil-release:sha256:{}", "AB".repeat(32)),
         format!("tinfoil-release:sha384:{}", "ab".repeat(32)),
     ] {
         let err = parse_config_text(&config_with(serde_json::json!([pin, bad])))
-            .expect_err("a malformed Tinfoil release pin must be rejected");
+            .expect_err("a malformed Tinfoil pin must be rejected");
         assert!(err.to_string().contains("tinfoil-release:sha256:"));
     }
 }
@@ -300,10 +304,11 @@ async fn tinfoil_release_pin_reaches_bridge_from_config() {
     }
 
     let directory = tempfile::tempdir().unwrap();
+    let config_pin = format!("tinfoil-config:sha256:{}", "cd".repeat(32));
     let pin = format!("tinfoil-release:sha256:{}", "ab".repeat(32));
     let mut config =
         test_upstream_config("tinfoil", UpstreamProvider::Tinfoil, "public", "upstream");
-    config.accepted_subjects = Some(vec!["app-id:0xabc".into(), pin.clone()]);
+    config.accepted_subjects = Some(vec!["app-id:0xabc".into(), pin.clone(), config_pin.clone()]);
     fs::write(
         directory.path().join("upstreams.json"),
         serde_json::to_vec(&[config]).unwrap(),
@@ -346,7 +351,7 @@ printf '%s' '{"result":"failed","failure":"provenance_not_accepted"}'
     let option = format!("tinfoil_accepted_subject:{pin}");
     assert_eq!(
         request["provider_options"],
-        serde_json::json!({(option): "true"})
+        serde_json::json!({(option): "true", (format!("tinfoil_accepted_subject:{config_pin}")): "true"})
     );
 }
 
@@ -978,6 +983,7 @@ struct RefreshObservations {
 
 struct FakeVerifier {
     ttl: Duration,
+    freshness_deadline: Option<Instant>,
     latency: Duration,
     service_cache: bool,
     failed_model: Option<(String, Duration)>,
@@ -991,6 +997,7 @@ impl FakeVerifier {
     fn new(ttl: u64, latency: u64) -> Self {
         Self {
             ttl: Duration::from_secs(ttl),
+            freshness_deadline: None,
             latency: Duration::from_secs(latency),
             service_cache: false,
             failed_model: None,
@@ -1093,11 +1100,15 @@ impl UpstreamVerifier for FakeVerifier {
         let result = if self.fail.load(Ordering::SeqCst) || failed_model.is_some() {
             VerificationResult::Failed
         } else {
+            let expiry = started + self.ttl;
+            let expiry = self
+                .freshness_deadline
+                .map_or(expiry, |end| end.min(expiry));
             let previous_expiry = self
                 .cache
                 .lock()
                 .unwrap()
-                .insert(self.key(&request), started + self.ttl);
+                .insert(self.key(&request), expiry);
             if let Some(expiry) = previous_expiry {
                 self.observations
                     .lock()
@@ -1107,7 +1118,16 @@ impl UpstreamVerifier for FakeVerifier {
             }
             VerificationResult::Verified
         };
-        Self::event(&request, result)
+        let mut event = Self::event(&request, result);
+        if let Some(end) = self.freshness_deadline {
+            let wall = std::time::SystemTime::now() + end.saturating_duration_since(Instant::now());
+            event.freshness_expires_at = Some(
+                wall.duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs(),
+            );
+        }
+        event
     }
 }
 
@@ -1583,6 +1603,22 @@ async fn minimum_start_interval_survives_slow_or_short_lived_verification() {
             assert!(starts.iter().all(|(_, cold)| *cold));
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn tinfoil_freshness_advances_refresh_without_looping_on_the_same_deadline() {
+    let cfg = test_upstream_config("provider", UpstreamProvider::Tinfoil, "public", "model");
+    let mut verifier = FakeVerifier::new(300, 5);
+    let start = Instant::now();
+    verifier.freshness_deadline = Some(start + Duration::from_secs(120));
+    let verifier = Arc::new(verifier);
+    run_refresh(vec![cfg], verifier.clone(), 119).await;
+    let observations = verifier.observations.lock().unwrap();
+    // The 60s lead wins over the normal 240s interval, including fetch latency.
+    assert_eq!(
+        starts(&observations, "provider", "model"),
+        &[(start, true), (start + Duration::from_secs(60), false)]
+    );
 }
 
 #[tokio::test(start_paused = true)]

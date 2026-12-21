@@ -32,17 +32,20 @@ impl DesktopRuntime {
         if self.closing() {
             return Ok(());
         }
-        let state = self.state();
-        if state.is_protected() && self.proxy.session().verified {
+        let (protected, work) = self.manager.read_state(|state| {
+            let retry = crate::recovery::should_retry(state)
+                || (state.reconnecting
+                    && state.status == VerificationStatus::Stopped
+                    && self.recovery.pending());
+            let work = (retry || self.recovery.needs_check()).then(|| (state.clone(), retry));
+            (state.is_protected(), work)
+        });
+        if protected && self.proxy.session_snapshot().verified {
             self.recovery.reset_retry();
         }
-        let retry = crate::recovery::should_retry(&state)
-            || (state.reconnecting
-                && state.status == VerificationStatus::Stopped
-                && self.recovery.pending());
-        if !retry && !self.recovery.needs_check() {
+        let Some((state, retry)) = work else {
             return Ok(());
-        }
+        };
         if state.status == VerificationStatus::Verifying && self.recovery.online() {
             return Ok(());
         }
@@ -72,7 +75,7 @@ impl DesktopRuntime {
             if !retry && state.status == VerificationStatus::Verified && self.recovery.online() {
                 // The probe waits on the network, so other operations go first;
                 // one that changed the session settles the question itself.
-                let generation = self.proxy.session().generation;
+                let generation = self.proxy.session_snapshot().generation;
                 drop(operation);
                 if self.manager.service_answers() {
                     return Ok(());
@@ -82,7 +85,7 @@ impl DesktopRuntime {
                     self.recovery.request();
                     return Ok(());
                 };
-                if self.proxy.session().generation != generation {
+                if self.proxy.session_snapshot().generation != generation {
                     return Ok(());
                 }
                 tracing::info!(
@@ -244,6 +247,7 @@ impl DesktopRuntime {
         let drained = self.endpoint.drain(local_api_deadline).await;
         tracing::info!("Shutdown: stopping protection");
         let stopped = self.stop_verifier(preserve_session, false);
+        self.usage_writer.drain(local_api_deadline).await;
         self.web_ui.stop().await;
         // After the listener closes, a teardown error cannot refuse shutdown.
         let result = restored.and(drained).and(stopped.map(|_| ()));

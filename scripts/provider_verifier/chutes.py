@@ -10,9 +10,6 @@ import hmac
 import json
 import secrets
 import time
-from collections.abc import Callable
-from concurrent.futures import Future
-from threading import Thread
 from typing import Any
 
 import jwt
@@ -23,6 +20,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from .common import (
+    VERIFIER_EXIT_MARGIN_SECONDS,
     ResponseTooLarge,
     emit,
     evidence_bundle,
@@ -34,9 +32,11 @@ from .common import (
     read_bounded_body,
     request_timeout_seconds,
     response_content_type,
+    run_optional_io,
     sha256_base64_key,
     tdx_debug_enabled,
     tdx_session_material,
+    verify_tdx_quote,
 )
 
 NRAS_ORIGIN = "https://nras.attestation.nvidia.com"
@@ -49,7 +49,6 @@ NRAS_GPU_CONCURRENCY = 8
 MAX_MEASUREMENTS_BYTES = 1024 * 1024
 MAX_EVIDENCE_BYTES = 40 * 1024 * 1024
 MAX_PUBLIC_KEYS_BYTES = 40 * 1024 * 1024
-VERIFIER_EXIT_MARGIN_SECONDS = 2
 
 
 def chutes_headers(api_key: str, basic_auth: bool = False) -> dict[str, str]:
@@ -376,22 +375,6 @@ def chutes_verify_gpu(
     return result
 
 
-async def _run_gpu_io[T](operation: Callable[[], T]) -> T:
-    # The default executor joins its threads on asyncio.run() shutdown. A stalled
-    # supplemental request must allow the verifier process to exit on time.
-    future: Future[T] = Future()
-
-    def run() -> None:
-        if future.set_running_or_notify_cancel():
-            try:
-                future.set_result(operation())
-            except Exception as exc:
-                future.set_exception(exc)
-
-    Thread(target=run, daemon=True).start()
-    return await asyncio.wrap_future(future)
-
-
 async def chutes_apply_gpu_checks(
     jobs: list[tuple[dict[str, Any], list[Any], str]], verifier_deadline: float
 ) -> None:
@@ -403,13 +386,13 @@ async def chutes_apply_gpu_checks(
     try:
         async with asyncio.timeout_at(deadline):
             async with asyncio.timeout(NRAS_JWKS_TIMEOUT_SECONDS):
-                signing_keys = await _run_gpu_io(chutes_fetch_nras_keys)
+                signing_keys = await run_optional_io(chutes_fetch_nras_keys)
 
             slots = asyncio.Semaphore(NRAS_GPU_CONCURRENCY)
 
             async def check(instance: dict[str, Any], evidence: list[Any], nonce: str) -> None:
                 async with slots:
-                    instance["gpu"] = await _run_gpu_io(
+                    instance["gpu"] = await run_optional_io(
                         lambda: chutes_verify_gpu(evidence, nonce, signing_keys)
                     )
 
@@ -424,8 +407,6 @@ async def chutes_verify_instance(
     e2e_pubkey: str,
     measurements: list[dict[str, Any]],
 ) -> tuple[dict[str, Any], str, list[dict[str, Any]] | None]:
-    import dcap_qvl
-
     instance_id = evidence.get("instance_id")
     quote_b64 = evidence.get("quote")
     if not instance_id or not quote_b64:
@@ -439,7 +420,7 @@ async def chutes_verify_instance(
     if chutes_debug_enabled(quote_bytes):
         raise ValueError("Chutes TDX quote has debug mode enabled")
 
-    verified_report = await dcap_qvl.get_collateral_and_verify(quote_bytes)
+    verified_report = await verify_tdx_quote(quote_bytes)
     dcap_result = json.loads(verified_report.to_json())
     # TCB freshness is recorded, not gated: a stale TCB surfaces as a refuted
     # tcb_up_to_date claim in the session layer rather than failing the instance.

@@ -1,12 +1,12 @@
 import { signal, View } from "nsh";
 import type { JSX } from "nsh";
 import { api, applyState, isWeb, notify, state } from "../session";
-import { Button, Card, Field } from "../ui";
+import { Button, SheetContent, Field } from "../ui";
 import { DEFAULT_WEB_UI_CONFIG, WEB_UI_PASSWORD_MIN_LENGTH, type WebUiConfig, type WebUiStatus } from "../../shared/contracts";
 import { AuthoredError } from "../../shared/lib/error-message";
 import { listenerDraft, listenerPort, localAddressKind } from "../../shared/lib/local-api-config";
-import { Code, confirm, failure, List, Notice, operation, Row, Toggle } from "./controls";
-import { ListenerFields, listenerForm } from "./Listener";
+import { Code, confirm, failure, Notice, SectionTitle, operation, Row, Toggle } from "./controls";
+import { ListenerFields, listenerAddress, listenerChanged, listenerForm } from "./Listener";
 
 const WEB_UI_MIN_PORT = 1;
 
@@ -25,14 +25,14 @@ export function webUiSummary(status: WebUiStatus): string {
   if (!status.enabled) return "Off";
   if (!status.url) return status.error ?? "Starting…";
   const network = localAddressKind(status.listenAddress) !== "loopback";
-  return `${status.listenAddress}:${status.port} · ${network ? "Network access over unencrypted HTTP" : "This device only"}`;
+  return `${listenerAddress(status.listenAddress, status.port)} · ${network ? "Network access over unencrypted HTTP" : "This device only"}`;
 }
 
 /**
  * The service-hosted browser UI. Browsers never see the password; the
  * desktop app and the CLI manage it.
  */
-export function WebUi(): JSX.Element {
+export function WebUi(props: { onClose: () => void }): JSX.Element {
   const draft = listenerForm(() => webUiConfig(state().webUi));
   /** The saved password; `null` while only an earlier version's hash is kept. */
   const savedPassword = signal<string | null | undefined>(undefined);
@@ -70,7 +70,7 @@ export function WebUi(): JSX.Element {
     const configChanged = !sameConfig(config, webUiConfig(status));
     if (configChanged && networkAccess && !await confirm({
       title: "Allow network access?",
-      message: `Listen on ${current.listenAddress}:${port}? The web UI uses unencrypted HTTP, and a signed-in browser can change every setting and read the client key. Only use a trusted network, and never expose this port to the internet. An SSH tunnel or Tailscale is safer.`,
+      message: `Listen on ${listenerAddress(current.listenAddress, port)}? The web UI uses unencrypted HTTP, and a signed-in browser can change every setting and read the client key. Only use a trusted network, and never expose this port to the internet. An SSH tunnel or Tailscale is safer.`,
       confirmLabel: "Allow and Save",
       destructive: true,
     })) return;
@@ -85,11 +85,22 @@ export function WebUi(): JSX.Element {
       passwordDraft.set(undefined);
     }
     if (configChanged) await applyState(api.saveWebUi(config));
+    draft.set(listenerDraft(webUiConfig(state().webUi)));
     notify("Web UI settings saved");
   });
 
-  return <View>
-    <List>
+  const changed = () => listenerChanged(draft(), state().webUi) || draft().enabled !== state().webUi.enabled
+    || (passwordDraft() !== undefined && passwordDraft() !== (savedPassword() ?? ""));
+  return <SheetContent footer={
+    <>
+      <Button label="Use Default" disabled={saving.busy()} onPress={() => draft.set({ ...listenerDraft(DEFAULT_WEB_UI_CONFIG), enabled: draft().enabled })} />
+      <If when={changed() || saving.busy()} else={<Button label="Done" onPress={props.onClose} />}>
+        <Button label="Revert" disabled={busy()} onPress={() => { draft.set(listenerDraft(webUiConfig(state().webUi))); passwordDraft.set(undefined); saving.clear(); }} />
+        <Button label={saving.busy() ? "Saving…" : "Save"} variant="primary" loading={saving.busy()} disabled={busy()} onPress={() => void save()} />
+      </If>
+    </>
+  }>
+    <View>
       <Row title="Status" description={webUiSummary(state().webUi)}>
         <If when={!isWeb && Boolean(state().webUi.url)}>
           <Code text={state().webUi.url ?? ""} />
@@ -97,28 +108,20 @@ export function WebUi(): JSX.Element {
         </If>
       </Row>
       <Toggle title="Web UI" description="Takes effect when you save." checked={draft().enabled} disabled={saving.busy()} onToggle={() => draft.set({ ...draft(), enabled: !draft().enabled })} />
-    </List>
-    <View class="mt-4 gap-4">
-      <Card title="Listener">
-        <ListenerFields disabled={saving.busy()} value={draft()} access="are protected only by the web UI password" clientHostNote="Optional host shown in the web UI address. Does not change the listener." onChange={(next) => draft.set(next)} />
-      </Card>
-      <If when={!isWeb}>
-        <Card title="Password">
-          <Field disabled={busy()} label="Password" secret={!passwordShown()} value={password()} placeholder={savedPassword() === null ? "Hidden" : `At least ${WEB_UI_PASSWORD_MIN_LENGTH} characters`} onChange={(next) => passwordDraft.set(next)} />
-          <View class="mt-2 flex-row flex-wrap justify-end gap-2">
-            <Button label={passwordShown() ? "Hide" : "Show"} disabled={!password()} onPress={() => passwordShown.set(!passwordShown())} />
-            <Button label="Copy" disabled={!password() || passwordOps.busy()} onPress={() => void copyPassword()} />
-            <Button label="Generate New Password" variant="danger" disabled={busy()} onPress={() => void generate()} />
-          </View>
-          <Notice text={passwordOps.error()} />
-        </Card>
-      </If>
     </View>
+    <SectionTitle title="Listener" />
+    <ListenerFields disabled={saving.busy()} value={draft()} access="are protected only by the web UI password" clientHostNote="Optional host shown in the web UI address. Does not change the listener." onChange={(next) => draft.set(next)} />
+    <If when={!isWeb}>
+      <View class="mt-5">
+        <Field disabled={busy()} label="Password" secret={!passwordShown()} value={password()} placeholder={savedPassword() === null ? "Hidden" : `At least ${WEB_UI_PASSWORD_MIN_LENGTH} characters`} onChange={(next) => passwordDraft.set(next)} />
+        <View class="mt-2 flex-row flex-wrap justify-end gap-2">
+          <Button label={passwordShown() ? "Hide" : "Show"} disabled={!password()} onPress={() => passwordShown.set(!passwordShown())} />
+          <Button label="Copy" disabled={!password() || passwordOps.busy()} onPress={() => void copyPassword()} />
+          <Button label="Generate New Password" variant="danger" disabled={busy()} onPress={() => void generate()} />
+        </View>
+        <Notice text={passwordOps.error()} />
+      </View>
+    </If>
     <Notice text={saving.error()} />
-    <View class="mt-3 flex-row flex-wrap justify-end gap-2">
-      <Button label="Use Default" disabled={saving.busy()} onPress={() => draft.set({ ...listenerDraft(DEFAULT_WEB_UI_CONFIG), enabled: draft().enabled })} />
-      <Button label="Revert" disabled={busy()} onPress={() => { draft.set(listenerDraft(webUiConfig(state().webUi))); passwordDraft.set(undefined); }} />
-      <Button label={saving.busy() ? "Saving…" : "Save"} variant="primary" loading={saving.busy()} disabled={busy()} onPress={() => void save()} />
-    </View>
-  </View>;
+  </SheetContent>;
 }

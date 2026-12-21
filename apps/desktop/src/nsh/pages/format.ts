@@ -26,14 +26,14 @@ export function formatAudioDuration(totalSeconds: number): string {
   return `${hours.toLocaleString()}h ${String(minutes).padStart(2, "0")}m ${remainder}s`;
 }
 
-export function isStreamCancelled(activity: RequestActivity): boolean {
-  return activity.leftDevice && activity.verified === null && Boolean(activity.receiptId)
+export function isRequestCancelled(activity: RequestActivity): boolean {
+  return activity.leftDevice && activity.verified === null
     && activity.responseInterruption === "clientCancelled";
 }
 
 export function outcomeOf(activity: RequestActivity): { label: string; tone: Tone } {
   if (!activity.leftDevice) return { label: "Blocked locally", tone: "neutral" };
-  if (isStreamCancelled(activity)) return { label: "Cancelled", tone: "neutral" };
+  if (isRequestCancelled(activity)) return { label: "Cancelled", tone: "neutral" };
   if (activity.verified === false) return { label: "Verification failed", tone: "danger" };
   if (activity.status < 200 || activity.status >= 300) return { label: "Upstream failed", tone: "danger" };
   if (activity.verified === true) return { label: "Protected", tone: "success" };

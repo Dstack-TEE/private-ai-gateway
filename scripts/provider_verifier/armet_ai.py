@@ -42,6 +42,7 @@ from .common import (
     tdx_debug_enabled,
     verified_nras_gpu_claims,
     verifier_id_for,
+    verify_tdx_quote,
 )
 
 PROVIDER = "armet-ai"
@@ -178,9 +179,7 @@ def fetch_report(
 
 async def verify_quote(quote_bytes: bytes) -> dict[str, Any]:
     """Verify a TDX quote to Intel's root with dcap-qvl; returns the report JSON."""
-    import dcap_qvl
-
-    verified = await dcap_qvl.get_collateral_and_verify(quote_bytes)
+    verified = await verify_tdx_quote(quote_bytes)
     return json.loads(verified.to_json())
 
 
@@ -189,7 +188,7 @@ def check_gpu_attestation(gpu_text: str) -> Any:
     from secretvm.verify import check_nvidia_gpu_attestation
 
     with contextlib.redirect_stdout(sys.stderr):
-        return check_nvidia_gpu_attestation(gpu_text)
+        return check_nvidia_gpu_attestation(gpu_text, claims_version="3.0")
 
 
 # --------------------------------------------------------------------------

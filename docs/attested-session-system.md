@@ -196,7 +196,10 @@ re-derive the same id after fresh verification. Chutes lists only instances in
 the current cached event.
 
 Pins apply to the routed channel. Use `?model=<public-alias>` to survey that
-model's channels, using the same alias mapping as requests. Without middleware,
+model's channels, using the same alias mapping as requests. With middleware, a
+name no upstream is configured with is resolved through the `alias_target` of
+the control-plane catalog this host serves; if that catalog cannot be read, the
+request returns `502`. Without middleware,
 only the default first route is listed; with middleware, all configured routes
 serving the model are listed and pin-mismatched candidates are skipped. A broad
 list can contain sessions that a particular request will not route to.
@@ -304,7 +307,7 @@ provider's verification page states which claims its adapter asserts and why:
   conditions the claim follows from the boot-time attestation of every GPU in
   per-GPU confidential-computing mode, or from `num_gpus` 0.
 - **Tinfoil**, as `verifier_derived`, with a caveat. The gateway checks that
-  the router release is signed by `tinfoilsh/confidential-model-router` and
+  the `tinfoilsh/confidential-model-router` release or registry config is verified and
   that its measured config attaches no GPU and leaves debug off. The model
   enclaves behind the router rest on the signed router code, which forwards
   only to enclaves it verifies against pinned Tinfoil releases; those enclaves
@@ -322,7 +325,7 @@ stay in `extra`.
 | Provider | Why `no_unattested_accelerators` is `unknown` |
 | --- | --- |
 | Phala direct | Unknown only when the attested `vm_config` passes in NVSwitches, leaves hotplug on, or the GPUs run in Protected PCIe mode. |
-| [Tinfoil](providers/tinfoil/verification.md#accelerators) | Unknown only when the release is not signed by the router repository, the router config attaches a GPU or may turn debug on, or those facts could not be read. |
+| [Tinfoil](providers/tinfoil/verification.md#accelerators) | Unknown for other repositories or registry projects, unavailable config facts, GPU attachment or possible debug mode. |
 | [Chutes](providers/chutes/verification.md#accelerators) | Never asserted. The chute pod, whose image only Chutes can vouch for, assembles the GPU evidence; the VM has no boot-time GPU gate and keeps PCI hotplug on. 8×H200 is refuted instead. |
 | [SecretAI](providers/secret-ai/verification.md) | No attested device count (the SEV-SNP launch measurement does not cover PCI devices) and no measured boot-time GPU gate. |
 | [ArmetAI](providers/armet-ai/verification.md) | The TD binds GPU and NVSwitch evidence into `report_data`, but the gateway verifies only the GPU half and does not check the Protected PCIe topology or mode. |

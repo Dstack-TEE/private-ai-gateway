@@ -1,5 +1,58 @@
 use super::*;
 
+#[cfg(unix)]
+#[test]
+fn helper_words_in_a_refused_path_do_not_trigger_reprojection() {
+    let sandbox = sandbox("outdated credential helper");
+    let agent = Agent::ClaudeCode;
+    assert!(connect(&sandbox).authorized);
+    let path = agent.config_path(&sandbox.home, &ToolEnvironment::Disabled);
+    let target = path.with_extension("original");
+    fs::rename(&path, &target).unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+
+    let projector = &sandbox.projector;
+    assert!(projector.reconcile(Some(&catalog())).unwrap().is_empty());
+    assert!(projector.authorized_tokens(None).unwrap().is_empty());
+    let store = projector.load_store().unwrap();
+    assert!(store[agent.id()]
+        .attention
+        .as_deref()
+        .unwrap()
+        .contains("symlinked"));
+}
+
+#[test]
+fn helper_repair_refreshes_access_and_later_edits_and_revocation_withdraw_it() {
+    let mut sandbox = sandbox("helper-repair-access");
+    let agent = Agent::ClaudeCode;
+    assert!(connect(&sandbox).authorized);
+    sandbox.projector.helper_exe = sandbox.home.join("new").join(helper_binary_name());
+    let projector = &sandbox.projector;
+    write_executable(&projector.helper_exe, "helper");
+    let catalog = catalog();
+    let refresh = || projector.authorized_tokens(Some(&catalog)).unwrap();
+    assert!(refresh().is_empty());
+    assert!(projector.reconcile(Some(&catalog)).unwrap().is_empty());
+    let token = projector.tokens.read(agent.id()).unwrap().unwrap();
+    assert_eq!(refresh().agent_for(&token), Some(agent.id()));
+
+    let path = agent.config_path(&sandbox.home, &ToolEnvironment::Disabled);
+    let repaired = fs::read_to_string(&path).unwrap();
+    write(&path, "{}");
+    assert!(refresh().is_empty());
+    write(&path, &repaired);
+    assert_eq!(refresh().agent_for(&token), Some(agent.id()));
+    projector.tokens.revoke(agent.id()).unwrap();
+    assert!(refresh().is_empty());
+
+    sandbox.projector.helper_exe = sandbox.home.join("next").join(helper_binary_name());
+    let projector = &sandbox.projector;
+    write_executable(&projector.helper_exe, "helper");
+    assert!(projector.reconcile(Some(&catalog)).unwrap().is_empty());
+    assert!(projector.tokens.read(agent.id()).unwrap().is_none());
+}
+
 #[test]
 fn interrupted_two_file_connection_restores_from_the_persisted_journal() {
     let sandbox = sandbox("selection-crash");
@@ -518,10 +571,7 @@ fn recorded_paths_restore_original_files_after_location_changes() {
         let foreign = agent.config_path(&sandbox.projector.home, &ToolEnvironment::Disabled);
         write(&foreign, &projected);
         let (statuses, tokens) = sandbox.projector.scan(None).unwrap();
-        let status = statuses
-            .iter()
-            .find(|status| status.id == agent.id())
-            .unwrap();
+        let status = agent_status(&statuses, agent);
         assert!(status.recorded && !status.connected && !status.authorized && tokens.is_empty());
         assert!(status
             .attention
@@ -930,12 +980,10 @@ fn claude_stop_restores_an_edited_owned_model_picker_and_start_regenerates_it() 
     assert!(agent_status(&statuses, agent).authorized);
 }
 
-#[test]
-fn dsh_disconnect_removes_an_appended_entry_with_only_its_model_edited() {
-    let sandbox = sandbox("dsh-disconnect-edited-model");
-    let catalog = catalog();
+fn dsh_with_edited_model(case: &str, catalog: &Catalog) -> (Sandbox, EntryKey) {
+    let sandbox = sandbox(case);
     let agent = Agent::Dsh;
-    assert!(apply_connect(&sandbox, agent, &catalog, &claude_options()).authorized);
+    assert!(apply_connect(&sandbox, agent, catalog, &claude_options()).authorized);
     let path = agent.config_path(&sandbox.home, &ToolEnvironment::Disabled);
     let config = doc(&sandbox, agent);
     let entry = EntryKey::id("agent-default-model");
@@ -946,26 +994,22 @@ fn dsh_disconnect_removes_an_appended_entry_with_only_its_model_edited() {
         .set_str(&["config", "model"], "phala/qwen")
         .unwrap();
     write(&path, &config.render().unwrap());
+    (sandbox, entry)
+}
+
+#[test]
+fn dsh_disconnect_removes_an_appended_entry_with_only_its_model_edited() {
+    let (sandbox, entry) = dsh_with_edited_model("dsh-disconnect-edited-model", &catalog());
+    let agent = Agent::Dsh;
     disconnect(&sandbox, agent);
     assert!(doc(&sandbox, agent).entry(&entry).unwrap().is_none());
 }
 
 #[test]
 fn dsh_stop_removes_an_appended_entry_with_only_its_model_edited_and_start_reprojects() {
-    let sandbox = sandbox("dsh-stop-edited-model");
     let catalog = catalog();
+    let (sandbox, entry) = dsh_with_edited_model("dsh-stop-edited-model", &catalog);
     let agent = Agent::Dsh;
-    assert!(apply_connect(&sandbox, agent, &catalog, &claude_options()).authorized);
-    let path = agent.config_path(&sandbox.home, &ToolEnvironment::Disabled);
-    let config = doc(&sandbox, agent);
-    let entry = EntryKey::id("agent-default-model");
-    config
-        .entry(&entry)
-        .unwrap()
-        .unwrap()
-        .set_str(&["config", "model"], "phala/qwen")
-        .unwrap();
-    write(&path, &config.render().unwrap());
     assert!(sandbox.projector.reconcile(None).unwrap().is_empty());
     let stopped = doc(&sandbox, agent);
     let failures = sandbox.projector.reconcile(Some(&catalog)).unwrap();
@@ -1061,40 +1105,35 @@ fn uninstall_purges_pap_provider_fields_but_disconnect_retains_them() {
         Agent::OpenClaw,
         Agent::OhMyPi,
     ] {
-        let mut normal = sandbox(&format!("normal-provider-retention-{}", agent.id()));
-        let config = agent.config_path(&normal.home, &ToolEnvironment::Disabled);
-        write(
-            &config,
-            match agent {
-                Agent::Codex => "model = 'native'\n",
-                Agent::OpenCode => "{\"model\":\"other/native\"}",
-                Agent::Pi => "{}",
-                Agent::Hermes => "model:\n  provider: other\n  default: native\n",
-                Agent::OpenClaw => {
-                    "{\"agents\":{\"defaults\":{\"model\":{\"primary\":\"other/native\"}}}}"
-                }
-                Agent::OhMyPi => "theme: dark\n",
-                _ => unreachable!(),
-            },
-        );
-        if agent == Agent::OpenClaw {
-            normal.projector.helper_exe = normal
-                .projector
-                .data_dir
-                .join("helpers")
-                .join(helper_binary_name());
-        }
-        assert!(apply_connect(&normal, agent, &catalog, &claude_options()).authorized);
-        let roots: Vec<_> = normal
-            .projector
-            .load_store()
-            .unwrap()
-            .get(agent.id())
-            .unwrap()
-            .fields
-            .iter()
-            .filter_map(|field| provider_namespace(&field.path).map(|path| path.to_vec()))
-            .collect();
+        let connected = |case: &str| {
+            let mut sandbox = sandbox(&format!("{case}-{}", agent.id()));
+            let config = agent.config_path(&sandbox.home, &ToolEnvironment::Disabled);
+            write(
+                &config,
+                match agent {
+                    Agent::Codex => "model = 'native'\n",
+                    Agent::OpenCode => "{\"model\":\"other/native\"}",
+                    Agent::Pi => "{}",
+                    Agent::Hermes => "model:\n  provider: other\n  default: native\n",
+                    Agent::OpenClaw => {
+                        "{\"agents\":{\"defaults\":{\"model\":{\"primary\":\"other/native\"}}}}"
+                    }
+                    Agent::OhMyPi => "theme: dark\n",
+                    _ => unreachable!(),
+                },
+            );
+            if agent == Agent::OpenClaw {
+                sandbox.projector.helper_exe = sandbox
+                    .projector
+                    .data_dir
+                    .join("helpers")
+                    .join(helper_binary_name());
+            }
+            assert!(apply_connect(&sandbox, agent, &catalog, &claude_options()).authorized);
+            sandbox
+        };
+        let normal = connected("normal-provider-retention");
+        let roots = provider_roots(&normal.projector.load_store().unwrap()[agent.id()]);
         assert!(!roots.is_empty(), "{} has no provider journal", agent.id());
         disconnect(&normal, agent);
         let restored = doc(&normal, agent);
@@ -1102,32 +1141,9 @@ fn uninstall_purges_pap_provider_fields_but_disconnect_retains_them() {
             assert!(restored.contains(&refs(root)), "{}", agent.id());
         }
 
-        let mut uninstall = sandbox(&format!("uninstall-provider-purge-{}", agent.id()));
-        let config = agent.config_path(&uninstall.home, &ToolEnvironment::Disabled);
-        write(
-            &config,
-            match agent {
-                Agent::Codex => "model = 'native'\n",
-                Agent::OpenCode => "{\"model\":\"other/native\"}",
-                Agent::Pi => "{}",
-                Agent::Hermes => "model:\n  provider: other\n  default: native\n",
-                Agent::OpenClaw => {
-                    "{\"agents\":{\"defaults\":{\"model\":{\"primary\":\"other/native\"}}}}"
-                }
-                Agent::OhMyPi => "theme: dark\n",
-                _ => unreachable!(),
-            },
-        );
-        if agent == Agent::OpenClaw {
-            uninstall.projector.helper_exe = uninstall
-                .projector
-                .data_dir
-                .join("helpers")
-                .join(helper_binary_name());
-        }
-        assert!(apply_connect(&uninstall, agent, &catalog, &claude_options()).authorized);
+        let uninstall = connected("uninstall-provider-purge");
         uninstall.projector.mark_uninstall().unwrap();
-        uninstall.projector.reconcile(None).unwrap();
+        assert!(uninstall.projector.reconcile(None).unwrap().is_empty());
         let restored = doc(&uninstall, agent);
         for root in &roots {
             assert!(!restored.contains(&refs(root)), "{}", agent.id());
@@ -1138,33 +1154,10 @@ fn uninstall_purges_pap_provider_fields_but_disconnect_retains_them() {
             .unwrap()
             .contains_key(agent.id()));
 
-        let mut offline = sandbox(&format!("uninstall-disconnected-{}", agent.id()));
-        let config = agent.config_path(&offline.home, &ToolEnvironment::Disabled);
-        write(
-            &config,
-            match agent {
-                Agent::Codex => "model = 'native'\n",
-                Agent::OpenCode => "{\"model\":\"other/native\"}",
-                Agent::Pi => "{}",
-                Agent::Hermes => "model:\n  provider: other\n  default: native\n",
-                Agent::OpenClaw => {
-                    "{\"agents\":{\"defaults\":{\"model\":{\"primary\":\"other/native\"}}}}"
-                }
-                Agent::OhMyPi => "theme: dark\n",
-                _ => unreachable!(),
-            },
-        );
-        if agent == Agent::OpenClaw {
-            offline.projector.helper_exe = offline
-                .projector
-                .data_dir
-                .join("helpers")
-                .join(helper_binary_name());
-        }
-        assert!(apply_connect(&offline, agent, &catalog, &claude_options()).authorized);
+        let offline = connected("uninstall-disconnected");
         disconnect(&offline, agent);
         offline.projector.mark_uninstall().unwrap();
-        offline.projector.reconcile(None).unwrap();
+        assert!(offline.projector.reconcile(None).unwrap().is_empty());
         assert!(!offline
             .projector
             .load_store()

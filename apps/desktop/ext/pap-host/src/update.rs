@@ -505,11 +505,13 @@ fn install(_target: &str, bytes: &[u8], _restart: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use minisign::{KeyAlgorithm, KeyPair};
+
     #[test]
     fn restored_update_requires_matching_platform_channel_and_verified_package() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("updates");
-        let keys = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+        let keys = KeyPair::generate_unencrypted_keypair(KeyAlgorithm::Ed25519).unwrap();
         let key = STANDARD.encode(keys.pk.to_box().unwrap().to_string());
         let package = b"verified installer";
         let signature = minisign::sign(
@@ -543,7 +545,7 @@ mod tests {
 
     #[test]
     fn only_verified_bytes_for_the_announced_release_are_accepted() {
-        let keys = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+        let keys = KeyPair::generate_unencrypted_keypair(KeyAlgorithm::Ed25519).unwrap();
         let key = STANDARD.encode(keys.pk.to_box().unwrap().to_string());
         let package = b"test installer";
         let sign = |comment: &str| {

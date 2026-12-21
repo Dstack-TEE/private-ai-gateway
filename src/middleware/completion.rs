@@ -82,6 +82,9 @@ pub struct CompletionInput {
     pub tee_only: bool,
     /// A sealed OHTTP request, recorded as seen by the pre-consult.
     pub seen_request: Option<SeenRequest>,
+    /// Set when a relay that holds the API key pays for the request (OHTTP
+    /// E2EE §5): failures are reported to it as they are recorded.
+    pub relay: Option<super::Relay>,
 }
 
 /// What response finalization needs to answer a request the gateway itself
@@ -158,6 +161,7 @@ async fn run_inner(
         stream,
         tee_only,
         seen_request,
+        relay,
     } = input;
 
     // Capture the caller's optional sub-partition before bridges or allowlists
@@ -320,6 +324,7 @@ async fn run_inner(
         attempt_delivery: None,
         images: None,
         audio: None,
+        relay,
     };
 
     // Denial (also the fail-closed control-unavailable path: allow=false, 503).
@@ -810,6 +815,9 @@ async fn run_inner(
                 // while retaining the upstream usage for billing.
                 let failed_response = echo.is_some()
                     && transformed.get("status").and_then(Value::as_str) == Some("failed");
+                if failed_response {
+                    meter.report_relay_failure(surface, 502, ErrorClass::UpstreamResponseFailed);
+                }
                 meter.success(
                     if failed_response {
                         502
@@ -1097,6 +1105,7 @@ pub(super) struct Meter {
     /// Present only between arming the forward and reporting its outcome.
     armed: Option<MiddlewareReceiptJournal>,
     pub(super) attempt_delivery: Option<JoinHandle<()>>,
+    relay: Option<super::Relay>,
 }
 
 impl Meter {
@@ -1469,6 +1478,16 @@ impl Meter {
         self.armed = None;
     }
 
+    /// Tell the paying relay that a successful response carries a failure.
+    fn report_relay_failure(&self, surface: Surface, status: u16, class: ErrorClass) {
+        if let Some(relay) = &self.relay {
+            relay.report_error(
+                errors::error_type(surface, status),
+                serde_json::json!(class),
+            );
+        }
+    }
+
     /// Hand accounting to the response owner; the pending-forward guard stands down.
     fn into_stream_report(
         mut self,
@@ -1508,6 +1527,7 @@ impl Meter {
             prefix_hash: self.prefix_hash.clone(),
             session_kind: self.session_kind,
             started: self.started,
+            relay: self.relay.clone(),
         }
     }
 

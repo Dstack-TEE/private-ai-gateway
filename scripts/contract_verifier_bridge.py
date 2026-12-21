@@ -74,33 +74,38 @@ def _require_param(cls, name: str, param: str, failures: list[str], ctx: str):
 def check() -> list[str]:
     failures: list[str] = []
 
-    # --- chutes: bridge uses dcap_qvl directly (HTTP evidence + online verify) ---
+    # --- DCAP: TDX admission, session projection and verified claims ---
     try:
         dcap_qvl = importlib.import_module("dcap_qvl")
-        _require_callable(dcap_qvl, "get_collateral_and_verify", failures, "chutes/dcap_qvl",
+        _require_callable(dcap_qvl, "get_collateral_and_verify", failures, "dcap_qvl",
                           coroutine=True)
+        for name in ("parse", "cert_chain_pem_bytes"):
+            _require_callable(dcap_qvl.Quote, name, failures, "dcap_qvl.Quote")
+        for name in ("TdReport10", "TdReport15"):
+            _get_attr(dcap_qvl, name, failures, "dcap_qvl")
+        _require_callable(dcap_qvl.VerifiedReport, "to_json", failures, "dcap_qvl.VerifiedReport")
+        for name in ("status", "advisory_ids"):
+            _get_attr(dcap_qvl.VerifiedReport, name, failures, "dcap_qvl.VerifiedReport")
     except Exception as exc:  # noqa: BLE001
-        failures.append(f"chutes: cannot import dcap_qvl ({exc})")
+        failures.append(f"dcap_qvl: {exc}")
 
-    # --- tinfoil: bridge uses the official tinfoil SDK (SecureClient + document) ---
+    # --- tinfoil: nonce-bound document and verified facts ---
     try:
-        tinfoil_mod = importlib.import_module("tinfoil")
-        sc = _get_attr(tinfoil_mod, "SecureClient", failures, "tinfoil/SecureClient")
-        if sc is not None:
-            _require_callable(sc, "verify", failures, "tinfoil/SecureClient")
-            _require_callable(sc, "get_verification_document", failures, "tinfoil/SecureClient")
-        vd = _get_attr(tinfoil_mod, "VerificationDocument", failures, "tinfoil/VerificationDocument")
-        if vd is not None:
-            import dataclasses
-
-            field_names = (
-                {f.name for f in dataclasses.fields(vd)}
-                if dataclasses.is_dataclass(vd)
-                else set(dir(vd))
-            )
-            for needed in ("security_verified", "tls_public_key", "steps"):
-                if needed not in field_names:
-                    failures.append(f"tinfoil/VerificationDocument: missing `{needed}`")
+        sdk = importlib.import_module("tinfoil")
+        _require_callable(sdk, "EitherPin", failures, "tinfoil")
+        client = _get_attr(sdk, "EnclaveHTTPClient", failures, "tinfoil")
+        if client is not None:
+            _require_param(client, "__init__", "fetch_attestation", failures, "EnclaveHTTPClient")
+            _require_callable(client, "ensure_verified", failures, "EnclaveHTTPClient")
+        verifier = importlib.import_module("tinfoil.verifier")
+        facts = _get_attr(verifier, "VerifiedFacts", failures, "tinfoil.verifier")
+        if facts is not None:
+            for field in (
+                "config", "config_repo", "code_digest", "code_tag",
+                "tls_public_key_fp", "hpke_public_key", "freshness_expires_at",
+            ):
+                _get_attr(facts, field, failures, "VerifiedFacts")
+            _require_callable(facts, "to_dict", failures, "VerifiedFacts")
     except Exception as exc:  # noqa: BLE001
         failures.append(f"tinfoil: cannot import tinfoil SDK ({exc})")
 

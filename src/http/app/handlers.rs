@@ -36,6 +36,7 @@ use super::error_responses::{
     internal_error_response, unknown_downstream_host_response, unsupported_e2ee_response,
     upstream_config_error_response,
 };
+use super::ohttp::SealedRequest;
 use super::rejected_body::discard_before_reply;
 use super::util::{
     e2ee_request_parts, enforce_admin, enforce_owner, extract_bearer, force_tee_true,
@@ -44,11 +45,10 @@ use super::util::{
 use super::{AppState, RequestId};
 use crate::middleware::errors::Surface;
 use crate::middleware::request_transform::Endpoint;
-use crate::middleware::{hash_api_key, CompletionInput, SeenRequest};
+use crate::middleware::{hash_api_key, CompletionInput, Middleware};
 
-/// A sealed request the OHTTP gateway left for the pre-consult to record as
-/// seen, if any.
-type SeenExtension = Option<Extension<SeenRequest>>;
+/// What the OHTTP gateway left on a request it decrypted, if any.
+type SealedExtension = Option<Extension<SealedRequest>>;
 
 #[derive(Deserialize)]
 pub(super) struct AttestationQuery {
@@ -225,6 +225,49 @@ pub(super) async fn embeddings_models(
         .await
 }
 
+// Provider catalog. Only meaningful in the control-plane middleware topology.
+pub(super) async fn providers(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response {
+    relay_catalog(&state, &headers, "/v1/providers", query).await
+}
+
+// Catalog of zero-data-retention endpoints. Only meaningful in the
+// control-plane middleware topology.
+pub(super) async fn zdr_endpoints(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response {
+    relay_catalog(&state, &headers, "/v1/endpoints/zdr", query).await
+}
+
+/// Relay a catalog the control plane owns, as the model catalogs are relayed:
+/// with the caller's key hash, and `tee=true` forced on a TEE-only host.
+async fn relay_catalog(
+    state: &AppState,
+    headers: &HeaderMap,
+    path: &str,
+    query: Option<String>,
+) -> Response {
+    let Some(middleware) = state.middleware.clone() else {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "this catalog is not available in direct-upstream mode",
+        );
+    };
+    let query = tee_only_catalog_query(state, headers, query);
+    middleware
+        .handle_catalog(
+            &catalog_path(path, query),
+            caller_key_hash(headers).as_deref(),
+        )
+        .await
+}
+
 // Usage is owned by the control plane and is relayed for the caller's key.
 // Only meaningful in the control-plane middleware topology.
 pub(super) async fn usage(
@@ -308,12 +351,15 @@ pub(super) async fn attestation_report(
     Query(q): Query<AttestationQuery>,
 ) -> Response {
     let domain = request_host_domain(&headers);
-    let model = q.model.as_deref().filter(|m| !m.is_empty());
-    if let Some(model) = model {
-        if let Err(response) = legacy_report_serves_model(&state, &headers, model).await {
-            return response;
-        }
-    }
+    // The id upstreams are configured under; a requested alias resolves to it.
+    let served_model = match q.model.as_deref().filter(|m| !m.is_empty()) {
+        Some(model) => match legacy_report_served_model(&state, &headers, model).await {
+            Ok(served) => Some(served),
+            Err(response) => return response,
+        },
+        None => None,
+    };
+    let model = served_model.as_deref();
 
     // Resolve the configured upstream serving `model`.
     let target = model.and_then(|m| {
@@ -394,11 +440,12 @@ pub(super) async fn attestation_report(
 /// A model-scoped legacy report reads as "this model runs in a TEE", so it
 /// answers only on a TEE-only host whose catalog (the one `/v1/models` serves
 /// there) lists `model`. Anything else is a 404; a catalog failure is an error.
-async fn legacy_report_serves_model(
+/// Returns the id `model` is served under, which differs when it is an alias.
+async fn legacy_report_served_model(
     state: &AppState,
     headers: &HeaderMap,
     model: &str,
-) -> Result<(), Response> {
+) -> Result<String, Response> {
     if !is_tee_only_request(state, headers) {
         return Err(error_response(
             StatusCode::NOT_FOUND,
@@ -406,28 +453,36 @@ async fn legacy_report_serves_model(
             "model attestation is only available on a TEE-only host",
         ));
     }
-    let listed = match state.middleware.as_deref() {
-        Some(middleware) => {
-            let path = catalog_path("/v1/models", tee_only_catalog_query(state, headers, None));
-            middleware
-                .catalog_lists_model(&path, caller_key_hash(headers).as_deref(), model)
-                .await?
-        }
+    let served = match state.middleware.as_deref() {
+        Some(middleware) => catalog_served_model(state, middleware, headers, model).await?,
         None => state
             .service
             .tee_catalog_lists_model(model)
             .await
-            .map_err(internal_error_response)?,
+            .map_err(internal_error_response)?
+            .then(|| model.to_string()),
     };
-    if listed {
-        Ok(())
-    } else {
-        Err(error_response(
+    served.ok_or_else(|| {
+        error_response(
             StatusCode::NOT_FOUND,
             "not_found",
             format!("model {model} is not served on this host"),
-        ))
-    }
+        )
+    })
+}
+
+/// The id `model` is served under in the control-plane catalog this host's
+/// `/v1/models` answers with (see [`Middleware::catalog_served_model`]).
+async fn catalog_served_model(
+    state: &AppState,
+    middleware: &Middleware,
+    headers: &HeaderMap,
+    model: &str,
+) -> Result<Option<String>, Response> {
+    let path = catalog_path("/v1/models", tee_only_catalog_query(state, headers, None));
+    middleware
+        .catalog_served_model(&path, caller_key_hash(headers).as_deref(), model)
+        .await
 }
 
 /// The nonce a legacy report binds: the client's when supplied (and non-empty),
@@ -557,30 +612,39 @@ pub(super) fn report_with_legacy_attestation_fields(
 pub(super) async fn chat_completions(
     State(state): State<AppState>,
     Extension(RequestId(id)): Extension<RequestId>,
-    seen: SeenExtension,
+    sealed: SealedExtension,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    openai_completion_endpoint(state, id, seen, headers, body, CHAT_COMPLETIONS_PATH, false).await
+    openai_completion_endpoint(
+        state,
+        id,
+        sealed,
+        headers,
+        body,
+        CHAT_COMPLETIONS_PATH,
+        false,
+    )
+    .await
 }
 
 pub(super) async fn embeddings(
     State(state): State<AppState>,
     Extension(RequestId(id)): Extension<RequestId>,
-    seen: SeenExtension,
+    sealed: SealedExtension,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
     // OpenAI embeddings is buffered-only: any client-sent `stream:true`
     // is forced back to buffered so the receipt/E2EE pipeline runs the
     // single non-streaming response path.
-    openai_completion_endpoint(state, id, seen, headers, body, EMBEDDINGS_PATH, true).await
+    openai_completion_endpoint(state, id, sealed, headers, body, EMBEDDINGS_PATH, true).await
 }
 
 pub(super) async fn messages(
     State(state): State<AppState>,
     Extension(RequestId(id)): Extension<RequestId>,
-    seen: SeenExtension,
+    sealed: SealedExtension,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
@@ -596,13 +660,13 @@ pub(super) async fn messages(
             "E2EE v2 is not supported on /v1/messages",
         );
     }
-    openai_completion_endpoint(state, id, seen, headers, body, MESSAGES_PATH, false).await
+    openai_completion_endpoint(state, id, sealed, headers, body, MESSAGES_PATH, false).await
 }
 
 pub(super) async fn responses(
     State(state): State<AppState>,
     Extension(RequestId(id)): Extension<RequestId>,
-    seen: SeenExtension,
+    sealed: SealedExtension,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
@@ -619,13 +683,13 @@ pub(super) async fn responses(
             "E2EE v2 is not supported on /v1/responses",
         );
     }
-    openai_completion_endpoint(state, id, seen, headers, body, RESPONSES_PATH, false).await
+    openai_completion_endpoint(state, id, sealed, headers, body, RESPONSES_PATH, false).await
 }
 
 pub(super) async fn systemone(
     State(state): State<AppState>,
     Extension(RequestId(id)): Extension<RequestId>,
-    seen: SeenExtension,
+    sealed: SealedExtension,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
@@ -636,60 +700,68 @@ pub(super) async fn systemone(
             "E2EE v2 is not supported on /v1/systemone",
         );
     }
-    openai_completion_endpoint(state, id, seen, headers, body, SYSTEMONE_PATH, true).await
+    openai_completion_endpoint(state, id, sealed, headers, body, SYSTEMONE_PATH, true).await
 }
 
 pub(super) async fn rerank(
     State(state): State<AppState>,
     Extension(RequestId(id)): Extension<RequestId>,
-    seen: SeenExtension,
+    sealed: SealedExtension,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    buffered_native_endpoint(state, id, seen, headers, body, Endpoint::Rerank).await
+    buffered_native_endpoint(state, id, sealed, headers, body, Endpoint::Rerank).await
 }
 
 pub(super) async fn images_edits(
     State(state): State<AppState>,
     Extension(RequestId(id)): Extension<RequestId>,
-    seen: SeenExtension,
+    sealed: SealedExtension,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    buffered_native_endpoint(state, id, seen, headers, body, Endpoint::ImagesEdits).await
+    buffered_native_endpoint(state, id, sealed, headers, body, Endpoint::ImagesEdits).await
 }
 
 pub(super) async fn images_generations(
     State(state): State<AppState>,
     Extension(RequestId(id)): Extension<RequestId>,
-    seen: SeenExtension,
-    headers: HeaderMap,
-    body: Body,
-) -> Response {
-    buffered_native_endpoint(state, id, seen, headers, body, Endpoint::ImagesGenerations).await
-}
-
-pub(super) async fn audio_speech(
-    State(state): State<AppState>,
-    Extension(RequestId(id)): Extension<RequestId>,
-    seen: SeenExtension,
-    headers: HeaderMap,
-    body: Body,
-) -> Response {
-    buffered_native_endpoint(state, id, seen, headers, body, Endpoint::AudioSpeech).await
-}
-
-pub(super) async fn audio_transcriptions(
-    State(state): State<AppState>,
-    Extension(RequestId(id)): Extension<RequestId>,
-    seen: SeenExtension,
+    sealed: SealedExtension,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
     buffered_native_endpoint(
         state,
         id,
-        seen,
+        sealed,
+        headers,
+        body,
+        Endpoint::ImagesGenerations,
+    )
+    .await
+}
+
+pub(super) async fn audio_speech(
+    State(state): State<AppState>,
+    Extension(RequestId(id)): Extension<RequestId>,
+    sealed: SealedExtension,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    buffered_native_endpoint(state, id, sealed, headers, body, Endpoint::AudioSpeech).await
+}
+
+pub(super) async fn audio_transcriptions(
+    State(state): State<AppState>,
+    Extension(RequestId(id)): Extension<RequestId>,
+    sealed: SealedExtension,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    buffered_native_endpoint(
+        state,
+        id,
+        sealed,
         headers,
         body,
         Endpoint::AudioTranscriptions,
@@ -700,7 +772,7 @@ pub(super) async fn audio_transcriptions(
 async fn buffered_native_endpoint(
     state: AppState,
     request_id: String,
-    seen: SeenExtension,
+    sealed: SealedExtension,
     headers: HeaderMap,
     body: Body,
     endpoint: Endpoint,
@@ -807,7 +879,7 @@ async fn buffered_native_endpoint(
         endpoint,
         None,
         request_id,
-        seen,
+        sealed,
     ) {
         Ok(input) => input,
         Err(response) => return *response,
@@ -986,7 +1058,7 @@ fn body_too_large_response(
 pub(super) async fn openai_completion_endpoint(
     state: AppState,
     request_id: String,
-    seen: SeenExtension,
+    sealed: SealedExtension,
     headers: HeaderMap,
     body: Body,
     endpoint_path: &'static str,
@@ -1075,7 +1147,7 @@ pub(super) async fn openai_completion_endpoint(
         endpoint,
         e2ee,
         request_id,
-        seen,
+        sealed,
     ) {
         Ok(input) => input,
         Err(response) => return *response,
@@ -1154,8 +1226,31 @@ fn completion_input(
     endpoint: Endpoint,
     e2ee: Option<E2eeRequestContext>,
     request_id: String,
-    seen: SeenExtension,
+    sealed: SealedExtension,
 ) -> Result<CompletionInput, Box<Response>> {
+    // OHTTP E2EE §5.1: the relay's `E2EE-Model` names the model this
+    // endpoint routes and bills on.
+    let SealedRequest { seen, relay } = sealed.map(|Extension(sealed)| sealed).unwrap_or_default();
+    if let Some(relay) = &relay {
+        let model = parsed.get("model").and_then(Value::as_str);
+        if !model.is_some_and(|model| relay.declares_model(model)) {
+            return Err(Box::new(error_response(
+                StatusCode::BAD_REQUEST,
+                "e2ee_relay_header_mismatch",
+                match model {
+                    Some(_) => "E2EE-Model differs from the sealed request's model",
+                    None => "the sealed request has no model",
+                },
+            )));
+        }
+        // A speech response carries no usage; the service counts the input.
+        if endpoint == Endpoint::AudioSpeech {
+            if let Some(usage) = crate::middleware::speech::usage(&parsed) {
+                relay.record_request_usage(usage);
+            }
+        }
+    }
+
     if headers.contains_key("x-upstream-verification") {
         return Err(Box::new(error_response(
             StatusCode::BAD_REQUEST,
@@ -1211,7 +1306,8 @@ fn completion_input(
         user_model,
         stream: false,
         tee_only,
-        seen_request: seen.map(|Extension(seen)| seen),
+        seen_request: seen,
+        relay,
     })
 }
 
@@ -1267,11 +1363,11 @@ async fn dispatch_completion(
 pub(super) async fn completions(
     State(state): State<AppState>,
     Extension(RequestId(id)): Extension<RequestId>,
-    seen: SeenExtension,
+    sealed: SealedExtension,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    openai_completion_endpoint(state, id, seen, headers, body, COMPLETIONS_PATH, false).await
+    openai_completion_endpoint(state, id, sealed, headers, body, COMPLETIONS_PATH, false).await
 }
 
 /// Canonical ACI receipt — the §7.2 receipt document. `id` accepts the
@@ -1311,7 +1407,8 @@ pub(super) async fn aci_receipt(
 ///
 /// Sessions are per-TEE-channel, not per-model, so a `?model=` filter is
 /// resolved to the upstream(s) that serve that model (via the upstream config)
-/// and then matched on `upstream_name`.
+/// and then matched on `upstream_name`. A name no upstream is configured with
+/// may be a control-plane alias, so it is looked up in the catalog first.
 ///
 /// Intentionally unauthenticated (like [`attested_session`]): a session record
 /// is a transparency artifact carrying only verification material — upstream
@@ -1322,14 +1419,29 @@ pub(super) async fn aci_receipt(
 /// bytes. This keeps any larger/raw evidence payload off the broad listing.
 pub(super) async fn aci_list_sessions(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(q): Query<SessionListQuery>,
 ) -> Response {
+    let mut model = q.model;
+    if let (Some(name), Some(config), Some(middleware)) = (
+        model.as_deref(),
+        state.upstream_config.as_ref(),
+        state.middleware.as_deref(),
+    ) {
+        if !config.configures_model(name) {
+            match catalog_served_model(&state, middleware, &headers, name).await {
+                Ok(Some(served)) => model = Some(served),
+                Ok(None) => {}
+                Err(response) => return response,
+            }
+        }
+    }
     let requests = state
         .upstream_config
         .as_ref()
         .map(|config| {
             config.current_verification_requests(
-                q.model.as_deref(),
+                model.as_deref(),
                 q.upstream_name.as_deref(),
                 state.middleware.is_some(),
             )

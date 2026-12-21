@@ -1,6 +1,5 @@
-// The Usage page's date ranges and chart rows, as the React renderer's
-// `lib/usage-dates.ts` and `usage-chart.tsx` compute them, on plain `Date`s.
 import type { UsagePage } from "../../shared/contracts";
+import { formatDay } from "../../shared/lib/format";
 
 export const DATE_PRESETS = {
   "24h": "Today",
@@ -40,13 +39,11 @@ export function usageDateBounds(range: UsageRange, now = new Date()): { start?: 
   return { start, end, since: Math.floor(start.getTime() / 1000), until: Math.floor(addDays(end, 1).getTime() / 1000) };
 }
 
-const rangeDay = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" });
-
 export function usageDateLabel(range: UsageRange): string {
   if (range.preset !== "custom") return DATE_PRESETS[range.preset];
   const from = parseDay(range.from);
   const to = parseDay(range.to);
-  return from && to ? `${rangeDay.format(from)} – ${rangeDay.format(to)}` : "Custom range";
+  return from && to ? `${formatDay(from.getTime())} – ${formatDay(to.getTime())}` : "Custom range";
 }
 
 export type UsageMetric = "tokens" | "cost" | "requests";

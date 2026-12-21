@@ -1,4 +1,5 @@
 use super::*;
+use validation::Recovery;
 
 fn catalog_model_ids(agent: Agent, catalog: Option<&Catalog>) -> Vec<String> {
     if !matches!(
@@ -156,18 +157,18 @@ impl Projector {
     pub fn mark_uninstall(&self) -> Result<(), String> {
         lock::with_apply_lock(&self.data_dir, || {
             let mut store = self.load_store()?;
-            let mut changed = false;
-            for record in store.values_mut() {
-                if !record.purge_provider {
-                    record.purge_provider = true;
-                    changed = true;
-                }
-            }
-            if changed {
-                self.save_store(&store)?;
-            }
-            Ok(())
+            self.set_purge_provider(&mut store, true)
         })
+    }
+
+    fn set_purge_provider(&self, store: &mut Store, purge: bool) -> Result<(), String> {
+        if store.values().all(|record| record.purge_provider == purge) {
+            return Ok(());
+        }
+        for record in store.values_mut() {
+            record.purge_provider = purge;
+        }
+        self.save_store(store)
     }
 
     /// Reconcile saved links with protection. All edits use the same lock and
@@ -176,16 +177,7 @@ impl Projector {
         lock::with_apply_lock(&self.data_dir, || {
             let mut store = self.load_store()?;
             if catalog.is_some() {
-                let mut cleared = false;
-                for record in store.values_mut() {
-                    if record.purge_provider {
-                        record.purge_provider = false;
-                        cleared = true;
-                    }
-                }
-                if cleared {
-                    self.save_store(&store)?;
-                }
+                self.set_purge_provider(&mut store, false)?;
             }
             let mut failures = Vec::new();
             for agent in Agent::ALL {
@@ -195,7 +187,20 @@ impl Projector {
                 if record.disconnected() && !record.purge_provider {
                     continue;
                 }
-                let status = self.status(agent, &store, catalog);
+                // Connect writes the initial catalog. Repair it only while Codex
+                // is managed, and let other agents recover if the write fails.
+                if let (Agent::Codex, Some(catalog), false) =
+                    (agent, catalog, record.cleanup_pending)
+                {
+                    if let Err(error) = self.sync_codex_catalog(catalog) {
+                        failures.push((
+                            agent.id().to_string(),
+                            format!("Codex model metadata could not be refreshed: {error}"),
+                        ));
+                        continue;
+                    }
+                }
+                let (status, recovery) = self.validate_connection(agent, &store, catalog);
                 let clear_attention =
                     !record.suspended && record.attention.is_some() && status.authorized;
                 if clear_attention {
@@ -215,22 +220,14 @@ impl Projector {
                     self.cleanup(agent, &mut store)
                         .map_err(ConnectFailure::Unavailable)
                 } else if catalog.is_none() {
-                    if status.attention.as_deref() == Some(validation::CLAUDE_SWITCH_DRIFT) {
+                    if recovery == Recovery::ClaudeSwitchDrift {
                         if let Some(record) = store.get_mut(agent.id()) {
                             record.attention = status.attention.clone();
                         }
                     }
                     self.suspend(agent, &mut store)
                         .map_err(ConnectFailure::Unavailable)
-                } else if !record.suspended
-                    && !status.authorized
-                    && status.attention.as_deref().is_some_and(|attention| {
-                        attention.contains("outdated credential helper")
-                            || attention.contains("OpenClaw helper changed")
-                            || (agent == Agent::ClaudeCode
-                                && validation::legacy_claude_journal(&record)
-                                && attention.contains("Legacy Claude Code provider-switch"))
-                    })
+                } else if !record.suspended && !status.authorized && recovery == Recovery::Reproject
                 {
                     self.reproject(agent, &mut store, catalog)
                 } else if !record.suspended && (!status.installed || !status.authorized) {
@@ -307,11 +304,8 @@ impl Projector {
                     continue;
                 }
                 if agent == Agent::ClaudeCode
-                    && self
-                        .status(agent, &store, Some(catalog))
-                        .attention
-                        .as_deref()
-                        == Some(validation::CLAUDE_SWITCH_DRIFT)
+                    && self.validate_connection(agent, &store, Some(catalog)).1
+                        == Recovery::ClaudeSwitchDrift
                 {
                     continue;
                 }

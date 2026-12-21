@@ -1,16 +1,41 @@
 import { signal, Text, View } from "nsh";
 import type { JSX } from "nsh";
 import { Collapsible } from "nsh/base";
-import { api, applyState, capabilities, isWeb, notify, refresh, report, state } from "../session";
-import { Button, Icon, icons, Segmented, PressTarget } from "../ui";
+import { api, backendConnected, capabilities, isWeb, notify, protectionPending, report, resetSettings, resettingSettings, state } from "../session";
+import { agentsView } from "../pages/agents";
+import { Button, Icon, IconButton, icons, Segmented, PressTarget } from "../ui";
 import type { AboutLink, CliRegistration } from "../../shared/contracts";
-
-/** The product name the desktop shell is packaged with (`src-tauri/tauri.conf.json`). */
-const PRODUCT_NAME = "Private AI Proxy";
 import { parentDirectory } from "../../shared/lib/format";
 import { afterReset, changeChannel, checkForUpdates, checks, ready, restartable, restartToUpdate, statusLabel, updates } from "./update-state";
 import { Code, confirm, failure, Link, List, Notice, operation, Row, SectionTitle } from "./controls";
 
+const PRODUCT_NAME = "Private AI Proxy";
+const confirmingRestart = signal(false);
+
+export function RestartButton(props: { sidebar?: boolean; compact?: boolean }): JSX.Element {
+  async function restart() {
+    const version = updates.info()?.version;
+    if (confirmingRestart() || !restartable() || !version) return;
+    confirmingRestart.set(true);
+    try {
+      if (await confirm({
+        title: "Restart to update?",
+        message: `Version ${version} is ready. Protection will pause during the restart and resume only after fresh verification. In-flight requests may be interrupted.`,
+        confirmLabel: "Restart to Update",
+      })) await restartToUpdate(version);
+    } finally {
+      confirmingRestart.set(false);
+    }
+  }
+  const onPress = () => void restart().catch(report);
+  return <If when={restartable()}>
+    <If when={props.compact} else={
+      <Button label="Restart to Update" variant={props.sidebar ? "outline" : "primary"} icon={props.sidebar ? icons.rotateCw : undefined} disabled={confirmingRestart()} onPress={onPress} />
+    }>
+      <IconButton label="Restart to Update" icon={icons.rotateCw} disabled={confirmingRestart()} onPress={onPress} />
+    </If>
+  </If>;
+}
 
 /** About: the installed version with Check for Updates or Restart to Update, and the project links. */
 export function About(): JSX.Element {
@@ -24,12 +49,6 @@ export function About(): JSX.Element {
     if (!info || info.packageUrl) return undefined;
     return info.upgradeCommands.length ? info.upgradeCommands.join("\n") : info.downloadUrl ?? undefined;
   };
-  const restart = () => ops.run(async () => {
-    const version = updates.info()?.version;
-    if (!restartable() || !version) return;
-    if (!await confirm({ title: "Restart to update?", message: `Version ${version} is ready. Protection will pause during the restart and resume only after fresh verification. In-flight requests may be interrupted.`, confirmLabel: "Restart to Update" })) return;
-    await restartToUpdate(version);
-  });
   const linkError = signal<string | undefined>(undefined);
   return <View>
     <SectionTitle title="About" />
@@ -37,11 +56,9 @@ export function About(): JSX.Element {
       <Row title={PRODUCT_NAME}>
         <Text class="text-sm font-medium tabular-nums text-card-foreground">{updates.installedVersion() ?? updates.info()?.currentVersion ? `v${updates.installedVersion() ?? updates.info()?.currentVersion}` : "Version unavailable"}</Text>
         <If when={!restartable() || Boolean(updates.activity())}>
-          <Text class="select-text text-sm text-muted-foreground" role="status">{statusLabel()}</Text>
+          <Text class="max-w-full select-text text-sm text-muted-foreground" role="status">{statusLabel()}</Text>
         </If>
-        <If when={restartable()}>
-          <Button label="Restart to Update" variant="primary" disabled={ops.busy()} onPress={() => void restart()} />
-        </If>
+        <RestartButton />
         <If when={!ready() && checks()}>
           <Button label="Check for Updates" disabled={Boolean(updates.activity())} onPress={() => void checkForUpdates()} />
         </If>
@@ -71,18 +88,18 @@ export function About(): JSX.Element {
 function ChannelRow(): JSX.Element {
   const ops = operation();
   const channelManaged = () => Boolean(updates.info()?.packageManagerChannel || updates.info()?.packageUrl);
-  return <View>
-        <Row title="Update channel" description={channelManaged()
-          ? updates.info()?.packageUrl ? "Stable releases from the Arch User Repository" : "Managed by your package repositories"
-          : updates.info()?.channel === "beta" ? "Beta and stable releases" : "Stable releases"}>
-          <If when={!channelManaged()}>
-            <Segmented label="Update channel" value={updates.info()?.channel} options={[{ value: "stable", label: "Stable" }, { value: "beta", label: "Beta" }]}
-              disabled={!updates.info()?.channel || Boolean(updates.activity())}
-              onChange={(next) => { void ops.run(() => changeChannel(next)); }} />
-          </If>
-        </Row>
+  return <>
+    <Row title="Update channel" description={channelManaged()
+      ? updates.info()?.packageUrl ? "Stable releases from the Arch User Repository" : "Managed by your package repositories"
+      : updates.info()?.channel === "beta" ? "Beta and stable releases" : "Stable releases"}>
+      <If when={!channelManaged()}>
+        <Segmented label="Update channel" value={updates.info()?.channel} options={[{ value: "stable", label: "Stable" }, { value: "beta", label: "Beta" }]}
+          disabled={!updates.info()?.channel || Boolean(updates.activity())}
+          onChange={(next) => { void ops.run(() => changeChannel(next)); }} />
+      </If>
+    </Row>
     <Notice text={ops.error()} />
-  </View>;
+  </>;
 }
 
 const ABOUT: ReadonlyArray<{ target: AboutLink; label: string }> = [
@@ -93,30 +110,22 @@ const ABOUT: ReadonlyArray<{ target: AboutLink; label: string }> = [
 /** The pap command, the settings file, diagnostics and reset. */
 export function Advanced(): JSX.Element {
   const ops = operation();
-  const locked = () => state().status === "verifying";
-  const resetSettings = () => ops.run(async () => {
+  const locked = () => !backendConnected() || protectionPending() || state().status === "verifying" || agentsView.changing();
+  const confirmReset = async () => {
     const kept = [
-      "Profiles", "credentials", "the Local API token", "usage history",
+      "Profiles and their credentials", "the Local API token", "usage history",
       ...capabilities.notifications ? ["system notification permission"] : [],
       ...capabilities.cliRegistration ? ["the pap command"] : [],
     ];
-    if (!await confirm({
+    const web = capabilities.webUi ? " The web UI turns off and its password is removed." : "";
+    const confirmed = await confirm({
       title: "Reset settings?",
-      message: `Protection stops, agents disconnect and their configurations are restored, and settings return to their defaults. ${kept.slice(0, -1).join(", ")}, and ${kept.at(-1)} are unchanged.`,
+      message: `Protection stops, managed agents disconnect and settings return to their defaults.${web} ${kept.slice(0, -1).join(", ")}, and ${kept.at(-1)} are kept.`,
       confirmLabel: "Reset Settings",
       destructive: true,
-    })) return;
-    try {
-      await applyState(api.resetSettings());
-    } catch (error) {
-      // Login registration can fail after the service has reset its settings.
-      await refresh().catch(report);
-      throw error;
-    } finally {
-      afterReset();
-    }
-    notify("Settings reset");
-  });
+    });
+    if (confirmed && !locked()) await resetSettings(afterReset);
+  };
   const open = signal(false);
   return <View class="mt-5">
     <Collapsible open={open()} content={
@@ -131,8 +140,8 @@ export function Advanced(): JSX.Element {
             </If>
           </Row>}
         </If>
-        <Link action title={ops.busy() ? "Exporting diagnostics" : "Export diagnostics"} disabled={ops.busy()} onPress={() => void ops.run(() => api.saveDiagnosticsExport())} />
-        <Link action title="Reset settings" disabled={locked() || ops.busy()} onPress={() => void resetSettings()} />
+        <Link action title={ops.busy() ? "Exporting diagnostics" : "Export diagnostics"} disabled={ops.busy() || resettingSettings()} onPress={() => void ops.run(() => api.saveDiagnosticsExport())} />
+        <Link action title={resettingSettings() ? "Resetting settings…" : "Reset settings"} disabled={locked() || ops.busy()} onPress={() => void confirmReset()} />
       </List>
     }>
       <PressTarget expanded={open()} onPress={() => open.set(!open())}
@@ -157,7 +166,7 @@ function CliCommand(): JSX.Element {
     if (!current.installed) return `Default location: ${directory}`;
     return current.onPath ? `Installed at ${directory}. This app can run pap; your terminal’s PATH may differ.` : `Installed at ${directory}. Add this directory to your terminal’s PATH.`;
   };
-  return <View>
+  return <>
     <Row title="pap command" description={description()}>
       <If when={registration() && !registration()?.systemManaged}>
         <Button label={ops.busy() ? "Working…" : registration()?.installed ? "Remove" : "Install"} loading={ops.busy()} onPress={() => void ops.run(async () => {
@@ -168,5 +177,5 @@ function CliCommand(): JSX.Element {
     </Row>
     <If when={registration()?.startupError}>{(error) => <Notice tone="warning" text={error()} />}</If>
     <Notice text={ops.error()} />
-  </View>;
+  </>;
 }

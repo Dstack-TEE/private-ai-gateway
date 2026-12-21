@@ -1,7 +1,7 @@
 import { View } from "nsh";
 import type { JSX } from "nsh";
 import { capabilities, isWeb, navigate, page, section, setPanel, signOut, state, status, type Destination } from "./session";
-import { Button, Sheet } from "./ui";
+import { Button, providerMark, SheetContent, SheetFrame } from "./ui";
 import { serviceHost } from "../shared/lib/format";
 import { activeProfile, profileIsAvailable } from "../shared/lib/protection";
 import { Link, List, Notice, Row, SectionTitle } from "./settings/controls";
@@ -66,7 +66,7 @@ function profileSummary(): string {
 }
 
 export function Settings(): JSX.Element {
-  return <View class="mx-auto w-full max-w-230">
+  return <View>
     <Notice text={state().configFiles.error && `Settings file not applied\n${state().configFiles.error}\nThe previous settings stay in effect until the file is fixed.`} />
     <Notice tone="warning" text={state().configFiles.warnings.length ? `Check your settings\n${state().configFiles.warnings.join("\n")}` : undefined} />
 
@@ -74,7 +74,7 @@ export function Settings(): JSX.Element {
 
     <SectionTitle title="Connections" />
     <List>
-      <Link title="Profiles" description={profileSummary()} disabled={state().protection.phase === "starting"} onPress={() => setPanel("profiles")} />
+      <Link title="Profiles" mark={providerMark(activeProfile(state())?.provider)} description={profileSummary()} disabled={state().protection.phase === "starting"} onPress={() => setPanel("profiles")} />
       <Link title="Local API" description="Listener and client access" onPress={() => setPanel("local-api")} />
       <If when={capabilities.webUi}>
         <Link title="Web UI" description={webUiSummary(state().webUi)} onPress={() => setPanel("web-ui")} />
@@ -91,13 +91,20 @@ export function Settings(): JSX.Element {
 }
 
 export function WorkspaceDialog(): JSX.Element {
+  const close = () => setPanel("");
   return <If when={activeDialog()}>
-    {(dialog) => <Sheet open title={dialog().title} onClose={() => setPanel("")}>
-      <If when={dialog().id === "profiles"}><Profiles /></If>
-      <If when={dialog().id === "local-api"}><LocalApi /></If>
-      <If when={dialog().id === "web-ui"}><WebUi /></If>
-      <If when={dialog().id === "notifications"}><Permissions /></If>
-      <If when={dialog().id === "privacy"}><Privacy /></If>
-    </Sheet>}
+    {(dialog) => <If when={dialog().id === "profiles"} else={
+      <SheetFrame open title={dialog().title} onClose={close}>
+        <If when={dialog().id === "local-api"}><LocalApi onClose={close} /></If>
+        <If when={dialog().id === "web-ui"}><WebUi onClose={close} /></If>
+        <If when={dialog().id === "notifications" || dialog().id === "privacy"}>
+          <SheetContent footer={<Button label="Done" onPress={close} />}>
+            <If when={dialog().id === "notifications"} else={<Privacy />}><Permissions /></If>
+          </SheetContent>
+        </If>
+      </SheetFrame>
+    }>
+      <Profiles onClose={close} />
+    </If>}
   </If>;
 }

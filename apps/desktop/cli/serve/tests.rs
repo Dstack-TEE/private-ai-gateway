@@ -6,8 +6,8 @@ use super::*;
 use crate::checks::{parse_receipt_document, run_response_checks, UpstreamContext};
 use crate::client::host_of;
 use crate::spec_fixtures::{
-    vector_receipt_envelope, vector_report, vector_session_bytes, KEYSET_NOT_AFTER, REQUEST_BODY,
-    RESPONSE_BODY, SERVED_AT,
+    renewed_report, vector_receipt_envelope, vector_report, vector_session_bytes, verified_service,
+    verified_transcript, KEYSET_NOT_AFTER, REQUEST_BODY, RESPONSE_BODY, SERVED_AT,
 };
 use crate::transcript::Transcript;
 use agent_bridge::proxy::ProxyEvent;
@@ -79,6 +79,25 @@ fn enable_multipart(state: &ProxyState) {
         .supported_multipart_constraint_endpoints = vec![AUDIO_PATH.into()];
 }
 
+fn fixture_exchange() -> RecordedExchange {
+    RecordedExchange {
+        record_id: uuid::Uuid::new_v4(),
+        receipt_id: "rcpt-0001".to_string(),
+        path: "/v1/chat/completions".to_string(),
+        status: 200,
+        streamed: true,
+        request: BodyDigest::of(REQUEST_BODY),
+        response: BodyDigest::of(RESPONSE_BODY),
+        delivery: ResponseDelivery::Complete,
+        pinned_sessions: Vec::new(),
+        requires_verified: false,
+        at: 1,
+        verified: None,
+        context: None,
+        local_policy_applied: false,
+    }
+}
+
 #[test]
 fn recorded_ring_recovers_after_a_panic_in_a_request_handler() {
     let (tx, _outcomes) = mpsc::unbounded_channel();
@@ -92,17 +111,8 @@ fn recorded_ring_recovers_after_a_panic_in_a_request_handler() {
     state.record(RecordedExchange {
         receipt_id: "after-poison".into(),
         path: "/v1/responses".into(),
-        status: 200,
         streamed: false,
-        request: BodyDigest::of(REQUEST_BODY),
-        response: BodyDigest::of(RESPONSE_BODY),
-        delivery: ResponseDelivery::Complete,
-        pinned_sessions: Vec::new(),
-        requires_verified: false,
-        at: 1,
-        verified: None,
-        context: None,
-        local_policy_applied: false,
+        ..fixture_exchange()
     });
     assert_eq!(
         state
@@ -175,17 +185,13 @@ fn summary_over_fixtures_reads_all_ok() {
     assert!(!summary.contains("wire hash"), "{summary}");
 }
 
-/// A request that passed the entry checks but has not started sending is
-/// refused with zero delivery when the identity is lost in between (as a
-/// concurrent response's rotation gate would do).
-#[tokio::test]
-async fn blocked_after_entry_checks_delivers_nothing() {
-    let delivered = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+async fn assert_revoked_before_send(revoke: impl FnOnce(&ProxyState)) {
+    let delivered = Arc::new(AtomicUsize::new(0));
     let counter = delivered.clone();
     let upstream = Router::new().route(
         "/v1/chat/completions",
-        axum::routing::post(move || {
-            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        post(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
             async { Json(json!({ "ok": true })) }
         }),
     );
@@ -194,7 +200,7 @@ async fn blocked_after_entry_checks_delivers_nothing() {
     let state = state_over(base, tx);
     state.ensure_unblocked().await.unwrap();
     let admitted = state.snapshot();
-    state.snapshot().delivery.cancel();
+    revoke(&state);
     let response = proxy_inference(
         state,
         admitted,
@@ -205,39 +211,22 @@ async fn blocked_after_entry_checks_delivers_nothing() {
     )
     .await;
     assert_eq!(response.status().as_u16(), 503);
-    assert_eq!(delivered.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(delivered.load(Ordering::SeqCst), 0);
+}
+
+/// A request that passed the entry checks but has not started sending is
+/// refused with zero delivery when the identity is lost in between (as a
+/// concurrent response's rotation gate would do).
+#[tokio::test]
+async fn blocked_after_entry_checks_delivers_nothing() {
+    assert_revoked_before_send(|state| state.snapshot().delivery.cancel()).await;
 }
 
 /// Stopping an in-process verifier cancels the same delivery gate used for
 /// identity loss, so admitted requests cannot outlive their owning task.
 #[tokio::test]
 async fn managed_shutdown_revokes_request_before_send() {
-    let delivered = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let counter = delivered.clone();
-    let upstream = Router::new().route(
-        "/v1/chat/completions",
-        axum::routing::post(move || {
-            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            async { Json(json!({ "ok": true })) }
-        }),
-    );
-    let base = spawn_server(upstream).await;
-    let (tx, _rx) = mpsc::unbounded_channel();
-    let state = state_over(base, tx);
-    state.ensure_unblocked().await.unwrap();
-    let admitted = state.snapshot();
-    state.shutdown.cancel();
-    let response = proxy_inference(
-        state,
-        admitted,
-        "/v1/chat/completions".parse().unwrap(),
-        HeaderMap::new(),
-        Bytes::from_static(br#"{"model":"m","messages":[]}"#),
-        None,
-    )
-    .await;
-    assert_eq!(response.status().as_u16(), 503);
-    assert_eq!(delivered.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_revoked_before_send(|state| state.shutdown.cancel()).await;
 }
 
 #[tokio::test]
@@ -514,17 +503,9 @@ async fn client_cancelled_stream_is_not_a_failed_proof() {
     let exchange = RecordedExchange {
         receipt_id: "rcpt-cancelled".to_string(),
         path: "/v1/responses".to_string(),
-        status: 200,
-        streamed: true,
-        request: BodyDigest::of(REQUEST_BODY),
         response: BodyDigest::of(b"data: partial\n\n"),
         delivery: ResponseDelivery::Cancelled,
-        pinned_sessions: Vec::new(),
-        requires_verified: false,
-        at: 1,
-        verified: None,
-        context: None,
-        local_policy_applied: false,
+        ..fixture_exchange()
     };
     let trusted = state.snapshot();
 
@@ -573,39 +554,35 @@ async fn audits_past_the_concurrency_limit_wait_instead_of_being_skipped() {
     let state = state_over(base, tx);
     let limit = state.audits.available_permits();
     let audits = limit + 4;
-    let exchange = || RecordedExchange {
-        receipt_id: "rcpt-0001".to_string(),
-        path: "/v1/chat/completions".to_string(),
-        status: 200,
-        streamed: true,
-        request: BodyDigest::of(REQUEST_BODY),
-        response: BodyDigest::of(RESPONSE_BODY),
-        delivery: ResponseDelivery::Complete,
-        pinned_sessions: Vec::new(),
-        requires_verified: false,
-        at: 1,
-        verified: None,
-        context: None,
-        local_policy_applied: false,
-    };
-    for _ in 0..audits {
-        audit_exchange(state.clone(), state.snapshot(), exchange(), None);
+    let first = fixture_exchange();
+    state.record(first.clone());
+    audit_exchange(state.clone(), state.snapshot(), first, None);
+    for _ in 1..audits {
+        audit_exchange(state.clone(), state.snapshot(), fixture_exchange(), None);
     }
     wait_until(|| receipt_calls.load(Ordering::SeqCst) == limit).await;
     assert!(outcomes.try_recv().is_err(), "no audit is skipped");
 
+    // A second response can cite the same receipt within the same second.
+    // Its verdict must stay pending while the earlier audits finish.
+    state.record(fixture_exchange());
     open.send(true).unwrap();
     for _ in 0..audits {
         let outcome = outcomes.recv().await.unwrap();
         assert_eq!(outcome.verified, Some(true), "{}", outcome.detail);
     }
     assert_eq!(receipt_calls.load(Ordering::SeqCst), audits);
+    {
+        let recorded = state.recorded.lock().unwrap();
+        assert_eq!(recorded[0].verified, Some(true));
+        assert_eq!(recorded[1].verified, None);
+    }
 
     // One still queued when protection stops is reported as not audited,
     // not left pending.
     open.send(false).unwrap();
     for _ in 0..=limit {
-        audit_exchange(state.clone(), state.snapshot(), exchange(), None);
+        audit_exchange(state.clone(), state.snapshot(), fixture_exchange(), None);
     }
     wait_until(|| receipt_calls.load(Ordering::SeqCst) == audits + limit).await;
     state.shutdown.cancel();
@@ -623,17 +600,10 @@ async fn standalone_control_lists_and_retries_recorded_exchanges() {
     state.record(RecordedExchange {
         receipt_id: "rcpt-control".to_string(),
         path: "/v1/responses".to_string(),
-        status: 200,
-        streamed: true,
-        request: BodyDigest::of(REQUEST_BODY),
         response: BodyDigest::of(b"partial"),
         delivery: ResponseDelivery::Cancelled,
-        pinned_sessions: Vec::new(),
-        requires_verified: false,
         at: 17,
-        verified: None,
-        context: None,
-        local_policy_applied: false,
+        ..fixture_exchange()
     });
     let control = spawn_server(build_control_router(state)).await;
 
@@ -677,21 +647,7 @@ async fn an_oversized_receipt_is_refused_once_and_not_kept() {
     let base = spawn_server(upstream).await;
     let (tx, _outcomes) = mpsc::unbounded_channel();
     let state = state_over(base, tx);
-    let exchange = RecordedExchange {
-        receipt_id: "rcpt-0001".to_string(),
-        path: "/v1/chat/completions".to_string(),
-        status: 200,
-        streamed: true,
-        request: BodyDigest::of(REQUEST_BODY),
-        response: BodyDigest::of(RESPONSE_BODY),
-        delivery: ResponseDelivery::Complete,
-        pinned_sessions: Vec::new(),
-        requires_verified: false,
-        at: 1,
-        verified: None,
-        context: None,
-        local_policy_applied: false,
-    };
+    let exchange = fixture_exchange();
 
     let Err(error) = verify_exchange(&state, &state.snapshot(), &exchange, None).await else {
         panic!("an oversized receipt must not be checked");
@@ -742,21 +698,7 @@ async fn transient_receipt_and_session_fetches_are_retried() {
     let base = spawn_server(upstream).await;
     let (tx, _outcomes) = mpsc::unbounded_channel();
     let state = state_over(base, tx);
-    let exchange = RecordedExchange {
-        receipt_id: "rcpt-0001".to_string(),
-        path: "/v1/chat/completions".to_string(),
-        status: 200,
-        streamed: true,
-        request: BodyDigest::of(REQUEST_BODY),
-        response: BodyDigest::of(RESPONSE_BODY),
-        delivery: ResponseDelivery::Complete,
-        pinned_sessions: Vec::new(),
-        requires_verified: false,
-        at: 1,
-        verified: None,
-        context: None,
-        local_policy_applied: false,
-    };
+    let exchange = fixture_exchange();
 
     let (transcript, _, receipt) = verify_exchange(&state, &state.snapshot(), &exchange, None)
         .await
@@ -826,16 +768,16 @@ async fn apply_constraints_tightens_plaintext_body() {
     let v: Value = serde_json::from_slice(&out).unwrap();
     assert_eq!(v["provider"]["aci_verified"], true);
 
-    // The client's own narrower set survives when local policy accepts it.
-    let out = apply_constraints(
-        format!(r#"{{"provider":{{"aci_session_ids":["{}"]}}}}"#, pins[0]).into_bytes(),
-        true,
-        &pins,
-    )
-    .await
-    .unwrap();
+    // Intersect in caller order, dropping both duplicates and disallowed IDs.
+    let a = &pins[0];
+    let b = "b".repeat(64);
+    let body = json!({"provider": {"aci_session_ids": [b, a, b, "c".repeat(64)]}});
+    let allowed = [a.clone(), b.clone(), "d".repeat(64)];
+    let out = apply_constraints(serde_json::to_vec(&body).unwrap(), true, &allowed)
+        .await
+        .unwrap();
     let v: Value = serde_json::from_slice(&out).unwrap();
-    assert_eq!(v["provider"]["aci_session_ids"], json!(pins));
+    assert_eq!(v["provider"]["aci_session_ids"], json!([b, a]));
 
     // Disjoint client and local policies fail before network access.
     let disjoint = json!({
@@ -1618,29 +1560,17 @@ fn proxy_event(generation: u64, request_id: &str) -> ProxyEvent {
         model: None,
         status: 200,
         streamed: false,
-        receipt_id: None,
-        receipt: None,
-        verified: None,
-        response_interruption: None,
-        detail: String::new(),
         at: 1,
-        local_policy_applied: None,
-        rewritten: None,
         left_device: true,
-        input_tokens: None,
-        output_tokens: None,
-        cache_read_tokens: None,
-        cache_write_tokens: None,
-        cost_usd: None,
-        image_count: None,
-        audio_seconds: None,
-        speech_characters: None,
+        ..ProxyEvent::default()
     }
 }
 
 #[tokio::test]
-async fn managed_verdict_waits_for_a_full_queue_and_keeps_attribution() {
-    let (events, mut received) = mpsc::channel(1);
+async fn managed_verdict_uses_its_reserved_slot_and_keeps_attribution() {
+    let (events, mut received) = mpsc::channel(2);
+    let verdict =
+        agent_bridge::proxy::VerdictSlot::new(events.clone().try_reserve_owned().unwrap());
     events.send(proxy_event(0, "queue-filler")).await.unwrap();
     let reporter = managed_reporter(events);
     reporter(RequestOutcome {
@@ -1654,6 +1584,8 @@ async fn managed_verdict_waits_for_a_full_queue_and_keeps_attribution() {
         response_interruption: None,
         detail: "receipt failed".to_string(),
         context: Some(ForwardContext {
+            usage_epoch: 7,
+            verdict,
             generation: 9,
             request_id: "request-9".to_string(),
             session_id: "session-9".to_string(),
@@ -1670,6 +1602,7 @@ async fn managed_verdict_waits_for_a_full_queue_and_keeps_attribution() {
         .await
         .unwrap()
         .unwrap();
+    assert_eq!(verdict.usage_epoch, 7);
     assert_eq!(verdict.generation, 9);
     assert_eq!(verdict.request_id, "request-9");
     assert_eq!(verdict.session_id, "session-9");
@@ -1926,19 +1859,8 @@ async fn verified_sessions_reject_rotated_listing_and_record_keys() {
         // Observe the original key as verification does, before sessions pins it.
         client.get(&upstream.base, None).await.unwrap();
         assert_eq!(client.observed_spki(&host), Some(PINNED_KEY.spki()));
-        let mut transcript = Transcript::default();
-        for check in [
-            crate::transcript::ID_1,
-            crate::transcript::ID_2,
-            crate::transcript::ID_3,
-            crate::transcript::ID_4,
-            crate::transcript::ID_5,
-            crate::transcript::ID_6,
-        ] {
-            transcript.pass(check, "verified service fixture");
-        }
         let verification = ServiceVerification {
-            transcript,
+            transcript: verified_transcript(),
             report: vector_report(),
             identity: Some(crate::checks::established_identity(&vector_report()).unwrap()),
             client,
@@ -2613,36 +2535,10 @@ async fn failed_upstream_requests_never_put_query_credentials_in_events() {
     assert!(!event.contains("api_key"), "{event}");
 }
 
-fn renewed_fixture_report() -> AttestationReport {
-    let mut report = vector_report();
-    report.attestation.workload_keyset["not_after"] = json!(KEYSET_NOT_AFTER + 86_400);
-    report.workload_keyset_digest = crate::checks::established_identity(&report)
-        .expect("renewed fixture keyset parses")
-        .keyset_digest;
-    report
-}
-
 fn verify_with_report(state: &mut Arc<ProxyState>, report: AttestationReport) {
-    use crate::transcript::{ID_1, ID_2, ID_3, ID_4, ID_5, ID_6};
-
     Arc::get_mut(state).unwrap().verify = Arc::new(move |state| {
         let report = report.clone();
-        Box::pin(async move {
-            let mut transcript = Transcript::default();
-            for check in [ID_1, ID_2, ID_3, ID_4, ID_5, ID_6] {
-                transcript.pass(check, "freshly verified fixture");
-            }
-            Ok(ServiceVerification {
-                transcript,
-                identity: Some(crate::checks::established_identity(&report).unwrap()),
-                report,
-                client: AciClient::new().unwrap(),
-                base_url: state.base_url.clone(),
-                host: state.host.clone(),
-                observed_spki: None,
-                tls_pins: vec!["c0".repeat(32)],
-            })
-        })
+        Box::pin(async move { Ok(verified_service(&state.base_url, report)) })
     });
 }
 
@@ -2652,7 +2548,7 @@ async fn replica_b_hints_allow_sends_when_fresh_verification_keeps_landing_on_a(
     let (tx, _rx) = mpsc::unbounded_channel();
     let mut state = state_over(upstream, tx);
     let admitted = state.snapshot();
-    let digest_b = renewed_fixture_report().workload_keyset_digest;
+    let digest_b = renewed_report().workload_keyset_digest;
     verify_with_report(&mut state, vector_report());
     let proxy = spawn_server(build_proxy_router(state.clone())).await;
     for _ in 0..3 {
@@ -2687,7 +2583,7 @@ async fn delayed_retired_digest_response_does_not_strand_admission() {
     let mut state = state_over(upstream, tx);
     Arc::get_mut(&mut state).unwrap().now_secs = || KEYSET_NOT_AFTER;
     let admitted = state.snapshot();
-    let renewed = renewed_fixture_report();
+    let renewed = renewed_report();
     state.adopt(
         renewed.clone(),
         crate::checks::established_identity(&renewed).unwrap(),
@@ -2744,7 +2640,7 @@ async fn family_breaking_changes_cancel_delivery_and_refuse_the_pending_send() {
         let mut state = state_over(upstream, tx);
         let mut events = capture_events(&mut state);
         let admitted = state.snapshot();
-        let mut report = renewed_fixture_report();
+        let mut report = renewed_report();
         mutate(&mut report);
         report.workload_keyset_digest = crate::checks::established_identity(&report)
             .unwrap()
@@ -2774,7 +2670,7 @@ fn a_failed_rotation_pin_preserves_the_previous_identity_and_gate() {
     let mut state = state_over("http://127.0.0.1:9".to_string(), tx);
     let mut events = capture_events(&mut state);
     let previous = state.snapshot();
-    let mut report = renewed_fixture_report();
+    let mut report = renewed_report();
     report.attestation.workload_keyset["subject"] = json!("other");
     let result = state.apply_verified_identity(ServiceVerification {
         identity: Some(crate::checks::established_identity(&report).unwrap()),
@@ -2834,7 +2730,7 @@ fn renewal_keeps_delivery_and_accepts_the_family_receipt() {
     let (tx, _) = mpsc::unbounded_channel();
     let state = state_over("http://127.0.0.1:9".to_string(), tx);
     let previous = state.snapshot();
-    let renewed = renewed_fixture_report();
+    let renewed = renewed_report();
     let renewed_identity = crate::checks::established_identity(&renewed).unwrap();
     state.adopt(renewed, renewed_identity);
 
@@ -2869,7 +2765,7 @@ async fn renewal_during_a_stream_keeps_delivery_and_emits_identity_renewed() {
     let (tx, _) = mpsc::unbounded_channel();
     let mut state = state_over(base, tx);
     let mut events = capture_events(&mut state);
-    let report = renewed_fixture_report();
+    let report = renewed_report();
     let renewed_digest = report.workload_keyset_digest.clone();
     verify_with_report(&mut state, report);
     let previous = state.snapshot();
@@ -2911,7 +2807,7 @@ async fn expiry_reverification_adopts_a_renewal_without_leaving_pending_expired_
         .keyset
         .not_after = SERVED_AT;
 
-    verify_with_report(&mut state, renewed_fixture_report());
+    verify_with_report(&mut state, renewed_report());
 
     let proxy = spawn_server(build_proxy_router(state.clone())).await;
     let client = reqwest::Client::new();
@@ -2935,7 +2831,7 @@ async fn different_keys_cancel_delivery_and_report_rotation() {
     let mut state = state_over(upstream, tx);
     let mut events = capture_events(&mut state);
     let previous = state.snapshot();
-    let mut rotated = renewed_fixture_report();
+    let mut rotated = renewed_report();
     rotated.attestation.workload_keyset["receipt_signing_keys"][0]["public_key"] =
         json!("00".repeat(32));
     let rotated_digest = crate::checks::established_identity(&rotated)
@@ -2978,19 +2874,9 @@ async fn unknown_receipt_digest_reverifies_once_then_audit_fails() {
         state
     };
     let exchange = RecordedExchange {
-        receipt_id: "rcpt-0001".to_string(),
-        path: "/v1/chat/completions".to_string(),
-        status: 200,
         streamed: false,
-        request: BodyDigest::of(REQUEST_BODY),
-        response: BodyDigest::of(RESPONSE_BODY),
-        delivery: ResponseDelivery::Complete,
-        pinned_sessions: Vec::new(),
-        requires_verified: false,
         at: SERVED_AT,
-        verified: None,
-        context: None,
-        local_policy_applied: false,
+        ..fixture_exchange()
     };
     audit_exchange(state.clone(), state.snapshot(), exchange, None);
     let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), received.recv())
