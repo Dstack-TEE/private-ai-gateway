@@ -151,15 +151,17 @@ impl Middleware {
         }
     }
 
-    /// Whether the control-plane catalog at `v1_path` lists `model` by `id`.
+    /// The model id the control-plane catalog at `v1_path` serves `model` under:
+    /// the entry's `alias_target.slug` when it is an alias, else its own `id`.
+    /// `None` when the catalog does not list `model`.
     /// Fails closed: an unreachable control plane, a non-200 status, or a body
     /// that is not an OpenAI-shaped model list is an error response.
-    pub async fn catalog_lists_model(
+    pub async fn catalog_served_model(
         &self,
         v1_path: &str,
         api_key_hash: Option<&str>,
         model: &str,
-    ) -> Result<bool, Response> {
+    ) -> Result<Option<String>, Response> {
         #[derive(serde::Deserialize)]
         struct Catalog {
             data: Vec<Entry>,
@@ -167,6 +169,11 @@ impl Middleware {
         #[derive(serde::Deserialize)]
         struct Entry {
             id: String,
+            alias_target: Option<AliasTarget>,
+        }
+        #[derive(serde::Deserialize)]
+        struct AliasTarget {
+            slug: String,
         }
         let control_path = v1_path.strip_prefix("/v1").unwrap_or(v1_path);
         let catalog = match self.control.catalog_get(control_path, api_key_hash).await {
@@ -185,7 +192,11 @@ impl Middleware {
             }
         };
         match serde_json::from_slice::<Catalog>(&catalog.body) {
-            Ok(catalog) => Ok(catalog.data.iter().any(|entry| entry.id == model)),
+            Ok(catalog) => Ok(catalog
+                .data
+                .into_iter()
+                .find(|entry| entry.id == model)
+                .map(|entry| entry.alias_target.map_or(entry.id, |target| target.slug))),
             Err(err) => {
                 tracing::error!(error = %err, path = control_path, "control catalog is not a model list");
                 Err(control_unavailable_response())

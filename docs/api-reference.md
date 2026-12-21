@@ -652,7 +652,8 @@ receipt or E2EE keys. Verify `GET /v1/aci/attestation` for those.
 Without `model`, the route returns the gateway report on any host. With
 `model=<id>`, it answers only on a
 [TEE-only hostname](configuration-reference.md#tee-only-hostnames) whose
-`/v1/models` catalog lists that id. Any other host or model returns `404`, and
+`/v1/models` catalog lists that id. A listed alias answers for the model its
+`alias_target` names. Any other host or model returns `404`, and
 a catalog that cannot be read returns `502`. An answered request may add
 upstream GPU evidence for supported providers, and Chutes returns its own
 multi-instance legacy report. New ACI verifiers should use the canonical

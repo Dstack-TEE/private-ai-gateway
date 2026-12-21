@@ -45,7 +45,7 @@ use super::util::{
 use super::{AppState, RequestId};
 use crate::middleware::errors::Surface;
 use crate::middleware::request_transform::Endpoint;
-use crate::middleware::{hash_api_key, CompletionInput};
+use crate::middleware::{hash_api_key, CompletionInput, Middleware};
 
 /// What the OHTTP gateway left on a request it decrypted, if any.
 type SealedExtension = Option<Extension<SealedRequest>>;
@@ -351,12 +351,15 @@ pub(super) async fn attestation_report(
     Query(q): Query<AttestationQuery>,
 ) -> Response {
     let domain = request_host_domain(&headers);
-    let model = q.model.as_deref().filter(|m| !m.is_empty());
-    if let Some(model) = model {
-        if let Err(response) = legacy_report_serves_model(&state, &headers, model).await {
-            return response;
-        }
-    }
+    // The id upstreams are configured under; a requested alias resolves to it.
+    let served_model = match q.model.as_deref().filter(|m| !m.is_empty()) {
+        Some(model) => match legacy_report_served_model(&state, &headers, model).await {
+            Ok(served) => Some(served),
+            Err(response) => return response,
+        },
+        None => None,
+    };
+    let model = served_model.as_deref();
 
     // Resolve the configured upstream serving `model`.
     let target = model.and_then(|m| {
@@ -437,11 +440,12 @@ pub(super) async fn attestation_report(
 /// A model-scoped legacy report reads as "this model runs in a TEE", so it
 /// answers only on a TEE-only host whose catalog (the one `/v1/models` serves
 /// there) lists `model`. Anything else is a 404; a catalog failure is an error.
-async fn legacy_report_serves_model(
+/// Returns the id `model` is served under, which differs when it is an alias.
+async fn legacy_report_served_model(
     state: &AppState,
     headers: &HeaderMap,
     model: &str,
-) -> Result<(), Response> {
+) -> Result<String, Response> {
     if !is_tee_only_request(state, headers) {
         return Err(error_response(
             StatusCode::NOT_FOUND,
@@ -449,28 +453,36 @@ async fn legacy_report_serves_model(
             "model attestation is only available on a TEE-only host",
         ));
     }
-    let listed = match state.middleware.as_deref() {
-        Some(middleware) => {
-            let path = catalog_path("/v1/models", tee_only_catalog_query(state, headers, None));
-            middleware
-                .catalog_lists_model(&path, caller_key_hash(headers).as_deref(), model)
-                .await?
-        }
+    let served = match state.middleware.as_deref() {
+        Some(middleware) => catalog_served_model(state, middleware, headers, model).await?,
         None => state
             .service
             .tee_catalog_lists_model(model)
             .await
-            .map_err(internal_error_response)?,
+            .map_err(internal_error_response)?
+            .then(|| model.to_string()),
     };
-    if listed {
-        Ok(())
-    } else {
-        Err(error_response(
+    served.ok_or_else(|| {
+        error_response(
             StatusCode::NOT_FOUND,
             "not_found",
             format!("model {model} is not served on this host"),
-        ))
-    }
+        )
+    })
+}
+
+/// The id `model` is served under in the control-plane catalog this host's
+/// `/v1/models` answers with (see [`Middleware::catalog_served_model`]).
+async fn catalog_served_model(
+    state: &AppState,
+    middleware: &Middleware,
+    headers: &HeaderMap,
+    model: &str,
+) -> Result<Option<String>, Response> {
+    let path = catalog_path("/v1/models", tee_only_catalog_query(state, headers, None));
+    middleware
+        .catalog_served_model(&path, caller_key_hash(headers).as_deref(), model)
+        .await
 }
 
 /// The nonce a legacy report binds: the client's when supplied (and non-empty),
@@ -1395,7 +1407,8 @@ pub(super) async fn aci_receipt(
 ///
 /// Sessions are per-TEE-channel, not per-model, so a `?model=` filter is
 /// resolved to the upstream(s) that serve that model (via the upstream config)
-/// and then matched on `upstream_name`.
+/// and then matched on `upstream_name`. A name no upstream is configured with
+/// may be a control-plane alias, so it is looked up in the catalog first.
 ///
 /// Intentionally unauthenticated (like [`attested_session`]): a session record
 /// is a transparency artifact carrying only verification material — upstream
@@ -1406,14 +1419,29 @@ pub(super) async fn aci_receipt(
 /// bytes. This keeps any larger/raw evidence payload off the broad listing.
 pub(super) async fn aci_list_sessions(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(q): Query<SessionListQuery>,
 ) -> Response {
+    let mut model = q.model;
+    if let (Some(name), Some(config), Some(middleware)) = (
+        model.as_deref(),
+        state.upstream_config.as_ref(),
+        state.middleware.as_deref(),
+    ) {
+        if !config.configures_model(name) {
+            match catalog_served_model(&state, middleware, &headers, name).await {
+                Ok(Some(served)) => model = Some(served),
+                Ok(None) => {}
+                Err(response) => return response,
+            }
+        }
+    }
     let requests = state
         .upstream_config
         .as_ref()
         .map(|config| {
             config.current_verification_requests(
-                q.model.as_deref(),
+                model.as_deref(),
                 q.upstream_name.as_deref(),
                 state.middleware.is_some(),
             )

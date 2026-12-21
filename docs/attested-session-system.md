@@ -196,7 +196,10 @@ re-derive the same id after fresh verification. Chutes lists only instances in
 the current cached event.
 
 Pins apply to the routed channel. Use `?model=<public-alias>` to survey that
-model's channels, using the same alias mapping as requests. Without middleware,
+model's channels, using the same alias mapping as requests. With middleware, a
+name no upstream is configured with is resolved through the `alias_target` of
+the control-plane catalog this host serves; if that catalog cannot be read, the
+request returns `502`. Without middleware,
 only the default first route is listed; with middleware, all configured routes
 serving the model are listed and pin-mismatched candidates are skipped. A broad
 list can contain sessions that a particular request will not route to.
