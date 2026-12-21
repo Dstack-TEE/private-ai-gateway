@@ -12,9 +12,11 @@ from typing import Any
 
 if __package__ == "scripts.provider_verifier":
     from ..dstack_os_image import resolve_os_image
+    from ..verifier_dcap import verify_tdx_quote
     from ..verifier_http import ResponseTooLarge, read_bounded_body
 else:
     from dstack_os_image import resolve_os_image
+    from verifier_dcap import verify_tdx_quote
     from verifier_http import ResponseTooLarge, read_bounded_body
 
 __all__ = [
@@ -45,6 +47,7 @@ __all__ = [
     "require_tcb_status",
     "tdx_debug_enabled",
     "tdx_session_material",
+    "verify_tdx_quote",
     "verified_nras_gpu_claims",
 ]
 

@@ -566,17 +566,17 @@ wheels = [
 
 [[package]]
 name = "dcap-qvl"
-version = "0.3.13"
+version = "0.7.1"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/f2/0f/4db8841fc2319f3371fea233ea020e561e0cde919e264e4f666ad94e2bb8/dcap_qvl-0.3.13.tar.gz", hash = "sha256:2e4443378bddfd2c877e339d922b2baa5d15116e18efd9cfe94cd03165a045de", size = 205871, upload-time = "2026-02-09T20:18:44.604Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/35/1d/9c635bc72b412cc4376e076b2e990c1fbf6d853b6f454409d3c203c6b33e/dcap_qvl-0.7.1.tar.gz", hash = "sha256:d74d3cf272b77b0c756b4f328f833b40506d151720aee0db480099ecc9c80477", size = 306116, upload-time = "2026-11-03T01:18:58.225Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/9f/19/a2b1cf11f5df815454f2dee2cdc6d43d3760e016b88dec45309de450dc47/dcap_qvl-0.3.13-cp38-abi3-macosx_10_12_x86_64.whl", hash = "sha256:3ed5cbd4dce13c778b3a10d0fb6033d5000c30ad57160006fe20d18bba8803be", size = 2996987, upload-time = "2026-02-09T20:18:32.631Z" },
-    { url = "https://files.pythonhosted.org/packages/37/8c/2ba148cb414b78fcd7d444b2cd3445e8817bd6c9318e32cb42de6e34fc5b/dcap_qvl-0.3.13-cp38-abi3-macosx_11_0_arm64.whl", hash = "sha256:3c5fc38ff5607ebbbe7ff3feae6e97d8f9981a0fa7603ebb16f6b5fdca86d7a6", size = 4941352, upload-time = "2026-02-09T20:18:34.156Z" },
-    { url = "https://files.pythonhosted.org/packages/69/c4/0ec6b286fe560410f802b6a627790b0288024b429921d6da023e7091ac83/dcap_qvl-0.3.13-cp38-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:c0fa80504a1daa8321977bbee1ab441dea7f49bfcab98898eee03b8b4f609a20", size = 2620392, upload-time = "2026-02-09T20:18:35.684Z" },
-    { url = "https://files.pythonhosted.org/packages/14/c0/476e48f7db015b74cc62955f637c50b32db698ac3ca1949d21d9fad8ae00/dcap_qvl-0.3.13-cp38-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:2054d17b51fa246751742faaf297bf5893ce2d540b226c2e698f16b1860c01f6", size = 2771530, upload-time = "2026-02-09T20:18:37.159Z" },
-    { url = "https://files.pythonhosted.org/packages/2d/c2/4868a53eedf091a9bf9c9654615fc9ef5dfb9cd406927267d5dc97d4d043/dcap_qvl-0.3.13-cp38-abi3-musllinux_1_1_aarch64.whl", hash = "sha256:69f2e3f16d534c146e9f3dc1be51d152bfb6183d4e79d8e63e4ba8a06a0cd803", size = 2618098, upload-time = "2026-02-09T20:18:38.666Z" },
-    { url = "https://files.pythonhosted.org/packages/fe/d5/587bfdc2a2c47d3a22a139944be54d622bc6bc7dfc259866d55c6455ef6e/dcap_qvl-0.3.13-cp38-abi3-musllinux_1_1_x86_64.whl", hash = "sha256:a35d5dd3b72c86869afa65d1698fa1f3e50fb8cf9c1512ab4964c487bb4adae9", size = 2770657, upload-time = "2026-02-09T20:18:40.711Z" },
-    { url = "https://files.pythonhosted.org/packages/83/f7/efb7115cb7f757cc7dcedb266140ccd34b39f8271008fd43478b15672260/dcap_qvl-0.3.13-cp38-abi3-win_amd64.whl", hash = "sha256:03f29295795d3f0f4c7edb5c037cba6c09a552c8e4d43fdac18bfd5560f3492f", size = 2616729, upload-time = "2026-02-09T20:18:42.698Z" },
+    { url = "https://files.pythonhosted.org/packages/45/f7/210616a73c99b359064a1df6ca30a22602ea61598114e7f87b95d5db90ef/dcap_qvl-0.7.1-cp38-abi3-macosx_10_12_x86_64.whl", hash = "sha256:bc1b04084873508531a2c0c80ab687a8e0ea4daa544c3d41c9610c5170c8ef7c", size = 2390904, upload-time = "2026-11-03T01:18:46.041Z" },
+    { url = "https://files.pythonhosted.org/packages/7a/23/66d26adfc1b76827f92535cb865a91c92f42ec47d75e239a34eab2013910/dcap_qvl-0.7.1-cp38-abi3-macosx_11_0_arm64.whl", hash = "sha256:092d4d7b8e790b36f571deb711c8301c32219ba496d15f240fb5bbd35a2d01ea", size = 2297270, upload-time = "2026-11-03T01:18:47.81Z" },
+    { url = "https://files.pythonhosted.org/packages/f8/32/a62e54dd616d26a1d09bdf5d826b543b392b53b972dbc9ccc1479d0c6edc/dcap_qvl-0.7.1-cp38-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:582b1afb1cce7981669d30480dea1528752e8f5de92b23236a08e6342fe5b6bc", size = 2636514, upload-time = "2026-11-03T01:18:50.028Z" },
+    { url = "https://files.pythonhosted.org/packages/f4/3a/0e6d327b6c1965ddd61162faedc36f2991a29f20a693643eb6abea5d6c8f/dcap_qvl-0.7.1-cp38-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:0411ae71234f95d779e424a0e21e93f52098e9b95f09f18ea200d495a4c9138e", size = 2738828, upload-time = "2026-11-03T01:18:51.807Z" },
+    { url = "https://files.pythonhosted.org/packages/39/23/ccd89990f75c8b9b8d24cd7ef1f4646b5e0336cb38bab54b852937308772/dcap_qvl-0.7.1-cp38-abi3-musllinux_1_1_aarch64.whl", hash = "sha256:0dfb73b1cc92c00c29987b49912a0ed635fc67f4f6219db04832746ff2dddfef", size = 2635980, upload-time = "2026-11-03T01:18:53.29Z" },
+    { url = "https://files.pythonhosted.org/packages/68/b2/799bef3fc8c2fe5e3084cebbd576bf0d32f01384e8b622fe7ef776f28226/dcap_qvl-0.7.1-cp38-abi3-musllinux_1_1_x86_64.whl", hash = "sha256:ab1bfa18ce9e0a9ba7554ccbb1bfb4eccdd420d6769171406e386e32004e2062", size = 2736076, upload-time = "2026-11-03T01:18:55.495Z" },
+    { url = "https://files.pythonhosted.org/packages/2f/4c/3289901019a887cf94fcd894228db2d5f2c41b44b58d367d441807aac992/dcap_qvl-0.7.1-cp38-abi3-win_amd64.whl", hash = "sha256:02aa45f2ff65221453e872e314ffc35bfb035e199d5d1f4aa890d43bb4f33a35", size = 2139439, upload-time = "2026-11-03T01:18:56.926Z" },
 ]
 
 [[package]]
@@ -1190,7 +1190,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "cryptography", specifier = ">=46.0.3" },
-    { name = "dcap-qvl", specifier = ">=0.3.13,<0.4" },
+    { name = "dcap-qvl", specifier = "==0.7.1" },
     { name = "eth-keys", specifier = ">=0.7.0" },
     { name = "pydantic", specifier = ">=2.0" },
     { name = "pyjwt", specifier = ">=2.10.1" },
