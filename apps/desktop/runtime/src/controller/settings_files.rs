@@ -36,8 +36,22 @@ impl DesktopRuntime {
         let Some((previous, current)) = self.settings.reload() else {
             return;
         };
+        // Revoke browser sessions before any fallible protection work. Close
+        // the old listener first so the Local API can take its port.
+        let password_changed = previous.credentials.web_ui != current.credentials.web_ui;
+        let reopen_web = password_changed || previous.config.web_ui != current.config.web_ui;
+        if password_changed {
+            self.web_ui
+                .set_password(current.credentials.web_ui.secret());
+        }
+        if reopen_web {
+            self.web_ui.stop().await;
+        }
         if let Err(error) = self.apply_settings(&previous, &current).await {
             self.report_error(format!("Settings: {error}"));
+        }
+        if reopen_web {
+            self.open_web_ui(&current.config.web_ui);
         }
         self.manager.set_config_files(self.settings.files());
     }
@@ -48,11 +62,20 @@ impl DesktopRuntime {
         current: &Snapshot,
     ) -> Result<(), Error> {
         let (old, new) = (&previous.config, &current.config);
-        let mut restart = None;
-        if old.runtime_config() != new.runtime_config()
+        let service_changed = old.runtime_config() != new.runtime_config()
             || old.active_profile != new.active_profile
-            || previous.active_key() != current.active_key()
+            || previous.active_key() != current.active_key();
+        if !service_changed
+            && (old.profiles != new.profiles
+                || previous.credentials.profiles != current.credentials.profiles)
         {
+            self.publish_profiles()?;
+        }
+        if old.local_api != new.local_api {
+            // The rebind owns the pause and restart for a combined edit.
+            self.apply_local_api(new.local_api.clone(), service_changed)
+                .await?;
+        } else if service_changed {
             // As when switching profiles: protection restarts on the new one.
             // Unlike a switch, an edited file cannot be refused when the new
             // active profile has no credential: the files are already the
@@ -67,27 +90,8 @@ impl DesktopRuntime {
             self.recovery.cancel();
             let config = self.publish_service_configuration(false)?;
             if reconnect {
-                restart = Some(config);
+                self.start_inner(config)?;
             }
-        } else if old.profiles != new.profiles
-            || previous.credentials.profiles != current.credentials.profiles
-        {
-            self.publish_profiles()?;
-        }
-        // Rebinding can itself restart protection. Publish the new profile
-        // first so that restart cannot use a new key at the previous URL.
-        if old.local_api != new.local_api {
-            self.apply_local_api(new.local_api.clone()).await?;
-        }
-        if let Some(config) = restart {
-            self.start_inner(config)?;
-        }
-        if previous.credentials.web_ui != current.credentials.web_ui {
-            self.web_ui
-                .set_password(current.credentials.web_ui.secret());
-        }
-        if old.web_ui != new.web_ui || previous.credentials.web_ui != current.credentials.web_ui {
-            self.apply_web_ui(&new.web_ui).await;
         }
         Ok(())
     }

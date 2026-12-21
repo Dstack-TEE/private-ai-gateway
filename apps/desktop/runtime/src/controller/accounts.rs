@@ -6,6 +6,18 @@ use tokio::sync::{MappedMutexGuard, MutexGuard as AsyncMutexGuard};
 use super::*;
 use crate::account_login::PendingLogin;
 
+fn save_outcome(result: &watch::Receiver<AccountSaveResult>) -> AccountSaveResult {
+    // Hold the read guard through the closure check so a final send cannot
+    // race with an earlier observation of Running.
+    let outcome = result.borrow();
+    if matches!(*outcome, AccountSaveResult::Running) && result.has_changed().is_err() {
+        return AccountSaveResult::Failed {
+            error: "Account: Save was interrupted. Check the saved profile before retrying.".into(),
+        };
+    }
+    outcome.clone()
+}
+
 impl DesktopRuntime {
     /// The sign-in in progress.
     async fn pending_login(&self) -> Result<MappedMutexGuard<'_, PendingLogin>, Error> {
@@ -65,10 +77,11 @@ impl DesktopRuntime {
             .lock()
             .map_err(|_| "Account save unavailable")?;
         if let Some((previous_id, result)) = operation.as_ref() {
+            let outcome = save_outcome(result);
             if previous_id == &operation_id {
-                return Ok(result.borrow().clone());
+                return Ok(outcome);
             }
-            if matches!(*result.borrow(), AccountSaveResult::Running) {
+            if matches!(outcome, AccountSaveResult::Running) {
                 return Ok(AccountSaveResult::Failed {
                     error: "Account: Another save is in progress. Wait for it to finish.".into(),
                 });
@@ -107,14 +120,7 @@ impl DesktopRuntime {
             .ok_or(Error::account(
                 "Account: Save outcome is unavailable. Check the saved profile before retrying.",
             ))?;
-        let outcome = result.borrow().clone();
-        if matches!(outcome, AccountSaveResult::Running) && result.has_changed().is_err() {
-            return Ok(AccountSaveResult::Failed {
-                error: "Account: Save was interrupted. Check the saved profile before retrying."
-                    .into(),
-            });
-        }
-        Ok(outcome)
+        Ok(save_outcome(result))
     }
 
     pub async fn save_account_login(

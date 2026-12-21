@@ -12,6 +12,41 @@ impl DesktopRuntime {
             )),
         )
     }
+
+    fn queue_cleanup(&self, profile: &str, action: &str, key: &str) {
+        self.queue_retired(RetiredCredential {
+            profile_id: profile.into(),
+            action: action.into(),
+            provider: ServiceProvider::Redpill,
+            key: key.into(),
+            revoke: false,
+            extra: Default::default(),
+        })
+        .unwrap();
+    }
+}
+
+fn available_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+const WORK_PROFILE: &str = r#"[profiles.work]
+name = "Work"
+provider = "custom"
+remote-url = "https://new.invalid"
+"#;
+
+fn work_profile(url: &str) -> ConfidentialProfileInput {
+    ConfidentialProfileInput {
+        id: "work".into(),
+        name: "Work".into(),
+        provider: ServiceProvider::Custom,
+        remote_url: url.into(),
+    }
 }
 
 struct NoVerifier;
@@ -517,32 +552,39 @@ fn a_change_during_a_start_says_which_profile_is_starting() {
 }
 
 #[test]
-fn busy_save_is_a_definite_rejection_not_an_unknown_operation() {
+fn account_save_rejects_concurrent_work_and_recovers_after_interruption() {
+    use desktop_core::contracts::AccountSaveResult;
     let executor = tokio::runtime::Runtime::new().unwrap();
     let directory = tempfile::tempdir().unwrap();
     let runtime = test_runtime(&executor, directory.path());
-    let (_sender, receiver) =
-        tokio::sync::watch::channel(desktop_core::contracts::AccountSaveResult::Running);
-    *runtime.account_save.lock().unwrap() = Some((uuid::Uuid::new_v4().to_string(), receiver));
-    let profile = ConfidentialProfileInput {
-        id: "profile-test".into(),
-        name: "Test".into(),
-        provider: desktop_core::contracts::ServiceProvider::Redpill,
-        remote_url: "https://rapid.api.redpill.ai".into(),
+    let (sender, receiver) = watch::channel(AccountSaveResult::Running);
+    let first = uuid::Uuid::new_v4().to_string();
+    let next = uuid::Uuid::new_v4().to_string();
+    *runtime.account_save.lock().unwrap() = Some((first.clone(), receiver));
+    let begin = |id: &str| {
+        runtime
+            .begin_account_save(
+                id.into(),
+                "login-test".into(),
+                work_profile("https://work.invalid"),
+                None,
+                None,
+                None,
+            )
+            .unwrap()
     };
-    let result = runtime
-        .begin_account_save(
-            uuid::Uuid::new_v4().to_string(),
-            "login-test".into(),
-            profile,
-            None,
-            None,
-            None,
-        )
-        .unwrap();
+    assert!(matches!(begin(&first), AccountSaveResult::Running));
     assert!(
-        matches!(result, desktop_core::contracts::AccountSaveResult::Failed { error } if error.contains("Another save"))
+        matches!(begin(&next), AccountSaveResult::Failed { error } if error.contains("Another save"))
     );
+    drop(sender);
+    for result in [runtime.account_save_result(&first).unwrap(), begin(&first)] {
+        assert!(
+            matches!(result, AccountSaveResult::Failed { error } if error.contains("interrupted"))
+        );
+    }
+    let _entered = executor.enter();
+    assert!(matches!(begin(&next), AccountSaveResult::Running));
 }
 
 /// Answers and published states derive `protection` from the state they
@@ -1125,23 +1167,24 @@ fn recovery_keeps_agent_routes_and_tokens_but_pauses_their_requests() {
     );
     // A Local API address change while the session goes on offline rewrites
     // the projection to the new address rather than restoring it.
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = available_port();
     runtime.manager.restore_snapshot(AppState {
         status: VerificationStatus::Stopped,
         reconnecting: true,
         ..verified.clone()
     });
     runtime.recovery.available.store(false, Ordering::Release);
-    executor
-        .block_on(runtime.apply_local_api(ListenConfig {
-            port,
-            ..ListenConfig::default()
-        }))
-        .unwrap();
+    // A profile selected in the same edit must keep the offline session
+    // paused and retarget its agents without starting an unverified route.
+    std::fs::write(
+        directory.join("settings/config.toml"),
+        format!("[local-api]\nport = {port}\n{WORK_PROFILE}"),
+    )
+    .unwrap();
+    executor.block_on(runtime.apply_settings_files());
+    let state = runtime.state();
+    assert_eq!(state.active_profile_id, "work");
+    assert!(state.session_active && state.reconnecting && runtime.recovery.pending());
     let moved = std::fs::read(&path).unwrap();
     assert_ne!(moved, reprojected);
     assert!(String::from_utf8_lossy(&moved).contains(&format!("127.0.0.1:{port}")));
@@ -1149,16 +1192,15 @@ fn recovery_keeps_agent_routes_and_tokens_but_pauses_their_requests() {
     // Before this backend has verified a catalog there is nothing to rewrite
     // them from: they keep the address they have, never their own provider.
     *runtime.verified_catalog.lock().unwrap() = None;
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = available_port();
     executor
-        .block_on(runtime.apply_local_api(ListenConfig {
-            port,
-            ..ListenConfig::default()
-        }))
+        .block_on(runtime.apply_local_api(
+            ListenConfig {
+                port,
+                ..ListenConfig::default()
+            },
+            false,
+        ))
         .unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), moved);
     executor
@@ -2187,16 +2229,99 @@ fn verifying_the_protecting_profile_does_not_interrupt_it() {
 }
 
 #[test]
+fn web_settings_apply_even_if_rebinding_or_restarting_protection_fails() {
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = test_runtime(&executor, directory.path());
+    let settings = directory.path().join("settings");
+    let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = occupied.local_addr().unwrap().port();
+    let web_port = available_port();
+    let config =
+        format!("[local-api]\nport = {port}\n[web-ui]\nport = {web_port}\nenabled = true\n");
+    std::fs::write(settings.join("config.toml"), &config).unwrap();
+    std::fs::write(
+        settings.join("credentials.toml"),
+        "[web-ui]\npassword = \"new browser password\"\n",
+    )
+    .unwrap();
+    executor.block_on(runtime.apply_settings_files());
+    assert!(runtime.state().error.is_some());
+    assert!(runtime.web_ui.has_password());
+    assert_eq!(
+        runtime.web_ui_password().unwrap().as_deref(),
+        Some("new browser password")
+    );
+    assert!(runtime.state().web_ui.enabled);
+
+    // A missing profile key prevents a restart, but disabling the browser
+    // listener must still take effect in this reload.
+    runtime.manager.restore_snapshot(AppState {
+        session_active: true,
+        ..runtime.state()
+    });
+    let disabled = config.replace("true", "false");
+    std::fs::write(
+        settings.join("config.toml"),
+        format!("{disabled}{WORK_PROFILE}"),
+    )
+    .unwrap();
+    executor.block_on(runtime.apply_settings_files());
+    let state = runtime.state();
+    assert!(state.error.unwrap().contains("Add a credential"));
+    assert!(!state.web_ui.enabled && state.web_ui.url.is_none());
+}
+
+#[test]
+fn combined_reload_restarts_once_on_the_new_profile_in_the_same_session() {
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let launcher = Arc::new(AnsweringVerifier {
+        answers: Arc::new(std::sync::atomic::AtomicU8::new(ANSWERS)),
+    });
+    let runtime = test_runtime_with(&executor, directory.path(), launcher);
+    for id in ["new", "old"] {
+        let mut profile = work_profile(&format!("https://{id}.invalid"));
+        profile.id = id.into();
+        executor
+            .block_on(runtime.save_configuration(profile, Some(format!("key-{id}"))))
+            .unwrap();
+    }
+    let started = runtime.start(runtime.state().config).unwrap();
+    let wait = || {
+        executor
+            .block_on(runtime.manager.wait_for_verification(
+                started.session_id.as_deref().unwrap(),
+                std::time::Duration::from_secs(5),
+            ))
+            .unwrap()
+    };
+    wait();
+    let generation = runtime.proxy.session().generation;
+    let port = available_port();
+    let path = directory.path().join("settings/config.toml");
+    let config = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("active-profile = \"old\"", "active-profile = \"new\"");
+    std::fs::write(path, format!("{config}\n[local-api]\nport = {port}\n")).unwrap();
+    executor.block_on(runtime.apply_settings_files());
+    wait();
+    let state = runtime.state();
+    assert_eq!(state.local_api.port, port);
+    assert_eq!(state.config.remote_url, "https://new.invalid");
+    assert_eq!(state.session_id, started.session_id);
+    assert!(state.is_protected() && state.error.is_none());
+    // One stop and one start each advance the verifier generation once.
+    assert_eq!(runtime.proxy.session().generation, generation + 2);
+    runtime.stop().unwrap();
+    executor.block_on(runtime.endpoint.stop()).unwrap();
+}
+
+#[test]
 fn interrupted_profile_switch_withholds_the_new_key_on_restart_and_reload() {
     let executor = tokio::runtime::Runtime::new().unwrap();
     let directory = tempfile::tempdir().unwrap();
     let runtime = test_runtime(&executor, directory.path());
-    let profile = |url: &str| ConfidentialProfileInput {
-        id: "work".into(),
-        name: "Work".into(),
-        provider: ServiceProvider::Custom,
-        remote_url: url.into(),
-    };
     let config = directory.path().join("settings/config.toml");
     let credentials = directory.path().join("settings/credentials.toml");
     let legacy = "[profiles.work]\napi-key = \"legacy-key\" # keep me\n";
@@ -2204,14 +2329,15 @@ fn interrupted_profile_switch_withholds_the_new_key_on_restart_and_reload() {
     executor.block_on(runtime.apply_settings_files());
     executor
         .block_on(
-            runtime.save_configuration(profile("https://old.invalid"), Some("old-key".into())),
+            runtime.save_configuration(work_profile("https://old.invalid"), Some("old-key".into())),
         )
         .unwrap();
     let original = std::fs::read_to_string(&config).unwrap();
     let state = executor
-        .block_on(
-            runtime.save_configuration(profile("https://NEW.invalid/v1/"), Some("new-key".into())),
-        )
+        .block_on(runtime.save_configuration(
+            work_profile("https://NEW.invalid/v1/"),
+            Some("new-key".into()),
+        ))
         .unwrap();
     assert!(state.api_key_saved);
     assert_eq!(state.config.remote_url, "https://new.invalid/v1");
@@ -2242,7 +2368,7 @@ fn interrupted_profile_switch_withholds_the_new_key_on_restart_and_reload() {
     }
     assert!(runtime.state().config_files.error.is_some());
     assert!(executor
-        .block_on(runtime.save_configuration(profile("https://old.invalid"), None))
+        .block_on(runtime.save_configuration(work_profile("https://old.invalid"), None))
         .is_err());
     std::fs::write(config, complete).unwrap();
     executor.block_on(runtime.apply_settings_files());
@@ -2258,12 +2384,7 @@ fn rotating_a_key_refuses_to_patch_an_externally_removed_target() {
     let executor = tokio::runtime::Runtime::new().unwrap();
     let directory = tempfile::tempdir().unwrap();
     let runtime = test_runtime(&executor, directory.path());
-    let input = || ConfidentialProfileInput {
-        id: "work".into(),
-        name: "Work".into(),
-        provider: ServiceProvider::Custom,
-        remote_url: "https://old.invalid".into(),
-    };
+    let input = || work_profile("https://old.invalid");
     executor
         .block_on(runtime.save_configuration(input(), Some("first-key".into())))
         .unwrap();
@@ -2314,25 +2435,13 @@ remote-url = "https://rapid.api.redpill.ai"
     executor.block_on(runtime.apply_settings_files());
     runtime.set_profile_key("a", "new-a").unwrap();
     runtime.set_profile_key("b", "current-b").unwrap();
-    let queue = |profile: &str, action: &str, key: &str| {
-        runtime
-            .queue_retired(RetiredCredential {
-                profile_id: profile.into(),
-                action: action.into(),
-                provider: ServiceProvider::Redpill,
-                key: key.into(),
-                revoke: false,
-                extra: Default::default(),
-            })
-            .unwrap();
-    };
     for key in ["new-a", "pending-1", "pending-2", "pending-3"] {
-        queue("a", "activate", key);
+        runtime.queue_cleanup("a", "activate", key);
     }
-    queue("a", "revoke", "old-a");
-    queue("b", "revoke", "new-a");
-    queue("b", "activate", "current-b");
-    queue("b", "revoke", "old-b");
+    runtime.queue_cleanup("a", "revoke", "old-a");
+    runtime.queue_cleanup("b", "revoke", "new-a");
+    runtime.queue_cleanup("b", "activate", "current-b");
+    runtime.queue_cleanup("b", "revoke", "old-b");
     let cleanup = || {
         executor.block_on(runtime.cleanup_retired()).unwrap();
         runtime.local_state.read().unwrap().account_cleanup
@@ -2380,16 +2489,7 @@ fn crash_before_first_profile_write_leaves_a_silent_unusable_orphan() {
     let restarted = test_runtime(&executor, directory.path());
     assert!(restarted.settings.files().error.is_none());
     assert!(restarted.load_profile_key("work").unwrap().is_none());
-    restarted
-        .queue_retired(RetiredCredential {
-            profile_id: "other".into(),
-            action: "revoke".into(),
-            provider: ServiceProvider::Redpill,
-            key: "retired-key".into(),
-            revoke: false,
-            extra: Default::default(),
-        })
-        .unwrap();
+    restarted.queue_cleanup("other", "revoke", "retired-key");
     executor.block_on(restarted.cleanup_retired()).unwrap();
     assert!(restarted
         .local_state
@@ -2426,16 +2526,7 @@ auth = { kind = "oauth", account-id = "first", scope = { organization-id = "org"
             std::time::Duration::from_secs(5),
         ))
         .unwrap();
-    runtime
-        .queue_retired(RetiredCredential {
-            profile_id: "work".into(),
-            action: "revoke".into(),
-            provider: ServiceProvider::Redpill,
-            key: "account-key".into(),
-            revoke: false,
-            extra: Default::default(),
-        })
-        .unwrap();
+    runtime.queue_cleanup("work", "revoke", "account-key");
     for changed in [
         profile.replace("first", "second"),
         profile.replace("7", "8"),
