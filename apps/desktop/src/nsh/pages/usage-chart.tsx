@@ -27,7 +27,6 @@ function periodLabel(period: string, monthly: boolean): string {
   return date ? (monthly ? shortMonth : shortDay).format(date) : period;
 }
 
-/** The x axis' tick, as the React renderer's recharts axis writes it. */
 const axisLabel = (period: string, monthly: boolean) => monthly ? period : period.slice(5);
 
 export function UsageChart(props: { page: UsagePage; metric: UsageMetric; bounds: { start?: Date; end?: Date } }): JSX.Element {

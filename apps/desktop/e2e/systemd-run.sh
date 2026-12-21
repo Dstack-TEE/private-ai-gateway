@@ -184,7 +184,11 @@ elif [[ -n "$run_id" ]]; then
     exit 1
   }
   workflow_name="$(jq -r .workflowName <<<"$run_json")"
-  [[ "$workflow_name" == "Desktop Tauri" ]] || { echo "Workflow run $run_id is not Desktop Tauri" >&2; exit 1; }
+  # Runs from before the Native Shell migration can carry the previous name.
+  case "$workflow_name" in
+    "Desktop Native Shell"|"Desktop Tauri") ;;
+    *) echo "Workflow run $run_id is not a desktop package build" >&2; exit 1 ;;
+  esac
   if ! jq -e 'any(.jobs[]; .conclusion == "success" and
       (.name == "Package (linux-x64)" or (.name | endswith(" / Package (linux-x64)"))))' <<<"$run_json" >/dev/null; then
     echo "Workflow run $run_id has no successful Package (linux-x64) job" >&2

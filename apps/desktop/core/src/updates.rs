@@ -758,8 +758,7 @@ pub struct UpdateNotice {
     pub download_url: Option<String>,
 }
 
-/// The progress of the desktop app's update download, sent over a Tauri
-/// channel as the updater plugin's own `DownloadEvent` is.
+/// Download progress sent by the native host to the desktop UI.
 #[derive(Clone, Debug, Serialize, ts_rs::TS)]
 #[serde(tag = "event", content = "data")]
 pub enum DownloadEvent {

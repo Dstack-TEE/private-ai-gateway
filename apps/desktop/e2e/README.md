@@ -223,9 +223,8 @@ silently and use `/P` to upgrade with a newer setup bundle containing the same
 candidate binaries. Both paths must replace a running backend and preserve its
 session on live runs. A reinstall
 over a stopped backend must leave it idle. The DMG rows cover installation only. The
-macOS in-app upgrade uses a separate app bundle archive, and the product
-exposes Tauri's updater check, download and signature verification through
-the desktop UI.
+macOS in-app upgrade uses a separate app bundle archive. The native host
+checks for updates, downloads the archive and verifies its signature.
 
 The macOS rows inspect the backend's LaunchAgent and replay a login with
 `launchctl bootout` and `bootstrap`. The Windows desktop rows replay the

@@ -308,6 +308,11 @@ jobs:
           read -r -a binaries <<< "$PAP_BINARIES"
           for binary in private-ai-proxy-desktop "${binaries[@]}"; do
             test "$(xcrun lipo -archs "$app_bundle/Contents/MacOS/$binary")" = "$architecture"
+            if [[ "$binary" != private-ai-proxy-desktop ]]; then
+              minimum="$(xcrun vtool -show-build "$app_bundle/Contents/MacOS/$binary" | awk '$1 == "minos" {print $2}')"
+              echo "$binary minimum macOS: $minimum"
+              [[ "$minimum" == 13.0 || "$minimum" == 13.0.0 ]]
+            fi
           done
           if [[ "$architecture" == x86_64 ]] && ! arch -x86_64 /usr/bin/true 2>/dev/null; then
             softwareupdate --install-rosetta --agree-to-license

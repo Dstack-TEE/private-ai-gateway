@@ -1,8 +1,5 @@
-// The Usage page's filters in the web UI's address, as the React web UI keeps
-// them (`validateUsageSearch` in `shared/lib/usage-dates.ts` on TanStack
-// Router's search): `/usage?agent=…&model=…&range=30d&rows=50`, or a custom
-// range as `from=yyyy-mm-dd&to=yyyy-mm-dd`. Defaults stay out of the address,
-// so a deep link of the old web UI opens the same view.
+// Preserve existing Usage links, including TanStack Router's JSON encoding.
+// Custom ranges use from=yyyy-mm-dd&to=yyyy-mm-dd in place of a preset.
 import { DATE_PRESETS, dayKey, parseDay, USAGE_PAGE_SIZES, type DatePreset, type PageSize, type UsageRange } from "./usage-data";
 
 export interface UsageFilters {

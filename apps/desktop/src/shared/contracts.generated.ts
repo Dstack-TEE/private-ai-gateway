@@ -369,8 +369,7 @@ downloadUrl?: string | null,
  */
 releaseUrl?: string | null, };
 /**
- * The progress of the desktop app's update download, sent over a Tauri
- * channel as the updater plugin's own `DownloadEvent` is.
+ * Download progress sent by the native host to the desktop UI.
  */
 export type DownloadEvent = { "event": "Started", "data": { contentLength: number | null, } } | { "event": "Progress", "data": { chunkLength: number, } } | { "event": "Finished" };
 /**

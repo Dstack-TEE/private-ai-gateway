@@ -1,6 +1,4 @@
-// The React renderer's `Button` (`components/ui/button.tsx`, shadcn/ui's) on
-// `nsh/base`'s `Button`, which owns the press, keys, focus, disabled and busy
-// states and the button role; the look is the theme's tokens.
+// NSH handles input, focus and accessibility. The theme supplies the visuals.
 import { Text, token, View, type ImageAsset, type JSX } from "nsh";
 import { Button as BaseButton, type ButtonProps } from "nsh/base";
 import { BrandMark } from "./Marks";

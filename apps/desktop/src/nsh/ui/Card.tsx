@@ -13,11 +13,6 @@ export function Card(props: { title?: string; children?: JSX.Element }) {
   );
 }
 
-/**
- * A card's header as the React renderer's `CardHeader` lays it out: the title
- * (with what follows it, such as a state), the description under it, and the
- * card's action at the top right.
- */
 export function CardHeader(props: { title: string; description?: string; adornment?: JSX.Element; action?: JSX.Element }): JSX.Element {
   return (
     <View class="flex-row items-center gap-3">
@@ -35,10 +30,6 @@ export function CardHeader(props: { title: string; description?: string; adornme
   );
 }
 
-/**
- * A titled list as the React renderer's `SettingsSection`: a bold title and a
- * detail above a bordered list whose rows a hairline divides.
- */
 export function Section(props: { title: string; detail?: string; plain?: boolean; children?: JSX.Element }): JSX.Element {
   return (
     <View class="gap-2">

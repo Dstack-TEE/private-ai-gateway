@@ -48,7 +48,9 @@ if (manifest.updater) throw new Error("PAP distributes updates through its signe
 if (host.features?.includes("mac-app-store")) throw new Error("The packaging script selects the App Store feature");
 
 const run = (command, args, environment = env) => execFileSync(command, args, { cwd: root, env: environment, stdio: "inherit" });
-run(process.execPath, ["scripts/bundle-sidecars.mjs"]);
+// The Direct sidecars also ship as the standalone CLI, which supports macOS 13.
+const sidecarEnv = platform === "macos" && !store ? { ...env, MACOSX_DEPLOYMENT_TARGET: "13.0" } : env;
+run(process.execPath, ["scripts/bundle-sidecars.mjs"], sidecarEnv);
 if (platform === "macos") run(process.execPath, ["scripts/prepare-macos-icon.mjs"]);
 const staging = path.join(root, "target/nsh", distribution);
 await mkdir(staging, { recursive: true });

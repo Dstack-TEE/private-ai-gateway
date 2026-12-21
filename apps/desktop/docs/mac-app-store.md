@@ -41,7 +41,7 @@ on a reader-app entitlement.
 ## Build and signing prerequisites
 
 A stable release tag runs `Desktop release`, which calls `Desktop Mac App Store`
-through `Desktop Tauri` to upload the Mac App Store build. A successful upload
+through `Desktop Native Shell` to upload the Mac App Store build. A successful upload
 starts `Desktop Mac App Store Review` with the exact uploaded version and build
 number. The Direct release can publish once its packages and the App Store upload
 succeed. Both workflows resolve at the tagged commit and use the committed app
@@ -295,7 +295,7 @@ Run from `apps/desktop`: focused Agent contract tests; `cargo test --locked
 with the `mac-app-store` feature; `npm run check` (TypeScript and the
 renderer's Node tests, Agent Integrations among them); `npm run test:release`
 (includes MAS package tests); and
-`git diff --check`. In CI, `Desktop Tauri` (`desktop-native.yml`) runs fmt, the
+`git diff --check`. In CI, `Desktop Native Shell` (`desktop-native.yml`) runs fmt, the
 workspace clippy and tests, `npm run check` and `npm run test:release` on
 Linux; `Desktop Mac App Store` runs the `mac-app-store` feature clippy and
 tests on xcode-27, where its macOS-only code compiles. Both run for every
