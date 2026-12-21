@@ -249,22 +249,26 @@ fn tinfoil_release_pins_are_opt_in_and_must_be_well_formed() {
         }])
         .to_string()
     };
+    let config_pin = format!("tinfoil-config:sha256:{}", "cd".repeat(32));
     let pin = format!("tinfoil-release:sha256:{}", "ab".repeat(32));
     for subjects in [
         serde_json::Value::Null,
         serde_json::json!([]),
         serde_json::json!(["app-id:0xabc"]),
-        serde_json::json!(["app-id:0xabc", pin]),
+        serde_json::json!(["app-id:0xabc", pin, config_pin]),
     ] {
         parse_config_text(&config_with(subjects)).expect("valid Tinfoil configuration");
     }
     for bad in [
+        "tinfoil-config:sha256:ab".to_string(),
+        format!("tinfoil-config:sha256:{}", "AB".repeat(32)),
+        format!("tinfoil-config:sha384:{}", "ab".repeat(32)),
         "tinfoil-release:sha256:ab".to_string(),
         format!("tinfoil-release:sha256:{}", "AB".repeat(32)),
         format!("tinfoil-release:sha384:{}", "ab".repeat(32)),
     ] {
         let err = parse_config_text(&config_with(serde_json::json!([pin, bad])))
-            .expect_err("a malformed Tinfoil release pin must be rejected");
+            .expect_err("a malformed Tinfoil pin must be rejected");
         assert!(err.to_string().contains("tinfoil-release:sha256:"));
     }
 }
@@ -300,10 +304,11 @@ async fn tinfoil_release_pin_reaches_bridge_from_config() {
     }
 
     let directory = tempfile::tempdir().unwrap();
+    let config_pin = format!("tinfoil-config:sha256:{}", "cd".repeat(32));
     let pin = format!("tinfoil-release:sha256:{}", "ab".repeat(32));
     let mut config =
         test_upstream_config("tinfoil", UpstreamProvider::Tinfoil, "public", "upstream");
-    config.accepted_subjects = Some(vec!["app-id:0xabc".into(), pin.clone()]);
+    config.accepted_subjects = Some(vec!["app-id:0xabc".into(), pin.clone(), config_pin.clone()]);
     fs::write(
         directory.path().join("upstreams.json"),
         serde_json::to_vec(&[config]).unwrap(),
@@ -346,7 +351,7 @@ printf '%s' '{"result":"failed","failure":"provenance_not_accepted"}'
     let option = format!("tinfoil_accepted_subject:{pin}");
     assert_eq!(
         request["provider_options"],
-        serde_json::json!({(option): "true"})
+        serde_json::json!({(option): "true", (format!("tinfoil_accepted_subject:{config_pin}")): "true"})
     );
 }
 

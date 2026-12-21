@@ -89,25 +89,25 @@ def check() -> list[str]:
     except Exception as exc:  # noqa: BLE001
         failures.append(f"dcap_qvl: {exc}")
 
-    # --- tinfoil: bridge uses the official tinfoil SDK (SecureClient + document) ---
+    # --- tinfoil: nonce-bound document and verified facts ---
     try:
-        tinfoil_mod = importlib.import_module("tinfoil")
-        sc = _get_attr(tinfoil_mod, "SecureClient", failures, "tinfoil/SecureClient")
-        if sc is not None:
-            _require_callable(sc, "verify", failures, "tinfoil/SecureClient")
-            _require_callable(sc, "get_verification_document", failures, "tinfoil/SecureClient")
-        vd = _get_attr(tinfoil_mod, "VerificationDocument", failures, "tinfoil/VerificationDocument")
-        if vd is not None:
-            import dataclasses
-
-            field_names = (
-                {f.name for f in dataclasses.fields(vd)}
-                if dataclasses.is_dataclass(vd)
-                else set(dir(vd))
-            )
-            for needed in ("security_verified", "tls_public_key", "steps"):
-                if needed not in field_names:
-                    failures.append(f"tinfoil/VerificationDocument: missing `{needed}`")
+        sdk = importlib.import_module("tinfoil")
+        _require_callable(sdk, "EitherPin", failures, "tinfoil")
+        client = _get_attr(sdk, "EnclaveHTTPClient", failures, "tinfoil")
+        if client is not None:
+            _require_param(client, "__init__", "fetch_attestation", failures, "EnclaveHTTPClient")
+            _require_callable(client, "ensure_verified", failures, "EnclaveHTTPClient")
+        fetch = importlib.import_module("tinfoil._fetch")
+        _require_callable(fetch, "fetch_document", failures, "tinfoil._fetch")
+        verifier = importlib.import_module("tinfoil.verifier")
+        facts = _get_attr(verifier, "VerifiedFacts", failures, "tinfoil.verifier")
+        if facts is not None:
+            for field in (
+                "config", "config_repo", "code_digest", "code_tag",
+                "tls_public_key_fp", "hpke_public_key",
+            ):
+                _get_attr(facts, field, failures, "VerifiedFacts")
+            _require_callable(facts, "to_dict", failures, "VerifiedFacts")
     except Exception as exc:  # noqa: BLE001
         failures.append(f"tinfoil: cannot import tinfoil SDK ({exc})")
 

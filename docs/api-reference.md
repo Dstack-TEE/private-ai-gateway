@@ -507,6 +507,11 @@ extension events, which verifiers that do not know them ignore (ACI §7.4):
 | `route.selected` | The selected route's `target_route_id` |
 | `response.received` | Hash of the upstream response body before response transforms |
 
+Tinfoil `claims.extra` identifies either a signed router release by
+`config_repo`, `release_tag` and `release_digest`, or a registry-approved
+config by `attestation_format: "v3"`, `config_project`, `config_digest` and
+`config_registry_id` with separate `runtime_repo`, `runtime_tag` and `runtime_digest`.
+
 An admitted Tinfoil router response can also add an `upstream.tinfoil_enclave`
 extension event. Its `enclave` string records the `Tinfoil-Enclave` header
 from the selected response when its value is 1 to 256 bytes.

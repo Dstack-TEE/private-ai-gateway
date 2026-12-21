@@ -1,16 +1,60 @@
 # Tinfoil router-mode review
 
-Date: 2026-11-23 PST (round 2).
+Date: 2026-12-21 PST (round 3).
 
 > [!NOTE]
-> This is a dated admission record. [Round 2](#round-2-2026-11-23-pst) checks
-> deployed router `v0.0.179`. [Round 1](#round-1-2026-05-18-utc) records the
+> This is a dated admission record. [Round 3](#round-3-2026-12-21-pst) checks
+> deployed router `v0.0.193`. [Round 1](#round-1-2026-05-18-utc) records the
 > original review. Source paths refer to the layout at the time of each round. Use
 > [verification.md](verification.md) for the adapter algorithm, claims, and
 > limitations.
 
 Provider endpoint: `https://inference.tinfoil.sh`.
 Router source: `tinfoilsh/confidential-model-router`.
+
+## Round 3 (2026-12-21 PST)
+
+**Acceptable with conditions.** The public SEV-SNP router moved from
+`v0.0.179` to `v0.0.193`. Its published config names CVM image `0.14.21`
+and enables cache salt. The router now supports registry projects alongside
+repository trust anchors for model replicas. The gateway still relies on the
+router for replica selection and verification. [Router changes](https://github.com/tinfoilsh/confidential-model-router/compare/v0.0.179...v0.0.193),
+[router config](https://github.com/tinfoilsh/confidential-model-router/blob/v0.0.193/tinfoil-config.yml).
+
+The bridge with SDK `0.16.1` verified a **nonce-bound v3 document with v2
+release collateral**. All four steps passed at router scope. Release digest
+`6b25ed9c0d992f7f61a825a50c1b122573bfebf96aad26e457f2816409ea5792`
+passed the allowlist check. An unrelated digest and the same digest under
+`tinfoil-config:` failed with `provenance_not_accepted`. OpenSSL independently
+matched the endorsed SPKI SHA-256
+`16ed4361bb04c43d56084d0c9554578858cc3a88be2ba2554d37e9e4235cd3b1`.
+The SDK exposes no approved config bytes for this outcome, so
+`no_unattested_accelerators` is unknown on the deployed router. Registry
+collateral, TDX, authenticated inference and image reproducibility were outside
+the live check.
+
+### Verifier trust-root review (0.15.0 to 0.16.1)
+
+- `EitherPin` accepts the named GitHub release repository or the corresponding
+  public registry project. `RepoPin` is deprecated with v2 collateral. A registry
+  approval binds the config digest, with separate endorsements for runtime and
+  platform. Release-only allowlists reject registry results until a reviewed
+  config pin is added. [Migration](https://github.com/tinfoilsh/tinfoil-python/blob/v0.16.1/MIGRATION.md),
+  [config verification](https://github.com/tinfoilsh/tinfoil-python/blob/v0.16.1/src/tinfoil/verifier/_config.py).
+- The hardware report binds the challenge and the crypto-material and device
+  evidence hashes. The default witness or approval age limit is seven days.
+  The earliest freshness or CPU collateral expiry bounds the SDK result.
+  [Document](https://github.com/tinfoilsh/tinfoil-python/blob/v0.16.1/src/tinfoil/verifier/_document/document.py),
+  [policy](https://github.com/tinfoilsh/tinfoil-python/blob/v0.16.1/src/tinfoil/verifier/README.md).
+- The SDK now verifies bundled Sigstore material internally. Certificate
+  verification requires a verified observer time from a signed log promise
+  or RFC 3161 timestamp. Certified registry endorsements require a bounded
+  signature timestamp. [Certificates](https://github.com/tinfoilsh/tinfoil-python/blob/v0.16.1/src/tinfoil/verifier/_sigstore/certificate.py),
+  [registry keys](https://github.com/tinfoilsh/tinfoil-python/blob/v0.16.1/src/tinfoil/verifier/_sigstore/keyed.py).
+- SDK-pinned TLS connections require TLS 1.3 and, on Python 3.15+, hybrid
+  post-quantum groups. The attestation fetch uses the SDK's ordinary HTTPS
+  transport. Rust enforces the verified SPKI on gateway forwarding.
+  [SDK transport](https://github.com/tinfoilsh/tinfoil-python/blob/v0.16.1/README.md).
 
 ## Adapter status (2026-11-23 PST)
 

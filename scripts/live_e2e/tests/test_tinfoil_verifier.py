@@ -4,63 +4,58 @@ import hashlib
 import io
 import json
 import unittest
+from dataclasses import replace
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from tinfoil import SecureClient, VerificationDocument
-from tinfoil.attestation import Measurement, PredicateType
+from tinfoil import AttestationError, ConfigurationError, NetworkError
+from tinfoil.verifier import (
+    ConfigVerification,
+    CryptoMaterialItem,
+    ExpectedSEVSNP,
+    SEVSNP,
+    Step,
+    VerifiedFacts,
+)
 
 from scripts.provider_verifier.tinfoil import router_config_facts, verify_tinfoil
 
-REGISTERS = ["aa" * 48, "bb" * 48, "cc" * 48]
-
-ROUTER_CONFIG = """\
-cvm-version: 0.14.19
-memory: 16384
-cpus: 8
-containers:
-  - name: "proxy"
-    image: "ghcr.io/tinfoilsh/confidential-model-router@sha256:{digest}"
-    env:
-      - REFRESH_INTERVAL: "1m"
-    secrets:
-      - USAGE_REPORTER_SECRET
-""".format(digest="dd" * 32)
+ROUTER = "tinfoilsh/confidential-model-router"
+SPKI = "de" * 32
+LAUNCH = bytes.fromhex("aa" * 48)
+RELEASE = VerifiedFacts(
+    config_repo=ROUTER,
+    code_digest="ab" * 32,
+    code_tag="v1.2.3",
+    code_measurement=ExpectedSEVSNP(LAUNCH),
+    enclave_measurement=SEVSNP(LAUNCH),
+    crypto_material=(CryptoMaterialItem("tls", "https://tinfoil.sh/key/spki-fp-sha256/v1", SPKI),),
+)
 
 
-def predicate(config: str = ROUTER_CONFIG, registers: list[str] = REGISTERS) -> dict:
-    raw = config.encode()
-    return {
-        "snp_measurement": registers[0],
-        "tdx_measurement": {"rtmr1": registers[1], "rtmr2": registers[2]},
-        "cmdline": f"readonly=on tinfoil-config-hash={hashlib.sha256(raw).hexdigest()}",
-        "config": base64.b64encode(raw).decode(),
+def document(config: dict, spki: str = SPKI, include_bytes: bool = True) -> tuple[bytes, str]:
+    raw = json.dumps(config).encode()
+    data = {"config_base64": base64.b64encode(raw).decode()} if include_bytes else {}
+    keys = json.dumps({"items": [{"id": "tls", "data": spki}]}).encode()
+    envelope = {
+        "crypto_material": base64.b64encode(keys).decode(),
+        "collateral": [{"id": "tinfoil-config", "data": data}],
     }
+    return json.dumps(envelope).encode(), "sha256:" + hashlib.sha256(raw).hexdigest()
 
 
-def router_doc(**changes) -> VerificationDocument:
-    doc = VerificationDocument(
-        config_repo="tinfoilsh/confidential-model-router",
-        security_verified=True,
-        tls_public_key="de" * 32,
-        release_digest="ab" * 32,
-        release_tag="v1.2.3",
-        code_measurement=Measurement(
-            type=PredicateType.SNP_TDX_MULTIPLATFORM_v1, registers=REGISTERS
-        ),
-    )
-    for key, value in changes.items():
-        setattr(doc, key, value)
-    return doc
-
-
-async def run_verifier(doc: VerificationDocument, request: dict, release_predicate) -> dict:
+async def run_verifier(facts, pins=(), raw=b"", error=None):
+    request = {
+        "url_origin": "https://router.example",
+        "provider_options": {f"tinfoil_accepted_subject:{pin}": "true" for pin in pins},
+    }
+    report = SimpleNamespace(verified_facts=facts, steps=(Step("quote", "passed"),))
     output = io.StringIO()
     with (
-        patch.object(SecureClient, "verify"),
-        patch.object(SecureClient, "get_verification_document", return_value=doc),
         patch(
-            "scripts.provider_verifier.tinfoil.verified_release_predicate",
-            side_effect=release_predicate,
+            "scripts.provider_verifier.tinfoil._verify",
+            return_value=(report, raw),
+            side_effect=error,
         ),
         contextlib.redirect_stdout(output),
     ):
@@ -69,104 +64,109 @@ async def run_verifier(doc: VerificationDocument, request: dict, release_predica
 
 
 class TinfoilVerifierTests(unittest.IsolatedAsyncioTestCase):
-    async def test_release_digest_pin_and_tag(self) -> None:
-        digest = "ab" * 32
-        for observed_digest, pins, accepted in (
-            (digest, [], True),
-            (digest, ["cd" * 32, digest], True),
-            (digest, ["cd" * 32], False),
-            ("", [digest], False),
+    async def test_release_and_config_pins_are_disjoint(self):
+        raw, digest = document({"containers": [{"name": "router"}]})
+        config = ConfigVerification(
+            source="endorsement",
+            name=f"/{ROUTER}/r1",
+            digest=digest.removeprefix("sha256:"),
+            registry_id="registry",
+        )
+        runtime = replace(RELEASE, config_repo="tinfoilsh/cvmimage", config=config)
+        release_pin = "tinfoil-release:sha256:" + RELEASE.code_digest
+        config_pin = "tinfoil-config:" + digest
+        for facts, pin, wrong in (
+            (RELEASE, release_pin, "tinfoil-config:sha256:" + RELEASE.code_digest),
+            (runtime, config_pin, "tinfoil-release:" + digest),
         ):
-            with self.subTest(observed_digest=observed_digest, pins=pins):
-                doc = router_doc(release_digest=observed_digest)
-                request = {
-                    "url_origin": "https://router.example",
-                    "provider_options": {
-                        f"tinfoil_accepted_subject:tinfoil-release:sha256:{pin}": "true"
-                        for pin in pins
-                    },
-                }
-                result = await run_verifier(doc, request, lambda _doc: predicate())
-
-                data_uri = result["evidence"]["data"]
-                evidence = json.loads(base64.b64decode(data_uri.split(",", 1)[1]))
-                self.assertEqual(evidence["release_tag"], "v1.2.3")
-                if accepted:
-                    self.assertEqual(result["result"], "verified")
-                    self.assertEqual(result["provider_claims"]["release_tag"], "v1.2.3")
-                    self.assertEqual(result["channel_bindings"][0]["spki_sha256"], doc.tls_public_key)
+            for pins in ([], [pin], [release_pin, config_pin]):
+                result = await run_verifier(facts, pins, raw)
+                self.assertEqual(result["result"], "verified")
+                self.assertEqual(result["attested_scope"], "router")
+                self.assertEqual(result["channel_bindings"][0]["spki_sha256"], SPKI)
+                claims = result["provider_claims"]
+                self.assertEqual(claims["verification_steps"], {"quote": "passed"})
+                evidence = json.loads(base64.b64decode(result["evidence"]["data"].split(",", 1)[1]))
+                if facts.config is None:
+                    self.assertEqual(claims["release_tag"], "v1.2.3")
+                    self.assertEqual(evidence["release_digest"], RELEASE.code_digest)
+                    self.assertNotIn("router_gpus", claims)
+                    self.assertNotIn("router_debug", claims)
                 else:
-                    self.assertEqual(result["result"], "failed")
-                    self.assertEqual(result["failure"], "provenance_not_accepted")
-                    self.assertNotIn("channel_bindings", result)
-                    self.assertNotIn("provider_claims", result)
+                    self.assertEqual(claims["attestation_format"], "v3")
+                    self.assertEqual(claims["config_digest"], digest)
+                    self.assertEqual(claims["config_project"], config.name)
+                    self.assertEqual(claims["runtime_repo"], runtime.config_repo)
+                    self.assertEqual(claims["runtime_digest"], runtime.code_digest)
+                    self.assertEqual(claims["router_gpus"], 0)
+                    self.assertIs(claims["router_debug"], False)
+                    for key in ("release_digest", "release_tag", "config_repo"):
+                        self.assertNotIn(key, claims)
+                        self.assertNotIn(key, evidence)
+            for bad in (wrong, pin[:-2] + "00", "tinfoil-config:sha256:" + runtime.code_digest):
+                result = await run_verifier(facts, [bad], raw)
+                self.assertEqual(result["failure"], "provenance_not_accepted")
+                self.assertNotIn("channel_bindings", result)
+                self.assertNotIn("provider_claims", result)
 
-    async def test_emits_router_config_facts(self) -> None:
-        request = {"url_origin": "https://router.example"}
-        result = await run_verifier(router_doc(), request, lambda _doc: predicate())
-        claims = result["provider_claims"]
-        self.assertEqual(claims["router_gpus"], 0)
-        self.assertIs(claims["router_debug"], False)
+    async def test_unavailable_or_swapped_config_omits_both_facts(self):
+        config = {"containers": [{"name": "router"}]}
+        _, digest = document(config)
+        facts = replace(RELEASE, config=ConfigVerification(source="endorsement", digest=digest))
+        for raw, _ in (
+            document(config, include_bytes=False),
+            document(config, spki="ff" * 32),
+            document({**config, "gpus": 1}),
+        ):
+            result = await run_verifier(facts, ["tinfoil-config:" + digest], raw)
+            self.assertEqual(result["result"], "verified")
+            self.assertNotIn("router_gpus", result["provider_claims"])
+            self.assertNotIn("router_debug", result["provider_claims"])
 
-    async def test_unreadable_release_predicate_omits_router_facts(self) -> None:
-        def unavailable(_doc):
-            raise ValueError("bundle unavailable")
-
-        request = {"url_origin": "https://router.example"}
-        result = await run_verifier(router_doc(), request, unavailable)
-        self.assertEqual(result["result"], "verified")
-        self.assertNotIn("router_gpus", result["provider_claims"])
-        self.assertNotIn("router_debug", result["provider_claims"])
+    async def test_rejections(self):
+        for error in (NetworkError("offline"), ConfigurationError("pin"), AttestationError("quote")):
+            result = await run_verifier(None, error=error)
+            self.assertEqual(result["result"], "failed")
+            if isinstance(error, NetworkError):
+                self.assertEqual(result["failure"], "evidence_unavailable")
+        result = await run_verifier(replace(RELEASE, crypto_material=()))
+        self.assertEqual(result["failure"], "no_channel_binding")
+        result = await run_verifier(
+            replace(RELEASE, code_digest=""), ["tinfoil-release:sha256:" + "ab" * 32]
+        )
+        self.assertEqual(result["failure"], "provenance_not_accepted")
 
 
 class RouterConfigFactsTests(unittest.TestCase):
-    def test_compliant_router(self) -> None:
-        self.assertEqual(
-            router_config_facts(predicate(), REGISTERS),
-            {"router_gpus": 0, "router_debug": False},
-        )
+    def test_gpu_count(self):
+        for count in (0, 8):
+            raw, digest = document({"containers": [{}], "gpus": count})
+            self.assertEqual(router_config_facts(raw, digest, SPKI)["router_gpus"], count)
+        raw, digest = document({"containers": [{}], "gpus": True})
+        with self.assertRaises(ValueError):
+            router_config_facts(raw, digest, SPKI)
 
-    def test_gpu_count(self) -> None:
-        facts = router_config_facts(predicate("gpus: 8\n" + ROUTER_CONFIG), REGISTERS)
-        self.assertEqual(facts["router_gpus"], 8)
+    def test_rejects_invalid_command(self):
+        raw, digest = document({"containers": [{"command": "--debug"}]})
+        with self.assertRaises(ValueError):
+            router_config_facts(raw, digest, SPKI)
 
-    def test_debug_settings(self) -> None:
-        proxy = '  - name: "proxy"\n    image: "router"\n'
-        for case, container, debug in (
-            ("debug env false", '    env:\n      - DEBUG: "false"\n', False),
-            ("debug env 0", "    env:\n      - DEBUG: 0\n", False),
-            ("debug env true", '    env:\n      - DEBUG: "true"\n', True),
-            ("debug env 1", "    env:\n      - DEBUG: 1\n", True),
-            ("debug from host env", "    env:\n      - DEBUG\n", True),
-            ("debug from secret", "    secrets:\n      - DEBUG\n", True),
-            ("debug flag", '    command: ["--debug"]\n', True),
-            ("debug flag value", '    command: ["-debug=false"]\n', True),
-            ("debug in entrypoint", '    entrypoint: ["./proxy", "--debug"]\n', True),
-            ("other flag", '    command: ["--verbose"]\n', False),
+    def test_debug_settings(self):
+        for container, debug in (
+            ({"env": [{"DEBUG": "false"}]}, False),
+            ({"env": [{"DEBUG": 0}]}, False),
+            ({"env": [{"DEBUG": "true"}]}, True),
+            ({"env": [{"DEBUG": 1}]}, True),
+            ({"env": ["DEBUG"]}, True),
+            ({"secrets": ["DEBUG"]}, True),
+            ({"command": ["--debug"]}, True),
+            ({"command": ["-debug=false"]}, True),
+            ({"entrypoint": ["./proxy", "--debug"]}, True),
+            ({"command": ["--verbose"]}, False),
         ):
-            with self.subTest(case):
-                config = "containers:\n" + proxy + container
-                facts = router_config_facts(predicate(config), REGISTERS)
-                self.assertIs(facts["router_debug"], debug)
-
-    def test_rejects_config_not_bound_to_the_verified_release(self) -> None:
-        other_measurement = predicate(registers=["ee" * 48, *REGISTERS[1:]])
-        with self.assertRaisesRegex(ValueError, "verified measurement"):
-            router_config_facts(other_measurement, REGISTERS)
-
-        swapped_config = predicate()
-        swapped_config["config"] = base64.b64encode(b"gpus: 0\n").decode()
-        with self.assertRaisesRegex(ValueError, "tinfoil-config-hash"):
-            router_config_facts(swapped_config, REGISTERS)
-
-        unhashed = predicate()
-        unhashed["cmdline"] = "readonly=on"
-        with self.assertRaisesRegex(ValueError, "tinfoil-config-hash"):
-            router_config_facts(unhashed, REGISTERS)
-
-    def test_rejects_non_integer_gpu_count(self) -> None:
-        with self.assertRaisesRegex(ValueError, "gpus"):
-            router_config_facts(predicate("gpus: true\n" + ROUTER_CONFIG), REGISTERS)
+            with self.subTest(container=container):
+                raw, digest = document({"containers": [{}, container]})
+                self.assertIs(router_config_facts(raw, digest, SPKI)["router_debug"], debug)
 
 
 if __name__ == "__main__":
