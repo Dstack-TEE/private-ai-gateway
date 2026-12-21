@@ -13,7 +13,8 @@ const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 export async function stageStoreProject(scratch, manifest) {
   const host = manifest.dependencies["pap-host"];
   const project = path.join(scratch, "store");
-  for (const item of ["src", "assets/tray", "src-tauri/icons/icon.png"]) {
+  // NSH requires imported assets, including the SVGs in Marks.tsx, inside the staged app.
+  for (const item of ["src", "assets/tray", "src-tauri/icons/icon.png", "node_modules/@lobehub/icons-static-svg"]) {
     await cp(path.join(appRoot, item), path.join(project, item), { recursive: true });
   }
   for (const dependency of Object.values(manifest.dependencies)) {
