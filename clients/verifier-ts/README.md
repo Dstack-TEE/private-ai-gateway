@@ -357,8 +357,7 @@ if (!(await checkResponseBodyHash(result.payload!, responseBytes))) {
 ```sh
 npm install
 npm test      # tsc + node:test; test/vectors.test.ts pins every
-              # construction against the ACI and E2EE v2 vector documents,
-              # test/ohttp-vectors.test.ts against the OHTTP E2EE vectors
+              # construction against the ACI and E2EE v2 vector documents
 OHTTP_GATEWAY_URL=http://127.0.0.1:18931 node --test dist-test/test/ohttp-live.test.js
               # the OHTTP client and reference relay against a running gateway
 npm run test:bun # the same pinned-transport contract on Bun 1.4+
