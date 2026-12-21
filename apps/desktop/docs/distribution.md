@@ -171,6 +171,12 @@ enforcement enabled, RPM must reject the upgrade until the key is imported.
 The DMG rows cover a clean install, and the NSH host’s in-app download and signature
 checks remain manual.
 
+To check relaunch, start the build under test and use **Restart to Update**
+to install a newer signed build. The running version chooses the restart path.
+Also replace the package while the desktop is open and choose **Restart App**.
+For both paths, confirm the new desktop and service start automatically,
+the window is reachable, and the profile and settings are retained.
+
 ### Release GitHub App
 
 Workflows never start from events that `GITHUB_TOKEN` creates. `Desktop release
