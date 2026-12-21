@@ -9,6 +9,7 @@ use desktop_core::contracts::ModelKind;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct RemoteModel {
@@ -120,12 +121,12 @@ impl CatalogModel {
     /// decides alone; without it, the output modalities do, and speech,
     /// rerank and image edits are never assumed.
     pub fn supports(&self, surface: Surface) -> bool {
-        let endpoints = self.string_array("supported_endpoints");
-        if !endpoints.is_empty() {
+        let mut endpoints = self.strings("supported_endpoints").peekable();
+        if endpoints.peek().is_some() {
             // The Local API serves Messages and Responses for every chat
             // completions model, as it does without a list.
             let text = matches!(surface, Surface::Messages | Surface::Responses);
-            return endpoints.iter().any(|endpoint| {
+            return endpoints.any(|endpoint| {
                 endpoint == surface.path() || (text && endpoint == Surface::ChatCompletions.path())
             });
         }
@@ -174,6 +175,10 @@ impl CatalogModel {
     }
 
     pub fn string_array(&self, name: &str) -> Vec<String> {
+        self.strings(name).map(str::to_owned).collect()
+    }
+
+    pub(crate) fn strings(&self, name: &str) -> impl Iterator<Item = &str> + Clone {
         self.remote
             .extra
             .get(name)
@@ -182,8 +187,6 @@ impl CatalogModel {
             .flatten()
             .filter_map(Value::as_str)
             .filter(|value| !value.trim().is_empty())
-            .map(str::to_string)
-            .collect()
     }
 
     /// The reasoning contract the service states for the model, if any.
@@ -200,7 +203,7 @@ impl CatalogModel {
     fn lists(&self, name: &str) -> bool {
         ["supported_features", "supported_parameters"]
             .iter()
-            .any(|field| self.string_array(field).iter().any(|value| value == name))
+            .any(|field| self.strings(field).any(|value| value == name))
     }
 
     /// Whether the model takes tool definitions, when the service lists the
@@ -224,8 +227,11 @@ impl CatalogModel {
     /// no date.
     pub fn deprecation_date(&self) -> Option<u64> {
         use time::{format_description::well_known::Rfc3339, OffsetDateTime};
-        self.string_field("deprecation_date")
-            .and_then(|date| OffsetDateTime::parse(&date, &Rfc3339).ok())
+        self.remote
+            .extra
+            .get("deprecation_date")?
+            .as_str()
+            .and_then(|date| OffsetDateTime::parse(date, &Rfc3339).ok())
             .and_then(|date| u64::try_from(date.unix_timestamp()).ok())
     }
 
@@ -239,8 +245,8 @@ impl CatalogModel {
     /// and text is a chat model.
     pub fn kind(&self) -> ModelKind {
         // A catalog without modality metadata lists text models only.
-        let outputs = self.string_array("output_modalities");
-        let lists = |modality: &str| outputs.iter().any(|listed| listed == modality);
+        let outputs = self.strings("output_modalities");
+        let lists = |modality: &str| outputs.clone().any(|listed| listed == modality);
         if lists("speech") {
             ModelKind::Speech
         } else if lists("rerank") {
@@ -394,9 +400,10 @@ impl Catalog {
     /// This catalog with `extra` models it does not already list, under a
     /// revision that covers them.
     pub fn with_models(&self, extra: &[CatalogModel]) -> Result<Self, String> {
+        let ids = self.ids();
         let mut models = self.models.clone();
         for model in extra {
-            if self.get(model.id()).is_none() {
+            if !ids.contains(model.id()) {
                 models.push(model.clone());
             }
         }
@@ -422,19 +429,17 @@ impl Catalog {
     pub(crate) fn models_from_remote(body: &Value) -> Result<Vec<CatalogModel>, String> {
         let data = body
             .get("data")
-            .and_then(Value::as_array)
+            .filter(|data| data.is_array())
             .ok_or_else(|| "the model list has no `data` array".to_string())?;
-        let entries: Vec<RemoteModel> = serde_json::from_value(Value::Array(data.clone()))
+        let entries = Vec::<RemoteModel>::deserialize(data)
             .map_err(|error| format!("the model list is malformed: {error}"))?;
+        let mut seen = HashSet::with_capacity(entries.len());
         let mut models = Vec::with_capacity(entries.len());
         for entry in entries {
             if entry.id.trim().is_empty() {
                 return Err("the model list contains an entry with an empty id".to_string());
             }
-            if models
-                .iter()
-                .any(|model: &CatalogModel| model.id() == entry.id)
-            {
+            if !seen.insert(entry.id.clone()) {
                 continue;
             }
             models.push(CatalogModel {
@@ -456,19 +461,29 @@ impl Catalog {
         catalog
     }
 
+    fn ids(&self) -> HashSet<&str> {
+        self.models.iter().map(CatalogModel::id).collect()
+    }
+
     pub fn removed_since(&self, previous: &Catalog) -> Vec<String> {
+        let ids = self.ids();
         previous
             .models
             .iter()
-            .filter(|model| self.get(model.id()).is_none())
+            .filter(|model| !ids.contains(model.id()))
             .map(|model| model.id().to_string())
             .collect()
     }
 
     pub fn openai_list(&self) -> Value {
+        self.openai_list_for(|_| true)
+    }
+
+    pub(crate) fn openai_list_for(&self, include: impl Fn(&CatalogModel) -> bool) -> Value {
         let data: Vec<Value> = self
             .models
             .iter()
+            .filter(|model| include(model))
             .filter_map(|model| serde_json::to_value(&model.remote).ok())
             .map(|mut entry| {
                 if let Some(object) = entry.as_object_mut() {
@@ -479,7 +494,9 @@ impl Catalog {
                 entry
             })
             .collect();
-        json!({ "object": "list", "data": data })
+        let mut list = json!({ "object": "list" });
+        list["data"] = Value::Array(data);
+        list
     }
 }
 

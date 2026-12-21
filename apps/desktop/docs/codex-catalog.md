@@ -30,6 +30,9 @@ PAP atomically writes the projected catalog and points `model_catalog_json` at
 that file. Direct stores it in the private app-data directory. MAS stores it at
 `~/.org.dstack.private-ai-proxy-agents/codex-model-catalog.json` within the
 user-authorized Home, so Codex does not need access to the app container.
+PAP generates this file when you connect Codex. While PAP manages the connection,
+it checks the file against the verified catalog and repairs missing or damaged
+copies. If repair fails, PAP keeps checking agent access while it waits to retry.
 
 The file replaces Codex's catalog, so every bundled entry is retained for Codex
 internals but hidden from the model picker, because the proxy cannot serve it.

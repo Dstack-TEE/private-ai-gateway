@@ -32,7 +32,7 @@ async fn draining(State(state): State<Arc<ProxyState>>, headers: HeaderMap, uri:
 }
 
 async fn health(State(state): State<Arc<ProxyState>>) -> Response {
-    let session = state.session();
+    let session = state.session_snapshot();
     let models = session
         .catalog
         .as_ref()
@@ -50,13 +50,16 @@ pub(super) async fn models(State(state): State<Arc<ProxyState>>, headers: Header
         return Rejection::shutdown().response(surface);
     }
     state.verification_settled().await;
-    let session = state.session();
-    match (session.verified, session.catalog) {
+    let session = state.session_snapshot();
+    match (session.verified, &session.catalog) {
         (true, Some(catalog)) => {
-            let catalog = Agent::from_id(&auth.agent)
-                .map(|agent| agent.catalog(&catalog))
-                .unwrap_or(catalog);
-            Json(catalog.openai_list()).into_response()
+            let agent = Agent::from_id(&auth.agent).ok();
+            Json(
+                catalog.openai_list_for(|model| {
+                    agent.is_none_or(|agent| agent.can_use(catalog, model))
+                }),
+            )
+            .into_response()
         }
         _ => Rejection::new(
             StatusCode::SERVICE_UNAVAILABLE,

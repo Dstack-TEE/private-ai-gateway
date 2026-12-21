@@ -943,8 +943,10 @@ fn opencode_without_program_data_keeps_the_merged_selector() {
     assert_eq!(
         sandbox
             .projector
-            .merged_opencode_selector(&doc(&sandbox, Agent::OpenCode), system_dir),
-        Some(json!("other/model"))
+            .check_opencode_merge(&doc(&sandbox, Agent::OpenCode))
+            .unwrap()
+            .as_deref(),
+        Some("other")
     );
     if cfg!(windows) {
         let agent = Agent::OpenCode;

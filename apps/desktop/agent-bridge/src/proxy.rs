@@ -230,7 +230,7 @@ struct Credentials {
 }
 
 pub struct ProxyState {
-    session: RwLock<Session>,
+    session: RwLock<Arc<Session>>,
     /// Set before the Local API enters its listener drain. Existing keep-alive
     /// connections then receive the same retryable response as new ones.
     draining: AtomicBool,
@@ -292,7 +292,7 @@ impl ProxyState {
         verification_wait: Duration,
     ) -> Result<Arc<Self>, String> {
         Ok(Arc::new(Self {
-            session: RwLock::new(Session::default()),
+            session: RwLock::default(),
             draining: AtomicBool::new(false),
             session_published: tokio::sync::Notify::new(),
             verification_wait,
@@ -363,7 +363,7 @@ impl ProxyState {
         // A stopped session publishes no session id; one that goes on does.
         let pending = session.session_id.is_some()
             && !(session.verified && session.service.is_some() && session.catalog.is_some());
-        *current = session;
+        *current = Arc::new(session);
         {
             let mut since = write(&self.pending_since);
             *since = pending.then(|| since.unwrap_or_else(tokio::time::Instant::now));
@@ -394,6 +394,12 @@ impl ProxyState {
     }
 
     pub fn session(&self) -> Session {
+        self.session_snapshot().as_ref().clone()
+    }
+
+    /// Share the immutable publication without holding a lock during I/O or
+    /// copying the entire catalog. Forwarding still requires a current lease.
+    pub fn session_snapshot(&self) -> Arc<Session> {
         read(&self.session).clone()
     }
 
@@ -1362,12 +1368,15 @@ fn reject(
     surface: Surface,
     rejection: Rejection,
 ) -> Response {
-    let session = state.session();
+    let session = state.session_snapshot();
     state.emit(ProxyEvent {
         usage_epoch: state.usage_epoch(),
         generation: session.generation,
         request_id: new_id(),
-        session_id: session.session_id.unwrap_or_else(|| "unscoped".to_string()),
+        session_id: session
+            .session_id
+            .clone()
+            .unwrap_or_else(|| "unscoped".to_string()),
         agent,
         method: method.to_string(),
         path: path.to_string(),

@@ -12,7 +12,7 @@ mod events;
 use events::*;
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashSet},
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
@@ -288,6 +288,12 @@ impl SessionManager {
     /// The state as last published, with its sequence.
     pub fn snapshot(&self) -> AppState {
         self.state_tx.borrow().clone()
+    }
+
+    /// Read just the fields needed for a decision. Release the watch lock
+    /// before doing any I/O, waiting or publishing a new state.
+    pub(crate) fn read_state<T>(&self, read: impl FnOnce(&AppState) -> T) -> T {
+        read(&self.state_tx.borrow())
     }
 
     pub fn subscribe(&self) -> watch::Receiver<AppState> {
@@ -905,10 +911,15 @@ impl SessionManager {
                 runtime.state.status = VerificationStatus::Verified;
                 runtime.state.reconnecting = false;
                 runtime.state.progress = None;
-                let shown = catalog
-                    .with_models(&runtime.embedding_models)
-                    .unwrap_or_else(|_| catalog.clone());
-                let summary = catalog_summary(&shown, runtime.last_catalog.as_ref());
+                let combined = if runtime.embedding_models.is_empty() {
+                    None
+                } else {
+                    catalog.with_models(&runtime.embedding_models).ok()
+                };
+                let summary = catalog_summary(
+                    combined.as_ref().unwrap_or(&catalog),
+                    runtime.last_catalog.as_ref(),
+                );
                 runtime.last_catalog = Some(summary.clone());
                 runtime.state.catalog = Some(summary);
                 runtime.catalog = Some(catalog.clone());
@@ -1173,16 +1184,18 @@ fn catalog_summary(catalog: &Catalog, previous: Option<&CatalogSummary>) -> Cata
         .collect();
     // Carry forward ids that disappeared until the service lists them
     // again, so a removed model is never quietly forgotten.
-    let removed: BTreeSet<String> = previous
+    let current: HashSet<_> = models.iter().map(|model| model.id.as_str()).collect();
+    let removed: BTreeSet<_> = previous
         .into_iter()
         .flat_map(|previous| {
             previous
                 .models
                 .iter()
-                .map(|model| model.id.clone())
-                .chain(previous.removed.iter().cloned())
+                .map(|model| &model.id)
+                .chain(&previous.removed)
         })
-        .filter(|id| catalog.get(id).is_none())
+        .filter(|id| !current.contains(id.as_str()))
+        .cloned()
         .collect();
     CatalogSummary {
         revision: catalog.revision.clone(),

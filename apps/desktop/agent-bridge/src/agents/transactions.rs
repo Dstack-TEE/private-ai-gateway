@@ -157,18 +157,18 @@ impl Projector {
     pub fn mark_uninstall(&self) -> Result<(), String> {
         lock::with_apply_lock(&self.data_dir, || {
             let mut store = self.load_store()?;
-            let mut changed = false;
-            for record in store.values_mut() {
-                if !record.purge_provider {
-                    record.purge_provider = true;
-                    changed = true;
-                }
-            }
-            if changed {
-                self.save_store(&store)?;
-            }
-            Ok(())
+            self.set_purge_provider(&mut store, true)
         })
+    }
+
+    fn set_purge_provider(&self, store: &mut Store, purge: bool) -> Result<(), String> {
+        if store.values().all(|record| record.purge_provider == purge) {
+            return Ok(());
+        }
+        for record in store.values_mut() {
+            record.purge_provider = purge;
+        }
+        self.save_store(store)
     }
 
     /// Reconcile saved links with protection. All edits use the same lock and
@@ -177,16 +177,7 @@ impl Projector {
         lock::with_apply_lock(&self.data_dir, || {
             let mut store = self.load_store()?;
             if catalog.is_some() {
-                let mut cleared = false;
-                for record in store.values_mut() {
-                    if record.purge_provider {
-                        record.purge_provider = false;
-                        cleared = true;
-                    }
-                }
-                if cleared {
-                    self.save_store(&store)?;
-                }
+                self.set_purge_provider(&mut store, false)?;
             }
             let mut failures = Vec::new();
             for agent in Agent::ALL {
@@ -195,6 +186,19 @@ impl Projector {
                 };
                 if record.disconnected() && !record.purge_provider {
                     continue;
+                }
+                // Connect writes the initial catalog. Repair it only while Codex
+                // is managed, and let other agents recover if the write fails.
+                if let (Agent::Codex, Some(catalog), false) =
+                    (agent, catalog, record.cleanup_pending)
+                {
+                    if let Err(error) = self.sync_codex_catalog(catalog) {
+                        failures.push((
+                            agent.id().to_string(),
+                            format!("Codex model metadata could not be refreshed: {error}"),
+                        ));
+                        continue;
+                    }
                 }
                 let (status, recovery) = self.validate_connection(agent, &store, catalog);
                 let clear_attention =

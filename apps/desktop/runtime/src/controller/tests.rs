@@ -1079,6 +1079,10 @@ fn recovery_keeps_agent_routes_and_tokens_but_pauses_their_requests() {
         .publish_agent_tokens(projector.scan(Some(&catalog)).unwrap().1)
         .unwrap();
     assert_eq!(runtime.proxy.tokens().agent_for(&token), Some(agent.id()));
+    runtime.reconcile_agents().unwrap();
+    assert!(!credential_directory
+        .join("codex-model-catalog.json")
+        .exists());
     let preview = runtime
         .preview_agent("codex".into(), true, options.clone())
         .unwrap();
@@ -1107,6 +1111,19 @@ fn recovery_keeps_agent_routes_and_tokens_but_pauses_their_requests() {
         assert_eq!(std::fs::read_to_string(&codex_config).unwrap(), config);
         assert_eq!(files.read("codex").unwrap(), codex_token);
     }
+    // A failed Codex repair must not delay revoking a drifted Claude route.
+    std::fs::remove_file(&catalog_path).unwrap();
+    std::fs::create_dir(&catalog_path).unwrap();
+    assert!(runtime.reconcile_agents().is_err());
+    std::fs::remove_dir(&catalog_path).unwrap();
+    assert_eq!(runtime.proxy.tokens().agent_for(&token), Some(agent.id()));
+    std::fs::write(&path, original).unwrap();
+    runtime.reconcile_agents().unwrap();
+    assert_eq!(runtime.proxy.tokens().agent_for(&token), None);
+    std::fs::write(&path, &projected).unwrap();
+    runtime.recovery.agents_finished(false);
+    runtime.reconcile_agents().unwrap();
+    assert_eq!(std::fs::read(&catalog_path).unwrap(), expected);
     // The error type the Local API answers an agent presenting `token` with.
     let refusal = |token: &str| {
         use tower::ServiceExt;
