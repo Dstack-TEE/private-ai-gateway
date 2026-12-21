@@ -36,8 +36,19 @@ from the previous multi-platform fingerprint. Use the verified subject for pins.
 
 ## Router configuration facts
 
-The public `fetch_attestation` hook captures the bytes returned by the SDK's
-[default fetcher](https://github.com/tinfoilsh/tinfoil-python/blob/v0.16.1/src/tinfoil/_fetch.py).
+The public [fetch_attestation hook](https://github.com/tinfoilsh/tinfoil-python/blob/v0.16.1/README.md)
+uses the bridge's bounded HTTPS fetcher to retain the exact document verified
+by the SDK. It accepts up to 32 MiB with a 30-second request timeout.
+
+For v2 releases the bridge independently verifies the `code` collateral's
+Sigstore DSSE bundle offline against the local production trust root. Sigstore
+needs writable user cache and data directories to initialize its local TUF
+files, even in offline mode. Verification requires Rekor inclusion, the router's GitHub Actions workflow URI on a
+GitHub-hosted runner, the exact verified tag ref and the verified release
+SHA-256 subject. The signed multiplatform predicate must match the verified
+SNP launch register or both TDX RTMR1 and RTMR2. The decoded YAML must hash
+to the kernel command line's `tinfoil-config-hash`. [Release policy](https://github.com/tinfoilsh/tinfoil-python/blob/v0.16.1/src/tinfoil/verifier/_endorsement/_common.py).
+
 For v3 configs the bridge checks the captured `crypto_material` TLS fingerprint
 against the verified key and hashes the exact decoded bytes of
 `tinfoil-config` collateral field `data.config_base64` against the verified
@@ -49,7 +60,7 @@ config digest. It reads these [JSON fields](https://github.com/tinfoilsh/tinfoil
 | `router_debug` | True if any `containers[]` entry has a `DEBUG` secret, bare environment name, `DEBUG` value other than false or 0 in `env`, or a `-debug` or `--debug` flag in `command` or `entrypoint`. |
 
 A reference-only entry, failed binding check or unreadable config leaves both
-facts absent. The SDK exposes no verified config for v2 releases. In each case
+facts absent. A missing or unverifiable release bundle has the same effect.
 `no_unattested_accelerators` stays unknown. The bridge makes no secondary fetch.
 
 ## Release pins
@@ -83,8 +94,8 @@ evidence does not bind platform state. The gateway gives each fresh verifier run
 a local round token and retains it on cache hits, separating session fingerprints
 across independent rounds even when summaries match. The token is not added to
 provider evidence, sessions or receipts and does not expose hidden platform changes.
-The SDK checks freshness at verification. The separate gateway cache uses its
-configured TTL and does not enforce the SDK deadline on cache hits.
+The SDK freshness deadline caps both verifier cache reuse and session
+admission. See [verification freshness](../../upstream-verification-lifecycle.md#verification-freshness-and-session-validity).
 
 See [session migration](../../attested-session-system.md#migration-pre-456-to-this-version)
 for existing pins and rollback.
@@ -96,7 +107,7 @@ for existing pins and rollback.
 | `tee_attested` | Asserted as hardware-proven from the official hardware verifier and bound TLS channel. |
 | `tcb_up_to_date` | Asserted as verifier-derived. The TCB gate is the SDK's static minimum. The SDK exposes no separate vendor TCB status. |
 | `serving_software_known_good` | Asserted as verifier-derived from the signed release or registry-approved config and endorsed runtime. |
-| `no_unattested_accelerators` | Asserted as verifier-derived for a verified `tinfoilsh/confidential-model-router` registry config when `router_gpus` is 0, and `router_debug` is `false`. Otherwise unknown. See [Accelerators](#accelerators). |
+| `no_unattested_accelerators` | Asserted as verifier-derived for a verified `tinfoilsh/confidential-model-router` release or registry config when `router_gpus` is 0, and `router_debug` is `false`. Otherwise unknown. See [Accelerators](#accelerators). |
 | `os_known_good` | Unknown. The verifier does not classify the OS image. |
 | `model_weights_provenance` | Unknown. |
 
@@ -105,7 +116,7 @@ for existing pins and rollback.
 The session reaches Tinfoil's router, which forwards plaintext to model
 enclaves, so the claim has to cover both.
 
-For registry collateral the gateway requires the router project, zero GPUs
+The gateway requires the router repository or registry project, zero GPUs
 and debug off. Debug mode can enable `LOCAL_MCP_ENDPOINT_*` overrides that reach
 unattested endpoints. The model enclave portion of the claim relies on the
 router code enforcing model trust anchors and on the model CVM verifying every

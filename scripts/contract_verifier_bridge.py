@@ -97,14 +97,12 @@ def check() -> list[str]:
         if client is not None:
             _require_param(client, "__init__", "fetch_attestation", failures, "EnclaveHTTPClient")
             _require_callable(client, "ensure_verified", failures, "EnclaveHTTPClient")
-        fetch = importlib.import_module("tinfoil._fetch")
-        _require_callable(fetch, "fetch_document", failures, "tinfoil._fetch")
         verifier = importlib.import_module("tinfoil.verifier")
         facts = _get_attr(verifier, "VerifiedFacts", failures, "tinfoil.verifier")
         if facts is not None:
             for field in (
                 "config", "config_repo", "code_digest", "code_tag",
-                "tls_public_key_fp", "hpke_public_key",
+                "tls_public_key_fp", "hpke_public_key", "freshness_expires_at",
             ):
                 _get_attr(facts, field, failures, "VerifiedFacts")
             _require_callable(facts, "to_dict", failures, "VerifiedFacts")

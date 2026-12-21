@@ -28,8 +28,10 @@ passed the allowlist check. An unrelated digest and the same digest under
 `tinfoil-config:` failed with `provenance_not_accepted`. OpenSSL independently
 matched the endorsed SPKI SHA-256
 `16ed4361bb04c43d56084d0c9554578858cc3a88be2ba2554d37e9e4235cd3b1`.
-The SDK exposes no approved config bytes for this outcome, so
-`no_unattested_accelerators` is unknown on the deployed router. Registry
+The bridge reverified the bundled release statement with Sigstore 4.3.0,
+matched the signed SNP launch measurement and checked the measured config
+hash. It returned `router_gpus: 0` and `router_debug: false`, satisfying
+the router checks for `no_unattested_accelerators`. Registry
 collateral, TDX, authenticated inference and image reproducibility were outside
 the live check.
 

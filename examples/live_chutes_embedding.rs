@@ -114,6 +114,7 @@ async fn run() -> Result<(), String> {
     let event = UpstreamVerifiedEvent {
         aci_identity: None,
         verification_round: None,
+        freshness_expires_at: None,
         upstream_name: "chutes".to_string(),
         // Live-probe bypass, not a real attestation — leave the provider type
         // unset so the session does not synthesize hardware-proven claims.

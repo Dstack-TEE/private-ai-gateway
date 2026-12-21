@@ -1224,9 +1224,12 @@ impl AciService {
         if let Some(binding) = event.aci_identity.as_ref() {
             expires_at = expires_at.min(binding.keyset.not_after);
         }
+        if let Some(deadline) = event.freshness_expires_at {
+            expires_at = expires_at.min(deadline);
+        }
         if expires_at <= now {
             return Err(ServiceError::AdmissionInvariant(
-                "attested keyset expired before admission",
+                "attested evidence expired before admission",
             ));
         }
 

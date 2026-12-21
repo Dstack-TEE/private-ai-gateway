@@ -35,6 +35,15 @@ Without usable verification, forwarding fails closed even if historical sessions
 are retained. A session expiring does not force network verification: a still-usable
 cached result can establish a replacement with older evidence.
 
+The external bridge can return an optional top-level `freshness_expires_at`
+in Unix seconds. Tinfoil rounds its SDK deadline down to whole seconds. The
+gateway rejects an expired result even with caching disabled. On completion
+it converts the remaining wall-clock validity to a monotonic deadline and
+uses the earlier of that deadline and verification start plus the configured
+cache TTL. Older results without this field retain the configured TTL. The
+same evidence deadline caps the attested session, so an admission that waits
+until expiry cannot forward using that result.
+
 Before each forwarding attempt the gateway owns the admitted immutable session and
 retention lease. Binding retries acquire a new admission. The committed receipt cites
 that attempt's admitted session, with `served_at` equal to its admission time; later
@@ -110,7 +119,8 @@ half-TTL floor limits background verification to at most two starts per cache
 TTL, so a long verifier timeout cannot make refresh continuous while leaving
 half the TTL for a replacement verification to finish before expiry. Zero
 disables refresh. The lead is `max(TTL - p, 0)`,
-and warm entries become due at expiry minus lead. Successful external and
+and warm entries become due at the capped expiry minus that lead, subject
+to the minimum start interval below. Successful external and
 ACI-service cache TTLs begin at verification start. The NEAR AI failure TTL
 begins when verification reports the failure. ACI-service caps expiry at keyset `not_after`,
 rechecked when verification completes; appraisal uses the wall clock after the

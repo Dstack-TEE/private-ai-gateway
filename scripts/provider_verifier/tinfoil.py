@@ -9,12 +9,15 @@ import hashlib
 import json
 import re
 import sys
+from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlparse
 
+from .accepted_releases import GITHUB_ACTIONS_ISSUER, fetch as fetch_https
 from .common import emit, failed, json_evidence_bundle, provider_options, verifier_id_for
 
 _DEBUG_FLAG = re.compile(r"--?debug(=.*)?")
+_CONFIG_HASH = re.compile(r"(?:^| )tinfoil-config-hash=([0-9a-f]{64})(?= |$)")
 _ROUTER = "tinfoilsh/confidential-model-router"
 
 
@@ -47,7 +50,71 @@ def router_config_facts(document: bytes, digest: str, spki: str) -> dict[str, An
     raw = base64.b64decode(entries[0]["data"]["config_base64"], validate=True)
     if "sha256:" + hashlib.sha256(raw).hexdigest() != digest:
         raise ValueError("config differs from the verified digest")
-    config = json.loads(raw)
+    return _config_facts(json.loads(raw))
+
+
+def _release_facts(document: bytes, facts: Any) -> dict[str, Any]:
+    """Reverify the exact release bundle before reading its measured YAML."""
+    import yaml
+    from cryptography import x509
+    from sigstore.models import Bundle
+    from sigstore.verify import Verifier, policy
+
+    if facts.config_repo != _ROUTER or not facts.code_tag or not facts.code_digest:
+        raise ValueError("expected a tagged router release")
+    entries = [e for e in json.loads(document)["collateral"] if e["id"] == "code"]
+    if len(entries) != 1:
+        raise ValueError("missing or ambiguous code collateral")
+    bundle = Bundle.from_json(json.dumps(entries[0]["data"]["sigstore_bundle"]))
+    repo = f"https://github.com/{_ROUTER}"
+    ref = f"refs/tags/{facts.code_tag}"
+    # Match the SDK's single workflow filename and exact tag in the URI SAN.
+    sans = bundle.signing_certificate.extensions.get_extension_for_class(
+        x509.SubjectAlternativeName
+    ).value.get_values_for_type(x509.UniformResourceIdentifier)
+    workflow = re.escape(f"{repo}/.github/workflows/") + r"[^/@]+@" + re.escape(ref)
+    if not any(re.fullmatch(workflow, san) for san in sans):
+        raise ValueError("unexpected router release workflow")
+    wanted = policy.AllOf([
+        policy.OIDCIssuerV2(GITHUB_ACTIONS_ISSUER),
+        policy.OIDCRunnerEnvironment("github-hosted"),
+        policy.OIDCSourceRepositoryURI(repo),
+        policy.OIDCSourceRepositoryRef(ref),
+    ])
+    # The document includes the Rekor inclusion proof. Use the installed trust
+    # root so a secondary network fetch cannot block router verification.
+    media_type, payload = Verifier.production(offline=True).verify_dsse(bundle, wanted)
+    if media_type != "application/vnd.in-toto+json":
+        raise ValueError("unexpected release payload type")
+    statement = json.loads(payload)
+    if (
+        statement["_type"] != "https://in-toto.io/Statement/v1"
+        or statement["predicateType"] != "https://tinfoil.sh/predicate/snp-tdx-multiplatform/v1"
+        or len(statement["subject"]) != 1
+        or statement["subject"][0]["digest"]["sha256"] != facts.code_digest
+    ):
+        raise ValueError("unexpected release statement or digest")
+    predicate = statement["predicate"]
+    # VerifiedFacts carries only the registers for the verified platform.
+    measurement = facts.to_dict()["code_measurement"]
+    if measurement["platform"] == "sev-snp":
+        matches = measurement["launch"] == predicate["snp_measurement"]
+    elif measurement["platform"] == "tdx":
+        matches = all(
+            measurement[key] == predicate["tdx_measurement"][key] for key in ("rtmr1", "rtmr2")
+        )
+    else:
+        raise ValueError("unsupported router platform")
+    if not matches:
+        raise ValueError("release measurement mismatch")
+    raw = base64.b64decode(predicate["config"], validate=True)
+    measured = _CONFIG_HASH.search(predicate["cmdline"])
+    if not measured or measured.group(1) != hashlib.sha256(raw).hexdigest():
+        raise ValueError("release config differs from measured tinfoil-config-hash")
+    return _config_facts(yaml.safe_load(raw))
+
+
+def _config_facts(config: dict[str, Any]) -> dict[str, Any]:
     gpus = config.get("gpus", 0)
     containers = config["containers"]
     if type(gpus) is not int or gpus < 0 or not isinstance(containers, list) or not containers:
@@ -68,15 +135,13 @@ def _fingerprint(measurement: dict[str, str]) -> str:
 
 def _verify(host: str, repo: str):
     from tinfoil import EitherPin, EnclaveHTTPClient
-    # The public fetch_attestation hook takes the nonce. The SDK's bounded
-    # default fetcher is internal, so check its import in the bridge contract.
-    from tinfoil._fetch import fetch_document
 
     document = b""
 
     def fetch(host: str, nonce: bytes) -> bytes:
         nonlocal document
-        document = fetch_document(host, "", nonce)
+        url = f"https://{host}/.well-known/tinfoil-attestation?nonce={nonce.hex()}"
+        document = fetch_https(url, timeout=30, limit=32 << 20)
         return document
 
     with EnclaveHTTPClient(host, EitherPin(repo, repo), fetch_attestation=fetch) as client:
@@ -169,18 +234,24 @@ async def verify_tinfoil(request: dict[str, Any]) -> None:
         return
 
     router_facts = {}
-    if config is None:
-        print("Tinfoil router config facts unavailable for v2 releases", file=sys.stderr)
-    else:
-        try:
+    try:
+        if config is None:
+            router_facts = await asyncio.to_thread(_release_facts, document, facts)
+        else:
             router_facts = router_config_facts(document, identity["config_digest"], spki)
-        except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as exc:
-            print(f"Tinfoil router config facts unavailable: {exc}", file=sys.stderr)
+    except Exception as exc:  # Optional facts fail closed even on Sigstore or YAML errors.
+        print(f"Tinfoil router config facts unavailable: {exc}", file=sys.stderr)
+
+    deadline = facts.freshness_expires_at
+    if deadline is None or deadline <= datetime.now(timezone.utc):
+        failed(provider, "Missing or expired Tinfoil freshness deadline")
+        return
     emit(
         {
             "result": "verified",
             "verifier_id": verifier_id_for(provider),
             "attested_scope": "router",
+            "freshness_expires_at": int(deadline.timestamp()),
             "evidence": evidence,
             "channel_bindings": [
                 {"type": "tls_spki_sha256", "origin": origin, "spki_sha256": spki}

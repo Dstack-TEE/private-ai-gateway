@@ -457,6 +457,7 @@ async fn verified_upstream_binding_fails_without_persisted_session() {
         provider_claims: None,
         aci_identity: None,
         verification_round: None,
+        freshness_expires_at: None,
     };
 
     let err = svc
@@ -938,6 +939,26 @@ async fn session_listing_propagates_persistence_failure() {
     assert!(!String::from_utf8(body.to_vec())
         .unwrap()
         .contains("session store unavailable"));
+}
+
+#[tokio::test]
+async fn tinfoil_freshness_caps_sessions_and_blocks_admission_at_expiry() {
+    use admission::{request, Harness};
+    let h = Harness::new(vec![]);
+    {
+        let mut event = h.verifier.0.lock().unwrap();
+        event.provider_type = Some("tinfoil".into());
+        event.freshness_expires_at = Some(105);
+    }
+    let session = h.listed().remove(0);
+    assert_eq!(session.document().expires_at, 105);
+    h.clock.set(105);
+    let result = h
+        .service
+        .forward_chat_completion_request(request(vec![]))
+        .await;
+    assert!(matches!(result, Err(ServiceError::AdmissionInvariant(_))));
+    assert!(h.backend.events.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
