@@ -124,10 +124,10 @@ export function ohttpClient(options: OhttpFetchOptions, accept: Accept): OhttpCl
     const key = gatewayKey(new Uint8Array(await keys.arrayBuffer()));
     const nonce = toHex(globalThis.crypto.getRandomValues(new Uint8Array(32)));
     const path = `/v1/aci/attestation?nonce=${nonce}`;
-    // The key is not confirmed yet, so its date problem does not move the clock.
+    // The key is not confirmed yet, so its date problem moves only a copy of the clock.
     const response = await send(
       (date) => post(key, { method: 'GET', authority: gateway.host, path, headers: new Headers({ date }), body: new Uint8Array() }, outerHeaders(), signal),
-      { offsetMs: 0 },
+      { offsetMs: clock.offsetMs },
     );
     if (response === 'ohttp-key') throw new OhttpError('ohttp-key', 'the gateway refused the key it lists');
     if (response.status !== 200) throw new OhttpError('attestation', `the attestation request failed: HTTP ${response.status}`);
@@ -197,20 +197,20 @@ async function send(
   post: (date: string) => Promise<Response | 'ohttp-key'>,
   clock: { offsetMs: number },
 ): Promise<Response | 'ohttp-key'> {
+  let offsetMs = clock.offsetMs;
   for (let retried = false; ; retried = true) {
-    const sentMs = Math.floor((Date.now() + clock.offsetMs) / 1000) * 1000;
+    const sentMs = Math.floor((Date.now() + offsetMs) / 1000) * 1000;
     const started = performance.now();
     const response = await post(new Date(sentMs).toUTCString());
     // Reading the problem in full authenticates the whole response, `Date` included.
     if (response === 'ohttp-key' || response.status !== 400 || mediaType(response.headers) !== PROBLEM_JSON) return response;
     if (problemType(await response.clone().text()) !== DATE_PROBLEM) return response;
     const gatewayMs = Date.parse(response.headers.get('date') ?? '');
-    const elapsedMs = performance.now() - started;
-    // Later requests use the gateway's clock, whether this one is resent or not.
-    if (!Number.isNaN(gatewayMs)) clock.offsetMs = gatewayMs - Date.now();
-    if (retried || !(gatewayMs - (sentMs + elapsedMs) > CLOCK_BEHIND_MS)) {
+    if (retried || !(gatewayMs - (sentMs + performance.now() - started) > CLOCK_BEHIND_MS)) {
       throw new OhttpError('date', 'the gateway refused the request Date; the request may still run, so it was not resent');
     }
+    // Re-seal with this response's Date, and keep the gateway's clock for later requests.
+    offsetMs = clock.offsetMs = gatewayMs - Date.now();
   }
 }
 

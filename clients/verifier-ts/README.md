@@ -145,8 +145,11 @@ const ohttp = createOhttpFetch({
   gateway: 'https://api.example.com',
   acceptedComposeHashes: ['<reviewed sha256(app_compose)>'],
 });
-const client = new OpenAI({ baseURL: 'https://api.example.com/v1', apiKey, fetch: ohttp.fetch });
+const client = new OpenAI({ baseURL: 'https://api.example.com/v1', apiKey, fetch: ohttp.fetch, maxRetries: 0 });
 ```
+
+`maxRetries: 0` turns off the SDK's retries: a failed sealed request must not
+be resent, since it may still run.
 
 It runs in Node, Bun, and browser bundlers. A page without a bundler imports
 `dist/aci-ohttp.min.js` from the package.
