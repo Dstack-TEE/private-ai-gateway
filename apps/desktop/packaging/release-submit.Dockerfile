@@ -26,7 +26,7 @@ RUN set -eu; \
     tar -xzf "/tmp/$asset" -C /usr/local/bin komac; \
     rm "/tmp/$asset"
 
-FROM archlinux:base-devel@sha256:4ae23828f35c51930f5c86bb48832100e371907cd9762bd1a1ff5dcee6dae062 AS aur-verify
+FROM archlinux:base-devel@sha256:77c25013573c376b92eb96021aa0e2920d7430c0cb81c44dcfe98838d4b05b4a AS aur-verify
 
 WORKDIR /opt/desktop
 COPY scripts/verify-aur.sh scripts/verify-aur.sh
