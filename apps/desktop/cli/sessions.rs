@@ -26,25 +26,15 @@ pub(crate) async fn run_verified(
     args: SessionsArgs,
     verification: ServiceVerification,
 ) -> Result<i32, String> {
-    if !args.json {
-        write_stdout(
-            format!(
-                "== service verification: {} ==\n{}\n",
-                safe(&verification.base_url),
-                verification.transcript.render_human()
-            )
-            .as_bytes(),
-        )?;
-    }
-    if !verification.transcript.verified() {
-        if args.json {
-            print_json(&verification.transcript.to_json())?;
-        }
-        return Err("service verification failed; not auditing sessions (fail closed)".to_string());
-    }
-    verification
-        .client
-        .pin(&verification.host, &verification.tls_pins)?;
+    verification.report_and_pin(args.json, "auditing sessions")?;
+    let claims = || {
+        let names: Vec<_> = args
+            .require_claims
+            .iter()
+            .map(RequiredClaim::to_string)
+            .collect();
+        safe(&names.join(", "))
+    };
     if verification.report.service_capabilities.serving == "direct" {
         if args.json {
             print_json(&json!({ "sessions": [] }))?;
@@ -58,13 +48,7 @@ pub(crate) async fn run_verified(
                 write_stdout(
                     format!(
                         "required claims cannot be met by a direct service (no session to establish them): {}\n",
-                        safe(
-                            &args.require_claims
-                                .iter()
-                                .map(RequiredClaim::to_string)
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        )
+                        claims()
                     )
                     .as_bytes(),
                 )?;
@@ -81,6 +65,7 @@ pub(crate) async fn run_verified(
     )
     .await?;
 
+    let accepted = audited.iter().filter(|s| s.accepted()).count();
     if args.json {
         let sessions: Vec<Value> = audited.iter().map(AuditedSession::to_json).collect();
         print_json(&json!({ "sessions": sessions }))?;
@@ -91,26 +76,15 @@ pub(crate) async fn run_verified(
         for session in &audited {
             write_stdout(format!("{}\n", session.render()).as_bytes())?;
         }
-        let accepted = audited.iter().filter(|s| s.accepted()).count();
+        let policy = if args.require_claims.is_empty() {
+            String::new()
+        } else {
+            format!(" under policy {}", claims())
+        };
         write_stdout(
             format!(
-                "\n{accepted} of {} session(s) accepted{}\n",
-                audited.len(),
-                if args.require_claims.is_empty() {
-                    String::new()
-                } else {
-                    format!(
-                        " under policy {}",
-                        safe(
-                            &args
-                                .require_claims
-                                .iter()
-                                .map(RequiredClaim::to_string)
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        )
-                    )
-                }
+                "\n{accepted} of {} session(s) accepted{policy}\n",
+                audited.len()
             )
             .as_bytes(),
         )?;
@@ -118,15 +92,9 @@ pub(crate) async fn run_verified(
 
     // Fail closed: every listed session must audit clean, and a policy that
     // accepts nothing leaves the caller nothing to pin.
-    let all_integral = audited.iter().all(|s| s.integrity_ok());
-    let any_accepted = audited.iter().any(|s| s.accepted());
-    Ok(
-        if all_integral && (args.require_claims.is_empty() || any_accepted) {
-            0
-        } else {
-            1
-        },
-    )
+    let all_integral = audited.iter().all(AuditedSession::integrity_ok);
+    let policy_met = args.require_claims.is_empty() || accepted > 0;
+    Ok(if all_integral && policy_met { 0 } else { 1 })
 }
 
 /// One listed session with its spec 9.2 audit outcome.
@@ -379,32 +347,14 @@ mod tests {
             if case.starts_with("direct") {
                 report.service_capabilities.serving = "direct".to_string();
             }
-            let mut transcript = crate::transcript::Transcript::default();
-            for check in [
-                crate::transcript::ID_1,
-                crate::transcript::ID_2,
-                crate::transcript::ID_3,
-                crate::transcript::ID_4,
-                crate::transcript::ID_5,
-                crate::transcript::ID_6,
-            ] {
-                transcript.pass(check, "verified service fixture");
-            }
-            let mut pins = vec!["c0".repeat(32)];
+            let mut verification = crate::spec_fixtures::verified_service(&base_url, report);
             if case.starts_with("failed") {
-                transcript.fail(crate::transcript::ID_6, "no attested TLS key");
-                pins.clear();
+                verification
+                    .transcript
+                    .fail(crate::transcript::ID_6, "no attested TLS key");
+                verification.tls_pins.clear();
             }
-            let verification = ServiceVerification {
-                host: crate::client::host_of(&base_url).unwrap(),
-                identity: Some(crate::checks::established_identity(&report).unwrap()),
-                report,
-                transcript,
-                client: AciClient::new().unwrap(),
-                base_url: base_url.clone(),
-                observed_spki: pins.first().cloned(),
-                tls_pins: pins,
-            };
+            verification.observed_spki = verification.tls_pins.first().cloned();
             let args = SessionsArgs {
                 base_url,
                 policy: Default::default(),

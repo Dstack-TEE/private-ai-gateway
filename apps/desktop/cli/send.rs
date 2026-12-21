@@ -41,54 +41,30 @@ async fn run_verified<F>(
 where
     F: std::future::Future<Output = Result<ServiceVerification, crate::verify::VerifyError>>,
 {
-    if !args.json {
-        write_stdout(
-            format!(
-                "== service verification: {} ==\n{}\n",
-                safe(&verification.base_url),
-                verification.transcript.render_human()
-            )
-            .as_bytes(),
-        )?;
-    }
-    if !verification.transcript.verified() {
-        if args.json {
-            print_json(&verification.transcript.to_json())?;
-        }
-        return Err("service verification failed; not sending the prompt (fail closed)".into());
-    }
-
+    verification.report_and_pin(args.json, "sending the prompt")?;
     let ServiceVerification {
         mut transcript,
         report,
         identity,
         client,
         base_url,
-        host,
-        tls_pins: pins,
         ..
     } = verification;
-
-    // Enforce the just-verified TLS keys on every further connection to this host.
-    client.pin(&host, &pins)?;
 
     let model = match &args.model {
         Some(model) => model.clone(),
         None => first_model(&client, &base_url, bearer.as_deref()).await?,
     };
-    let prompt = args
-        .prompt
-        .clone()
-        .unwrap_or_else(|| DEFAULT_PROMPT.to_string());
+    let prompt = args.prompt.as_deref().unwrap_or(DEFAULT_PROMPT);
     let stream = !args.no_stream;
-    let request_body = chat_request(&args, &model, &prompt, stream)?;
+    let request_body = chat_request(&args, &model, prompt, stream)?;
 
     if !args.json {
         write_stdout(
             format!(
                 "model:  {}\nprompt: {}\nreply:  ",
                 safe(&model),
-                safe(&prompt)
+                safe(prompt)
             )
             .as_bytes(),
         )?;
@@ -377,6 +353,7 @@ fn append_delta(
 #[cfg(test)]
 mod tests {
     use super::{response_chat_id, SseTextCollector};
+    use crate::spec_fixtures::{renewed_report, verified_service};
 
     fn send_args(extra: &[&str]) -> crate::args::SendArgs {
         use crate::args::Command;
@@ -417,12 +394,10 @@ mod tests {
         digest: String,
     ) -> Result<i32, String> {
         use crate::aci::receipt::receipt_signing_input;
-        use crate::checks::{established_identity, BodyDigest};
+        use crate::checks::BodyDigest;
         use crate::spec_fixtures::{
             vector_receipt_envelope, vector_report, vector_session_bytes, RESPONSE_BODY,
         };
-        use crate::transcript::{Transcript, ID_1, ID_2, ID_3, ID_4, ID_5, ID_6};
-        use crate::verify::ServiceVerification;
         use axum::{
             routing::{get, post},
             Json, Router,
@@ -474,22 +449,6 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base_url = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let verified = |report| {
-            let mut transcript = Transcript::default();
-            for check in [ID_1, ID_2, ID_3, ID_4, ID_5, ID_6] {
-                transcript.pass(check, "freshly verified fixture");
-            }
-            ServiceVerification {
-                transcript,
-                identity: Some(established_identity(&report).unwrap()),
-                report,
-                client: crate::client::AciClient::new().unwrap(),
-                base_url: base_url.clone(),
-                host: crate::client::host_of(&base_url).unwrap(),
-                observed_spki: None,
-                tls_pins: vec!["c0".repeat(32)],
-            }
-        };
         let args = crate::args::SendArgs {
             base_url: base_url.clone(),
             policy: Default::default(),
@@ -503,25 +462,13 @@ mod tests {
             require_claims: Vec::new(),
             sessions: Vec::new(),
         };
-        let refreshed = verified(refreshed_report);
-        let result = super::run_verified(args, None, verified(initial_report), || async {
-            Ok(refreshed)
-        })
-        .await;
+        let initial = verified_service(&base_url, initial_report);
+        let refreshed = verified_service(&base_url, refreshed_report);
+        let result = super::run_verified(args, None, initial, || async { Ok(refreshed) }).await;
         server.abort();
         assert!(server.await.unwrap_err().is_cancelled());
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         result
-    }
-
-    fn renewed_report() -> crate::aci::types::AttestationReport {
-        let mut report = crate::spec_fixtures::vector_report();
-        report.attestation.workload_keyset["not_after"] =
-            serde_json::json!(crate::spec_fixtures::KEYSET_NOT_AFTER + 86_400);
-        report.workload_keyset_digest = crate::checks::established_identity(&report)
-            .unwrap()
-            .keyset_digest;
-        report
     }
 
     #[tokio::test]

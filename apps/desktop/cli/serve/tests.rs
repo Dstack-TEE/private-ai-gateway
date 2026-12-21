@@ -6,8 +6,8 @@ use super::*;
 use crate::checks::{parse_receipt_document, run_response_checks, UpstreamContext};
 use crate::client::host_of;
 use crate::spec_fixtures::{
-    vector_receipt_envelope, vector_report, vector_session_bytes, KEYSET_NOT_AFTER, REQUEST_BODY,
-    RESPONSE_BODY, SERVED_AT,
+    renewed_report, vector_receipt_envelope, vector_report, vector_session_bytes, verified_service,
+    verified_transcript, KEYSET_NOT_AFTER, REQUEST_BODY, RESPONSE_BODY, SERVED_AT,
 };
 use crate::transcript::Transcript;
 use agent_bridge::proxy::ProxyEvent;
@@ -185,17 +185,13 @@ fn summary_over_fixtures_reads_all_ok() {
     assert!(!summary.contains("wire hash"), "{summary}");
 }
 
-/// A request that passed the entry checks but has not started sending is
-/// refused with zero delivery when the identity is lost in between (as a
-/// concurrent response's rotation gate would do).
-#[tokio::test]
-async fn blocked_after_entry_checks_delivers_nothing() {
-    let delivered = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+async fn assert_revoked_before_send(revoke: impl FnOnce(&ProxyState)) {
+    let delivered = Arc::new(AtomicUsize::new(0));
     let counter = delivered.clone();
     let upstream = Router::new().route(
         "/v1/chat/completions",
-        axum::routing::post(move || {
-            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        post(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
             async { Json(json!({ "ok": true })) }
         }),
     );
@@ -204,7 +200,7 @@ async fn blocked_after_entry_checks_delivers_nothing() {
     let state = state_over(base, tx);
     state.ensure_unblocked().await.unwrap();
     let admitted = state.snapshot();
-    state.snapshot().delivery.cancel();
+    revoke(&state);
     let response = proxy_inference(
         state,
         admitted,
@@ -215,39 +211,22 @@ async fn blocked_after_entry_checks_delivers_nothing() {
     )
     .await;
     assert_eq!(response.status().as_u16(), 503);
-    assert_eq!(delivered.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(delivered.load(Ordering::SeqCst), 0);
+}
+
+/// A request that passed the entry checks but has not started sending is
+/// refused with zero delivery when the identity is lost in between (as a
+/// concurrent response's rotation gate would do).
+#[tokio::test]
+async fn blocked_after_entry_checks_delivers_nothing() {
+    assert_revoked_before_send(|state| state.snapshot().delivery.cancel()).await;
 }
 
 /// Stopping an in-process verifier cancels the same delivery gate used for
 /// identity loss, so admitted requests cannot outlive their owning task.
 #[tokio::test]
 async fn managed_shutdown_revokes_request_before_send() {
-    let delivered = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let counter = delivered.clone();
-    let upstream = Router::new().route(
-        "/v1/chat/completions",
-        axum::routing::post(move || {
-            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            async { Json(json!({ "ok": true })) }
-        }),
-    );
-    let base = spawn_server(upstream).await;
-    let (tx, _rx) = mpsc::unbounded_channel();
-    let state = state_over(base, tx);
-    state.ensure_unblocked().await.unwrap();
-    let admitted = state.snapshot();
-    state.shutdown.cancel();
-    let response = proxy_inference(
-        state,
-        admitted,
-        "/v1/chat/completions".parse().unwrap(),
-        HeaderMap::new(),
-        Bytes::from_static(br#"{"model":"m","messages":[]}"#),
-        None,
-    )
-    .await;
-    assert_eq!(response.status().as_u16(), 503);
-    assert_eq!(delivered.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_revoked_before_send(|state| state.shutdown.cancel()).await;
 }
 
 #[tokio::test]
@@ -1880,19 +1859,8 @@ async fn verified_sessions_reject_rotated_listing_and_record_keys() {
         // Observe the original key as verification does, before sessions pins it.
         client.get(&upstream.base, None).await.unwrap();
         assert_eq!(client.observed_spki(&host), Some(PINNED_KEY.spki()));
-        let mut transcript = Transcript::default();
-        for check in [
-            crate::transcript::ID_1,
-            crate::transcript::ID_2,
-            crate::transcript::ID_3,
-            crate::transcript::ID_4,
-            crate::transcript::ID_5,
-            crate::transcript::ID_6,
-        ] {
-            transcript.pass(check, "verified service fixture");
-        }
         let verification = ServiceVerification {
-            transcript,
+            transcript: verified_transcript(),
             report: vector_report(),
             identity: Some(crate::checks::established_identity(&vector_report()).unwrap()),
             client,
@@ -2567,36 +2535,10 @@ async fn failed_upstream_requests_never_put_query_credentials_in_events() {
     assert!(!event.contains("api_key"), "{event}");
 }
 
-fn renewed_fixture_report() -> AttestationReport {
-    let mut report = vector_report();
-    report.attestation.workload_keyset["not_after"] = json!(KEYSET_NOT_AFTER + 86_400);
-    report.workload_keyset_digest = crate::checks::established_identity(&report)
-        .expect("renewed fixture keyset parses")
-        .keyset_digest;
-    report
-}
-
 fn verify_with_report(state: &mut Arc<ProxyState>, report: AttestationReport) {
-    use crate::transcript::{ID_1, ID_2, ID_3, ID_4, ID_5, ID_6};
-
     Arc::get_mut(state).unwrap().verify = Arc::new(move |state| {
         let report = report.clone();
-        Box::pin(async move {
-            let mut transcript = Transcript::default();
-            for check in [ID_1, ID_2, ID_3, ID_4, ID_5, ID_6] {
-                transcript.pass(check, "freshly verified fixture");
-            }
-            Ok(ServiceVerification {
-                transcript,
-                identity: Some(crate::checks::established_identity(&report).unwrap()),
-                report,
-                client: AciClient::new().unwrap(),
-                base_url: state.base_url.clone(),
-                host: state.host.clone(),
-                observed_spki: None,
-                tls_pins: vec!["c0".repeat(32)],
-            })
-        })
+        Box::pin(async move { Ok(verified_service(&state.base_url, report)) })
     });
 }
 
@@ -2606,7 +2548,7 @@ async fn replica_b_hints_allow_sends_when_fresh_verification_keeps_landing_on_a(
     let (tx, _rx) = mpsc::unbounded_channel();
     let mut state = state_over(upstream, tx);
     let admitted = state.snapshot();
-    let digest_b = renewed_fixture_report().workload_keyset_digest;
+    let digest_b = renewed_report().workload_keyset_digest;
     verify_with_report(&mut state, vector_report());
     let proxy = spawn_server(build_proxy_router(state.clone())).await;
     for _ in 0..3 {
@@ -2641,7 +2583,7 @@ async fn delayed_retired_digest_response_does_not_strand_admission() {
     let mut state = state_over(upstream, tx);
     Arc::get_mut(&mut state).unwrap().now_secs = || KEYSET_NOT_AFTER;
     let admitted = state.snapshot();
-    let renewed = renewed_fixture_report();
+    let renewed = renewed_report();
     state.adopt(
         renewed.clone(),
         crate::checks::established_identity(&renewed).unwrap(),
@@ -2698,7 +2640,7 @@ async fn family_breaking_changes_cancel_delivery_and_refuse_the_pending_send() {
         let mut state = state_over(upstream, tx);
         let mut events = capture_events(&mut state);
         let admitted = state.snapshot();
-        let mut report = renewed_fixture_report();
+        let mut report = renewed_report();
         mutate(&mut report);
         report.workload_keyset_digest = crate::checks::established_identity(&report)
             .unwrap()
@@ -2728,7 +2670,7 @@ fn a_failed_rotation_pin_preserves_the_previous_identity_and_gate() {
     let mut state = state_over("http://127.0.0.1:9".to_string(), tx);
     let mut events = capture_events(&mut state);
     let previous = state.snapshot();
-    let mut report = renewed_fixture_report();
+    let mut report = renewed_report();
     report.attestation.workload_keyset["subject"] = json!("other");
     let result = state.apply_verified_identity(ServiceVerification {
         identity: Some(crate::checks::established_identity(&report).unwrap()),
@@ -2788,7 +2730,7 @@ fn renewal_keeps_delivery_and_accepts_the_family_receipt() {
     let (tx, _) = mpsc::unbounded_channel();
     let state = state_over("http://127.0.0.1:9".to_string(), tx);
     let previous = state.snapshot();
-    let renewed = renewed_fixture_report();
+    let renewed = renewed_report();
     let renewed_identity = crate::checks::established_identity(&renewed).unwrap();
     state.adopt(renewed, renewed_identity);
 
@@ -2823,7 +2765,7 @@ async fn renewal_during_a_stream_keeps_delivery_and_emits_identity_renewed() {
     let (tx, _) = mpsc::unbounded_channel();
     let mut state = state_over(base, tx);
     let mut events = capture_events(&mut state);
-    let report = renewed_fixture_report();
+    let report = renewed_report();
     let renewed_digest = report.workload_keyset_digest.clone();
     verify_with_report(&mut state, report);
     let previous = state.snapshot();
@@ -2865,7 +2807,7 @@ async fn expiry_reverification_adopts_a_renewal_without_leaving_pending_expired_
         .keyset
         .not_after = SERVED_AT;
 
-    verify_with_report(&mut state, renewed_fixture_report());
+    verify_with_report(&mut state, renewed_report());
 
     let proxy = spawn_server(build_proxy_router(state.clone())).await;
     let client = reqwest::Client::new();
@@ -2889,7 +2831,7 @@ async fn different_keys_cancel_delivery_and_report_rotation() {
     let mut state = state_over(upstream, tx);
     let mut events = capture_events(&mut state);
     let previous = state.snapshot();
-    let mut rotated = renewed_fixture_report();
+    let mut rotated = renewed_report();
     rotated.attestation.workload_keyset["receipt_signing_keys"][0]["public_key"] =
         json!("00".repeat(32));
     let rotated_digest = crate::checks::established_identity(&rotated)
