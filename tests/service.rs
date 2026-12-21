@@ -1322,22 +1322,66 @@ fn resume_after_acquire(
     Arc::new(ResumeAfterAcquire { inner, clock })
 }
 
+struct ExpiryVerifier(Mutex<std::vec::IntoIter<UpstreamVerifiedEvent>>);
+#[async_trait]
+impl UpstreamVerifier for ExpiryVerifier {
+    async fn verify(&self, _: UpstreamVerificationRequest) -> UpstreamVerifiedEvent {
+        self.0
+            .lock()
+            .unwrap()
+            .next()
+            .expect("at most one expiry retry")
+    }
+}
+
+fn expiry_harness(
+    replacement: Option<u64>,
+    pin_first: bool,
+) -> (admission::Harness, Vec<String>, Arc<ExpiryVerifier>) {
+    use admission::{Attempt, Harness};
+    let mut h = Harness::new(vec![Attempt::Response {
+        status: 200,
+        at: 102,
+    }]);
+    let mut first = verified_event("admission-test", "model-a");
+    first.provider_type = Some("tinfoil".into());
+    first.freshness_expires_at = Some(101);
+    let pins = if pin_first {
+        *h.verifier.0.lock().unwrap() = first.clone();
+        vec![h.listed()[0].session_id().to_string()]
+    } else {
+        vec![]
+    };
+    let second = match replacement {
+        Some(deadline) => UpstreamVerifiedEvent {
+            freshness_expires_at: Some(deadline),
+            ..first.clone()
+        },
+        None => UpstreamVerifiedEvent {
+            failure: VerificationFailure::QuoteInvalid,
+            provider_type: Some("tinfoil".into()),
+            ..failed_event("admission-test", "model-a")
+        },
+    };
+    let verifier = Arc::new(ExpiryVerifier(Mutex::new(vec![first, second].into_iter())));
+    h.service = AciService::new_with_upstream_verifier(
+        Arc::new(StaticKeyProvider::default()),
+        Arc::new(StubQuoter::default()),
+        h.backend.clone(),
+        verifier.clone(),
+        Arc::new(InMemoryReceiptStore::default()),
+        AciServiceConfig::for_test(),
+        h.clock.clone(),
+    )
+    .unwrap()
+    .with_session_store(resume_after_acquire(h.clock.clone(), Arc::default()));
+    (h, pins, verifier)
+}
+
 #[tokio::test]
 async fn tinfoil_expiry_during_acquisition_reverifies_once_before_forwarding() {
-    use admission::{request, Attempt, Harness};
+    use admission::request;
     use private_ai_gateway::middleware::errors::{client_error, Surface};
-
-    struct Verifier(Mutex<std::vec::IntoIter<UpstreamVerifiedEvent>>);
-    #[async_trait]
-    impl UpstreamVerifier for Verifier {
-        async fn verify(&self, _: UpstreamVerificationRequest) -> UpstreamVerifiedEvent {
-            self.0
-                .lock()
-                .unwrap()
-                .next()
-                .expect("at most one expiry retry")
-        }
-    }
 
     for (replacement, pin_first) in [
         (Some(110), false),
@@ -1345,38 +1389,11 @@ async fn tinfoil_expiry_during_acquisition_reverifies_once_before_forwarding() {
         (Some(101), false),
         (None, false),
     ] {
-        let h = Harness::new(vec![Attempt::Response {
-            status: 200,
-            at: 102,
-        }]);
-        let mut first = verified_event("admission-test", "model-a");
-        first.provider_type = Some("tinfoil".into());
-        first.freshness_expires_at = Some(101);
-        let pins = if pin_first {
-            *h.verifier.0.lock().unwrap() = first.clone();
-            vec![h.listed()[0].session_id().to_string()]
-        } else {
-            vec![]
-        };
-        let mut second = first.clone();
-        second.freshness_expires_at = replacement;
-        if replacement.is_none() {
-            second.result = VerificationResult::Failed;
-            second.failure = VerificationFailure::QuoteInvalid;
-        }
-        let verifier = Arc::new(Verifier(Mutex::new(vec![first, second].into_iter())));
-        let service = AciService::new_with_upstream_verifier(
-            Arc::new(StaticKeyProvider::default()),
-            Arc::new(StubQuoter::default()),
-            h.backend.clone(),
-            verifier.clone(),
-            Arc::new(InMemoryReceiptStore::default()),
-            AciServiceConfig::for_test(),
-            h.clock.clone(),
-        )
-        .unwrap()
-        .with_session_store(resume_after_acquire(h.clock.clone(), Arc::default()));
-        let result = service.forward_chat_completion_request(request(pins)).await;
+        let (h, pins, verifier) = expiry_harness(replacement, pin_first);
+        let result = h
+            .service
+            .forward_chat_completion_request(request(pins))
+            .await;
         assert_eq!(verifier.0.lock().unwrap().len(), 0);
         let sent = h.backend.events.lock().unwrap();
         if replacement == Some(110) && !pin_first {
@@ -1396,6 +1413,29 @@ async fn tinfoil_expiry_during_acquisition_reverifies_once_before_forwarding() {
             assert!(sent.is_empty());
         }
     }
+}
+
+#[tokio::test]
+async fn tinfoil_optional_expiry_retry_failure_forwards_with_failed_receipt() {
+    let (h, pins, verifier) = expiry_harness(None, false);
+    let mut request = admission::request(pins);
+    request.aci_required = false;
+    let result = h
+        .service
+        .forward_chat_completion_request(request)
+        .await
+        .unwrap();
+    assert_eq!(result.upstream_status, 200);
+    assert_eq!(verifier.0.lock().unwrap().len(), 0);
+    let sent = h.backend.events.lock().unwrap();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].result, VerificationResult::Failed);
+    assert_eq!(sent[0].failure, VerificationFailure::QuoteInvalid);
+    assert!(!sent[0].required);
+    let event = payload_event(&result.receipt, "upstream.verified");
+    assert_eq!(event["result"], "failed");
+    assert_eq!(event["required"], false);
+    assert!(event.get("session_id").is_none());
 }
 
 #[tokio::test]

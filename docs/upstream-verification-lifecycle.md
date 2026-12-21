@@ -173,8 +173,10 @@ If evidence expires between verification and admission, including while the
 session store acquires a lease, the gateway drops the leases and retries
 verification once through the normal single-flight path. A concurrent refresh
 can supply the replacement. Admission checks the replacement against the same
-session pins before sending any request. A failed retry or another expired
-result follows normal verification failure handling (HTTP 503). A fresh
+session pins before sending any request. If the verifier reports failure on retry,
+the original route policy applies. Required verification returns HTTP 503.
+Optional verification permits forwarding with a failed verification receipt.
+A replacement that also expires during admission returns HTTP 503. A fresh
 session outside the supplied pins yields HTTP 412. Expired caller-supplied
 events fail verification directly. Session listings omit expired evidence.
 

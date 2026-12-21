@@ -1177,9 +1177,6 @@ impl AciService {
             event = self
                 .recorded_upstream_event(prepared, event.required, user_model, None)
                 .await?;
-            if event.result != VerificationResult::Verified {
-                return Err(UpstreamVerificationError::VerifierFailed(event.failure).into());
-            }
         };
         let mut bindings = Vec::new();
         for session in &sessions {
