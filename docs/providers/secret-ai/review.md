@@ -46,8 +46,8 @@ that extend RTMR3 with dstack app-ID or key-provider events fail closed.
 [workload replay](https://github.com/scrtlabs/secretvm-verify/blob/v0.14.0/python/src/secretvm/verify/workload.py)
 
 The public bridge probes timed out for JEDI and returned a network routing
-error for RYTN on port 21434. Live verification with NVIDIA claims 4.0 remains
-open. The deployment findings below describe the November check.
+error for RYTN on port 21434. Both adapters pin NVIDIA claims 3.0 pending a
+live NRAS check with 4.0. The deployment findings below describe the November check.
 
 ## Currency check (2026-11-23 PST)
 

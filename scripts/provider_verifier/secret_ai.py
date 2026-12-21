@@ -208,7 +208,7 @@ def _check_cpu_attestation(cpu_text: str) -> Any:
 
 def _check_gpu_attestation(gpu_text: str) -> Any:
     with contextlib.redirect_stdout(sys.stderr):
-        return check_nvidia_gpu_attestation(gpu_text)
+        return check_nvidia_gpu_attestation(gpu_text, claims_version="3.0")
 
 
 def _require_safe_sev_policy(cpu_report: dict[str, Any]) -> None:

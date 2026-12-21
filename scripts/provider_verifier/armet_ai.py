@@ -188,7 +188,7 @@ def check_gpu_attestation(gpu_text: str) -> Any:
     from secretvm.verify import check_nvidia_gpu_attestation
 
     with contextlib.redirect_stdout(sys.stderr):
-        return check_nvidia_gpu_attestation(gpu_text)
+        return check_nvidia_gpu_attestation(gpu_text, claims_version="3.0")
 
 
 # --------------------------------------------------------------------------
