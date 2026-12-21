@@ -789,16 +789,16 @@ async fn apply_constraints_tightens_plaintext_body() {
     let v: Value = serde_json::from_slice(&out).unwrap();
     assert_eq!(v["provider"]["aci_verified"], true);
 
-    // The client's own narrower set survives when local policy accepts it.
-    let out = apply_constraints(
-        format!(r#"{{"provider":{{"aci_session_ids":["{}"]}}}}"#, pins[0]).into_bytes(),
-        true,
-        &pins,
-    )
-    .await
-    .unwrap();
+    // Intersect in caller order, dropping both duplicates and disallowed IDs.
+    let a = &pins[0];
+    let b = "b".repeat(64);
+    let body = json!({"provider": {"aci_session_ids": [b, a, b, "c".repeat(64)]}});
+    let allowed = [a.clone(), b.clone(), "d".repeat(64)];
+    let out = apply_constraints(serde_json::to_vec(&body).unwrap(), true, &allowed)
+        .await
+        .unwrap();
     let v: Value = serde_json::from_slice(&out).unwrap();
-    assert_eq!(v["provider"]["aci_session_ids"], json!(pins));
+    assert_eq!(v["provider"]["aci_session_ids"], json!([b, a]));
 
     // Disjoint client and local policies fail before network access.
     let disjoint = json!({

@@ -235,6 +235,14 @@ fn event_by_type<'a>(payload: &'a Value, event_type: &str) -> Option<&'a Value> 
     events(payload).find(|event| event["type"].as_str() == Some(event_type))
 }
 
+/// A bare session ID (spec 5.3, spec 8) from command arguments or a request.
+pub(crate) fn valid_session_id(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 /// The session id admitted for the committed forwarding attempt.
 pub fn session_id_from_receipt(payload: &Value) -> Option<String> {
     events(payload)

@@ -7,11 +7,12 @@ use crate::aci::types::{
 use agent_bridge::proxy::{check_carrier_headers, multipart};
 use axum::body::Bytes;
 use axum::http::HeaderMap;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
+use std::{borrow::Cow, collections::HashSet, fmt::Write};
 
-pub(super) struct PreparedRequest {
+pub(super) struct PreparedRequest<'a> {
     pub body: Bytes,
-    pub headers: HeaderMap,
+    pub headers: Cow<'a, HeaderMap>,
     pub policy: EffectivePolicy,
 }
 
@@ -23,36 +24,43 @@ pub(super) struct EffectivePolicy {
     pub policy_derived_pins: bool,
 }
 
-pub(super) async fn prepare_request(
+pub(super) async fn prepare_request<'a>(
     body: Bytes,
-    headers: &HeaderMap,
+    headers: &'a HeaderMap,
     path: &str,
     enforce_verified: bool,
     pins: &[String],
     capabilities: &ServiceCapabilities,
-) -> Result<PreparedRequest, String> {
-    let mut headers = headers.clone();
-    let content_type = check_carrier_headers(&headers)?;
-    let carriers: Vec<_> = headers.get_all(MULTIPART_PROVIDER_HEADER).iter().collect();
-    if carriers.len() > 1 {
+) -> Result<PreparedRequest<'a>, String> {
+    let content_type = check_carrier_headers(headers)?;
+    let mut carriers = headers.get_all(MULTIPART_PROVIDER_HEADER).iter();
+    let carrier = carriers.next();
+    if carriers.next().is_some() {
         return Err("duplicate X-ACI-Provider headers".into());
     }
-    let carrier = carriers.first().copied();
+    let mut request = PreparedRequest {
+        body,
+        headers: Cow::Borrowed(headers),
+        policy: EffectivePolicy {
+            requires_verified: enforce_verified,
+            ..Default::default()
+        },
+    };
     let media_type = content_type
         .split(';')
         .next()
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
-    let multipart = media_type == "multipart/form-data";
+    let transcription = media_type == "multipart/form-data" && path == AUDIO_TRANSCRIPTIONS_PATH;
     let json = media_type == "application/json"
         || (media_type.starts_with("application/") && media_type.ends_with("+json"));
-    if carrier.is_some() && (!multipart || path != AUDIO_TRANSCRIPTIONS_PATH) {
+    if carrier.is_some() && !transcription {
         return Err("X-ACI-Provider is only valid on supported multipart endpoints".into());
     }
     let constrained = enforce_verified || !pins.is_empty();
-    if multipart && path == AUDIO_TRANSCRIPTIONS_PATH {
-        let provider = match carrier {
+    if transcription {
+        let mut provider = match carrier {
             Some(value) => {
                 if !value.as_bytes().is_ascii() {
                     return Err("X-ACI-Provider must contain only US-ASCII bytes".into());
@@ -60,16 +68,16 @@ pub(super) async fn prepare_request(
                 if value.as_bytes().len() > MAX_MULTIPART_PROVIDER_BYTES {
                     return Err("X-ACI-Provider exceeds 8192 bytes".into());
                 }
-                serde_json::from_slice::<Value>(value.as_bytes())
-                    .map_err(|_| "X-ACI-Provider must contain a JSON object")?
-                    .as_object()
-                    .cloned()
-                    .ok_or("X-ACI-Provider must contain a JSON object")?
+                match serde_json::from_slice(value.as_bytes()) {
+                    Ok(Value::Object(provider)) => provider,
+                    _ => return Err("X-ACI-Provider must contain a JSON object".into()),
+                }
             }
-            None => serde_json::Map::new(),
+            None => Map::new(),
         };
-        let (provider, policy) = merge_provider(provider, enforce_verified, pins)?;
-        if (constrained || carrier.is_some())
+        request.policy = merge_provider(&mut provider, enforce_verified, pins)?;
+        let send_carrier = constrained || carrier.is_some();
+        if send_carrier
             && !capabilities
                 .supported_multipart_constraint_endpoints
                 .iter()
@@ -79,89 +87,66 @@ pub(super) async fn prepare_request(
                 "gateway does not advertise multipart serving constraints for this endpoint".into(),
             );
         }
-        scan_multipart_headers(body.clone(), content_type).await?;
-        if constrained || carrier.is_some() {
+        scan_multipart_headers(request.body.clone(), content_type).await?;
+        if send_carrier {
             let json =
                 serde_json::to_string(&provider).map_err(|_| "cannot encode X-ACI-Provider")?;
-            let value: String = json
-                .encode_utf16()
-                .map(|unit| {
-                    if unit < 0x80 {
-                        char::from(unit as u8).to_string()
-                    } else {
-                        format!("\\u{unit:04x}")
-                    }
-                })
-                .collect();
+            let mut value = String::with_capacity(json.len());
+            for unit in json.encode_utf16() {
+                if unit < 0x80 {
+                    value.push(char::from(unit as u8));
+                } else {
+                    write!(value, "\\u{unit:04x}").expect("writing to a String cannot fail");
+                }
+            }
             if value.len() > MAX_MULTIPART_PROVIDER_BYTES {
                 return Err("effective X-ACI-Provider exceeds 8192 bytes".into());
             }
             let value = axum::http::HeaderValue::from_bytes(value.as_bytes())
                 .map_err(|_| "X-ACI-Provider cannot be encoded as an HTTP header")?;
-            headers.insert(MULTIPART_PROVIDER_HEADER, value);
+            request
+                .headers
+                .to_mut()
+                .insert(MULTIPART_PROVIDER_HEADER, value);
         }
-        return Ok(PreparedRequest {
-            body,
-            headers,
-            policy,
-        });
+        return Ok(request);
     }
     if !json {
-        if constrained && !body.is_empty() {
+        if constrained && !request.body.is_empty() {
             return Err("cannot apply serving constraints to this request media type".into());
         }
-        return unconstrained(body, headers, enforce_verified);
+        return Ok(request);
     }
-    let mut parsed: Value = match serde_json::from_slice(&body) {
-        Ok(parsed) => parsed,
-        Err(_) if !constrained => return unconstrained(body, headers, enforce_verified),
+    let mut members = match serde_json::from_slice(&request.body) {
+        Ok(Value::Object(members)) => members,
+        _ if !constrained => return Ok(request),
+        Ok(_) => return Err("JSON request body must have an object top level".into()),
         Err(_) => return Err("JSON request body must be valid JSON".into()),
     };
-    let Some(members) = parsed.as_object_mut() else {
-        if !constrained {
-            return unconstrained(body, headers, enforce_verified);
-        }
-        return Err("JSON request body must have an object top level".into());
-    };
-    let provider = match members.get("provider") {
-        None | Some(Value::Null) => serde_json::Map::new(),
-        Some(Value::Object(provider)) => provider.clone(),
-        Some(_) if !constrained => return unconstrained(body, headers, enforce_verified),
-        Some(_) => return Err("JSON request provider must be an object or null".into()),
-    };
-    let (provider, policy) = merge_provider(provider, enforce_verified, pins)?;
-    if policy.requires_verified {
-        members.insert("provider".into(), Value::Object(provider));
-        let outgoing = serde_json::to_vec(&parsed).map_err(|_| "cannot encode JSON request")?;
-        return Ok(PreparedRequest {
-            body: outgoing.into(),
-            headers,
-            policy,
-        });
+    let provider = members.entry("provider").or_insert(Value::Null);
+    if provider.is_null() {
+        *provider = Value::Object(Map::new());
     }
-    unconstrained(body, headers, enforce_verified)
-}
-
-fn unconstrained(
-    body: Bytes,
-    headers: HeaderMap,
-    enforce_verified: bool,
-) -> Result<PreparedRequest, String> {
-    Ok(PreparedRequest {
-        body,
-        headers,
-        policy: EffectivePolicy {
-            requires_verified: enforce_verified,
-            ..Default::default()
-        },
-    })
+    let Some(provider) = provider.as_object_mut() else {
+        if constrained {
+            return Err("JSON request provider must be an object or null".into());
+        }
+        return Ok(request);
+    };
+    request.policy = merge_provider(provider, enforce_verified, pins)?;
+    if request.policy.requires_verified {
+        request.body = serde_json::to_vec(&members)
+            .map_err(|_| "cannot encode JSON request")?
+            .into();
+    }
+    Ok(request)
 }
 
 fn merge_provider(
-    mut provider: serde_json::Map<String, Value>,
+    provider: &mut Map<String, Value>,
     enforce_verified: bool,
     pins: &[String],
-) -> Result<(serde_json::Map<String, Value>, EffectivePolicy), String> {
+) -> Result<EffectivePolicy, String> {
     for key in provider.keys() {
         if key.starts_with("aci_")
             && key != PROVIDER_ACI_VERIFIED
@@ -175,72 +160,61 @@ fn merge_provider(
         Some(Value::Bool(value)) => Some(*value),
         Some(_) => return Err("provider.aci_verified must be a boolean".into()),
     };
-    let supplied = match provider.get(PROVIDER_ACI_SESSION_IDS) {
-        None => Vec::new(),
-        Some(value) => {
-            let ids = value
-                .as_array()
-                .ok_or("provider.aci_session_ids must be an array of strings")?;
-            if ids.is_empty() {
-                return Err("provider.aci_session_ids must not be empty".into());
-            }
-            let mut supplied = Vec::new();
-            for id in ids {
-                let id = id
-                    .as_str()
-                    .ok_or("provider.aci_session_ids must be an array of strings")?;
-                if id.len() != 64
-                    || !id
-                        .bytes()
-                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-                {
-                    return Err("provider.aci_session_ids must contain lowercase 64-hex ids".into());
-                }
-                if !supplied.iter().any(|item| item == id) {
-                    supplied.push(id.to_string());
-                }
-            }
-            supplied
+    let mut pinned_sessions = Vec::new();
+    if let Some(value) = provider.get(PROVIDER_ACI_SESSION_IDS) {
+        let ids = value
+            .as_array()
+            .ok_or("provider.aci_session_ids must be an array of strings")?;
+        if ids.is_empty() {
+            return Err("provider.aci_session_ids must not be empty".into());
         }
-    };
-    if !supplied.is_empty() && verified == Some(false) {
-        return Err("provider.aci_session_ids cannot be combined with aci_verified=false".into());
+        let mut seen = HashSet::new();
+        for id in ids {
+            let id = id
+                .as_str()
+                .ok_or("provider.aci_session_ids must be an array of strings")?;
+            if !crate::checks::valid_session_id(id) {
+                return Err("provider.aci_session_ids must contain lowercase 64-hex ids".into());
+            }
+            if seen.insert(id) {
+                pinned_sessions.push(id.to_owned());
+            }
+        }
+        if verified == Some(false) {
+            return Err(
+                "provider.aci_session_ids cannot be combined with aci_verified=false".into(),
+            );
+        }
     }
-    let policy_derived_pins = !pins.is_empty() && supplied.is_empty();
-    let pinned_sessions = if pins.is_empty() {
-        supplied.clone()
-    } else if supplied.is_empty() {
-        pins.to_vec()
-    } else {
-        supplied
-            .iter()
-            .filter(|id| pins.contains(id))
-            .cloned()
-            .collect()
-    };
-    if !pins.is_empty() && !supplied.is_empty() && pinned_sessions.is_empty() {
-        return Err("request pins and local accepted session set are disjoint".into());
+    // Intersection only removes IDs, so a count change detects narrowing
+    // without treating duplicate removal as a policy change.
+    let caller_count = pinned_sessions.len();
+    let policy_derived_pins = !pins.is_empty() && caller_count == 0;
+    if policy_derived_pins {
+        pinned_sessions.extend_from_slice(pins);
+    } else if !pins.is_empty() {
+        let allowed: HashSet<_> = pins.iter().collect();
+        pinned_sessions.retain(|id| allowed.contains(id));
+        if pinned_sessions.is_empty() {
+            return Err("request pins and local accepted session set are disjoint".into());
+        }
     }
     let requires_verified =
         enforce_verified || verified == Some(true) || !pinned_sessions.is_empty();
-    let caller_requires_verified = verified == Some(true) || !supplied.is_empty();
-    let local_policy_applied =
-        (requires_verified && !caller_requires_verified) || pinned_sessions != supplied;
+    let local_policy_applied = pinned_sessions.len() != caller_count
+        || (enforce_verified && verified != Some(true) && caller_count == 0);
     if requires_verified {
         provider.insert(PROVIDER_ACI_VERIFIED.into(), Value::Bool(true));
     }
     if !pinned_sessions.is_empty() {
         provider.insert(PROVIDER_ACI_SESSION_IDS.into(), json!(pinned_sessions));
     }
-    Ok((
-        provider,
-        EffectivePolicy {
-            pinned_sessions,
-            requires_verified,
-            local_policy_applied,
-            policy_derived_pins,
-        },
-    ))
+    Ok(EffectivePolicy {
+        pinned_sessions,
+        requires_verified,
+        local_policy_applied,
+        policy_derived_pins,
+    })
 }
 
 /// The standard parser scans boundaries/part headers and skips field data.
