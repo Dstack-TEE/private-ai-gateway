@@ -14,7 +14,18 @@ from typing import Any
 from urllib.parse import urlparse
 
 from .accepted_releases import GITHUB_ACTIONS_ISSUER, fetch as fetch_https, trust_root_verifier
-from .common import emit, failed, json_evidence_bundle, provider_options, verifier_id_for
+from .common import (
+    VERIFIER_EXIT_MARGIN_SECONDS,
+    emit,
+    failed,
+    json_evidence_bundle,
+    provider_options,
+    request_timeout_seconds,
+    run_optional_io,
+    verifier_id_for,
+)
+
+ROUTER_FACTS_TIMEOUT_SECONDS = 10
 
 _DEBUG_FLAG = re.compile(r"--?debug(=.*)?")
 _CONFIG_HASH = re.compile(r"(?:^| )tinfoil-config-hash=([0-9a-f]{64})(?= |$)")
@@ -150,6 +161,8 @@ async def verify_tinfoil(request: dict[str, Any]) -> None:
     from tinfoil import AttestationError, ConfigurationError, NetworkError
     from tinfoil.verifier import VerificationError
 
+    loop = asyncio.get_running_loop()
+    verifier_deadline = loop.time() + request_timeout_seconds(request, 60) - VERIFIER_EXIT_MARGIN_SECONDS
     provider = "tinfoil"
     origin = request.get("url_origin") or "https://inference.tinfoil.sh"
     host = urlparse(origin if "://" in origin else f"https://{origin}").netloc
@@ -235,11 +248,18 @@ async def verify_tinfoil(request: dict[str, Any]) -> None:
     warning = None
     try:
         if config is None:
-            router_facts = await asyncio.to_thread(_release_facts, document, facts)
+            now = loop.time()
+            if now >= verifier_deadline:
+                raise TimeoutError
+            async with asyncio.timeout_at(min(now + ROUTER_FACTS_TIMEOUT_SECONDS, verifier_deadline)):
+                router_facts = await run_optional_io(lambda: _release_facts(document, facts))
         else:
             router_facts = router_config_facts(document, identity["config_digest"], spki)
+    except TimeoutError:
+        warning = "Tinfoil router config facts unavailable: timed out"
     except Exception as exc:  # Optional facts fail closed even on Sigstore or YAML errors.
         warning = f"Tinfoil router config facts unavailable: {exc}"
+    if warning:
         print(warning, file=sys.stderr)
 
     deadline = facts.freshness_expires_at

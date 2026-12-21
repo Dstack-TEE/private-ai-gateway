@@ -62,8 +62,11 @@ config digest. It reads these [JSON fields](https://github.com/tinfoilsh/tinfoil
 
 A reference-only entry, failed binding check or unreadable config leaves both
 facts absent. A missing or unverifiable release bundle has the same effect.
-`no_unattested_accelerators` stays unknown. If Sigstore cannot load a trust
-root, the gateway logs a warning and the bridge omits both facts. The bundle and config
+`no_unattested_accelerators` stays unknown. The bridge allows up to 10 seconds for
+optional release checks, including Sigstore trust root refresh, and reserves
+the final two seconds of the request budget for returning the result. On
+timeout or trust root failure, the gateway logs a warning and keeps the
+verified router binding while both facts stay absent. The bundle and config
 come from the attestation document itself.
 
 ## Release pins

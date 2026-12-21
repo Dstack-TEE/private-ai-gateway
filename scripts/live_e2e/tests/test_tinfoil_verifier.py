@@ -3,6 +3,7 @@ import contextlib
 import hashlib
 import io
 import json
+import threading
 import unittest
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -67,23 +68,57 @@ async def run_verifier(facts, pins=(), raw=b"", error=None):
     return json.loads(output.getvalue())
 
 
+def signed_release():
+    # Public code collateral from inference.tinfoil.sh, 2026-12-21 PST.
+    path = Path(__file__).parent / "fixtures" / "tinfoil-router-v0.0.193.sigstore.json"
+    data = {"sigstore_bundle": json.loads(path.read_bytes())}
+    raw = json.dumps({"collateral": [{"id": "code", "data": data}]}).encode()
+    launch = bytes.fromhex(
+        "3f06cc930718c35a1cb161841a35d85aab02778d0126c577dddd1b98e70a1d07"
+        "6991db84c5414f6c62a355f3f12320b0"
+    )
+    release = replace(
+        RELEASE,
+        code_tag="v0.0.193",
+        code_digest="6b25ed9c0d992f7f61a825a50c1b122573bfebf96aad26e457f2816409ea5792",
+        code_measurement=ExpectedSEVSNP(launch),
+        enclave_measurement=SEVSNP(launch),
+    )
+    return release, raw
+
+
 class TinfoilVerifierTests(unittest.IsolatedAsyncioTestCase):
+    async def test_stalled_trust_refresh_preserves_verified_binding(self):
+        release, raw = signed_release()
+        resume = threading.Event()
+        workers = []
+
+        def stalled_refresh():
+            workers.append(threading.current_thread())
+            resume.wait(5)
+            raise OSError("refresh stopped")
+
+        try:
+            with (
+                patch("scripts.provider_verifier.tinfoil.trust_root_verifier", stalled_refresh),
+                patch("scripts.provider_verifier.tinfoil.ROUTER_FACTS_TIMEOUT_SECONDS", 0.2),
+            ):
+                result = await run_verifier(release, raw=raw)
+            self.assertEqual(len(workers), 1)
+            self.assertTrue(workers[0].daemon)
+            self.assertTrue(workers[0].is_alive())
+            self.assertEqual(result["result"], "verified")
+            self.assertEqual(result["channel_bindings"][0]["spki_sha256"], SPKI)
+            self.assertIn("timed out", result["warning"])
+            self.assertNotIn("router_gpus", result["provider_claims"])
+            self.assertNotIn("router_debug", result["provider_claims"])
+        finally:
+            resume.set()
+            for worker in workers:
+                worker.join(timeout=1)
+
     async def test_signed_router_release_facts(self):
-        # Public code collateral from inference.tinfoil.sh, 2026-12-21 PST.
-        path = Path(__file__).parent / "fixtures" / "tinfoil-router-v0.0.193.sigstore.json"
-        data = {"sigstore_bundle": json.loads(path.read_bytes())}
-        raw = json.dumps({"collateral": [{"id": "code", "data": data}]}).encode()
-        launch = bytes.fromhex(
-            "3f06cc930718c35a1cb161841a35d85aab02778d0126c577dddd1b98e70a1d07"
-            "6991db84c5414f6c62a355f3f12320b0"
-        )
-        release = replace(
-            RELEASE,
-            code_tag="v0.0.193",
-            code_digest="6b25ed9c0d992f7f61a825a50c1b122573bfebf96aad26e457f2816409ea5792",
-            code_measurement=ExpectedSEVSNP(launch),
-            enclave_measurement=SEVSNP(launch),
-        )
+        release, raw = signed_release()
         local = Verifier.production(offline=True)
         with patch.object(Verifier, "production", return_value=local) as production:
             result = await run_verifier(release, raw=raw)
