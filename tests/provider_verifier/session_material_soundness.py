@@ -282,8 +282,18 @@ class SessionMaterialTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Failed to get FMSPC"):
             asyncio.run(verify_tdx_quote(quote))
 
-    def test_dcap_rejects_newly_supported_td_attributes(self):
-        for bit in (16, 18, 27, 62, 63):
+    def test_dcap_rejects_each_tud_bit_before_collateral_fetch(self):
+        with patch.object(dcap_qvl, "get_collateral_and_verify", new_callable=AsyncMock) as verify:
+            for bit in range(8):
+                with self.subTest(bit=bit):
+                    attributes = ((1 << 28) | (1 << bit)).to_bytes(8, "little")
+                    quote = quote_fixture(changes={"td_attributes": attributes})
+                    with self.assertRaisesRegex(ValueError, "Debug mode is enabled"):
+                        asyncio.run(verify_tdx_quote(quote))
+            verify.assert_not_awaited()
+
+    def test_dcap_rejects_reserved_td_attributes(self):
+        for bit in (16, 18, 27, 39, 62, 63):
             with self.subTest(bit=bit):
                 attributes = ((1 << 28) | (1 << bit)).to_bytes(8, "little")
                 quote = quote_fixture(changes={"td_attributes": attributes})
