@@ -11,7 +11,7 @@ import { MAC_APP_STORE_SIDECARS } from "./distribution.mjs";
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-test("Store staging resolves the host and includes tray and application icons", async () => {
+test("Store staging resolves the host and includes tray, application and agent icons", async () => {
   const scratch = await mkdtemp(path.join(os.tmpdir(), "pap-store-"));
   try {
     const manifest = { dependencies: { "pap-host": { path: "ext/pap-host" } } };
@@ -20,7 +20,12 @@ test("Store staging resolves the host and includes tray and application icons", 
     const host = config.dependencies["pap-host"];
     assert.equal(path.resolve(project, host.path), path.join(appRoot, "ext/pap-host"));
     assert.deepEqual(host.features, ["mac-app-store"]);
-    for (const item of ["assets/tray/protected.svg", "assets/tray/unprotected.svg", "src-tauri/icons/icon.png"]) {
+    for (const item of [
+      "assets/tray/protected.svg",
+      "assets/tray/unprotected.svg",
+      "src-tauri/icons/icon.png",
+      "node_modules/@lobehub/icons-static-svg/icons/claudecode-color.svg",
+    ]) {
       assert.deepEqual(await readFile(path.join(project, item)), await readFile(path.join(appRoot, item)));
     }
   } finally {
