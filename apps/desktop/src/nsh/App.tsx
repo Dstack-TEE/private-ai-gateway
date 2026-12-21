@@ -3,7 +3,7 @@ import { Head } from "nsh/web";
 import { Application, currentWindow, titleBar, Window } from "nsh/desktop";
 import lightIcon from "./assets/app-icon-light.png";
 import darkIcon from "./assets/app-icon-dark.png";
-import { api, backendConnected, backendUnavailable, startBackend, startingBackend, initialize, isWeb, navigate, notify, page, pages, report, retryConnection, signIn, state, status, titles } from "./session";
+import { api, backendConnected, backendUnavailable, startBackend, startingBackend, initialize, isWeb, navigate, notify, page, pages, report, retryConnection, signIn, state, status, titles, type Page } from "./session";
 import { Button, Card, Field, Icon, IconButton, icons, Muted, PressTarget } from "./ui";
 import { errorMessage } from "../shared/lib/error-message";
 import { Notifications } from "./ui/Notifications";
@@ -16,7 +16,7 @@ import { cancelConfirmations } from "./confirm";
 import { Overview } from "./Overview";
 import { Models } from "./Models";
 import { Agents } from "./Agents";
-import { Usage, type UsageCache } from "./Usage";
+import { Usage, usageSelection, type UsageCache } from "./Usage";
 import { RestartButton } from "./settings/Updates";
 import { checkForUpdates, checks, startUpdates } from "./settings/update-state";
 import { createMenuNavigation, Settings, WorkspaceDialog } from "./Settings";
@@ -96,14 +96,17 @@ function Login() {
   );
 }
 
-function Navigation() {
+function Navigation(props: { usageCache: UsageCache }) {
+  const selectTab = (next: Page) => {
+    navigate(next, next === "usage" ? usageSelection(props.usageCache)?.filters : undefined);
+  };
   return (
     <View style={{ width: sidebarWidth() }} class="gap-0.5 border-r border-sidebar-border bg-sidebar px-2">
       <View desktop={{ windowDrag: true }} class="mb-5" classList={{ "pl-1.5": !compact() }} style={{ paddingTop: titleBar().left > 0 ? titleBar().height : 12 }}>
         <Brand />
       </View>
       <Each of={pages}>{(item) => (
-        <PressTarget onPress={() => navigate(item())} selected={page() === item()} accessibilityLabel={titles[item()]}
+        <PressTarget onPress={() => selectTab(item())} selected={page() === item()} accessibilityLabel={titles[item()]}
           class="h-(--height-nav) flex-row items-center gap-2.5 rounded-(--radius-nav) px-2.5 hover:bg-sidebar-accent"
           classList={{ "bg-sidebar-accent": page() === item(), "justify-center": compact() }}>
           <Icon source={navigationIcons[item()]} />
@@ -148,7 +151,7 @@ function Workspace(props: { focus?: () => void }) {
   return (
     <View class="flex-1 flex-row">
       <Head title={`${titles[page()]} · Private AI Proxy`} />
-      <Navigation />
+      <Navigation usageCache={usageCache} />
       <View class="flex-1 bg-background">
         <View desktop={{ windowDrag: true }} class="justify-center pt-2" style={{
           minHeight: Math.max(56, titleBar().height),

@@ -249,8 +249,11 @@ Run `npm run test:ui` with the Chromium build for the locked Playwright version.
 ## Overview And Usage
 
 Overview shows up to three installed agents. Choose **View all** to manage
-the full list. Returning to Usage shows the last matching first page while
-it refreshes. Signing out clears that in-memory result.
+the full list. Returning through the Usage tab restores the selected filters
+and chart metric. **View all** in Recent usage opens the unfiltered view.
+The last matching first page stays visible during refresh.
+When the history has changed, the chart reserves its space while loading
+fresh data. Signing out clears these in-memory selections and results.
 
 ## Profiles And Credentials
 

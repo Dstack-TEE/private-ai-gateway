@@ -72,6 +72,10 @@ test("workspace dialogs retain the originating page and its filters", async ({ p
   await page.goto(usage);
   await button("Usage").click();
   await expect(page).toHaveURL(usage);
+  await button("Models").click();
+  await button("Usage").click();
+  await expect(page).toHaveURL(usage);
+  await expect(page.getByText("Last 30 days", { exact: true })).toBeVisible();
   await button("Add Profile…").click();
   await expect(button("Sign In to RedPill")).toBeVisible();
   await page.keyboard.press("Escape");
@@ -398,6 +402,66 @@ test("Usage keeps the chart and history in place on return while refreshing the 
   expect(await history.boundingBox()).toEqual(position);
 });
 
+test("View all usage starts unfiltered and hides the filtered page while loading", async ({ page }) => {
+  await serveApp(page);
+  await page.goto("https://pap.test/usage?range=30d&rows=50");
+  const history = page.getByRole("heading", { name: "Usage history" });
+  await expect(history).toBeVisible();
+  await page.getByRole("button", { name: "Overview", exact: true }).click();
+  const refresh = Promise.withResolvers();
+  await page.route("**/api/rpc/query_usage", async (route) => {
+    await refresh.promise;
+    await route.fallback();
+  });
+  await page.getByRole("button", { name: "View all usage" }).click();
+  await expect(page).toHaveURL("https://pap.test/usage");
+  await expect(page.getByText("Last 7 days", { exact: true })).toBeVisible();
+  await expect(page.getByText("Loading usage…")).toBeVisible();
+  await expect(history).toHaveCount(0);
+  refresh.resolve();
+  await expect(history).toBeVisible();
+});
+
+test("Usage keeps the selected metric but hides records after a history revision", async ({ page }) => {
+  const state = { ...LOADING_STATE, backendConnected: true, backendInstance: "first", usageRevision: 1 };
+  await serveApp(page, state);
+  const change = Promise.withResolvers();
+  const refreshed = Promise.withResolvers();
+  await page.route("**/api/rpc/get_state", (route) => route.fulfill({ json: { result: state } }));
+  await page.route("**/api/events", async (route) => {
+    await change.promise;
+    state.usageRevision++;
+    state.sequence++;
+    state.protection = { ...state.protection, title: "Updated" };
+    await route.fulfill({ contentType: "text/event-stream", body: "retry: 60000\ndata: " + JSON.stringify({ event: STATE_EVENT, payload: state }) + "\n\n" });
+  });
+  await page.route("**/api/rpc/query_usage", async (route) => {
+    const cleared = state.usageRevision > 1;
+    if (cleared) await refreshed.promise;
+    const items = cleared ? [] : [{ id: "one", at: 1700000000, agent: "codex", model: "old/model", status: 200 }];
+    return route.fulfill({ json: { result: {
+      items, nextCursor: null, summary: { ...state.sessionUsage, requests: items.length },
+      series: [], modelSeries: [], agents: [], models: [],
+    } } });
+  });
+  await page.goto("https://pap.test/usage");
+  const metric = page.getByRole("radio", { name: "Cost" });
+  await metric.click();
+  const record = page.getByRole("button", { name: /old\/model.*View receipt/ });
+  await expect(record).toBeVisible();
+  await page.getByRole("button", { name: "Overview", exact: true }).click();
+  change.resolve();
+  await expect(page.getByRole("region", { name: "Protection status" }).getByText("Updated")).toBeVisible();
+  await page.getByRole("button", { name: "Usage", exact: true }).click();
+  await expect(page.getByText("Loading usage…")).toBeVisible();
+  await expect(metric).toBeChecked();
+  await expect(record).toHaveCount(0);
+  await expect(page.getByText("1 record · kept on this device")).toHaveCount(0);
+  refreshed.resolve();
+  await expect(page.getByText("0 records · kept on this device")).toBeVisible();
+  await expect(metric).toHaveCount(0);
+});
+
 test("usage separates agent and model and keeps media, tokens and cost visible on narrow screens", async ({ page }) => {
   const models = [{ id: "qwen/coder", name: "Qwen Coder" }];
   await serveApp(page, { catalog: { revision: "one", fetchedAt: 1, models, removed: [] } });
@@ -638,6 +702,37 @@ for (const personal of [false, true]) {
     expect(saves[0].overflowToCredits).toBe(personal ? true : undefined);
   });
 }
+
+test("RedPill can retry missing billing details and explicitly save with Balance", async ({ page }) => {
+  await serveApp(page);
+  const scope = { organizationId: "team", organization: "Phala" };
+  const auth = { kind: "oauth", accountId: "user", scope };
+  const workspaces = [{ id: 7, name: "Default", isDefault: true }];
+  await page.route("**/api/rpc/begin_account_login", (route) => route.fulfill({ json: { result: { id: "login", url: "https://pap.test/login" } } }));
+  await page.route("**/api/rpc/poll_account_login", (route) => route.fulfill({ json: { result: { auth, workspaces } } }));
+  const retry = Promise.withResolvers();
+  await page.route("**/api/rpc/get_account_balance", async (route) => {
+    await retry.promise;
+    return route.fulfill({ json: { result: { scope, usedPercent: null, balanceUsd: null } } });
+  });
+  await page.route("**/api/rpc/get_account_balance", (route) => route.abort(), { times: 1 });
+  await page.route("**/api/rpc/save_account_login", (route) => route.fulfill({ json: { result: { ...LOADING_STATE, sequence: 1, backendConnected: true } } }));
+  await page.goto("https://pap.test/settings?section=profile-setup");
+  const dialog = page.getByRole("dialog");
+  const button = (name) => dialog.getByRole("button", { name, exact: true });
+  await button("Sign In to RedPill").click();
+  await expect(dialog.getByText("Could not load balance")).toBeVisible();
+  await button("Retry").click();
+  await expect(dialog.getByRole("button", { name: /^Save/ })).toBeDisabled();
+  retry.resolve();
+  await expect(dialog.getByText("Balance unavailable")).toBeVisible();
+  await expect(dialog.getByRole("radio", { name: "Subscription" })).toHaveCount(0);
+  const saving = page.waitForRequest("**/api/rpc/save_account_login");
+  await button("Save with Balance").click();
+  const payload = (await saving).postDataJSON();
+  expect(payload).toMatchObject({ workspaceId: 7, funding: "credits" });
+  expect(payload.overflowToCredits).toBeUndefined();
+});
 
 test("RedPill accounts show the reset time and can manage the saved organization without a billing URL", async ({ page }) => {
   const auth = { kind: "oauth", accountId: "work", scope: { organization: "Team", organizationSlug: "team" }, funding: "credits" };

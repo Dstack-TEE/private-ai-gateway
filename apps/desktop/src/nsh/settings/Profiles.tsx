@@ -276,10 +276,13 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
     return undefined;
   }, { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
   const balances = resource(balanceTarget, async (target) => ({
-    target, result: await api.getAccountBalance(target).catch(() => null),
+    target, result: await api.getAccountBalance(target),
   }));
-  const balance = () => balances()?.target === balanceTarget() ? balances()?.result : undefined;
-  const checkingBilling = () => redpillLogin() && balance() === undefined;
+  const balance = () => {
+    if (balances.error()) return null;
+    return balances()?.target === balanceTarget() ? balances()?.result : undefined;
+  };
+  const checkingBilling = () => redpillLogin() && (balance() === undefined || balances.loading());
   // Only active personal plans return weekly usage, including 0% at the start of a week.
   const eligible = () => redpillLogin() && balance()?.usedPercent != null;
   const previousBilling = () => {
@@ -291,6 +294,11 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
   const chosenFunding = () => {
     if (!redpillLogin()) return savedCredentialApplies() ? savedAuth()?.funding : undefined;
     return eligible() ? funding() ?? previousBilling()?.funding ?? "subscription" : "credits";
+  };
+  const balanceUnavailable = () => {
+    const current = balance();
+    if (!current) return current === null;
+    return current.balanceUsd == null && chosenFunding() !== "subscription";
   };
   const useOverflow = () => overflow() ?? previousBilling()?.overflowToCredits ?? false;
   followBalance(() => Boolean(balanceTarget()), balances);
@@ -360,6 +368,7 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
       await signInFlow(workspace);
       return;
     }
+    const billing = chosenFunding();
     if (running() && !await confirm({
       title: "Save and restart protection?",
       message: "Saving makes this profile active and restarts protection. In-flight requests may be interrupted.",
@@ -368,6 +377,7 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
     const login = account.login();
     if (authorized() && login && method() === "account") {
       if (needsWorkspace()) throw new AuthoredError("Choose a workspace.");
+      if (billing !== chosenFunding()) throw new AuthoredError("Billing changed. Review the billing method before saving.");
       await saveLogin(login);
       return;
     }
@@ -414,7 +424,7 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
       <View class="ml-auto flex-row flex-wrap gap-2">
         <Button label="Cancel" disabled={ops.busy()} onPress={() => void close()} />
         <If when={method() === "apiKey" || Boolean(authorized()) || (savedCredentialApplies() && !account.login())}>
-          <Button label={saving() ? "Saving…" : redpillLogin() && balance() === null ? "Save with Balance" : "Save"} loading={saving()} variant="primary"
+          <Button label={saving() ? "Saving…" : redpillLogin() && balanceUnavailable() ? "Save with Balance" : "Save"} loading={saving()} variant="primary"
             disabled={working() || frozen() || !draft().name.trim() || !draft().remoteUrl.trim() || needsWorkspace() || checkingBilling() || !hasCredential()}
             onPress={() => void save()} />
         </If>
@@ -552,9 +562,9 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
                 </If>
               </Row>
             </If>
-            <If when={balance() === null}>
-              <Row title="Balance unavailable">
-                <Button label="Retry" disabled={working() || balances.loading()} onPress={() => balances.refetch()} />
+            <If when={balanceUnavailable()}>
+              <Row title={balances.error() ? "Could not load balance" : "Balance unavailable"}>
+                <Button label="Retry" disabled={working()} loading={balances.loading()} onPress={() => balances.refetch()} />
               </Row>
             </If>
           </List>
