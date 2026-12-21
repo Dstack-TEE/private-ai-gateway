@@ -2,14 +2,13 @@ use super::*;
 
 // A downstream disconnect drops the body without polling it to EOF.
 pub(super) struct UsageReport {
-    pub(super) capture: Option<UsageCapture>,
-    pub(super) state: Arc<ProxyState>,
+    pub(super) capture: Option<(UsageCapture, mpsc::OwnedPermit<ProxyEvent>)>,
     pub(super) event: ProxyEvent,
 }
 
 impl Drop for UsageReport {
     fn drop(&mut self) {
-        if let Some(capture) = self.capture.take() {
+        if let Some((capture, permit)) = self.capture.take() {
             // Record known billing refusals without altering the response
             // delivered to the agent or logging arbitrary upstream text.
             if self.event.detail.is_empty() {
@@ -28,8 +27,7 @@ impl Drop for UsageReport {
             self.event.cache_read_tokens = usage.cache_read_tokens;
             self.event.cache_write_tokens = usage.cache_write_tokens;
             self.event.cost_usd = usage.cost_usd;
-            self.event.at = now_secs();
-            self.state.emit(self.event.clone());
+            permit.send(std::mem::take(&mut self.event));
         }
     }
 }

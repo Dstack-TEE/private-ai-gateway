@@ -1233,6 +1233,10 @@ fn stopping_preserves_usage_but_not_the_protection_clock() {
     assert_eq!(stopped.session_usage.requests, 7);
 }
 
+fn record(manager: &SessionManager, event: ProxyEvent) {
+    manager.record_proxy_events(vec![event]).unwrap();
+}
+
 #[tokio::test]
 async fn stale_verifier_generation_cannot_record_activity() {
     let (events, _) = tokio::sync::mpsc::channel(8);
@@ -1246,34 +1250,29 @@ async fn stale_verifier_generation_cannot_record_activity() {
     );
     manager.lock().unwrap().generation = 2;
 
-    manager.record_proxy_event(ProxyEvent {
-        generation: 1,
-        request_id: "stale-request".to_string(),
-        session_id: "stale-session".to_string(),
-        agent: Some("codex".to_string()),
-        method: "POST".to_string(),
-        path: "/v1/responses".to_string(),
-        model: Some("test-model".to_string()),
-        status: 200,
-        streamed: true,
-        receipt_id: Some("stale-receipt".to_string()),
-        receipt: None,
-        verified: Some(false),
-        response_interruption: None,
-        detail: "late verdict".to_string(),
-        at: 1,
-        local_policy_applied: Some(true),
-        rewritten: Some(false),
-        left_device: true,
-        input_tokens: None,
-        output_tokens: None,
-        cache_read_tokens: None,
-        cache_write_tokens: None,
-        cost_usd: None,
-        image_count: None,
-        audio_seconds: None,
-        speech_characters: None,
-    });
+    record(
+        &manager,
+        ProxyEvent {
+            usage_epoch: 0,
+            generation: 1,
+            request_id: "stale-request".to_string(),
+            session_id: "stale-session".to_string(),
+            agent: Some("codex".to_string()),
+            method: "POST".to_string(),
+            path: "/v1/responses".to_string(),
+            model: Some("test-model".to_string()),
+            status: 200,
+            streamed: true,
+            receipt_id: Some("stale-receipt".to_string()),
+            verified: Some(false),
+            detail: "late verdict".to_string(),
+            at: 1,
+            local_policy_applied: Some(true),
+            rewritten: Some(false),
+            left_device: true,
+            ..ProxyEvent::default()
+        },
+    );
 
     assert!(manager.snapshot().activity.is_empty());
     assert_eq!(
@@ -1285,6 +1284,61 @@ async fn stale_verifier_generation_cannot_record_activity() {
         0
     );
 }
+
+#[tokio::test]
+async fn cleared_requests_stay_deleted_through_late_usage_verdict_and_rollback() {
+    let (sender, _events) = tokio::sync::mpsc::channel(8);
+    let proxy = ProxyState::new(sender, Duration::ZERO).unwrap();
+    let manager = SessionManager::new(
+        proxy.clone(),
+        Arc::new(UsageStore::memory().unwrap()),
+        Arc::new(WaitingSidecar),
+        Handle::current(),
+        AppState {
+            session_id: Some("session".into()),
+            ..AppState::default()
+        },
+    );
+    let mut event = ProxyEvent {
+        usage_epoch: proxy.usage_epoch(),
+        session_id: "session".into(),
+        request_id: "before".into(),
+        path: "/v1/responses".into(),
+        status: 200,
+        left_device: true,
+        ..ProxyEvent::default()
+    };
+    record(&manager, event.clone());
+    let snapshot = manager.snapshot();
+    assert_eq!(snapshot.session_usage.requests, 1);
+    assert_eq!(manager.clear_usage().unwrap(), 1);
+    event.input_tokens = Some(512);
+    let new = ProxyEvent {
+        usage_epoch: proxy.usage_epoch(),
+        request_id: "after".into(),
+        input_tokens: Some(42),
+        ..event.clone()
+    };
+    let verdict = ProxyEvent {
+        receipt: Some("{}".into()),
+        verified: Some(true),
+        ..event.clone()
+    };
+    manager
+        .record_proxy_events(vec![event, new, verdict])
+        .unwrap();
+    manager.restore_snapshot(snapshot);
+    let state = manager.snapshot();
+    assert_eq!(state.session_usage.input_tokens, 42);
+    assert_eq!(state.activity.len(), 1);
+    assert_eq!(state.activity[0].id, "after");
+    assert_eq!(manager.usage.receipt("before").unwrap(), None);
+    assert_eq!(
+        manager.usage.session_summary("session").unwrap().requests,
+        1
+    );
+}
+
 #[tokio::test]
 async fn a_verdict_saves_the_checked_receipt_with_its_record() {
     let (events, _) = tokio::sync::mpsc::channel(8);
@@ -1298,34 +1352,30 @@ async fn a_verdict_saves_the_checked_receipt_with_its_record() {
     let generation = manager.lock().unwrap().generation;
     let receipt = r#"{"api_version":"aci/1","receipt_id":"rcpt-1"}"#;
 
-    manager.record_proxy_event(ProxyEvent {
-        generation,
-        request_id: "request-1".to_string(),
-        session_id: "session-1".to_string(),
-        agent: Some("codex".to_string()),
-        method: "POST".to_string(),
-        path: "/v1/responses".to_string(),
-        model: Some("test-model".to_string()),
-        status: 200,
-        streamed: true,
-        receipt_id: Some("rcpt-1".to_string()),
-        receipt: Some(receipt.to_string()),
-        verified: Some(true),
-        response_interruption: None,
-        detail: "receipt verified".to_string(),
-        at: 1,
-        local_policy_applied: Some(true),
-        rewritten: Some(false),
-        left_device: true,
-        input_tokens: None,
-        output_tokens: None,
-        cache_read_tokens: None,
-        cache_write_tokens: None,
-        cost_usd: None,
-        image_count: None,
-        audio_seconds: None,
-        speech_characters: None,
-    });
+    record(
+        &manager,
+        ProxyEvent {
+            usage_epoch: 0,
+            generation,
+            request_id: "request-1".to_string(),
+            session_id: "session-1".to_string(),
+            agent: Some("codex".to_string()),
+            method: "POST".to_string(),
+            path: "/v1/responses".to_string(),
+            model: Some("test-model".to_string()),
+            status: 200,
+            streamed: true,
+            receipt_id: Some("rcpt-1".to_string()),
+            receipt: Some(receipt.to_string()),
+            verified: Some(true),
+            detail: "receipt verified".to_string(),
+            at: 1,
+            local_policy_applied: Some(true),
+            rewritten: Some(false),
+            left_device: true,
+            ..ProxyEvent::default()
+        },
+    );
 
     assert_eq!(
         manager.usage.receipt("request-1").unwrap(),
@@ -1345,32 +1395,21 @@ async fn response_interruption_survives_usage_updates_and_revocation_takes_prece
     );
     let generation = manager.lock().unwrap().generation;
     let event = |status, response_interruption| ProxyEvent {
+        usage_epoch: 0,
         generation,
         request_id: "request-1".into(),
         session_id: "session-1".into(),
         agent: Some("codex".into()),
         method: "POST".into(),
         path: "/v1/responses".into(),
-        model: None,
         status,
         streamed: true,
         receipt_id: Some("rcpt-1".into()),
-        receipt: None,
-        verified: None,
         response_interruption,
         detail: String::new(),
         at: 1,
-        local_policy_applied: None,
-        rewritten: None,
         left_device: true,
-        input_tokens: None,
-        output_tokens: None,
-        cache_read_tokens: None,
-        cache_write_tokens: None,
-        cost_usd: None,
-        image_count: None,
-        audio_seconds: None,
-        speech_characters: None,
+        ..ProxyEvent::default()
     };
     let check = |expected| {
         let stored = manager.usage.get("request-1").unwrap().unwrap();
@@ -1382,12 +1421,21 @@ async fn response_interruption_survives_usage_updates_and_revocation_takes_prece
         assert_eq!(current.verified, None);
     };
 
-    manager.record_proxy_event(event(200, Some(ResponseInterruption::ClientCancelled)));
-    manager.record_proxy_event(event(200, None));
+    record(
+        &manager,
+        event(200, Some(ResponseInterruption::ClientCancelled)),
+    );
+    record(&manager, event(200, None));
     check(ResponseInterruption::ClientCancelled);
 
-    manager.record_proxy_event(event(502, Some(ResponseInterruption::ProtectionRevoked)));
-    manager.record_proxy_event(event(200, Some(ResponseInterruption::ClientCancelled)));
+    record(
+        &manager,
+        event(502, Some(ResponseInterruption::ProtectionRevoked)),
+    );
+    record(
+        &manager,
+        event(200, Some(ResponseInterruption::ClientCancelled)),
+    );
     check(ResponseInterruption::ProtectionRevoked);
     assert_eq!(manager.usage.get("request-1").unwrap().unwrap().status, 502);
 }
@@ -1429,6 +1477,11 @@ fn receipt_activity(id: &str, session_id: &str, status: u16, detail: &str) -> Re
 
 #[test]
 fn proxy_receipt_and_usage_events_merge_into_one_complete_activity() {
+    let store = UsageStore::memory().unwrap();
+    let merge_activity = |state: &mut AppState, item| {
+        let change = store.record(&[(item, None)]).unwrap().pop().unwrap();
+        show_activity(state, change.current);
+    };
     let mut state = AppState::default();
     merge_activity(
         &mut state,

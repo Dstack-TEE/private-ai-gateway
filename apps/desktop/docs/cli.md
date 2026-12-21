@@ -947,7 +947,9 @@ and `speech_characters` columns. Exports refuse existing destination files.
 the record's audit checked, byte for byte as the service returned it, to archive
 or re-verify offline with `pap audit --receipt`. Receipts hold hashes and
 verification metadata, never request or response content. They stay in the
-local usage database, and `usage clear` deletes them with the records. An audit
+local usage database, and `usage clear` deletes them with the records.
+Requests already forwarded when you clear history can finish, but their late
+usage reports and receipts stay out of the cleared history. An audit
 reads at most 64 KiB of a receipt (the spec's test vector is under 1 KiB); a
 larger document fails the audit without being checked or saved, so `--receipt`
 reports that no receipt is saved, as it does before the audit finishes.

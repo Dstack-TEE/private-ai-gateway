@@ -122,12 +122,33 @@ pub struct Session {
 /// receipt audit. This replaces the private `x-aci-tag` wire protocol.
 #[derive(Clone, Debug)]
 pub struct ForwardContext {
+    pub usage_epoch: u64,
+    pub verdict: VerdictSlot,
     pub generation: u64,
     pub request_id: String,
     pub session_id: String,
     pub agent: String,
     pub model: Option<String>,
     pub at: u64,
+}
+
+/// A completion hook and its asynchronous audit share one final verdict.
+/// Progress notifications have no reservation and may be coalesced under load.
+#[derive(Clone, Debug, Default)]
+pub struct VerdictSlot(Arc<std::sync::Mutex<Option<mpsc::OwnedPermit<ProxyEvent>>>>);
+
+impl VerdictSlot {
+    pub fn new(permit: mpsc::OwnedPermit<ProxyEvent>) -> Self {
+        Self(Arc::new(std::sync::Mutex::new(Some(permit))))
+    }
+
+    pub fn send(self, events: &mpsc::Sender<ProxyEvent>, event: ProxyEvent) {
+        if let Some(permit) = self.0.lock().unwrap_or_else(PoisonError::into_inner).take() {
+            permit.send(event);
+        } else {
+            let _ = events.try_send(event);
+        }
+    }
 }
 
 pub type VerifiedResponse = Pin<Box<dyn Future<Output = Response> + Send + 'static>>;
@@ -166,9 +187,11 @@ pub trait VerifiedService: Send + Sync {
 /// One stage of a request observed by the local proxy. Forwarded requests can
 /// emit an initial response event and a final usage event before the verifier's
 /// receipt verdict is merged through the same event stream.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProxyEvent {
+    #[serde(skip)]
+    pub usage_epoch: u64,
     pub generation: u64,
     pub request_id: String,
     pub session_id: String,
@@ -220,6 +243,7 @@ pub struct ProxyState {
     /// Bumped on every token or key change; a request admitted under an
     /// older epoch is refused before it is sent.
     credential_epoch: AtomicU64,
+    usage_epoch: AtomicU64,
     /// Delivery gate: every revocation (credentials or session) replaces and
     /// cancels this token, so a request that already passed its final checks
     /// but has not started sending is stopped instead of delivered.
@@ -275,6 +299,7 @@ impl ProxyState {
             pending_since: RwLock::new(None),
             credentials: RwLock::new(Credentials::default()),
             credential_epoch: AtomicU64::new(1),
+            usage_epoch: AtomicU64::new(0),
             gate: RwLock::new(CancellationToken::new()),
             events,
             in_flight: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
@@ -616,6 +641,14 @@ impl ProxyState {
                 format!("No {SERVICE_NAME} API key is saved in {PRODUCT_NAME}"),
             )
         })
+    }
+
+    pub fn usage_epoch(&self) -> u64 {
+        self.usage_epoch.load(Ordering::Acquire)
+    }
+
+    pub fn advance_usage_epoch(&self) {
+        self.usage_epoch.fetch_add(1, Ordering::AcqRel);
     }
 
     fn emit(&self, event: ProxyEvent) {
@@ -1068,14 +1101,6 @@ async fn forward(
             );
         }
     };
-    let context = ForwardContext {
-        generation,
-        request_id: request_id.clone(),
-        session_id: session_id.to_string(),
-        agent: agent.to_string(),
-        model: model.clone(),
-        at: now_secs(),
-    };
     if delivery.is_cancelled() {
         let rejection = Rejection::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -1093,77 +1118,72 @@ async fn forward(
             rejection,
         );
     }
-    // Once the verifier call is polled, bytes may have reached the service.
+    // Both completions may run synchronously in Drop. Reserve their capacity
+    // before forwarding, never while the caller is waiting for a response body.
+    let (Ok(usage), Ok(verdict)) = (
+        state.events.clone().try_reserve_owned(),
+        state.events.clone().try_reserve_owned(),
+    ) else {
+        return Rejection::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "usage_busy",
+            "Usage recording is busy; retry shortly",
+        )
+        .retry_after(Some(1))
+        .response(surface);
+    };
+    let mut event = ProxyEvent {
+        usage_epoch: state.usage_epoch(),
+        generation,
+        request_id,
+        session_id: session_id.to_string(),
+        agent: Some(agent.to_string()),
+        method: "POST".into(),
+        path: path.to_string(),
+        model,
+        at: now_secs(),
+        left_device: true,
+        ..ProxyEvent::default()
+    };
+    let context = ForwardContext {
+        usage_epoch: event.usage_epoch,
+        verdict: VerdictSlot::new(verdict),
+        generation,
+        request_id: event.request_id.clone(),
+        session_id: event.session_id.clone(),
+        agent: agent.to_string(),
+        model: event.model.clone(),
+        at: event.at,
+    };
     let upstream = match call_verified(service, request, Some(context), &delivery).await {
         Ok(response) => response,
-        Err(rejection) => {
-            return reject_after_send(
-                &state, generation, request_id, session_id, agent, path, model, surface, rejection,
-            );
-        }
+        Err(rejection) => return reject_forwarded(usage, event, surface, rejection),
     };
     if let Some(refusal) = upstream.extensions().get::<VerifierRefusal>().copied() {
-        let rejection = verifier_rejection(upstream, refusal).await;
-        return reject_with_context(
-            &state,
-            generation,
-            request_id,
-            session_id.to_string(),
-            Some(agent.to_string()),
-            "POST",
-            path,
-            model,
+        event.left_device = refusal != VerifierRefusal::NotSent;
+        return reject_forwarded(
+            usage,
+            event,
             surface,
-            rejection,
-            refusal != VerifierRefusal::NotSent,
+            verifier_rejection(upstream, refusal).await,
         );
     }
     if upstream.status() == StatusCode::UNAUTHORIZED {
-        let rejection = service_key_rejection(upstream).await;
-        return reject_after_send(
-            &state, generation, request_id, session_id, agent, path, model, surface, rejection,
-        );
+        return reject_forwarded(usage, event, surface, service_key_rejection(upstream).await);
     }
-    let status = upstream.status().as_u16();
-    let streamed = upstream
+    event.status = upstream.status().as_u16();
+    event.streamed = upstream
         .headers()
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| value.to_ascii_lowercase().contains("text/event-stream"));
-    let receipt_id = upstream
+    event.receipt_id = upstream
         .headers()
         .get("x-receipt-id")
         .and_then(|value| value.to_str().ok())
         .filter(|value| !value.is_empty())
         .map(str::to_string);
-    state.emit(ProxyEvent {
-        generation,
-        request_id: request_id.clone(),
-        session_id: session_id.to_string(),
-        agent: Some(agent.to_string()),
-        method: "POST".to_string(),
-        path: path.to_string(),
-        model: model.clone(),
-        status,
-        streamed,
-        receipt_id: receipt_id.clone(),
-        receipt: None,
-        verified: None,
-        response_interruption: None,
-        detail: String::new(),
-        at: now_secs(),
-        local_policy_applied: None,
-        rewritten: None,
-        left_device: true,
-        input_tokens: None,
-        output_tokens: None,
-        cache_read_tokens: None,
-        cache_write_tokens: None,
-        cost_usd: None,
-        image_count: None,
-        audio_seconds: None,
-        speech_characters: None,
-    });
+    state.emit(event.clone());
     let dropped = hop_by_hop_names(upstream.headers());
     let mut builder = Response::builder().status(upstream.status().as_u16());
     for (name, value) in upstream.headers() {
@@ -1171,46 +1191,11 @@ async fn forward(
             builder = builder.header(name.as_str(), value.as_bytes());
         }
     }
-    let event_request_id = request_id;
-    let event_session_id = session_id.to_string();
-    let event_agent = agent.to_string();
-    let event_path = path.to_string();
-    let event_model = model;
-    let event_receipt_id = receipt_id;
-    let body = deliver_body(upstream.into_body(), delivery, move || {
-        Some(UsageReport {
-            capture: Some(UsageCapture::new(streamed, surface)),
-            state,
-            event: ProxyEvent {
-                generation,
-                request_id: event_request_id,
-                session_id: event_session_id,
-                agent: Some(event_agent),
-                method: "POST".to_string(),
-                path: event_path,
-                model: event_model,
-                status,
-                streamed,
-                receipt_id: event_receipt_id,
-                receipt: None,
-                verified: None,
-                response_interruption: None,
-                detail: String::new(),
-                at: now_secs(),
-                local_policy_applied: None,
-                rewritten: None,
-                left_device: true,
-                input_tokens: None,
-                output_tokens: None,
-                cache_read_tokens: None,
-                cache_write_tokens: None,
-                cost_usd: None,
-                image_count: None,
-                audio_seconds: None,
-                speech_characters: None,
-            },
-        })
-    });
+    let report = UsageReport {
+        capture: Some((UsageCapture::new(event.streamed, surface), usage)),
+        event,
+    };
+    let body = deliver_body(upstream.into_body(), delivery, Some(report));
     builder.body(body).unwrap_or_else(|_| {
         error_response(
             surface,
@@ -1272,14 +1257,10 @@ async fn service_key_rejection(response: Response) -> Rejection {
     )
 }
 
-fn deliver_body(
-    upstream: Body,
-    delivery: CancellationToken,
-    make_report: impl FnOnce() -> Option<UsageReport> + Send + 'static,
-) -> Body {
+fn deliver_body(upstream: Body, delivery: CancellationToken, report: Option<UsageReport>) -> Body {
     let mut stream = upstream.into_data_stream();
     Body::from_stream(async_stream::stream! {
-        let mut report = make_report();
+        let mut report = report;
         loop {
             let chunk = tokio::select! {
                 biased;
@@ -1297,7 +1278,7 @@ fn deliver_body(
             let Some(chunk) = chunk else { break; };
             match chunk {
                 Ok(bytes) => {
-                    if let Some(capture) = report.as_mut().and_then(|report| report.capture.as_mut()) {
+                    if let Some((capture, _)) = report.as_mut().and_then(|report| report.capture.as_mut()) {
                         capture.push(&bytes);
                     }
                     yield Ok::<Bytes, std::io::Error>(bytes);
@@ -1380,92 +1361,32 @@ fn reject(
     rejection: Rejection,
 ) -> Response {
     let session = state.session();
-    let generation = session.generation;
-    let session_id = session.session_id.unwrap_or_else(|| "unscoped".to_string());
-    reject_with_context(
-        state,
-        generation,
-        new_id(),
-        session_id,
-        agent,
-        method,
-        path,
-        model,
-        surface,
-        rejection,
-        false,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn reject_after_send(
-    state: &ProxyState,
-    generation: u64,
-    request_id: String,
-    session_id: &str,
-    agent: &str,
-    path: &str,
-    model: Option<String>,
-    surface: Surface,
-    rejection: Rejection,
-) -> Response {
-    reject_with_context(
-        state,
-        generation,
-        request_id,
-        session_id.to_string(),
-        Some(agent.to_string()),
-        "POST",
-        path,
-        model,
-        surface,
-        rejection,
-        true,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn reject_with_context(
-    state: &ProxyState,
-    generation: u64,
-    request_id: String,
-    session_id: String,
-    agent: Option<String>,
-    method: &str,
-    path: &str,
-    model: Option<String>,
-    surface: Surface,
-    rejection: Rejection,
-    left_device: bool,
-) -> Response {
     state.emit(ProxyEvent {
-        generation,
-        request_id,
-        session_id,
+        usage_epoch: state.usage_epoch(),
+        generation: session.generation,
+        request_id: new_id(),
+        session_id: session.session_id.unwrap_or_else(|| "unscoped".to_string()),
         agent,
         method: method.to_string(),
         path: path.to_string(),
         model,
         status: rejection.status.as_u16(),
-        streamed: false,
-        receipt_id: None,
-        receipt: None,
-        verified: None,
-        response_interruption: None,
         detail: rejection.message.clone(),
         at: now_secs(),
-        local_policy_applied: None,
-        rewritten: None,
-        left_device,
-        input_tokens: None,
-        output_tokens: None,
-        cache_read_tokens: None,
-        cache_write_tokens: None,
-        cost_usd: None,
-        image_count: None,
-        audio_seconds: None,
-        speech_characters: None,
+        ..ProxyEvent::default()
     });
+    rejection.response(surface)
+}
+
+fn reject_forwarded(
+    usage: mpsc::OwnedPermit<ProxyEvent>,
+    mut event: ProxyEvent,
+    surface: Surface,
+    rejection: Rejection,
+) -> Response {
+    event.status = rejection.status.as_u16();
+    event.detail.clone_from(&rejection.message);
+    usage.send(event);
     rejection.response(surface)
 }
 

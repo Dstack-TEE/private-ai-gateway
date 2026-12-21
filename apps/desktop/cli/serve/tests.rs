@@ -1618,29 +1618,17 @@ fn proxy_event(generation: u64, request_id: &str) -> ProxyEvent {
         model: None,
         status: 200,
         streamed: false,
-        receipt_id: None,
-        receipt: None,
-        verified: None,
-        response_interruption: None,
-        detail: String::new(),
         at: 1,
-        local_policy_applied: None,
-        rewritten: None,
         left_device: true,
-        input_tokens: None,
-        output_tokens: None,
-        cache_read_tokens: None,
-        cache_write_tokens: None,
-        cost_usd: None,
-        image_count: None,
-        audio_seconds: None,
-        speech_characters: None,
+        ..ProxyEvent::default()
     }
 }
 
 #[tokio::test]
-async fn managed_verdict_waits_for_a_full_queue_and_keeps_attribution() {
-    let (events, mut received) = mpsc::channel(1);
+async fn managed_verdict_uses_its_reserved_slot_and_keeps_attribution() {
+    let (events, mut received) = mpsc::channel(2);
+    let verdict =
+        agent_bridge::proxy::VerdictSlot::new(events.clone().try_reserve_owned().unwrap());
     events.send(proxy_event(0, "queue-filler")).await.unwrap();
     let reporter = managed_reporter(events);
     reporter(RequestOutcome {
@@ -1654,6 +1642,8 @@ async fn managed_verdict_waits_for_a_full_queue_and_keeps_attribution() {
         response_interruption: None,
         detail: "receipt failed".to_string(),
         context: Some(ForwardContext {
+            usage_epoch: 7,
+            verdict,
             generation: 9,
             request_id: "request-9".to_string(),
             session_id: "session-9".to_string(),
@@ -1670,6 +1660,7 @@ async fn managed_verdict_waits_for_a_full_queue_and_keeps_attribution() {
         .await
         .unwrap()
         .unwrap();
+    assert_eq!(verdict.usage_epoch, 7);
     assert_eq!(verdict.generation, 9);
     assert_eq!(verdict.request_id, "request-9");
     assert_eq!(verdict.session_id, "session-9");

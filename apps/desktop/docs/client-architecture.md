@@ -176,7 +176,18 @@ the Local API proxy swaps in the provider credential and calls the verified serv
 directly with the request body and typed attribution context. The verifier makes
 the sole remote HTTP hop over its attestation-bound TLS client. Lifecycle events
 use a direct callback, and request delivery, usage and receipt-audit updates all
-flow through `ProxyEvent`.
+flow through `ProxyEvent`. Before sending a request the proxy reserves space
+in the bounded queue for both its final usage and its audit result. Intermediate
+notifications and local refusals are best effort. If it cannot reserve both slots,
+the Local API responds with a retryable 503 before contacting the service.
+
+The backend commits up to 32 ready events together on a blocking worker.
+Each write merges the receipt and usage in one row. The old and returned rows
+update the running totals by difference, including corrections outside the
+activity preview. A resumed session rebuilds its totals from SQLite. Clearing
+history advances a separate usage epoch so late results cannot recreate records.
+On disk, a read-only WAL connection serves pages and streams exports while
+recording continues.
 
 The verifier runs as a task owned by the backend, so it shares the backend's
 lifetime and has no separately reachable port; stopping or losing the backend

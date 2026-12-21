@@ -470,10 +470,21 @@ impl DesktopRuntime {
             }
         });
 
-        let events_runtime = self.clone();
+        let weak = Arc::downgrade(self);
         task_runtime.spawn(async move {
-            while let Some(event) = proxy_events.recv().await {
-                events_runtime.manager.record_proxy_event(event);
+            loop {
+                let mut batch = Vec::new();
+                if proxy_events.recv_many(&mut batch, 32).await == 0 {
+                    break;
+                }
+                let Some(runtime) = weak.upgrade() else { break };
+                let manager = runtime.manager.clone();
+                match tokio::task::spawn_blocking(move || manager.record_proxy_events(batch)).await
+                {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => runtime.report_error(error),
+                    Err(error) => runtime.report_error(format!("Usage writer stopped: {error}")),
+                }
             }
         });
         // A session can last for weeks, and the service adds and removes
@@ -623,9 +634,7 @@ impl DesktopRuntime {
     }
 
     pub fn clear_usage(&self) -> Result<u64, Error> {
-        let changed = self.usage.clear()?;
-        self.manager.clear_session_usage();
-        Ok(changed)
+        Ok(self.manager.clear_usage()?)
     }
 }
 
