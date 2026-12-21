@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
 import json
 import re
 import sys
+from collections.abc import Callable
+from concurrent.futures import Future
+from threading import Thread
 from typing import Any
 
 if __package__ == "scripts.provider_verifier":
@@ -19,7 +23,11 @@ else:
     from verifier_dcap import verify_tdx_quote
     from verifier_http import ResponseTooLarge, read_bounded_body
 
+VERIFIER_EXIT_MARGIN_SECONDS = 2
+
 __all__ = [
+    "VERIFIER_EXIT_MARGIN_SECONDS",
+    "run_optional_io",
     "ResponseTooLarge",
     "emit",
     "verifier_id_for",
@@ -50,6 +58,22 @@ __all__ = [
     "verify_tdx_quote",
     "verified_nras_gpu_claims",
 ]
+
+
+async def run_optional_io[T](operation: Callable[[], T]) -> T:
+    # The default executor joins its threads on asyncio.run() shutdown. A stalled
+    # supplemental request must allow the verifier process to exit on time.
+    future: Future[T] = Future()
+
+    def run() -> None:
+        if future.set_running_or_notify_cancel():
+            try:
+                future.set_result(operation())
+            except Exception as exc:
+                future.set_exception(exc)
+
+    Thread(target=run, daemon=True).start()
+    return await asyncio.wrap_future(future)
 
 
 def emit(obj: dict[str, Any]) -> None:

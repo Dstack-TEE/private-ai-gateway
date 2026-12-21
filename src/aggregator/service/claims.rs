@@ -462,17 +462,24 @@ pub(super) fn chutes_accelerators_claim(event: &UpstreamVerifiedEvent) -> Claim 
     )
 }
 
-/// The repository whose release workflow signs Tinfoil's router.
+/// Registry names are /org/project/revision. Older evidence names the release repository.
 const TINFOIL_ROUTER_REPO: &str = "tinfoilsh/confidential-model-router";
 
-/// `no_unattested_accelerators` for Tinfoil's router. The release must be signed
-/// by the router repository, and its measured config must attach no GPU and
-/// leave debug off. Past the router, the claim rests on the signed router code,
-/// which forwards only to model enclaves it verifies against pinned releases.
 pub(super) fn tinfoil_accelerators_claim(event: &UpstreamVerifiedEvent) -> Claim {
     let claims = event.provider_claims.as_ref();
     let fact = |key: &str| claims.and_then(|c| c.get(key));
-    if fact("config_repo").and_then(Value::as_str) == Some(TINFOIL_ROUTER_REPO)
+    let router = if fact("attestation_format").and_then(Value::as_str) == Some("v3") {
+        fact("config_project")
+            .and_then(Value::as_str)
+            .and_then(|name| name.strip_prefix('/'))
+            .and_then(|name| name.rsplit_once('/'))
+            .is_some_and(|(project, revision)| {
+                project == TINFOIL_ROUTER_REPO && !revision.is_empty()
+            })
+    } else {
+        fact("config_repo").and_then(Value::as_str) == Some(TINFOIL_ROUTER_REPO)
+    };
+    if router
         && fact("router_gpus").and_then(Value::as_u64) == Some(0)
         && fact("router_debug").and_then(Value::as_bool) == Some(false)
     {
@@ -487,10 +494,6 @@ pub(super) fn tinfoil_accelerators_claim(event: &UpstreamVerifiedEvent) -> Claim
     }
 }
 
-/// Tinfoil traces its serving software to reviewed source: the SEV-SNP launch
-/// measurement is compared against the Sigstore golden values published for the
-/// build's repo. Cite the source repo and release digest when the verifier
-/// reported them.
 pub(super) fn tinfoil_software_claim(event: &UpstreamVerifiedEvent) -> Claim {
     let field = |key: &str| {
         event
@@ -499,6 +502,22 @@ pub(super) fn tinfoil_software_claim(event: &UpstreamVerifiedEvent) -> Claim {
             .and_then(|c| c.get(key))
             .and_then(Value::as_str)
     };
+    if field("attestation_format") == Some("v3") {
+        let (Some(project), Some(digest), Some(repo), Some(tag)) = (
+            field("config_project"),
+            field("config_digest"),
+            field("runtime_repo"),
+            field("runtime_tag"),
+        ) else {
+            return Claim::unknown();
+        };
+        return Claim::asserted(
+            ClaimSource::VerifierDerived,
+            format!(
+                "Registry-approved config {project} ({digest}) on endorsed runtime {repo}@{tag}"
+            ),
+        );
+    }
     let reason = match (field("config_repo"), field("release_digest")) {
         (Some(repo), Some(digest)) => {
             format!("Sigstore-verified code measurement matches {repo} (release {digest})")
@@ -848,6 +867,33 @@ mod claim_mapping_tests {
             claims.extra.get("config_repo").and_then(Value::as_str),
             Some("tinfoilsh/confidential-model")
         );
+    }
+
+    #[test]
+    fn tinfoil_registry_config_identifies_runtime_and_router() {
+        let mut facts = json!({
+            "attestation_format": "v3",
+            "config_project": "/tinfoilsh/confidential-model-router/r1",
+            "config_digest": "sha256:abc123",
+            "runtime_repo": "tinfoilsh/cvmimage",
+            "runtime_tag": "v1",
+            "router_gpus": 0,
+            "router_debug": false,
+        });
+        let claims = session_claims_for_event(&event(
+            Some("tinfoil"),
+            VerificationResult::Verified,
+            Some(facts.clone()),
+        ));
+        assert_eq!(
+            claims.no_unattested_accelerators.status,
+            ClaimStatus::Asserted
+        );
+        assert_eq!(claims.serving_software_known_good.reason.as_deref(), Some(
+            "Registry-approved config /tinfoilsh/confidential-model-router/r1 (sha256:abc123) on endorsed runtime tinfoilsh/cvmimage@v1"
+        ));
+        facts["config_project"] = json!("/other/confidential-model-router/r1");
+        assert_eq!(tinfoil_accelerators(facts).status, ClaimStatus::Unknown);
     }
 
     fn tinfoil_accelerators(provider_claims: Value) -> crate::aggregator::session::Claim {
