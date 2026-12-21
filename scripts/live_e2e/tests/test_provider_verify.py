@@ -90,6 +90,25 @@ class ProviderVerifyTests(unittest.TestCase):
             },
         )
 
+    def test_trustedrouter_options_pass_lowercased_image_pins_without_api_key(self) -> None:
+        pin = f"gcp-cs-image:sha256:{'AB' * 32}"
+        provider = Provider.from_json(
+            {
+                "name": "trustedrouter-live",
+                "provider": "trustedrouter",
+                "base_url": "https://api.confidential.trustedrouter.com",
+                "public_model": "live-trustedrouter",
+                "upstream_model": "trustedrouter/e2e",
+                "api_key_env": "TRUSTEDROUTER_API_KEY",
+                "binding": "tls_spki_sha256",
+                "accepted_subjects": [pin],
+            }
+        )
+        self.assertEqual(
+            provider_options(provider, {"TRUSTEDROUTER_API_KEY": "secret-token"}),
+            {f"trustedrouter_accepted_subject:{pin.lower()}": "true"},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

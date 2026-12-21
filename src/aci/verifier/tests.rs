@@ -123,7 +123,7 @@ pub(super) fn receipt_custody_fixture(
 /// and the seam accepts `None`. Stubs mirror that so the real accept paths run.
 fn declared_scope(provider: &str) -> Option<&'static str> {
     match provider {
-        "near-ai" | "tinfoil" | "secret-ai" | "privatemode" => Some("router"),
+        "near-ai" | "tinfoil" | "secret-ai" | "privatemode" | "trustedrouter" => Some("router"),
         "armet-ai" => Some("model"),
         _ => None,
     }
@@ -664,6 +664,159 @@ async fn armet_ai_rejects_a_bridge_claiming_router_scope() {
             .diagnostic
             .as_deref()
             .is_some_and(|r| r.contains("per-model")),
+        "{:?}",
+        event.diagnostic
+    );
+}
+
+fn trustedrouter_request() -> UpstreamVerificationRequest {
+    UpstreamVerificationRequest {
+        upstream_name: "trustedrouter-primary".to_string(),
+        url_origin: Some("https://provider.example".to_string()),
+        model_id: "provider-model".to_string(),
+        forwarded_body_hash: format!("sha256:{}", "22".repeat(32)),
+        required: true,
+    }
+}
+
+#[tokio::test]
+async fn trustedrouter_provider_verifier_runs_provider_owned_external_verifier() {
+    let verifier = TrustedRouterProviderVerifier::with_command(
+        provider_script(
+            "trustedrouter",
+            "trustedrouter/external-test/v1",
+            json!({
+                "type": "tls_spki_sha256",
+                "origin": "https://provider.example",
+                "spki_sha256": "AA".repeat(32),
+            }),
+        ),
+        5,
+    )
+    .unwrap();
+    assert_provider_script_verifier(
+        &verifier,
+        "trustedrouter",
+        "trustedrouter/external-test/v1",
+        ChannelBinding::TlsSpkiSha256 {
+            origin: "https://provider.example".to_string(),
+            spki_sha256: "aa".repeat(32),
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn trustedrouter_passes_lowercased_pins_to_the_bridge() {
+    let subject = format!("gcp-cs-image:sha256:{}", "2b".repeat(32));
+    let output = json!({
+        "result": "verified",
+        "verifier_id": "trustedrouter/options-test/v1",
+        "evidence": {
+            "digest": "sha256:a70b9a3cf4004870baf0343cec2e20dfd21db6f23ad27a26da9a625f399e1b1f",
+            "data": "data:application/json;base64,eyJmaXh0dXJlIjoicHJvdmlkZXItbW9kZWwifQ==",
+        },
+        "attested_scope": "router",
+        "channel_bindings": [{
+            "type": "tls_spki_sha256",
+            "origin": "https://provider.example",
+            "spki_sha256": "AA".repeat(32),
+        }],
+    });
+    let script = format!(
+        r#"payload="$(cat)"
+case "$payload" in
+  *'"trustedrouter_accepted_subject:{subject}":"true"'*) printf '%s' '{output}' ;;
+  *) printf '%s' '{{"result":"failed","reason":"pin missing"}}' ;;
+esac"#
+    );
+    let verifier = TrustedRouterProviderVerifier::with_command(
+        vec!["/bin/sh".to_string(), "-c".to_string(), script],
+        5,
+    )
+    .unwrap()
+    .with_accepted_subjects([format!("gcp-cs-image:sha256:{}", "2B".repeat(32))]);
+    let event = verifier.verify(trustedrouter_request()).await;
+    assert_eq!(
+        event.result,
+        VerificationResult::Verified,
+        "{:?}",
+        event.diagnostic
+    );
+    assert_eq!(event.provider_type.as_deref(), Some("trustedrouter"));
+}
+
+#[tokio::test]
+async fn trustedrouter_exposes_its_verifier_cache_across_models() {
+    let verifier = TrustedRouterProviderVerifier::with_command_and_cache(
+        provider_script(
+            "trustedrouter",
+            "trustedrouter/cache-test/v1",
+            json!({
+                "type": "tls_spki_sha256",
+                "origin": "https://provider.example",
+                "spki_sha256": "AA".repeat(32),
+            }),
+        ),
+        5,
+        60,
+    )
+    .unwrap();
+    let request = trustedrouter_request();
+    assert!(verifier.cached(&request).is_none());
+    assert!(verifier.cache_remaining(&request).is_none());
+
+    let event = verifier.verify(request.clone()).await;
+    assert_eq!(
+        event.result,
+        VerificationResult::Verified,
+        "{:?}",
+        event.diagnostic
+    );
+    let sibling = UpstreamVerificationRequest {
+        model_id: "trustedrouter/trusted".to_string(),
+        ..request.clone()
+    };
+    let cached = verifier
+        .cached(&sibling)
+        .expect("router-scoped verification is cached across sibling models");
+    assert_eq!(cached.result, VerificationResult::Verified);
+    assert_eq!(cached.model_id, "trustedrouter/trusted");
+    assert!(verifier.cache_remaining(&sibling).is_some());
+
+    verifier.invalidate(&request);
+    assert!(verifier.cached(&sibling).is_none());
+}
+
+#[tokio::test]
+async fn trustedrouter_rejects_a_bridge_claiming_model_scope() {
+    let output = json!({
+        "result": "verified",
+        "verifier_id": "trustedrouter/scope-test/v1",
+        "evidence": {
+            "digest": "sha256:a70b9a3cf4004870baf0343cec2e20dfd21db6f23ad27a26da9a625f399e1b1f",
+            "data": "data:application/json;base64,eyJmaXh0dXJlIjoicHJvdmlkZXItbW9kZWwifQ==",
+        },
+        "attested_scope": "model",
+        "channel_bindings": [{
+            "type": "tls_spki_sha256",
+            "origin": "https://provider.example",
+            "spki_sha256": "AA".repeat(32),
+        }],
+    });
+    let script = format!("cat >/dev/null; printf '%s' '{output}'");
+    let verifier = TrustedRouterProviderVerifier::with_command(
+        vec!["/bin/sh".to_string(), "-c".to_string(), script],
+        5,
+    )
+    .unwrap();
+    let event = verifier.verify(trustedrouter_request()).await;
+    assert_eq!(event.result, VerificationResult::Failed);
+    assert!(
+        event
+            .diagnostic
+            .as_deref()
+            .is_some_and(|r| r.contains("per-router")),
         "{:?}",
         event.diagnostic
     );

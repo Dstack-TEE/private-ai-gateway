@@ -17,6 +17,7 @@ Each provider has a living `verification.md` page for the current adapter and, o
 | Privatemode | Official proxy co-deployed in the gateway's measured Compose | `proxy_image_sha256` | [Verification](privatemode/verification.md) | [Acceptable with conditions](privatemode/review.md), 2026-11-23 PST |
 | SecretAI | SecretVM router workload | `tls_spki_sha256` | [Verification](secret-ai/verification.md) | [Acceptable with conditions](secret-ai/review.md) for the reviewed JEDI deployment, 2026-11-23 PST. RYTN remains unverified. |
 | Tinfoil | Confidential model router | `tls_spki_sha256` | [Verification](tinfoil/verification.md) | [Acceptable with conditions](tinfoil/review.md), 2026-11-23 PST |
+| TrustedRouter | Google Cloud Confidential Space gateway (`quill-cloud-proxy`), image-digest pinned; downstream providers vary by origin and route | `tls_spki_sha256` | [Verification](trustedrouter/verification.md) | [Decision pending](trustedrouter/review.md), 2026-11-30 PST |
 
 `openai-compatible` and `anthropic` are supported transport adapters, but they do not create verified TEE sessions.
 
