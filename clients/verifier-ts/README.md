@@ -67,6 +67,10 @@ evidence) exactly as observed.
   `@phala/aci-verifier/e2ee` entry exports the client, but the transcript it
   needs comes from `verifyService` in the main entry.
   See [Migrate to E2EE v2.1](../../docs/e2ee-v2.1-migration.md).
+- **OHTTP E2EE client.** `createOhttpFetch` from `@phala/aci-verifier/ohttp`
+  seals every request, headers and credential included, to the gateway's
+  post-quantum key under [OHTTP E2EE](../../spec/ohttp-e2ee.md), directly or
+  through a relay. See [OHTTP E2EE](#ohttp-e2ee).
 
 A session contains an establishing-evidence snapshot. A reused session does not supply evidence from every later verification round. Session and evidence hashes prove integrity; they do not perform provider-specific deep audit. Fixed session pins require explicit replacement after expiry or material migration.
 
@@ -123,6 +127,44 @@ for (const l of lines) console.log(l.status, l.id, l.title);
 ```
 
 See [Migrate to E2EE v2.1](../../docs/e2ee-v2.1-migration.md) for the encrypted transport.
+
+### OHTTP E2EE
+
+`createOhttpFetch` returns a `fetch` for an OpenAI-compatible SDK. Before it
+seals anything sensitive, it confirms the gateway key: it seals an
+attestation request with no credential to that key, verifies the report for
+its nonce, and accepts the key only if the verified keyset lists it
+(OHTTP E2EE §2.2). Requests to any other origin throw, and nothing falls back
+to E2EE v2, v1, or plaintext.
+
+```ts
+import OpenAI from 'openai';
+import { createOhttpFetch } from '@phala/aci-verifier/ohttp';
+
+const ohttp = createOhttpFetch({
+  gateway: 'https://api.example.com',
+  acceptedComposeHashes: ['<reviewed sha256(app_compose)>'],
+});
+const client = new OpenAI({ baseURL: 'https://api.example.com/v1', apiKey, fetch: ohttp.fetch, maxRetries: 0 });
+```
+
+`maxRetries: 0` turns off the SDK's retries: a failed sealed request must not
+be resent, since it may still run.
+
+It runs in Node, Bun, and browser bundlers. A page without a bundler imports
+`dist/aci-ohttp.min.js` from the package.
+
+Behind a relay, add `relay: { origin: 'https://relay.example' }`. If the relay
+holds the API key, add `holdsApiKey: true` and use your relay credential as
+`apiKey`: it goes to the relay outside the seal, and the relay sees each
+inference request's model and endpoint.
+[`examples/ohttp-relay.mjs`](examples/ohttp-relay.mjs) is a reference relay.
+
+A streamed body is released chunk by chunk as each chunk authenticates. A
+stream cut before its final chunk always errors, so do not act on a partial
+response, such as a tool call, before the stream ends. Protocol failures
+throw `OhttpError` with a `code`; other errors, such as network errors, pass
+through unchanged, as with `fetch`.
 
 ### Runtime SDK and agent frameworks
 
@@ -320,6 +362,8 @@ if (!(await checkResponseBodyHash(result.payload!, responseBytes))) {
 npm install
 npm test      # tsc + node:test; test/vectors.test.ts pins every
               # construction against the ACI and E2EE v2 vector documents
+OHTTP_GATEWAY_URL=http://127.0.0.1:18931 node --test dist-test/test/ohttp-live.test.js
+              # the OHTTP client and reference relay against a running gateway
 npm run test:bun # the same pinned-transport contract on Bun 1.4+
 npm run build # emit dist/ (ESM + .d.ts)
 ```
