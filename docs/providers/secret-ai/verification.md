@@ -60,9 +60,12 @@ matched the gateway's policy floor on both 2026-07-21 and 2026-11-23 PST.
 ## Verification algorithm
 
 SecretAI support is embedded in `private-ai-verifier` and reports verifier ID
-`private-ai-verifier/secret-ai/v1`. It uses `secretvm-verify==0.12.0`
-internally; the exact wheel and its bundled artifact registries are pinned by
-`uv.lock`.
+`private-ai-verifier/secret-ai/v1`. The [2026-12-21 PST SDK refresh](review.md#verifier-sdk-refresh-2026-12-21-pst)
+pins `secretvm-verify==0.14.0` and its bundled artifact registries in `uv.lock`.
+The SDK now requests NVIDIA claims version `4.0` for both SecretAI and ArmetAI,
+overriding any version in the evidence. It retains full platform and per-GPU
+claims internally. The gateway reads the signed summary fields listed below.
+[NVIDIA verifier](https://github.com/scrtlabs/secretvm-verify/blob/v0.14.0/python/src/secretvm/verify/nvidia.py)
 
 For each verification, the adapter:
 

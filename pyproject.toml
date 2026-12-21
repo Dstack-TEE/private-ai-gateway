@@ -27,7 +27,7 @@ dependencies = [
   # SecretAI's official verifier supplies SEV-SNP VCEK-chain, TDX DCAP, and
   # NVIDIA NRAS verification. Pin the release because its bundled SecretVM
   # artifact registry is part of the accepted measurement root.
-  "secretvm-verify==0.12.0",
+  "secretvm-verify==0.14.0",
 ]
 
 [tool.uv]

@@ -12,6 +12,43 @@ Date: 2026-11-23 PST (currency check). Original review: 2026-05-22 UTC.
 On 2026-11-23 PST, the adapter added a warning for unpinned SecretAI upstreams.
 Verification still succeeds when all mandatory checks pass.
 
+## Verifier SDK refresh (2026-12-21 PST)
+
+The gateway upgraded `secretvm-verify` from `0.12.0` to `0.14.0`. Both registries
+retain every previous row with identical measurements. The SEV-SNP registry
+grew from 22 to 26 entries with `v0.0.35` launch inputs for `prod`, `gpu_prod`,
+`dev` and `gpu_dev`. The TDX registry grew from 107 to 192 distinct combinations
+of MRTD, RTMR0–2 and rootfs digest. The following additions cover 44 `prod`
+and 41 `dev` rows. Each template adds one row per listed environment unless
+marked otherwise. [Upstream diff](https://github.com/scrtlabs/secretvm-verify/compare/v0.12.0...v0.14.0)
+
+| TDX artifacts | Environment | Added templates |
+| --- | --- | --- |
+| v0.0.25-beta.2 | prod, dev | small, large, xlarge ×2, plus medium in prod |
+| v0.0.25, v0.0.27-alpha.1, v0.0.27 | prod, dev | small, medium, large, xlarge ×2, plus 2xlarge in v0.0.27-alpha.1 prod |
+| v0.0.28, v0.0.30, v0.0.31 | prod, dev | small, medium, large, xlarge |
+| v0.0.33 | prod | small |
+| v0.0.34 | prod, dev | small |
+| v0.0.35 | prod, dev | small ×2, medium ×2, large ×2 |
+| v0.0.38-beta.4 | prod, dev | small, medium, large |
+
+Only `prod` and `gpu_prod` qualify for admission. Multiple TDX measurements can
+map to the same workload pin because it names the environment, template,
+artifact version and compose digest within a CPU technology. The November
+JEDI and July RYTN templates gained no additional measurements.
+
+The SDK retains the AMD VCEK → ASK → pinned ARK chain, chip and TCB checks,
+CRL validation and report signature checks. TDX still uses DCAP through
+`dcap-qvl`. The gateway calls the two-input RTMR3 replay helper, so deployments
+that extend RTMR3 with dstack app-ID or key-provider events fail closed.
+[AMD verifier](https://github.com/scrtlabs/secretvm-verify/blob/v0.14.0/python/src/secretvm/verify/amd.py),
+[TDX verifier](https://github.com/scrtlabs/secretvm-verify/blob/v0.14.0/python/src/secretvm/verify/tdx.py),
+[workload replay](https://github.com/scrtlabs/secretvm-verify/blob/v0.14.0/python/src/secretvm/verify/workload.py)
+
+The public bridge probes timed out for JEDI and returned a network routing
+error for RYTN on port 21434. Live verification with NVIDIA claims 4.0 remains
+open. The deployment findings below describe the November check.
+
 ## Currency check (2026-11-23 PST)
 
 Reviewed the deployment at `secretai-jedi.scrtlabs.com:21434`, running SecretVM
