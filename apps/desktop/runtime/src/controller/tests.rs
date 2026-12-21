@@ -1,6 +1,19 @@
 use super::*;
 use desktop_core::contracts::{AppState, UsageSummary};
 
+impl DesktopRuntime {
+    fn set_profile_key(&self, id: &str, key: &str) -> Result<(), Error> {
+        let profile = &self.settings.config()?.profiles[id];
+        self.set_profile_credential(
+            id,
+            Some(crate::settings::ProfileCredential::bound(
+                key.into(),
+                profile,
+            )),
+        )
+    }
+}
+
 struct NoVerifier;
 impl VerifierLauncher for NoVerifier {
     fn spawn(
@@ -278,7 +291,7 @@ fn offline_removal_queues_cleanup_and_uncommitted_retirement_preserves_active_ke
         })
         .unwrap();
     runtime
-        .set_profile_key("profile-test", Some("old-secret"))
+        .set_profile_key("profile-test", "old-secret")
         .unwrap();
     runtime.publish_service_configuration(false).unwrap();
     assert!(runtime.state().api_key_saved);
@@ -1775,11 +1788,9 @@ fn clearing_an_account_key_queues_its_revocation() {
         })
         .unwrap();
     runtime
-        .set_profile_key("account", Some("account-secret"))
+        .set_profile_key("account", "account-secret")
         .unwrap();
-    runtime
-        .set_profile_key("manual", Some("manual-secret"))
-        .unwrap();
+    runtime.set_profile_key("manual", "manual-secret").unwrap();
     runtime.publish_service_configuration(false).unwrap();
 
     executor.block_on(runtime.clear_api_key()).unwrap();
@@ -2175,6 +2186,188 @@ fn verifying_the_protecting_profile_does_not_interrupt_it() {
     runtime.stop().unwrap();
 }
 
+#[test]
+fn interrupted_profile_switch_withholds_the_new_key_on_restart_and_reload() {
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = test_runtime(&executor, directory.path());
+    let profile = |url: &str| ConfidentialProfileInput {
+        id: "work".into(),
+        name: "Work".into(),
+        provider: ServiceProvider::Custom,
+        remote_url: url.into(),
+    };
+    let config = directory.path().join("settings/config.toml");
+    let credentials = directory.path().join("settings/credentials.toml");
+    let legacy = "[profiles.work]\napi-key = \"legacy-key\" # keep me\n";
+    std::fs::write(&credentials, legacy).unwrap();
+    executor.block_on(runtime.apply_settings_files());
+    executor
+        .block_on(
+            runtime.save_configuration(profile("https://old.invalid"), Some("old-key".into())),
+        )
+        .unwrap();
+    let original = std::fs::read_to_string(&config).unwrap();
+    let state = executor
+        .block_on(
+            runtime.save_configuration(profile("https://NEW.invalid/v1/"), Some("new-key".into())),
+        )
+        .unwrap();
+    assert!(state.api_key_saved);
+    assert_eq!(state.config.remote_url, "https://new.invalid/v1");
+    assert!(std::fs::read_to_string(&credentials)
+        .unwrap()
+        .contains("# keep me"));
+    let complete = std::fs::read_to_string(&config).unwrap();
+
+    // Reproduce the exact file pair after only credentials.toml was replaced.
+    std::fs::write(&config, original).unwrap();
+    executor.block_on(runtime.apply_settings_files());
+    let restarted = test_runtime(&executor, directory.path());
+    restarted.publish_service_configuration(false).unwrap();
+    for service in [&runtime, &restarted] {
+        let state = service.state();
+        assert!(!state.api_key_saved);
+        assert!(!state.profiles[0].credential_saved);
+        assert!(state.profiles[0].credential_ref.is_none());
+        assert!(service.load_profile_key("work").unwrap().is_none());
+        assert!(service
+            .start(state.config)
+            .unwrap_err()
+            .to_string()
+            .contains("Add a credential"));
+        let error = service.settings.files().error.unwrap();
+        assert!(error.contains("work") && error.contains("re-enter"));
+        assert!(!error.contains("new-key"));
+    }
+    assert!(runtime.state().config_files.error.is_some());
+    assert!(executor
+        .block_on(runtime.save_configuration(profile("https://old.invalid"), None))
+        .is_err());
+    std::fs::write(config, complete).unwrap();
+    executor.block_on(runtime.apply_settings_files());
+    assert_eq!(
+        runtime.load_profile_key("work").unwrap().as_deref(),
+        Some("new-key")
+    );
+    assert!(runtime.state().config_files.error.is_none());
+}
+
+#[test]
+fn rotating_a_key_refuses_to_patch_an_externally_removed_target() {
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = test_runtime(&executor, directory.path());
+    let input = || ConfidentialProfileInput {
+        id: "work".into(),
+        name: "Work".into(),
+        provider: ServiceProvider::Custom,
+        remote_url: "https://old.invalid".into(),
+    };
+    executor
+        .block_on(runtime.save_configuration(input(), Some("first-key".into())))
+        .unwrap();
+    let path = directory.path().join("settings/credentials.toml");
+    let legacy = "[profiles.work]\napi-key = \"legacy-key\" # keep me\n";
+    std::fs::write(&path, legacy).unwrap();
+    let error = executor
+        .block_on(runtime.save_configuration(input(), Some("second-key".into())))
+        .unwrap_err();
+    assert!(error.to_string().contains("changed on disk"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), legacy);
+    executor.block_on(runtime.apply_settings_files());
+    assert_eq!(
+        runtime.load_profile_key("work").unwrap().as_deref(),
+        Some("legacy-key")
+    );
+
+    // A failed upgrade must restore the original unbound entry.
+    std::fs::write(
+        directory.path().join("settings/config.toml"),
+        "active-profile = [",
+    )
+    .unwrap();
+    let mut edited = input();
+    edited.remote_url = "https://new.invalid".into();
+    assert!(executor
+        .block_on(runtime.save_configuration(edited, Some("second-key".into())))
+        .is_err());
+    assert_eq!(std::fs::read_to_string(path).unwrap(), legacy);
+}
+
+#[test]
+fn account_change_at_the_same_url_stops_protection_and_defers_cleanup() {
+    use desktop_core::contracts::AccountBalanceTarget;
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let launcher = Arc::new(AnsweringVerifier {
+        answers: Arc::new(std::sync::atomic::AtomicU8::new(ANSWERS)),
+    });
+    let runtime = test_runtime_with(&executor, directory.path(), launcher);
+    let path = directory.path().join("settings/config.toml");
+    let profile = r#"[profiles.work]
+name = "Work"
+provider = "redpill"
+remote-url = "https://rapid.api.redpill.ai"
+auth = { kind = "oauth", account-id = "first", scope = { organization-id = "org", workspace-id = 7 } }
+"#;
+    std::fs::write(&path, profile).unwrap();
+    executor.block_on(runtime.apply_settings_files());
+    runtime.set_profile_key("work", "account-key").unwrap();
+    runtime.publish_profiles().unwrap();
+    let started = runtime.start(runtime.state().config).unwrap();
+    executor
+        .block_on(runtime.manager.wait_for_verification(
+            started.session_id.as_deref().unwrap(),
+            std::time::Duration::from_secs(5),
+        ))
+        .unwrap();
+    runtime
+        .queue_retired(RetiredCredential {
+            profile_id: "work".into(),
+            action: "revoke".into(),
+            provider: ServiceProvider::Redpill,
+            key: "account-key".into(),
+            revoke: false,
+            extra: Default::default(),
+        })
+        .unwrap();
+    for changed in [
+        profile.replace("first", "second"),
+        profile.replace("7", "8"),
+    ] {
+        std::fs::write(&path, changed).unwrap();
+        executor.block_on(runtime.apply_settings_files());
+        assert!(!runtime.proxy.session().verified);
+        assert!(!runtime.state().api_key_saved);
+        assert!(executor
+            .block_on(runtime.account_details("work".into()))
+            .unwrap_err()
+            .to_string()
+            .contains("no saved credential"));
+        assert!(executor
+            .block_on(runtime.account_balance(AccountBalanceTarget::Profile {
+                profile_id: "work".into()
+            }))
+            .unwrap_err()
+            .to_string()
+            .contains("Connect the account"));
+        executor.block_on(runtime.cleanup_retired()).unwrap();
+        assert_eq!(runtime.local_state.read().unwrap().account_cleanup.len(), 1);
+    }
+    runtime.stop().unwrap();
+    std::fs::write(path, profile).unwrap();
+    executor.block_on(runtime.apply_settings_files());
+    executor.block_on(runtime.cleanup_retired()).unwrap();
+    assert!(runtime.state().api_key_saved);
+    assert!(runtime
+        .local_state
+        .read()
+        .unwrap()
+        .account_cleanup
+        .is_empty());
+}
+
 /// A profile save that fails leaves the state, the settings and the saved
 /// key as they were, whether verification or saving the file failed.
 #[test]
@@ -2214,14 +2407,17 @@ fn a_failed_profile_save_changes_nothing() {
         .unwrap();
     let before = state();
 
-    // config.toml cannot be saved: the previous key is put back.
+    let credentials_path = directory.path().join("settings/credentials.toml");
+    let original = std::fs::read_to_string(&credentials_path).unwrap();
+    assert!(original.contains("[profiles.saved.target]"));
+    // config.toml cannot be saved: the previous key and target are put back.
     std::fs::write(
         directory.path().join("settings/config.toml"),
         "active-profile = [",
     )
     .unwrap();
     let mut edited = input("saved");
-    edited.name = "Renamed service".into();
+    edited.remote_url = "https://replacement.invalid".into();
     let error = executor
         .block_on(runtime.save_configuration(edited, Some("new-key".into())))
         .unwrap_err();
@@ -2236,7 +2432,7 @@ fn a_failed_profile_save_changes_nothing() {
     );
     let credentials =
         std::fs::read_to_string(directory.path().join("settings/credentials.toml")).unwrap();
-    assert!(credentials.contains("old-key") && !credentials.contains("new-key"));
+    assert_eq!(credentials, original);
     // The replaced key stays queued; cleanup drops it while it is in use.
     let queued: Vec<_> = runtime
         .local_state

@@ -147,15 +147,19 @@ impl DesktopRuntime {
     }
 
     pub async fn account_details(&self, profile_id: String) -> Result<AccountLoginDetails, Error> {
-        let state = self.state();
-        let profile = find_profile(&state, &profile_id).ok_or("Profile not found")?;
+        let snapshot = self.settings.snapshot()?;
+        let profile = snapshot
+            .config
+            .profiles
+            .get(&profile_id)
+            .ok_or("Profile not found")?;
         if !account_key(profile.provider, &profile.auth) {
             return Err("Connect RedPill to select a workspace".into());
         }
-        let key = self
-            .load_profile_key(&profile.id)?
+        let key = snapshot
+            .profile_key(&profile_id)
             .ok_or("This profile has no saved credential")?;
-        crate::account_login::account_details(&key).await
+        crate::account_login::account_details(key).await
     }
 
     pub async fn account_balance(
@@ -180,11 +184,7 @@ impl DesktopRuntime {
                     .into_iter()
                     .find(|profile| profile.id == profile_id)
                     .ok_or("Profile not found")?;
-                let key = snapshot
-                    .credentials
-                    .profiles
-                    .get(&profile_id)
-                    .map(|credential| credential.api_key.as_str());
+                let key = snapshot.profile_key(&profile_id);
                 let credential = profile.credential_ref.as_deref().unwrap_or_default();
                 if profile.auth.is_api_key() {
                     let (Some(key), Some(service)) =

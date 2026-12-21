@@ -51,6 +51,16 @@ The service generates the web UI password when none is set; see
 [Web UI](cli.md#web-ui). A `password-hash` in its place comes from an earlier
 version and keeps signing in until a new password replaces it.
 
+When you save a key or sign in, the service writes a `[profiles.work.target]`
+section beside the key in `credentials.toml`. It records the provider and
+normalized URL, plus the account, organization and workspace IDs when present.
+If a save is interrupted or the files are synced separately, the service
+withholds a mismatched key and reports the profile in `pap settings show`.
+Restore the matching profile or save the intended endpoint and key together
+(or sign in again). Account cleanup waits until the files agree. Legacy and
+hand-written entries without a target still work by profile ID. Re-enter the
+key to bind one to its current profile.
+
 Existing RedPill and Phala profiles with their previous preset URLs use the
 Rapid endpoints when loaded. The next settings write saves the new URLs.
 Version 1 profile backups with the previous preset URLs can still be imported.

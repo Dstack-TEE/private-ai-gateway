@@ -48,19 +48,10 @@ impl DesktopRuntime {
         current: &Snapshot,
     ) -> Result<(), Error> {
         let (old, new) = (&previous.config, &current.config);
-        if old.local_api != new.local_api {
-            self.apply_local_api(new.local_api.clone()).await?;
-        }
-        let key = |snapshot: &Snapshot| {
-            snapshot
-                .credentials
-                .profiles
-                .get(&snapshot.config.active_profile)
-                .cloned()
-        };
+        let mut restart = None;
         if old.runtime_config() != new.runtime_config()
             || old.active_profile != new.active_profile
-            || key(previous) != key(current)
+            || previous.active_key() != current.active_key()
         {
             // As when switching profiles: protection restarts on the new one.
             // Unlike a switch, an edited file cannot be refused when the new
@@ -76,12 +67,20 @@ impl DesktopRuntime {
             self.recovery.cancel();
             let config = self.publish_service_configuration(false)?;
             if reconnect {
-                self.start_inner(config)?;
+                restart = Some(config);
             }
         } else if old.profiles != new.profiles
             || previous.credentials.profiles != current.credentials.profiles
         {
             self.publish_profiles()?;
+        }
+        // Rebinding can itself restart protection. Publish the new profile
+        // first so that restart cannot use a new key at the previous URL.
+        if old.local_api != new.local_api {
+            self.apply_local_api(new.local_api.clone()).await?;
+        }
+        if let Some(config) = restart {
+            self.start_inner(config)?;
         }
         if previous.credentials.web_ui != current.credentials.web_ui {
             self.web_ui
