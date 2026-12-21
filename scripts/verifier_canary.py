@@ -23,21 +23,12 @@ def classify(reply: dict) -> str:
     failure = reply.get("failure")
     if reply["result"] == "verified":
         return "bridge_error" if failure else "verified"
-    if failure not in (None, "evidence_unavailable"):
-        if failure in ("provenance_not_accepted", "no_channel_binding", "evidence_invalid",
-                       "binding_mismatch", "verifier_misconfigured"):
-            return failure
-        return "failed"
-    # Tinfoil wraps fetch and verification errors in the same generic failure.
-    # Retry only recognizable transport failures. Unknown errors fail closed.
-    if re.search(
-        r"timed out|ReadTimeout|ConnectTimeout|TimeoutError|connection (reset|refused|aborted)|"
-        r"failed to resolve|temporary failure in name resolution|network is unreachable|"
-        r"\b(?:429|50[0234]) (?:Client|Server) Error",
-        str(reply.get("reason", "")), re.I,
+    if failure in (
+        "evidence_unavailable", "provenance_not_accepted", "no_channel_binding",
+        "evidence_invalid", "binding_mismatch", "verifier_misconfigured",
     ):
-        return "network_error"
-    return failure or "failed"
+        return failure
+    return "failed"
 
 
 def verify(provider: str) -> tuple[str, str]:
@@ -52,6 +43,7 @@ def verify(provider: str) -> tuple[str, str]:
             reply = json.loads(raw)
         except subprocess.TimeoutExpired:
             print(f"{provider}: bridge timed out")
+            verdict = "network_error"
             continue
         except (subprocess.CalledProcessError, json.JSONDecodeError) as exc:
             print(f"{provider}: {exc}")
@@ -61,13 +53,13 @@ def verify(provider: str) -> tuple[str, str]:
             return verdict, "—"
         if verdict != "verified":
             print(f"{provider}: {verdict}: {str(reply.get('reason', ''))[:500]!r}")
-        if verdict != "network_error":
+        if verdict != "evidence_unavailable":
             claims = reply.get("provider_claims")
             tag = claims.get("release_tag") if isinstance(claims, dict) else None
             if isinstance(tag, str) and re.fullmatch(r"[\w.+/-]{1,100}", tag):
                 return verdict, tag
             return verdict, "—"
-    return "network_error", "—"
+    return verdict, "—"
 
 
 def gh(*args: str) -> str:

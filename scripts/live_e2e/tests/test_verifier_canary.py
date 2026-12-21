@@ -12,6 +12,7 @@ class CanaryTests(unittest.TestCase):
     def test_rejections_stop_immediately(self):
         for reply in (
             {"result": "failed", "reason": "invalid signature"},
+            {"result": "failed", "reason": "Read timed out"},
             {"result": "failed", "failure": "provenance_not_accepted"},
             {"result": "failed", "failure": "no_channel_binding", "reason": "timed out"},
         ):
@@ -24,10 +25,18 @@ class CanaryTests(unittest.TestCase):
     @patch.object(canary.time, "sleep")
     def test_transport_retry_and_exhaustion(self, sleep):
         timeout = subprocess.TimeoutExpired("bridge", 90)
-        transient = json.dumps({"result": "failed", "reason": "Tinfoil verification failed: Read timed out"})
+        transient = json.dumps({
+            "result": "failed",
+            "failure": "evidence_unavailable",
+            "reason": "Server error '503 Service Unavailable'",
+        })
         success = json.dumps({"result": "verified", "provider_claims": {"release_tag": "v1"}})
         with patch.object(subprocess, "check_output", side_effect=[timeout, transient, success]):
             self.assertEqual(canary.verify("tinfoil"), ("verified", "v1"))
+        unavailable = json.dumps({"result": "failed", "failure": "evidence_unavailable"})
+        with patch.object(subprocess, "check_output", return_value=unavailable) as bridge:
+            self.assertEqual(canary.verify("tinfoil")[0], "evidence_unavailable")
+            self.assertEqual(bridge.call_count, 3)
         with patch.object(subprocess, "check_output", side_effect=timeout) as bridge:
             self.assertEqual(canary.verify("near-ai")[0], "network_error")
             self.assertEqual(bridge.call_count, 3)
