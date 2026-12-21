@@ -79,6 +79,25 @@ fn enable_multipart(state: &ProxyState) {
         .supported_multipart_constraint_endpoints = vec![AUDIO_PATH.into()];
 }
 
+fn fixture_exchange() -> RecordedExchange {
+    RecordedExchange {
+        record_id: uuid::Uuid::new_v4(),
+        receipt_id: "rcpt-0001".to_string(),
+        path: "/v1/chat/completions".to_string(),
+        status: 200,
+        streamed: true,
+        request: BodyDigest::of(REQUEST_BODY),
+        response: BodyDigest::of(RESPONSE_BODY),
+        delivery: ResponseDelivery::Complete,
+        pinned_sessions: Vec::new(),
+        requires_verified: false,
+        at: 1,
+        verified: None,
+        context: None,
+        local_policy_applied: false,
+    }
+}
+
 #[test]
 fn recorded_ring_recovers_after_a_panic_in_a_request_handler() {
     let (tx, _outcomes) = mpsc::unbounded_channel();
@@ -90,20 +109,10 @@ fn recorded_ring_recovers_after_a_panic_in_a_request_handler() {
     })
     .join();
     state.record(RecordedExchange {
-        record_id: uuid::Uuid::new_v4(),
         receipt_id: "after-poison".into(),
         path: "/v1/responses".into(),
-        status: 200,
         streamed: false,
-        request: BodyDigest::of(REQUEST_BODY),
-        response: BodyDigest::of(RESPONSE_BODY),
-        delivery: ResponseDelivery::Complete,
-        pinned_sessions: Vec::new(),
-        requires_verified: false,
-        at: 1,
-        verified: None,
-        context: None,
-        local_policy_applied: false,
+        ..fixture_exchange()
     });
     assert_eq!(
         state
@@ -513,20 +522,11 @@ async fn client_cancelled_stream_is_not_a_failed_proof() {
     let (tx, mut outcomes) = mpsc::unbounded_channel();
     let state = state_over("http://127.0.0.1:9".to_string(), tx);
     let exchange = RecordedExchange {
-        record_id: uuid::Uuid::new_v4(),
         receipt_id: "rcpt-cancelled".to_string(),
         path: "/v1/responses".to_string(),
-        status: 200,
-        streamed: true,
-        request: BodyDigest::of(REQUEST_BODY),
         response: BodyDigest::of(b"data: partial\n\n"),
         delivery: ResponseDelivery::Cancelled,
-        pinned_sessions: Vec::new(),
-        requires_verified: false,
-        at: 1,
-        verified: None,
-        context: None,
-        local_policy_applied: false,
+        ..fixture_exchange()
     };
     let trusted = state.snapshot();
 
@@ -575,34 +575,18 @@ async fn audits_past_the_concurrency_limit_wait_instead_of_being_skipped() {
     let state = state_over(base, tx);
     let limit = state.audits.available_permits();
     let audits = limit + 4;
-    let exchange = || RecordedExchange {
-        record_id: uuid::Uuid::new_v4(),
-        receipt_id: "rcpt-0001".to_string(),
-        path: "/v1/chat/completions".to_string(),
-        status: 200,
-        streamed: true,
-        request: BodyDigest::of(REQUEST_BODY),
-        response: BodyDigest::of(RESPONSE_BODY),
-        delivery: ResponseDelivery::Complete,
-        pinned_sessions: Vec::new(),
-        requires_verified: false,
-        at: 1,
-        verified: None,
-        context: None,
-        local_policy_applied: false,
-    };
-    let first = exchange();
+    let first = fixture_exchange();
     state.record(first.clone());
     audit_exchange(state.clone(), state.snapshot(), first, None);
     for _ in 1..audits {
-        audit_exchange(state.clone(), state.snapshot(), exchange(), None);
+        audit_exchange(state.clone(), state.snapshot(), fixture_exchange(), None);
     }
     wait_until(|| receipt_calls.load(Ordering::SeqCst) == limit).await;
     assert!(outcomes.try_recv().is_err(), "no audit is skipped");
 
     // A second response can cite the same receipt within the same second.
     // Its verdict must stay pending while the earlier audits finish.
-    state.record(exchange());
+    state.record(fixture_exchange());
     open.send(true).unwrap();
     for _ in 0..audits {
         let outcome = outcomes.recv().await.unwrap();
@@ -619,7 +603,7 @@ async fn audits_past_the_concurrency_limit_wait_instead_of_being_skipped() {
     // not left pending.
     open.send(false).unwrap();
     for _ in 0..=limit {
-        audit_exchange(state.clone(), state.snapshot(), exchange(), None);
+        audit_exchange(state.clone(), state.snapshot(), fixture_exchange(), None);
     }
     wait_until(|| receipt_calls.load(Ordering::SeqCst) == audits + limit).await;
     state.shutdown.cancel();
@@ -635,20 +619,12 @@ async fn standalone_control_lists_and_retries_recorded_exchanges() {
     let (tx, _outcomes) = mpsc::unbounded_channel();
     let state = state_over("http://127.0.0.1:9".to_string(), tx);
     state.record(RecordedExchange {
-        record_id: uuid::Uuid::new_v4(),
         receipt_id: "rcpt-control".to_string(),
         path: "/v1/responses".to_string(),
-        status: 200,
-        streamed: true,
-        request: BodyDigest::of(REQUEST_BODY),
         response: BodyDigest::of(b"partial"),
         delivery: ResponseDelivery::Cancelled,
-        pinned_sessions: Vec::new(),
-        requires_verified: false,
         at: 17,
-        verified: None,
-        context: None,
-        local_policy_applied: false,
+        ..fixture_exchange()
     });
     let control = spawn_server(build_control_router(state)).await;
 
@@ -692,22 +668,7 @@ async fn an_oversized_receipt_is_refused_once_and_not_kept() {
     let base = spawn_server(upstream).await;
     let (tx, _outcomes) = mpsc::unbounded_channel();
     let state = state_over(base, tx);
-    let exchange = RecordedExchange {
-        record_id: uuid::Uuid::new_v4(),
-        receipt_id: "rcpt-0001".to_string(),
-        path: "/v1/chat/completions".to_string(),
-        status: 200,
-        streamed: true,
-        request: BodyDigest::of(REQUEST_BODY),
-        response: BodyDigest::of(RESPONSE_BODY),
-        delivery: ResponseDelivery::Complete,
-        pinned_sessions: Vec::new(),
-        requires_verified: false,
-        at: 1,
-        verified: None,
-        context: None,
-        local_policy_applied: false,
-    };
+    let exchange = fixture_exchange();
 
     let Err(error) = verify_exchange(&state, &state.snapshot(), &exchange, None).await else {
         panic!("an oversized receipt must not be checked");
@@ -758,22 +719,7 @@ async fn transient_receipt_and_session_fetches_are_retried() {
     let base = spawn_server(upstream).await;
     let (tx, _outcomes) = mpsc::unbounded_channel();
     let state = state_over(base, tx);
-    let exchange = RecordedExchange {
-        record_id: uuid::Uuid::new_v4(),
-        receipt_id: "rcpt-0001".to_string(),
-        path: "/v1/chat/completions".to_string(),
-        status: 200,
-        streamed: true,
-        request: BodyDigest::of(REQUEST_BODY),
-        response: BodyDigest::of(RESPONSE_BODY),
-        delivery: ResponseDelivery::Complete,
-        pinned_sessions: Vec::new(),
-        requires_verified: false,
-        at: 1,
-        verified: None,
-        context: None,
-        local_policy_applied: false,
-    };
+    let exchange = fixture_exchange();
 
     let (transcript, _, receipt) = verify_exchange(&state, &state.snapshot(), &exchange, None)
         .await
@@ -2986,20 +2932,9 @@ async fn unknown_receipt_digest_reverifies_once_then_audit_fails() {
         state
     };
     let exchange = RecordedExchange {
-        record_id: uuid::Uuid::new_v4(),
-        receipt_id: "rcpt-0001".to_string(),
-        path: "/v1/chat/completions".to_string(),
-        status: 200,
         streamed: false,
-        request: BodyDigest::of(REQUEST_BODY),
-        response: BodyDigest::of(RESPONSE_BODY),
-        delivery: ResponseDelivery::Complete,
-        pinned_sessions: Vec::new(),
-        requires_verified: false,
         at: SERVED_AT,
-        verified: None,
-        context: None,
-        local_policy_applied: false,
+        ..fixture_exchange()
     };
     audit_exchange(state.clone(), state.snapshot(), exchange, None);
     let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), received.recv())

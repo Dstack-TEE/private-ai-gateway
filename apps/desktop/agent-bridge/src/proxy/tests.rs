@@ -116,6 +116,30 @@ fn state() -> (Arc<ProxyState>, mpsc::Receiver<ProxyEvent>) {
     )
 }
 
+fn state_with_tokens() -> (Arc<ProxyState>, mpsc::Receiver<ProxyEvent>) {
+    let (state, events) = state();
+    state.set_tokens(tokens());
+    (state, events)
+}
+
+async fn verified_state() -> (Arc<ProxyState>, mpsc::Receiver<ProxyEvent>) {
+    let (state, events) = state_with_tokens();
+    verified(&state, &mock_upstream().await, 1, 1).await;
+    state.set_api_key(Some("sk-real".into()));
+    (state, events)
+}
+
+fn set_output(state: &ProxyState, modality: Option<&str>) {
+    let mut session = state.session();
+    let extra = &mut session.catalog.as_mut().unwrap().models[0].remote.extra;
+    if let Some(modality) = modality {
+        extra.insert("output_modalities".into(), json!([modality]));
+    } else {
+        extra.remove("output_modalities");
+    }
+    state.publish(session);
+}
+
 fn tokens() -> TokenSet {
     let mut set = TokenSet::default();
     set.insert("codex-token".to_string(), "codex".to_string());
@@ -130,8 +154,7 @@ fn tokens() -> TokenSet {
 
 #[tokio::test]
 async fn discovery_and_request_admission_keep_non_text_models_from_agents() {
-    let (state, _events) = state();
-    state.set_tokens(tokens());
+    let (state, _events) = state_with_tokens();
     let catalog = Catalog::from_remote(
         &json!({"data": [
             {"id": "text", "output_modalities": ["text"]},
@@ -259,8 +282,7 @@ async fn verified(state: &ProxyState, upstream: &str, generation: u64, epoch: u6
 
 #[tokio::test]
 async fn usage_requires_an_active_local_token_and_a_verified_session() {
-    let (state, mut events) = state();
-    state.set_tokens(tokens());
+    let (state, mut events) = state_with_tokens();
     let proxy = spawn(router(state)).await;
     let client = reqwest::Client::new();
     let url = format!("{proxy}/v1/usage");
@@ -332,8 +354,7 @@ async fn usage_relays_the_profile_key_query_and_upstream_response() {
             ),
     )
     .await;
-    let (state, mut events) = state();
-    state.set_tokens(tokens());
+    let (state, mut events) = state_with_tokens();
     state.set_api_key(Some("profile-test-key".to_string()));
     verified(&state, &upstream, 1, 1).await;
     let proxy = spawn(router(state)).await;
@@ -385,8 +406,7 @@ async fn usage_stops_delivering_body_when_the_local_token_is_revoked() {
             ),
     )
     .await;
-    let (state, _events) = state();
-    state.set_tokens(tokens());
+    let (state, _events) = state_with_tokens();
     state.set_api_key(Some("profile-test-key".to_string()));
     verified(&state, &upstream, 1, 1).await;
     let proxy = spawn(router(state.clone())).await;
@@ -412,8 +432,7 @@ async fn usage_stops_delivering_body_when_the_local_token_is_revoked() {
 #[tokio::test]
 async fn an_unknown_model_reads_the_catalog_again_once() {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    let (state, _events) = state();
-    state.set_tokens(tokens());
+    let (state, _events) = state_with_tokens();
     let upstream = mock_upstream().await;
     verified(&state, &upstream, 1, 1).await;
     state.set_api_key(Some("sk-real".to_string()));
@@ -454,8 +473,7 @@ async fn an_unknown_model_reads_the_catalog_again_once() {
 async fn embedding_catalog_is_loaded_once_and_refreshes_on_a_throttled_miss() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    let (state, _events) = state();
-    state.set_tokens(tokens());
+    let (state, _events) = state_with_tokens();
     state.set_api_key(Some("sk-real".into()));
     let reads = Arc::new(AtomicUsize::new(0));
     let upstream = spawn(
@@ -538,8 +556,7 @@ async fn embedding_catalog_is_loaded_once_and_refreshes_on_a_throttled_miss() {
 
 #[tokio::test]
 async fn embedding_catalog_refetches_after_api_key_changes() {
-    let (state, _events) = state();
-    state.set_tokens(tokens());
+    let (state, _events) = state_with_tokens();
     state.set_api_key(Some("first-key".into()));
     let catalog_auth = Arc::new(std::sync::Mutex::new(Vec::new()));
     let upstream = spawn(
@@ -647,8 +664,7 @@ async fn embedding_catalog_failures_keep_auth_and_verification_status() {
             Some(VERIFICATION_RETRY_SECS),
         ),
     ] {
-        let (state, _events) = state();
-        state.set_tokens(tokens());
+        let (state, _events) = state_with_tokens();
         state.set_api_key(Some("sk-real".into()));
         state.publish(Session {
             generation: 1,
@@ -687,8 +703,7 @@ async fn embedding_catalog_failures_keep_auth_and_verification_status() {
 /// The service's 401 is about the key this proxy sent, not the agent's token.
 #[tokio::test]
 async fn a_rejected_service_key_is_reported_as_such() {
-    let (state, _events) = state();
-    state.set_tokens(tokens());
+    let (state, _events) = state_with_tokens();
     let upstream = spawn(
         Router::new()
             .route(
@@ -751,8 +766,7 @@ impl VerifiedService for RefusingService {
 /// format it parses, on either API.
 #[tokio::test]
 async fn a_verifier_refusal_reaches_agents_in_their_error_format() {
-    let (state, _events) = state();
-    state.set_tokens(tokens());
+    let (state, _events) = state_with_tokens();
     let session = |catalog: Option<Catalog>| Session {
         generation: 1,
         epoch: 1,
@@ -881,8 +895,7 @@ fn a_squatted_port_is_refused_before_anything_starts() {
 
 #[tokio::test]
 async fn anonymous_wrong_and_cross_agent_tokens_are_refused() {
-    let (state, mut events) = state();
-    state.set_tokens(tokens());
+    let (state, mut events) = state_with_tokens();
     let proxy = spawn(router(state)).await;
     let client = reqwest::Client::new();
     let anonymous = client
@@ -934,8 +947,7 @@ async fn anonymous_wrong_and_cross_agent_tokens_are_refused() {
 
 #[tokio::test]
 async fn requests_fail_closed_until_a_verified_session_with_a_catalog_and_key() {
-    let (state, _events) = state();
-    state.set_tokens(tokens());
+    let (state, _events) = state_with_tokens();
     let upstream = mock_upstream().await;
     let proxy = spawn(router(state.clone())).await;
     let client = reqwest::Client::new();
@@ -996,11 +1008,7 @@ async fn requests_fail_closed_until_a_verified_session_with_a_catalog_and_key() 
 
 #[tokio::test]
 async fn verified_catalog_models_are_forwarded_with_the_real_key() {
-    let (state, mut events) = state();
-    state.set_tokens(tokens());
-    let upstream = mock_upstream().await;
-    verified(&state, &upstream, 1, 1).await;
-    state.set_api_key(Some("sk-real".to_string()));
+    let (state, mut events) = verified_state().await;
     let proxy = spawn(router(state.clone())).await;
     let client = reqwest::Client::new();
 
@@ -1056,20 +1064,17 @@ async fn verified_catalog_models_are_forwarded_with_the_real_key() {
     assert_eq!(echo["authorization"], json!("Bearer sk-real"));
 }
 
+async fn assert_rejected(request: reqwest::RequestBuilder, status: StatusCode, code: &str) {
+    let response = request.send().await.unwrap();
+    assert_eq!(response.status(), status, "{}", response.url());
+    let error: Value = response.json().await.unwrap();
+    assert_eq!(error["error"]["code"], code, "{error}");
+}
+
 #[tokio::test]
 async fn systemone_is_local_tools_only_and_uses_catalog_membership() {
-    let (state, _events) = state();
-    state.set_tokens(tokens());
-    let upstream = mock_upstream().await;
-    verified(&state, &upstream, 1, 1).await;
-    state.set_api_key(Some("sk-real".to_string()));
-
-    let mut session = state.session();
-    session.catalog.as_mut().unwrap().models[0]
-        .remote
-        .extra
-        .insert("output_modalities".to_string(), json!(["decisions"]));
-    state.publish(session);
+    let (state, _events) = verified_state().await;
+    set_output(&state, Some("decisions"));
 
     let proxy = spawn(router(state.clone())).await;
     let client = reqwest::Client::new();
@@ -1088,60 +1093,42 @@ async fn systemone_is_local_tools_only_and_uses_catalog_membership() {
     assert_eq!(forwarded["path"], "/v1/systemone");
     assert_eq!(forwarded["body"], body);
 
-    let mut session = state.session();
-    session.catalog.as_mut().unwrap().models[0]
-        .remote
-        .extra
-        .insert("output_modalities".to_string(), json!(["text"]));
-    state.publish(session);
-    let chat_model = client
-        .post(format!("{proxy}/v1/systemone"))
-        .bearer_auth("local-tools-token")
-        .json(&json!({"model":"openai/gpt-oss-20b"}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(chat_model.status(), StatusCode::BAD_REQUEST);
-    let error: Value = chat_model.json().await.unwrap();
-    assert_eq!(error["error"]["code"], "model_endpoint_unavailable");
+    set_output(&state, Some("text"));
+    assert_rejected(
+        client
+            .post(format!("{proxy}/v1/systemone"))
+            .bearer_auth("local-tools-token")
+            .json(&json!({"model":"openai/gpt-oss-20b"})),
+        StatusCode::BAD_REQUEST,
+        "model_endpoint_unavailable",
+    )
+    .await;
 
-    let coding_agent = client
-        .post(format!("{proxy}/v1/systemone"))
-        .bearer_auth("codex-token")
-        .json(&json!({"model":"openai/gpt-oss-20b"}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(coding_agent.status(), StatusCode::FORBIDDEN);
-    let error: Value = coding_agent.json().await.unwrap();
-    assert_eq!(error["error"]["code"], "forbidden");
+    assert_rejected(
+        client
+            .post(format!("{proxy}/v1/systemone"))
+            .bearer_auth("codex-token")
+            .json(&json!({"model":"openai/gpt-oss-20b"})),
+        StatusCode::FORBIDDEN,
+        "forbidden",
+    )
+    .await;
 
-    let unknown = client
-        .post(format!("{proxy}/v1/systemone"))
-        .bearer_auth("local-tools-token")
-        .json(&json!({"model":"unknown/model","state":{},"questions":[]}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
-    let error: Value = unknown.json().await.unwrap();
-    assert_eq!(error["error"]["code"], "model_not_found");
+    assert_rejected(
+        client
+            .post(format!("{proxy}/v1/systemone"))
+            .bearer_auth("local-tools-token")
+            .json(&json!({"model":"unknown/model","state":{},"questions":[]})),
+        StatusCode::NOT_FOUND,
+        "model_not_found",
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn images_are_local_tools_only_and_require_advertised_image_output() {
-    let (state, mut events) = state();
-    state.set_tokens(tokens());
-    let upstream = mock_upstream().await;
-    verified(&state, &upstream, 1, 1).await;
-    state.set_api_key(Some("sk-real".to_string()));
-    let mut session = state.session();
-    let model = &mut session.catalog.as_mut().unwrap().models[0];
-    model
-        .remote
-        .extra
-        .insert("output_modalities".into(), json!(["image"]));
-    state.publish(session);
+    let (state, mut events) = verified_state().await;
+    set_output(&state, Some("image"));
 
     let proxy = spawn(router(state.clone())).await;
     let client = reqwest::Client::new();
@@ -1169,56 +1156,42 @@ async fn images_are_local_tools_only_and_require_advertised_image_output() {
     assert_eq!(usage.cost_usd, None);
 
     for token in ["codex-token", "claude-token", "opencode-token"] {
-        let response = client
-            .post(format!("{proxy}/v1/images/generations"))
-            .bearer_auth(token)
-            .body(body)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::FORBIDDEN);
-        let error: Value = response.json().await.unwrap();
-        assert_eq!(error["error"]["code"], "forbidden");
+        assert_rejected(
+            client
+                .post(format!("{proxy}/v1/images/generations"))
+                .bearer_auth(token)
+                .body(body),
+            StatusCode::FORBIDDEN,
+            "forbidden",
+        )
+        .await;
     }
-    for modalities in [Some(json!(["text"])), None] {
-        let mut session = state.session();
-        let extra = &mut session.catalog.as_mut().unwrap().models[0].remote.extra;
-        if let Some(modalities) = modalities {
-            extra.insert("output_modalities".into(), modalities);
-        } else {
-            extra.remove("output_modalities");
-        }
-        state.publish(session);
-        let response = client
+    for output in [Some("text"), None] {
+        set_output(&state, output);
+        assert_rejected(
+            client
+                .post(format!("{proxy}/v1/images/generations"))
+                .bearer_auth("local-tools-token")
+                .body(body),
+            StatusCode::BAD_REQUEST,
+            "model_endpoint_unavailable",
+        )
+        .await;
+    }
+    assert_rejected(
+        client
             .post(format!("{proxy}/v1/images/generations"))
             .bearer_auth("local-tools-token")
-            .body(body)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        let error: Value = response.json().await.unwrap();
-        assert_eq!(error["error"]["code"], "model_endpoint_unavailable");
-    }
-    let unknown = client
-        .post(format!("{proxy}/v1/images/generations"))
-        .bearer_auth("local-tools-token")
-        .json(&json!({"model":"unknown/model", "prompt":"A quiet lake"}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
-    let error: Value = unknown.json().await.unwrap();
-    assert_eq!(error["error"]["code"], "model_not_found");
+            .json(&json!({"model":"unknown/model", "prompt":"A quiet lake"})),
+        StatusCode::NOT_FOUND,
+        "model_not_found",
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn speech_rerank_and_image_edit_routes_are_local_tools_only() {
-    let (state, mut events) = state();
-    state.set_tokens(tokens());
-    let upstream = mock_upstream().await;
-    verified(&state, &upstream, 1, 1).await;
-    state.set_api_key(Some("sk-real".to_string()));
+    let (state, mut events) = verified_state().await;
     let proxy = spawn(router(state.clone())).await;
     let client = reqwest::Client::new();
     let cases = [
@@ -1284,18 +1257,8 @@ async fn speech_rerank_and_image_edit_routes_are_local_tools_only() {
 
 #[tokio::test]
 async fn transcriptions_gate_tokens_and_models_and_preserve_multipart_bytes_and_carrier() {
-    let (state, mut events) = state();
-    state.set_tokens(tokens());
-    let upstream = mock_upstream().await;
-    verified(&state, &upstream, 1, 1).await;
-    state.set_api_key(Some("sk-real".to_string()));
-    let mut session = state.session();
-    let model = &mut session.catalog.as_mut().unwrap().models[0];
-    model
-        .remote
-        .extra
-        .insert("output_modalities".into(), json!(["transcription"]));
-    state.publish(session);
+    let (state, mut events) = verified_state().await;
+    set_output(&state, Some("transcription"));
     let proxy = spawn(router(state.clone())).await;
     let client = reqwest::Client::new();
     // Put the binary file first to exercise draining before model extraction.
@@ -1336,23 +1299,17 @@ async fn transcriptions_gate_tokens_and_models_and_preserve_multipart_bytes_and_
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert!(!events.recv().await.unwrap().left_device);
 
-    let mut session = state.session();
-    session.catalog.as_mut().unwrap().models[0]
-        .remote
-        .extra
-        .insert("output_modalities".into(), json!(["text"]));
-    state.publish(session);
-    let response = client
-        .post(format!("{proxy}/v1/audio/transcriptions"))
-        .bearer_auth("local-tools-token")
-        .header("content-type", content_type)
-        .body(body.clone())
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let error: Value = response.json().await.unwrap();
-    assert_eq!(error["error"]["code"], "model_endpoint_unavailable");
+    set_output(&state, Some("text"));
+    assert_rejected(
+        client
+            .post(format!("{proxy}/v1/audio/transcriptions"))
+            .bearer_auth("local-tools-token")
+            .header("content-type", content_type)
+            .body(body.clone()),
+        StatusCode::BAD_REQUEST,
+        "model_endpoint_unavailable",
+    )
+    .await;
     assert!(!events.recv().await.unwrap().left_device);
 
     for connection in ["X-ACI-Provider", "Content-Type"] {
@@ -1373,8 +1330,7 @@ async fn transcriptions_gate_tokens_and_models_and_preserve_multipart_bytes_and_
 
 #[tokio::test]
 async fn large_image_responses_pass_through_and_record_usage() {
-    let (state, mut events) = state();
-    state.set_tokens(tokens());
+    let (state, mut events) = state_with_tokens();
     let payload = Bytes::from(format!(
         r#"{{"created":1,"data":[{{"b64_json":"{}"}}],"usage":{{"input_tokens":12,"output_tokens":34,"cost":"0.02"}}}}"#,
         "A".repeat(MAX_USAGE_CAPTURE_BYTES + 1024)
@@ -1434,11 +1390,7 @@ async fn large_image_responses_pass_through_and_record_usage() {
 
 #[tokio::test]
 async fn send_failures_are_not_reported_as_local_rejections() {
-    let (state, mut events) = state();
-    state.set_tokens(tokens());
-    let upstream = mock_upstream().await;
-    verified(&state, &upstream, 1, 1).await;
-    state.set_api_key(Some("sk-real".to_string()));
+    let (state, mut events) = verified_state().await;
 
     // Drop every connection unanswered. A closed port would do on Unix, but Windows
     // takes seconds to refuse a loopback connection, past the test call timeout.
@@ -1603,8 +1555,7 @@ async fn verifier_hang_returns_504_and_records_activity() {
 /// the upstream's status, content type, and streamed bytes back unchanged.
 #[tokio::test]
 async fn every_path_is_relayed_without_rewriting_request_or_response() {
-    let (state, _events) = state();
-    state.set_tokens(tokens());
+    let (state, _events) = state_with_tokens();
     let echo = |method: axum::http::Method,
                 uri: axum::http::Uri,
                 _headers: HeaderMap,
@@ -1888,11 +1839,7 @@ async fn usage_is_recorded_when_the_consumer_stops_before_eof() {
 /// must fail the request before it is sent upstream.
 #[tokio::test]
 async fn credentials_revoked_mid_body_fail_before_send() {
-    let (state, _events) = state();
-    state.set_tokens(tokens());
-    let upstream = mock_upstream().await;
-    verified(&state, &upstream, 1, 1).await;
-    state.set_api_key(Some("sk-real".to_string()));
+    let (state, _events) = verified_state().await;
     let proxy = spawn(router(state.clone())).await;
 
     // Stream a body slowly: first chunk now, the rest after revocation.
@@ -1933,11 +1880,7 @@ fn tokio_stream_from_receiver(
 /// surface the service stopped declaring, are refused.
 #[tokio::test]
 async fn helper_endpoints_require_a_verified_catalog_model() {
-    let (state, _events) = state();
-    state.set_tokens(tokens());
-    let upstream = mock_upstream().await;
-    verified(&state, &upstream, 1, 1).await;
-    state.set_api_key(Some("sk-real".to_string()));
+    let (state, _events) = verified_state().await;
     let proxy = spawn(router(state.clone())).await;
     let client = reqwest::Client::new();
     let count = |body: Value| {
@@ -1997,8 +1940,7 @@ async fn token_revocation_interrupts_a_stream_after_its_first_chunk() {
             ),
     )
     .await;
-    let (state, mut events) = state();
-    state.set_tokens(tokens());
+    let (state, mut events) = state_with_tokens();
     state.set_api_key(Some("test-key".into()));
     verified(&state, &upstream, 1, 1).await;
     let proxy = spawn(router(state.clone())).await;
@@ -2037,11 +1979,7 @@ async fn token_revocation_interrupts_a_stream_after_its_first_chunk() {
 
 #[tokio::test]
 async fn agent_scan_and_catalog_refresh_preserve_admitted_requests() {
-    let (state, _events) = state();
-    state.set_tokens(tokens());
-    let upstream = mock_upstream().await;
-    verified(&state, &upstream, 1, 1).await;
-    state.set_api_key(Some("sk-real".to_string()));
+    let (state, _events) = verified_state().await;
     let reached = Arc::new(tokio::sync::Notify::new());
     let resume = Arc::new(tokio::sync::Notify::new());
     *state.pause.lock().unwrap() = Some((reached.clone(), resume.clone()));
@@ -2092,8 +2030,7 @@ async fn revocation_after_the_final_check_delivers_nothing() {
         },
     ];
     for revoke in revocations {
-        let (state, _events) = state();
-        state.set_tokens(tokens());
+        let (state, _events) = state_with_tokens();
         let delivered = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counter = delivered.clone();
         let upstream = spawn(

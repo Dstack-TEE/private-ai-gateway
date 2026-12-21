@@ -15,18 +15,13 @@ fn helper_relocation_requires_explicit_reconnect_without_scan_writes() {
             let token_path = sandbox.projector.tokens.path(agent.id());
             let token = fs::read(&token_path).unwrap();
             let (statuses, tokens) = sandbox.projector.scan(None).unwrap();
-            let status = statuses
-                .iter()
-                .find(|status| status.id == agent.id())
-                .unwrap();
+            let status = agent_status(&statuses, agent);
             assert!(status.recorded);
             assert_eq!(status.connected, connected, "{}", agent.id());
             assert_eq!(status.authorized, connected, "{}", agent.id());
             assert_eq!(tokens.is_empty(), !connected);
             if let Some(attention) = attention {
-                if cfg!(windows) {
-                    let _ = status;
-                } else {
+                if !cfg!(windows) {
                     assert!(status.attention.as_deref().unwrap().contains(attention));
                 }
             } else {
@@ -135,14 +130,8 @@ fn changing_a_connected_agents_model_keeps_access() {
             }
         }
         write(&path, &config.render().unwrap());
-        let status = sandbox
-            .projector
-            .scan(Some(&catalog))
-            .unwrap()
-            .0
-            .into_iter()
-            .find(|status| status.id == agent.id())
-            .unwrap();
+        let (statuses, _) = sandbox.projector.scan(Some(&catalog)).unwrap();
+        let status = agent_status(&statuses, agent);
         assert!(status.connected, "{}: {:?}", agent.id(), status);
         assert!(status.authorized, "{}: {:?}", agent.id(), status);
     }
@@ -220,17 +209,11 @@ fn opencode_external_model_is_reported_as_unrouted() {
         .set_str(&["model"], "other/provider-model#fast")
         .unwrap();
     write(&path, &config.render().unwrap());
-    let status = sandbox
-        .projector
-        .scan(Some(&catalog))
-        .unwrap()
-        .0
-        .into_iter()
-        .find(|status| status.id == Agent::OpenCode.id())
-        .unwrap();
+    let (statuses, _) = sandbox.projector.scan(Some(&catalog)).unwrap();
+    let status = agent_status(&statuses, Agent::OpenCode);
     assert!(status.authorized, "{status:?}");
     assert!(!status.connected, "{status:?}");
-    assert!(status.attention.unwrap().contains("not routed"));
+    assert!(status.attention.as_deref().unwrap().contains("not routed"));
 }
 
 #[test]
@@ -250,17 +233,11 @@ fn openclaw_external_entry_object_is_attention_only() {
         )
         .unwrap();
     write(&path, &config.render().unwrap());
-    let status = sandbox
-        .projector
-        .scan(Some(&catalog()))
-        .unwrap()
-        .0
-        .into_iter()
-        .find(|status| status.id == Agent::OpenClaw.id())
-        .unwrap();
+    let (statuses, _) = sandbox.projector.scan(Some(&catalog())).unwrap();
+    let status = agent_status(&statuses, Agent::OpenClaw);
     assert!(status.authorized);
     assert!(!status.connected);
-    assert!(status.attention.unwrap().contains("not routed"));
+    assert!(status.attention.as_deref().unwrap().contains("not routed"));
 }
 
 #[test]
@@ -345,14 +322,8 @@ fn legacy_claude_journal_migrates_provider_switch_flags() {
         ..OwnedField::default()
     });
     sandbox.projector.save_store(&store).unwrap();
-    let status = sandbox
-        .projector
-        .scan(Some(&catalog))
-        .unwrap()
-        .0
-        .into_iter()
-        .find(|status| status.id == Agent::ClaudeCode.id())
-        .unwrap();
+    let (statuses, _) = sandbox.projector.scan(Some(&catalog)).unwrap();
+    let status = agent_status(&statuses, Agent::ClaudeCode);
     assert!(!status.authorized);
     sandbox.projector.reconcile(Some(&catalog)).unwrap();
     assert_eq!(
@@ -375,14 +346,8 @@ fn audit_generated_catalog_edits_do_not_deauthorize() {
         )
         .unwrap();
     write(&path, &config.render().unwrap());
-    let status = sandbox
-        .projector
-        .scan(Some(&catalog))
-        .unwrap()
-        .0
-        .into_iter()
-        .find(|status| status.id == Agent::OpenCode.id())
-        .unwrap();
+    let (statuses, _) = sandbox.projector.scan(Some(&catalog)).unwrap();
+    let status = agent_status(&statuses, Agent::OpenCode);
     assert!(status.connected, "{status:?}");
     assert!(status.authorized, "{status:?}");
 }
@@ -408,14 +373,8 @@ fn audit_model_routing_override_deauthorizes() {
         )
         .unwrap();
     write(&path, &config.render().unwrap());
-    let status = sandbox
-        .projector
-        .scan(Some(&catalog))
-        .unwrap()
-        .0
-        .into_iter()
-        .find(|status| status.id == Agent::OpenCode.id())
-        .unwrap();
+    let (statuses, _) = sandbox.projector.scan(Some(&catalog)).unwrap();
+    let status = agent_status(&statuses, Agent::OpenCode);
     assert!(!status.authorized, "{status:?}");
 }
 
@@ -474,14 +433,8 @@ fn audit_record_attention_is_visible_while_connected() {
     let mut store = sandbox.projector.load_store().unwrap();
     store.get_mut(Agent::ClaudeCode.id()).unwrap().attention = Some("audit attention".into());
     sandbox.projector.save_store(&store).unwrap();
-    let status = sandbox
-        .projector
-        .scan(Some(&catalog))
-        .unwrap()
-        .0
-        .into_iter()
-        .find(|status| status.id == Agent::ClaudeCode.id())
-        .unwrap();
+    let (statuses, _) = sandbox.projector.scan(Some(&catalog)).unwrap();
+    let status = agent_status(&statuses, Agent::ClaudeCode);
     assert_eq!(status.attention.as_deref(), Some("audit attention"));
 }
 
@@ -634,7 +587,7 @@ fn explicit_home_projector_scans_the_authorized_home() {
     )
     .unwrap();
     let statuses = projector.scan(None).unwrap().0;
-    let codex_status = statuses.iter().find(|status| status.id == "codex").unwrap();
+    let codex_status = agent_status(&statuses, Agent::Codex);
 
     assert!(codex_status.installed);
     assert_eq!(

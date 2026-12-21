@@ -886,30 +886,20 @@ mod tests {
         assert_eq!(first.summary.requests, 2);
         assert_eq!(first.summary.input_tokens, 200);
         assert_eq!(first.model_series.len(), 2);
+        let mut requests = 0;
+        let mut tokens = 0;
+        let mut cost = 0.0;
+        for point in &first.model_series {
+            requests += point.requests;
+            tokens += point.tokens;
+            cost += point.cost_usd;
+        }
+        assert_eq!(requests, first.summary.requests);
         assert_eq!(
-            first
-                .model_series
-                .iter()
-                .map(|point| point.requests)
-                .sum::<u64>(),
-            first.summary.requests
-        );
-        assert_eq!(
-            first
-                .model_series
-                .iter()
-                .map(|point| point.tokens)
-                .sum::<u64>(),
+            tokens,
             first.summary.input_tokens + first.summary.output_tokens
         );
-        assert_eq!(
-            first
-                .model_series
-                .iter()
-                .map(|point| point.cost_usd)
-                .sum::<f64>(),
-            first.summary.cost_usd
-        );
+        assert_eq!(cost, first.summary.cost_usd);
         assert!(!first.models.iter().any(|model| model == "catalog-only"));
         let second = store
             .page(&UsageQuery {
@@ -992,25 +982,34 @@ mod tests {
     #[test]
     fn opaque_ids_are_valid_cursor_tiebreakers() {
         let store = UsageStore::memory().unwrap();
-        store
-            .upsert(&item("tag:request/agent@example", 10, "hermes", "model-a"))
-            .unwrap();
         store.upsert(&item("a", 10, "hermes", "model-a")).unwrap();
-        store.upsert(&item("b", 10, "pi", "model-a")).unwrap();
+        let page = store.page(&UsageQuery::default()).unwrap();
+        assert_eq!(page.summary.requests, 1);
+
+        // A later ID breaks a timestamp tie. An older row with a higher ID
+        // must still follow both, and the other agent must stay filtered out.
+        for (id, at, agent) in [
+            ("tag:request/agent@example", 10, "hermes"),
+            ("b", 10, "pi"),
+            ("z", 9, "hermes"),
+        ] {
+            store.upsert(&item(id, at, agent, "model-a")).unwrap();
+        }
         let mut query = UsageQuery {
             limit: Some(1),
             agent: Some("hermes".into()),
             ..UsageQuery::default()
         };
-        let first = store.page(&query).unwrap();
-        assert_eq!(first.items[0].id, "tag:request/agent@example");
-        query.cursor = first.next_cursor;
-        let second = store.page(&query).unwrap();
-        assert_eq!(second.items[0].id, "a");
-        assert!(second.next_cursor.is_none());
-        assert_eq!(second.summary.requests, 2);
-        assert_eq!(second.series[0].requests, 2);
-        assert_eq!(second.model_series[0].requests, 2);
+        for id in ["tag:request/agent@example", "a", "z"] {
+            let page = store.page(&query).unwrap();
+            assert_eq!(page.items.len(), 1);
+            assert_eq!(page.items[0].id, id);
+            assert_eq!(page.summary.requests, 3);
+            assert_eq!(page.series[0].requests, 3);
+            assert_eq!(page.model_series[0].requests, 3);
+            query.cursor = page.next_cursor;
+        }
+        assert!(query.cursor.is_none());
     }
 
     #[cfg(unix)]
@@ -1216,15 +1215,5 @@ mod tests {
         assert_eq!(store.receipt("missing").unwrap(), None);
         store.clear().unwrap();
         assert_eq!(store.receipt("a1").unwrap(), None);
-    }
-
-    #[test]
-    fn memory_store_supports_the_same_queries() {
-        let store = UsageStore::memory().unwrap();
-        store.upsert(&item("a1", 10, "hermes", "model-a")).unwrap();
-        assert_eq!(
-            store.page(&UsageQuery::default()).unwrap().summary.requests,
-            1
-        );
     }
 }

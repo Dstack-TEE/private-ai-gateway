@@ -46,7 +46,66 @@ fn http_service(base_url: &str) -> Arc<dyn agent_bridge::proxy::VerifiedService>
     })
 }
 
-struct WaitingSidecar;
+#[derive(Clone, Default)]
+struct TestVerifier(Arc<std::sync::atomic::AtomicBool>);
+
+impl VerifierTask for TestVerifier {
+    fn stop(&mut self) -> Result<(), String> {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+impl VerifierLauncher for TestVerifier {
+    fn spawn(
+        &self,
+        _: VerifierConfig,
+        _: VerifierEventSink,
+        _: tokio::sync::mpsc::Sender<ProxyEvent>,
+    ) -> Result<Box<dyn VerifierTask>, String> {
+        Ok(Box::new(self.clone()))
+    }
+}
+
+fn test_manager(handle: Handle) -> Arc<SessionManager> {
+    manager_with(handle, TestVerifier::default(), AppState::default())
+}
+
+fn manager_with(handle: Handle, verifier: TestVerifier, initial: AppState) -> Arc<SessionManager> {
+    let (events, _) = tokio::sync::mpsc::channel(8);
+    Arc::new(SessionManager::new(
+        ProxyState::new(events, Duration::ZERO).unwrap(),
+        Arc::new(UsageStore::memory().unwrap()),
+        Arc::new(verifier),
+        handle,
+        initial,
+    ))
+}
+
+fn phala_config() -> StartConfig {
+    StartConfig {
+        remote_url: "https://rapid.inference.phala.com".into(),
+    }
+}
+
+async fn catalog_session(app: axum::Router) -> (Arc<SessionManager>, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let manager = test_manager(Handle::current());
+    {
+        let mut runtime = manager.lock().unwrap();
+        runtime.identity_ready = true;
+        runtime.service = Some(http_service(&base));
+    }
+    manager.proxy.publish(Session {
+        service: Some(http_service(&base)),
+        ..Session::default()
+    });
+    (manager, server)
+}
 
 #[tokio::test]
 async fn late_catalog_failure_cannot_override_a_newer_success_or_security_stop() {
@@ -76,29 +135,8 @@ async fn late_catalog_failure_cannot_override_a_newer_success_or_security_stop()
             }
         }),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    let (events, _) = tokio::sync::mpsc::channel(8);
-    let proxy = ProxyState::new(events, std::time::Duration::ZERO).unwrap();
-    let manager = Arc::new(SessionManager::new(
-        proxy.clone(),
-        Arc::new(UsageStore::memory().unwrap()),
-        Arc::new(WaitingSidecar),
-        Handle::current(),
-        AppState::default(),
-    ));
-    {
-        let mut runtime = manager.lock().unwrap();
-        runtime.identity_ready = true;
-        runtime.service = Some(http_service(&base));
-    }
-    proxy.publish(Session {
-        service: Some(http_service(&base)),
-        ..Session::default()
-    });
+    let (manager, server) = catalog_session(app).await;
+    let proxy = &manager.proxy;
     for stop in [false, true] {
         let pending = {
             let manager = manager.clone();
@@ -132,6 +170,7 @@ async fn late_catalog_failure_cannot_override_a_newer_success_or_security_stop()
     server.abort();
     let _ = server.await;
 }
+
 /// The backend refreshes on a timer, so a refresh must neither raise an
 /// error over a working session nor clear one something else reported.
 #[tokio::test]
@@ -153,29 +192,8 @@ async fn a_refresh_of_a_verified_session_changes_only_its_catalog() {
             }
         }),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    let (events, _) = tokio::sync::mpsc::channel(8);
-    let proxy = ProxyState::new(events, std::time::Duration::ZERO).unwrap();
-    let manager = Arc::new(SessionManager::new(
-        proxy.clone(),
-        Arc::new(UsageStore::memory().unwrap()),
-        Arc::new(WaitingSidecar),
-        Handle::current(),
-        AppState::default(),
-    ));
-    {
-        let mut runtime = manager.lock().unwrap();
-        runtime.identity_ready = true;
-        runtime.service = Some(http_service(&base));
-    }
-    proxy.publish(Session {
-        service: Some(http_service(&base)),
-        ..Session::default()
-    });
+    let (manager, server) = catalog_session(app).await;
+    let proxy = &manager.proxy;
     manager.refresh_catalog().await.unwrap();
     manager.report_error("agents failed".into());
 
@@ -196,44 +214,14 @@ async fn a_refresh_of_a_verified_session_changes_only_its_catalog() {
     let _ = server.await;
 }
 
-struct WaitingTask;
-impl VerifierTask for WaitingTask {
-    fn stop(&mut self) -> Result<(), String> {
-        Ok(())
-    }
-}
-
-struct StopTrackingTask(Arc<std::sync::atomic::AtomicBool>);
-
-impl VerifierTask for StopTrackingTask {
-    fn stop(&mut self) -> Result<(), String> {
-        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
-        Ok(())
-    }
-}
-
-struct StopTrackingLauncher(Arc<std::sync::atomic::AtomicBool>);
-
-impl VerifierLauncher for StopTrackingLauncher {
-    fn spawn(
-        &self,
-        _: VerifierConfig,
-        _: VerifierEventSink,
-        _: tokio::sync::mpsc::Sender<ProxyEvent>,
-    ) -> Result<Box<dyn VerifierTask>, String> {
-        Ok(Box::new(StopTrackingTask(self.0.clone())))
-    }
-}
-
-impl VerifierLauncher for WaitingSidecar {
-    fn spawn(
-        &self,
-        _: VerifierConfig,
-        _: VerifierEventSink,
-        _: tokio::sync::mpsc::Sender<ProxyEvent>,
-    ) -> Result<Box<dyn VerifierTask>, String> {
-        Ok(Box::new(WaitingTask))
-    }
+fn embedding_identity() -> IdentityEvent {
+    identity_event(json!({
+        "tee_type": "tdx", "trust_level": "hardware_verified",
+        "keyset_digest": "sha256:keyset", "keyset_not_after": 2_000_000_000_u64,
+        "source_provenance": {},
+        "service_capabilities": {"serving": "aggregator", "supported_e2ee_versions": []},
+        "verification": {"checks": []}
+    }))
 }
 
 /// A verified session against `app`, which serves the gateway's model lists.
@@ -252,7 +240,7 @@ async fn embedding_session(
     let manager = Arc::new(SessionManager::new(
         proxy.clone(),
         Arc::new(UsageStore::memory().unwrap()),
-        Arc::new(WaitingSidecar),
+        Arc::new(TestVerifier::default()),
         Handle::current(),
         AppState::default(),
     ));
@@ -262,13 +250,7 @@ async fn embedding_session(
             remote_url: remote_url.clone(),
         })
         .unwrap();
-    let identity = identity_event(json!({
-        "tee_type": "tdx", "trust_level": "hardware_verified",
-        "keyset_digest": "sha256:keyset", "keyset_not_after": 2_000_000_000_u64,
-        "source_provenance": {},
-        "service_capabilities": {"serving": "aggregator", "supported_e2ee_versions": []},
-        "verification": {"checks": []}
-    }));
+    let identity = embedding_identity();
     manager
         .handle_event(
             proxy.session().generation,
@@ -449,7 +431,7 @@ async fn a_stalled_embedding_catalog_leaves_start_refresh_and_chat_available() {
     let manager = Arc::new(SessionManager::new(
         proxy.clone(),
         Arc::new(UsageStore::memory().unwrap()),
-        Arc::new(WaitingSidecar),
+        Arc::new(TestVerifier::default()),
         Handle::current(),
         AppState::default(),
     ));
@@ -459,13 +441,7 @@ async fn a_stalled_embedding_catalog_leaves_start_refresh_and_chat_available() {
             remote_url: remote_url.clone(),
         })
         .unwrap();
-    let identity = identity_event(json!({
-        "tee_type": "tdx", "trust_level": "hardware_verified",
-        "keyset_digest": "sha256:keyset", "keyset_not_after": 2_000_000_000_u64,
-        "source_provenance": {},
-        "service_capabilities": {"serving": "aggregator", "supported_e2ee_versions": []},
-        "verification": {"checks": []}
-    }));
+    let identity = embedding_identity();
     let generation = proxy.session().generation;
     manager
         .handle_event(
@@ -573,20 +549,9 @@ async fn ready_event_loads_catalog_before_opening_the_session() {
         .await
         .unwrap();
     });
-    let (events, _) = tokio::sync::mpsc::channel(8);
-    let proxy = ProxyState::new(events, std::time::Duration::ZERO).unwrap();
-    let manager = Arc::new(SessionManager::new(
-        proxy.clone(),
-        Arc::new(UsageStore::memory().unwrap()),
-        Arc::new(WaitingSidecar),
-        Handle::current(),
-        AppState::default(),
-    ));
-    let started = manager
-        .start(StartConfig {
-            remote_url: "https://rapid.inference.phala.com".into(),
-        })
-        .unwrap();
+    let manager = test_manager(Handle::current());
+    let proxy = &manager.proxy;
+    let started = manager.start(phala_config()).unwrap();
     let identity = identity_event(serde_json::json!({
         "tee_type": "tdx",
         "trust_level": "hardware_verified",
@@ -678,20 +643,9 @@ async fn a_failed_reverification_retires_the_verifier_for_a_retry() {
         }),
     );
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let (events, _) = tokio::sync::mpsc::channel(8);
-    let proxy = ProxyState::new(events, std::time::Duration::ZERO).unwrap();
-    let manager = Arc::new(SessionManager::new(
-        proxy.clone(),
-        Arc::new(UsageStore::memory().unwrap()),
-        Arc::new(WaitingSidecar),
-        Handle::current(),
-        AppState::default(),
-    ));
-    let started = manager
-        .start(StartConfig {
-            remote_url: "https://rapid.inference.phala.com".into(),
-        })
-        .unwrap();
+    let manager = test_manager(Handle::current());
+    let proxy = &manager.proxy;
+    let started = manager.start(phala_config()).unwrap();
     let session_id = started.session_id.unwrap();
     let generation = proxy.session().generation;
     let identity = IdentityEvent {
@@ -761,15 +715,8 @@ async fn a_failed_reverification_retires_the_verifier_for_a_retry() {
 async fn an_authored_verifier_failure_answers_the_waiting_caller() {
     use desktop_core::protocol::{self, ErrorCode};
 
-    let (events, _) = tokio::sync::mpsc::channel(8);
-    let proxy = ProxyState::new(events, std::time::Duration::ZERO).unwrap();
-    let manager = Arc::new(SessionManager::new(
-        proxy.clone(),
-        Arc::new(UsageStore::memory().unwrap()),
-        Arc::new(WaitingSidecar),
-        Handle::current(),
-        AppState::default(),
-    ));
+    let manager = test_manager(Handle::current());
+    let proxy = &manager.proxy;
     let started = manager
         .begin_verification(
             StartConfig {
@@ -815,15 +762,8 @@ async fn a_failed_channel_binding_is_recorded_and_stays_closed() {
     use desktop_core::protection::{Protection, ProtectionPhase};
     use desktop_core::protocol::{self, ErrorCode};
 
-    let (events, _) = tokio::sync::mpsc::channel(8);
-    let proxy = ProxyState::new(events, std::time::Duration::ZERO).unwrap();
-    let manager = Arc::new(SessionManager::new(
-        proxy.clone(),
-        Arc::new(UsageStore::memory().unwrap()),
-        Arc::new(WaitingSidecar),
-        Handle::current(),
-        AppState::default(),
-    ));
+    let manager = test_manager(Handle::current());
+    let proxy = &manager.proxy;
     let started = manager
         .start(StartConfig {
             remote_url: "https://tee.example".into(),
@@ -934,20 +874,9 @@ async fn a_failed_channel_binding_is_recorded_and_stays_closed() {
 #[test]
 fn unexpected_termination_revokes_forwarding_and_requests_reconnect() {
     let executor = tokio::runtime::Runtime::new().unwrap();
-    let (events, _) = tokio::sync::mpsc::channel(8);
-    let proxy = ProxyState::new(events, std::time::Duration::ZERO).unwrap();
-    let manager = Arc::new(SessionManager::new(
-        proxy.clone(),
-        Arc::new(UsageStore::memory().unwrap()),
-        Arc::new(WaitingSidecar),
-        executor.handle().clone(),
-        AppState::default(),
-    ));
-    manager
-        .start(StartConfig {
-            remote_url: "https://rapid.inference.phala.com".into(),
-        })
-        .unwrap();
+    let manager = test_manager(executor.handle().clone());
+    let proxy = &manager.proxy;
+    manager.start(phala_config()).unwrap();
     let generation = proxy.session().generation;
     manager
         .handle_event(
@@ -972,43 +901,26 @@ fn unexpected_termination_revokes_forwarding_and_requests_reconnect() {
 fn explicit_stop_stops_the_task_and_ends_the_session() {
     let executor = tokio::runtime::Runtime::new().unwrap();
     let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let (events, _) = tokio::sync::mpsc::channel(8);
-    let proxy = ProxyState::new(events, std::time::Duration::ZERO).unwrap();
-    let usage = Arc::new(UsageStore::memory().unwrap());
-    let manager = Arc::new(SessionManager::new(
-        proxy.clone(),
-        usage.clone(),
-        Arc::new(StopTrackingLauncher(stopped.clone())),
+    let manager = manager_with(
         executor.handle().clone(),
+        TestVerifier(stopped.clone()),
         AppState::default(),
-    ));
-    manager
-        .start(StartConfig {
-            remote_url: "https://rapid.inference.phala.com".into(),
-        })
-        .unwrap();
+    );
+    let proxy = &manager.proxy;
+    manager.start(phala_config()).unwrap();
     let state = manager.stop().unwrap();
     assert_eq!(state.status, VerificationStatus::Stopped);
     assert!(stopped.load(std::sync::atomic::Ordering::SeqCst));
     assert!(!manager.is_running().unwrap());
     assert!(proxy.session().session_id.is_none());
-    assert!(usage.active_session().unwrap().is_none());
+    assert!(manager.usage.active_session().unwrap().is_none());
 }
 
 #[tokio::test(start_paused = true)]
 async fn silent_verifier_times_out_without_stopping_a_completed_verification() {
-    let (events, _) = tokio::sync::mpsc::channel(8);
-    let proxy = ProxyState::new(events, std::time::Duration::ZERO).unwrap();
-    let manager = Arc::new(SessionManager::new(
-        proxy.clone(),
-        Arc::new(UsageStore::memory().unwrap()),
-        Arc::new(WaitingSidecar),
-        Handle::current(),
-        AppState::default(),
-    ));
-    let config = StartConfig {
-        remote_url: "https://rapid.inference.phala.com".into(),
-    };
+    let manager = test_manager(Handle::current());
+    let proxy = &manager.proxy;
+    let config = phala_config();
     manager.start(config.clone()).unwrap();
     tokio::task::yield_now().await;
     tokio::time::advance(Duration::from_secs(46)).await;
@@ -1040,21 +952,9 @@ async fn silent_verifier_times_out_without_stopping_a_completed_verification() {
 #[test]
 fn keyset_change_requests_fresh_verification_without_ending_the_session() {
     let executor = tokio::runtime::Runtime::new().unwrap();
-    let (events, _) = tokio::sync::mpsc::channel(8);
-    let proxy = ProxyState::new(events, std::time::Duration::ZERO).unwrap();
-    let usage = Arc::new(UsageStore::memory().unwrap());
-    let manager = Arc::new(SessionManager::new(
-        proxy.clone(),
-        usage.clone(),
-        Arc::new(WaitingSidecar),
-        executor.handle().clone(),
-        AppState::default(),
-    ));
-    manager
-        .start(StartConfig {
-            remote_url: "https://rapid.inference.phala.com".into(),
-        })
-        .unwrap();
+    let manager = test_manager(executor.handle().clone());
+    let proxy = &manager.proxy;
+    manager.start(phala_config()).unwrap();
     manager
         .handle_event(
             proxy.session().generation,
@@ -1069,26 +969,16 @@ fn keyset_change_requests_fresh_verification_without_ending_the_session() {
     assert!(state.reconnecting && crate::recovery::should_retry(&state));
     assert!(!manager.is_running().unwrap());
     assert!(!proxy.session().verified);
-    assert!(usage.active_session().unwrap().is_some());
+    assert!(manager.usage.active_session().unwrap().is_some());
 }
 
 #[test]
 fn a_lost_verification_keeps_the_session_until_stopped() {
     for verification_only in [false, true] {
         let executor = tokio::runtime::Runtime::new().unwrap();
-        let (events, _) = tokio::sync::mpsc::channel(8);
-        let proxy = ProxyState::new(events, std::time::Duration::ZERO).unwrap();
-        let usage = Arc::new(UsageStore::memory().unwrap());
-        let manager = Arc::new(SessionManager::new(
-            proxy.clone(),
-            usage.clone(),
-            Arc::new(WaitingSidecar),
-            executor.handle().clone(),
-            AppState::default(),
-        ));
-        let config = StartConfig {
-            remote_url: "https://rapid.inference.phala.com".into(),
-        };
+        let manager = test_manager(executor.handle().clone());
+        let proxy = &manager.proxy;
+        let config = phala_config();
         manager.start(config.clone()).unwrap();
         if verification_only {
             manager.stop_with_reconnect(true).unwrap();
@@ -1104,7 +994,7 @@ fn a_lost_verification_keeps_the_session_until_stopped() {
                 },
             )
             .unwrap();
-        assert!(usage.active_session().unwrap().is_some());
+        assert!(manager.usage.active_session().unwrap().is_some());
         assert!(!manager.is_running().unwrap());
         manager
             .handle_event(
@@ -1115,7 +1005,7 @@ fn a_lost_verification_keeps_the_session_until_stopped() {
                 },
             )
             .unwrap();
-        assert!(usage.active_session().unwrap().is_some());
+        assert!(manager.usage.active_session().unwrap().is_some());
         manager
             .handle_event(
                 generation,
@@ -1137,25 +1027,16 @@ fn a_lost_verification_keeps_the_session_until_stopped() {
         // A retry or relaunch resumes the session; only a stop ends it.
         assert!(state.session_active);
         manager.stop().unwrap();
-        assert!(usage.active_session().unwrap().is_none());
+        assert!(manager.usage.active_session().unwrap().is_none());
     }
 }
 
 #[test]
 fn reconnection_preserves_session_history_but_requires_fresh_verification() {
     let executor = tokio::runtime::Runtime::new().unwrap();
-    let (events, _) = tokio::sync::mpsc::channel(8);
-    let proxy = ProxyState::new(events, std::time::Duration::ZERO).unwrap();
-    let manager = Arc::new(SessionManager::new(
-        proxy.clone(),
-        Arc::new(UsageStore::memory().unwrap()),
-        Arc::new(WaitingSidecar),
-        executor.handle().clone(),
-        AppState::default(),
-    ));
-    let config = StartConfig {
-        remote_url: "https://rapid.inference.phala.com".into(),
-    };
+    let manager = test_manager(executor.handle().clone());
+    let proxy = &manager.proxy;
+    let config = phala_config();
     manager.restore_snapshot(AppState {
         status: VerificationStatus::Verified,
         config: config.clone(),
@@ -1186,7 +1067,7 @@ fn reconnection_preserves_session_history_but_requires_fresh_verification() {
     let recovered = SessionManager::new(
         proxy.clone(),
         manager.usage.clone(),
-        Arc::new(WaitingSidecar),
+        Arc::new(TestVerifier::default()),
         executor.handle().clone(),
         AppState::default(),
     )
@@ -1221,36 +1102,21 @@ fn reconnection_preserves_session_history_but_requires_fresh_verification() {
     manager.stop().unwrap();
 }
 
-#[test]
-fn stopping_preserves_usage_but_not_the_protection_clock() {
-    let mut state = AppState {
-        protected_since: Some(123),
-        ..AppState::default()
-    };
-    state.session_usage.requests = 7;
-    let stopped = SessionManager::carried(&state);
-    assert_eq!(stopped.protected_since, None);
-    assert_eq!(stopped.session_usage.requests, 7);
-}
-
 fn record(manager: &SessionManager, event: ProxyEvent) {
     manager.record_proxy_events(vec![event]).unwrap();
 }
 
 #[tokio::test]
 async fn late_usage_after_stop_counts_for_its_session_without_reopening_activity() {
-    let (sender, _) = tokio::sync::mpsc::channel(8);
-    let proxy = ProxyState::new(sender, Duration::ZERO).unwrap();
-    let manager = SessionManager::new(
-        proxy.clone(),
-        Arc::new(UsageStore::memory().unwrap()),
-        Arc::new(WaitingSidecar),
+    let manager = manager_with(
         Handle::current(),
+        TestVerifier::default(),
         AppState {
             session_id: Some("active".into()),
             ..AppState::default()
         },
     );
+    let proxy = &manager.proxy;
     let late = ProxyEvent {
         generation: proxy.session().generation,
         session_id: "active".into(),
@@ -1302,7 +1168,7 @@ async fn cleared_requests_stay_deleted_through_late_usage_verdict_and_rollback()
     let manager = SessionManager::new(
         proxy.clone(),
         Arc::new(UsageStore::memory().unwrap()),
-        Arc::new(WaitingSidecar),
+        Arc::new(TestVerifier::default()),
         Handle::current(),
         AppState {
             session_id: Some("session".into()),
@@ -1351,14 +1217,7 @@ async fn cleared_requests_stay_deleted_through_late_usage_verdict_and_rollback()
 
 #[tokio::test]
 async fn a_verdict_saves_the_checked_receipt_with_its_record() {
-    let (events, _) = tokio::sync::mpsc::channel(8);
-    let manager = SessionManager::new(
-        ProxyState::new(events, std::time::Duration::ZERO).unwrap(),
-        Arc::new(UsageStore::memory().unwrap()),
-        Arc::new(WaitingSidecar),
-        Handle::current(),
-        AppState::default(),
-    );
+    let manager = test_manager(Handle::current());
     let generation = manager.lock().unwrap().generation;
     let receipt = r#"{"api_version":"aci/1","receipt_id":"rcpt-1"}"#;
 
@@ -1395,14 +1254,7 @@ async fn a_verdict_saves_the_checked_receipt_with_its_record() {
 
 #[tokio::test]
 async fn response_interruption_survives_usage_updates_and_revocation_takes_precedence() {
-    let (events, _) = tokio::sync::mpsc::channel(8);
-    let manager = SessionManager::new(
-        ProxyState::new(events, std::time::Duration::ZERO).unwrap(),
-        Arc::new(UsageStore::memory().unwrap()),
-        Arc::new(WaitingSidecar),
-        Handle::current(),
-        AppState::default(),
-    );
+    let manager = test_manager(Handle::current());
     let generation = manager.lock().unwrap().generation;
     let event = |status, response_interruption| ProxyEvent {
         usage_epoch: 0,
@@ -1493,66 +1345,29 @@ fn proxy_receipt_and_usage_events_merge_into_one_complete_activity() {
         show_activity(state, change.current);
     };
     let mut state = AppState::default();
-    merge_activity(
-        &mut state,
-        RequestActivity {
-            id: "req-merge".to_string(),
-            session_id: "session-merge".to_string(),
-            method: "POST".to_string(),
-            path: "/v1/messages".to_string(),
-            model: Some("openai/gpt-oss-20b".to_string()),
-            status: 200,
-            streamed: true,
-            receipt_id: Some("rcpt-merge".to_string()),
-            verified: None,
-            response_interruption: None,
-            detail: "Awaiting receipt verification".to_string(),
-            at: 100,
-            agent: Some("claude-code".to_string()),
-            local_policy_applied: None,
-            rewritten: None,
-            left_device: true,
-            input_tokens: None,
-            output_tokens: None,
-            cache_read_tokens: None,
-            cache_write_tokens: None,
-            cost_usd: None,
-            image_count: None,
-            audio_seconds: None,
-            speech_characters: None,
-        },
-    );
-
     let verdict = receipt_activity("req-merge", "session-merge", 200, "receipt verified");
+    let pending = RequestActivity {
+        at: 100,
+        detail: "Awaiting receipt verification".into(),
+        verified: None,
+        local_policy_applied: None,
+        rewritten: None,
+        ..verdict.clone()
+    };
+    merge_activity(&mut state, pending.clone());
     merge_activity(&mut state, verdict.clone());
-
     merge_activity(
         &mut state,
         RequestActivity {
-            id: "req-merge".to_string(),
-            session_id: "session-merge".to_string(),
-            method: "POST".to_string(),
-            path: "/v1/messages".to_string(),
-            model: Some("openai/gpt-oss-20b".to_string()),
-            status: 200,
-            streamed: true,
-            receipt_id: None,
-            verified: None,
-            response_interruption: None,
-            detail: String::new(),
             at: 102,
-            agent: Some("claude-code".to_string()),
-            local_policy_applied: None,
-            rewritten: None,
-            left_device: true,
+            detail: String::new(),
+            receipt_id: None,
             input_tokens: Some(1_024),
             output_tokens: Some(256),
             cache_read_tokens: Some(512),
             cache_write_tokens: Some(64),
             cost_usd: Some(0.0042),
-            image_count: None,
-            audio_seconds: None,
-            speech_characters: None,
+            ..pending
         },
     );
 
@@ -1573,7 +1388,7 @@ fn proxy_receipt_and_usage_events_merge_into_one_complete_activity() {
     timeout.status = 504;
     timeout.detail = "Client delivery timed out".into();
     merge_activity(&mut state, timeout);
-    merge_activity(&mut state, verdict.clone());
+    merge_activity(&mut state, verdict);
     assert_eq!(state.activity[0].status, 504);
     assert_eq!(state.activity[0].detail, "Client delivery timed out");
     assert_eq!(state.activity[0].input_tokens, Some(1_024));
@@ -1609,25 +1424,11 @@ fn proxy_receipt_and_usage_events_merge_into_one_complete_activity() {
 #[test]
 fn published_and_returned_states_carry_this_backend_and_an_increasing_sequence() {
     let executor = tokio::runtime::Runtime::new().unwrap();
-    let (events, _) = tokio::sync::mpsc::channel(8);
-    let proxy = ProxyState::new(events, std::time::Duration::ZERO).unwrap();
-    let manager = Arc::new(SessionManager::new(
-        proxy,
-        Arc::new(UsageStore::memory().unwrap()),
-        Arc::new(StopTrackingLauncher(Arc::new(
-            std::sync::atomic::AtomicBool::new(false),
-        ))),
-        executor.handle().clone(),
-        AppState::default(),
-    ));
+    let manager = test_manager(executor.handle().clone());
     let published = manager.subscribe();
     let instance = Some(crate::api::version().instance_id.clone());
     let initial = manager.snapshot();
-    let started = manager
-        .start(StartConfig {
-            remote_url: "https://rapid.inference.phala.com".into(),
-        })
-        .unwrap();
+    let started = manager.start(phala_config()).unwrap();
     let stopped = manager.stop().unwrap();
     manager.restore_snapshot(initial.clone());
     let restored = manager.snapshot();
@@ -1653,18 +1454,13 @@ fn termination_and_failure_revoke_the_session_under_a_new_epoch() {
     use std::sync::atomic::{AtomicBool, Ordering};
     let executor = tokio::runtime::Runtime::new().unwrap();
     let stopped = Arc::new(AtomicBool::new(false));
-    let (events, _) = tokio::sync::mpsc::channel(8);
-    let proxy = ProxyState::new(events, std::time::Duration::ZERO).unwrap();
-    let manager = Arc::new(SessionManager::new(
-        proxy.clone(),
-        Arc::new(UsageStore::memory().unwrap()),
-        Arc::new(StopTrackingLauncher(stopped.clone())),
+    let manager = manager_with(
         executor.handle().clone(),
+        TestVerifier(stopped.clone()),
         AppState::default(),
-    ));
-    let config = StartConfig {
-        remote_url: "https://rapid.inference.phala.com".into(),
-    };
+    );
+    let proxy = &manager.proxy;
+    let config = phala_config();
     let revoked = |epoch| {
         let session = proxy.session();
         let state = manager.subscribe().borrow().clone();

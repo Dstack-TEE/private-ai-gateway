@@ -61,6 +61,36 @@ impl VerifierLauncher for NoVerifier {
     }
 }
 
+fn run_child(test: &str, flag: &str, value: &str, home: &std::path::Path) {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            &format!("controller::tests::{test}"),
+            "--nocapture",
+        ])
+        .env(flag, value)
+        .env(desktop_core::paths::HOME_OVERRIDE_ENV, home)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("running 1 test"),
+        "{test}: {stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Isolate both the test home and any listeners inherited across a fork.
+fn in_isolated_process(test: &str) -> bool {
+    const CHILD: &str = "PAP_TEST_CONTROLLER_CHILD";
+    if std::env::var(CHILD).as_deref() == Ok(test) {
+        return true;
+    }
+    let home = tempfile::tempdir().unwrap();
+    run_child(test, CHILD, test, home.path());
+    false
+}
+
 #[test]
 fn launch_requires_instance_ownership_before_initialization() {
     const CASE_ENV: &str = "PAP_TEST_INSTANCE_OWNERSHIP";
@@ -100,21 +130,11 @@ fn launch_requires_instance_ownership_before_initialization() {
             std::fs::create_dir(data.join("instance.lock")).unwrap();
             None
         };
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "controller::tests::launch_requires_instance_ownership_before_initialization",
-                "--nocapture",
-            ])
-            .env(CASE_ENV, case)
-            .env(desktop_core::paths::HOME_OVERRIDE_ENV, home.path())
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
+        run_child(
+            "launch_requires_instance_ownership_before_initialization",
+            CASE_ENV,
+            case,
+            home.path(),
         );
         let entries: Vec<_> = std::fs::read_dir(&data)
             .unwrap()
@@ -381,25 +401,7 @@ fn offline_removal_queues_cleanup_and_uncommitted_retirement_preserves_active_ke
 
 #[test]
 fn saving_an_offline_profile_does_not_launch_verification() {
-    const CHILD: &str = "PAP_TEST_SAVE_WITHOUT_VERIFY";
-    if std::env::var_os(CHILD).is_none() {
-        let home = tempfile::tempdir().unwrap();
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "controller::tests::saving_an_offline_profile_does_not_launch_verification",
-                "--nocapture",
-            ])
-            .env(CHILD, "1")
-            .env(desktop_core::paths::HOME_OVERRIDE_ENV, home.path())
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{} {}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
+    if !in_isolated_process("saving_an_offline_profile_does_not_launch_verification") {
         return;
     }
     let executor = tokio::runtime::Runtime::new().unwrap();
@@ -770,24 +772,7 @@ fn local_api_drains_streams_and_releases_its_port_on_shutdown() {
     // (rust-lang/rust#24237), so a child spawned in between inherits the
     // listener and keeps its port bound after `stop` closed ours. The rebind
     // assertions therefore run in a process of their own.
-    const CHILD: &str = "PAP_TEST_LISTENER_RESTART";
-    if std::env::var_os(CHILD).is_none() {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "controller::tests::local_api_drains_streams_and_releases_its_port_on_shutdown",
-                "--nocapture",
-            ])
-            .env(CHILD, "1")
-            .output()
-            .unwrap();
-        assert!(String::from_utf8_lossy(&output.stdout).contains("running 1 test"));
-        assert!(
-            output.status.success(),
-            "{} {}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
+    if !in_isolated_process("local_api_drains_streams_and_releases_its_port_on_shutdown") {
         return;
     }
     assert_local_api_drain(true, false);
@@ -992,25 +977,7 @@ fn assert_local_api_drain(finish_in_time: bool, stop_endpoint: bool) {
 
 #[test]
 fn recovery_keeps_agent_routes_and_tokens_but_pauses_their_requests() {
-    const CHILD: &str = "PAP_TEST_RECOVERY_ROUTES";
-    if std::env::var_os(CHILD).is_none() {
-        let home = tempfile::tempdir().unwrap();
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "controller::tests::recovery_keeps_agent_routes_and_tokens_but_pauses_their_requests",
-                "--nocapture",
-            ])
-            .env(CHILD, "1")
-            .env(desktop_core::paths::HOME_OVERRIDE_ENV, home.path())
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{} {}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
+    if !in_isolated_process("recovery_keeps_agent_routes_and_tokens_but_pauses_their_requests") {
         return;
     }
     let executor = tokio::runtime::Runtime::new().unwrap();
@@ -1264,25 +1231,7 @@ fn recovery_keeps_agent_routes_and_tokens_but_pauses_their_requests() {
 #[cfg(not(all(target_os = "macos", feature = "mac-app-store")))]
 #[test]
 fn offline_restore_follows_the_journal_only_while_no_backend_runs() {
-    const CHILD: &str = "PAP_TEST_OFFLINE_RESTORE";
-    if std::env::var_os(CHILD).is_none() {
-        let home = tempfile::tempdir().unwrap();
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "controller::tests::offline_restore_follows_the_journal_only_while_no_backend_runs",
-                "--nocapture",
-            ])
-            .env(CHILD, "1")
-            .env(desktop_core::paths::HOME_OVERRIDE_ENV, home.path())
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{} {}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
+    if !in_isolated_process("offline_restore_follows_the_journal_only_while_no_backend_runs") {
         return;
     }
     let executor = tokio::runtime::Runtime::new().unwrap();
@@ -1926,24 +1875,7 @@ fn clearing_an_account_key_queues_its_revocation() {
 fn a_failed_rebind_that_cannot_restore_names_both_failures() {
     use desktop_core::protocol::ErrorCode;
     // Binds and rebinds ports; see `finished_local_listener_can_restart_at_the_same_address`.
-    const CHILD: &str = "PAP_TEST_FAILED_REBIND";
-    if std::env::var_os(CHILD).is_none() {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "controller::tests::a_failed_rebind_that_cannot_restore_names_both_failures",
-                "--nocapture",
-            ])
-            .env(CHILD, "1")
-            .output()
-            .unwrap();
-        assert!(String::from_utf8_lossy(&output.stdout).contains("running 1 test"));
-        assert!(
-            output.status.success(),
-            "{} {}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
+    if !in_isolated_process("a_failed_rebind_that_cannot_restore_names_both_failures") {
         return;
     }
     let executor = tokio::runtime::Runtime::new().unwrap();

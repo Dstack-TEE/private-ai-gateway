@@ -137,10 +137,7 @@ fn every_agent_switches_conservatively_and_reconnects_without_namespace_conflict
             disconnect(&sandbox, agent);
             assert!(sandbox.projector.tokens.read(agent.id()).unwrap().is_none());
             let (statuses, tokens) = sandbox.projector.scan(Some(&catalog)).unwrap();
-            let status = statuses
-                .iter()
-                .find(|status| status.id == agent.id())
-                .unwrap();
+            let status = agent_status(&statuses, agent);
             assert!(!status.connected && !status.authorized);
             assert!(tokens.agent_for(&first_token).is_none());
             let mut restored = doc(&sandbox, agent);
@@ -176,29 +173,17 @@ fn every_agent_switches_conservatively_and_reconnects_without_namespace_conflict
                 for field in &record.fields {
                     assert_eq!(restored.get_value(&refs(&field.path)), field.value);
                 }
-                let roots: Vec<_> = record
-                    .fields
-                    .iter()
-                    .filter_map(|field| provider_namespace(&field.path).map(|path| path.to_vec()))
-                    .collect();
-                for root in roots {
+                for root in provider_roots(&record) {
                     restored.remove(&refs(&root)).unwrap();
                 }
             }
             let mut before = ConfigDoc::parse(agent.format(), original).unwrap();
             if agent == Agent::OpenClaw {
-                before
-                    .set_value(
-                        &["models", "providers"],
-                        &ConfigValue::Json(serde_json::json!({})),
-                    )
-                    .unwrap();
-                before
-                    .set_value(
-                        &["secrets", "providers"],
-                        &ConfigValue::Json(serde_json::json!({})),
-                    )
-                    .unwrap();
+                for key in ["models", "secrets"] {
+                    before
+                        .set_value(&[key, "providers"], &ConfigValue::Json(json!({})))
+                        .unwrap();
+                }
             }
             assert_eq!(
                 restored.get_value(&[]),
@@ -1259,10 +1244,7 @@ fn tuning_claude_code_model_settings_keeps_the_connection() {
     settings["env"]["ANTHROPIC_DEFAULT_HAIKU_MODEL"] = json!("phala/qwen");
     write(&path, &serde_json::to_string_pretty(&settings).unwrap());
     let (statuses, _) = sandbox.projector.scan(Some(&catalog())).unwrap();
-    let status = statuses
-        .iter()
-        .find(|status| status.id == Agent::ClaudeCode.id())
-        .unwrap();
+    let status = agent_status(&statuses, Agent::ClaudeCode);
     assert!(status.authorized, "{status:?}");
     // A model list change that leaves these settings alone keeps them.
     let grown = Catalog::from_remote(
