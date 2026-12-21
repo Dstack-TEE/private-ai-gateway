@@ -245,9 +245,9 @@ verification timestamp exists. The main view, profile list, tray and CLI use tha
 rule. Saving a profile does not perform attestation; starting protection does.
 
 Device authorization completes by polling, so the browser never returns to the
-app. The Tauri deep-link plugin still registers
-`{bundle identifier}://oauth/return`; that link only focuses the app and open
-account editor, carries no code or token and cannot finish authorization.
+app. The scheme in `nsh.json` lets NSH receive `{bundle identifier}://oauth/return`.
+That link only focuses the app and open account editor. It carries no code or
+token and cannot finish authorization.
 
 Phala billing links use the workspace slug returned by `/private_ai/self`;
 `/cost` is Usage History and must not be used for topping up.

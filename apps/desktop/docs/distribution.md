@@ -17,7 +17,7 @@ Gateway server. Build and submission instructions live in [Mac App Store](mac-ap
 | Home filesystem access | Ordinary Home | NSOpenPanel selection and persistent security-scoped bookmark | Sandbox requirement |
 | Agent credentials | Bundled helper / native file reference | Authorized Home token files / native file reference | Sandbox parent boundary |
 | Settings and upstream API keys / OAuth secrets | `config.toml` and owner-only `credentials.toml` in `~/.config/private-ai-proxy` ([Settings files](configuration.md)) | Same files, in the app container's `Config` subdirectory: the sandbox cannot write `~/.config` | Shared; never projected into Home |
-| App update | Tauri signed background updater | App Store | Channel requirement |
+| App update | Native Shell host with signed update packages | App Store | Channel requirement |
 | CLI registration | Available | Disabled | No shared-location code installation in MAS |
 | OAuth, manual key entry, account balance | Available | Available | Shared |
 | Provider billing from balance | Available | Available when the provider returns `canTopUp` and a scoped account slug | Shared external cloud-account action |
@@ -83,7 +83,7 @@ release with that changelog section as its notes.
   every package), then run `Desktop release PR` manually.
 
 The tag starts `Desktop release` (`desktop-release.yml`), which runs only for
-release tags and calls `Desktop Tauri` (`desktop-native.yml`) at the tagged
+release tags and calls `Desktop Native Shell` (`desktop-native.yml`) at the tagged
 commit. The tag must match the committed version and be contained in `main`.
 The run verifies and builds all six targets. For a stable version it also calls
 `Desktop Mac App Store` in parallel to sign, validate and upload the App Store

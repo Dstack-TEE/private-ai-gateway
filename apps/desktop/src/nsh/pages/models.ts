@@ -1,5 +1,3 @@
-// The catalog's kinds, price columns and labels, as the React renderer's
-// `lib/models.ts` defines them.
 import type { ModelKind, ModelSummary } from "../../shared/contracts";
 import { icons, type IconSource } from "../ui/icons";
 import { currency, formatCompact } from "./format";

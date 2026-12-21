@@ -41,7 +41,7 @@ const destinationDir = path.join(appRoot, "src-tauri/binaries");
 await rm(destinationDir, { recursive: true, force: true });
 await mkdir(destinationDir, { recursive: true });
 
-// Executables embedded by the Tauri shell. The helper remains a console
+// Executables bundled with the native app. The helper remains a console
 // process so credential commands work on Windows.
 const appStore = distribution() === MAC_APP_STORE_DISTRIBUTION;
 const sidecars = Object.entries(binaryPackages)

@@ -1,6 +1,3 @@
-// The Local API examples dialog of the React renderer (`local-api-examples.tsx`),
-// on NSH's native Dialog: an example per kind the catalog serves, its model,
-// and JavaScript, Python or cURL code from the renderer's own generator.
 import { computed, signal, Text, View, type JSX } from "nsh";
 import { exampleModels, localApiExample, type ExampleKind, type ExampleLanguage } from "../../shared/lib/local-api-example";
 import { state } from "../session";

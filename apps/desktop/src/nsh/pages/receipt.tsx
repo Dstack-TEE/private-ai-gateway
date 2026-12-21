@@ -1,5 +1,4 @@
-// A usage record's row and its receipt: the evidence the verifier recorded and
-// the signed receipt document, as the React renderer's `UsageProofDialog`.
+// Usage records, verification evidence and signed receipts.
 import { computed, resource, Scroll, signal, Text, token, View, type JSX } from "nsh";
 import type { RequestActivity } from "../../shared/contracts";
 import { api, state } from "../session";

@@ -1,5 +1,3 @@
-// The Usage page's date ranges and chart rows, as the React renderer's
-// `lib/usage-dates.ts` and `usage-chart.tsx` compute them, on plain `Date`s.
 import type { UsagePage } from "../../shared/contracts";
 import { formatDay } from "../../shared/lib/format";
 

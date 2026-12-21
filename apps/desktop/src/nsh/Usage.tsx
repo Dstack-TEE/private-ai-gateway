@@ -49,7 +49,7 @@ export function Usage(props: { cache: UsageCache }): JSX.Element {
   const modelFilter = () => current().model;
   const range = () => current().range;
   const pageSize = () => current().rows;
-  /** A filter change is a new history entry in the web UI, as the React web UI's `navigate` makes one. */
+  /** Each filter change creates a browser history entry. */
   const update = (next: Partial<UsageFilters>) => {
     const filters = { ...current(), ...next };
     current.set(filters);
@@ -106,7 +106,7 @@ export function Usage(props: { cache: UsageCache }): JSX.Element {
   ])];
   const modelOptions = () => [...new Set([...(modelFilter() ? [modelFilter()] : []), ...(page()?.models ?? [])])];
   const filtered = () => Boolean(agentFilter() || modelFilter() || range().preset !== DEFAULT_FILTERS.range.preset);
-  // Clearing keeps the page size, as the React web UI does.
+  // Clearing filters preserves the page size.
   const clearFilters = () => update({ agent: "", model: "", range: DEFAULT_FILTERS.range });
   const pageIndex = () => cursors().length - 1;
   const position = () => {

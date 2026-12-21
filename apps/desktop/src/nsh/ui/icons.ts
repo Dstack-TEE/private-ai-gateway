@@ -11,7 +11,6 @@ import check from "./icons/check.svg";
 import chevronDown from "./icons/chevron-down.svg";
 import chevronLeft from "./icons/chevron-left.svg";
 import chevronRight from "./icons/chevron-right.svg";
-import circleHelp from "./icons/circle-help.svg";
 import circleStop from "./icons/circle-stop.svg";
 import copy from "./icons/copy.svg";
 import database from "./icons/database.svg";
@@ -55,7 +54,6 @@ export const icons = {
   chevronDown,
   chevronLeft,
   chevronRight,
-  circleHelp,
   circleStop,
   copy,
   database,
