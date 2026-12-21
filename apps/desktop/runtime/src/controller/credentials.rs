@@ -105,16 +105,19 @@ impl DesktopRuntime {
             .account_cleanup
             .into_iter()
             .collect();
-        if records.is_empty() {
+        if records.is_empty() || !self.settings.up_to_date() {
             return Ok(());
         }
-        // Defer both activation and revocation until the two files agree.
-        // A partial save may still be rolled back to the queued old key.
-        if self.settings.files().error.is_some() || !self.settings.up_to_date() {
+        let Some(snapshot) = self.settings.cleanup_snapshot()? else {
             return Ok(());
-        }
+        };
+        // An interrupted switch may still roll back to its queued old key.
+        // Skip the affected records before allocating this batch's four slots.
+        records.retain(|(_, record)| {
+            !snapshot.target_mismatch(&record.profile_id)
+                && !(record.action == "revoke" && snapshot.withheld_key(&record.key))
+        });
         records.sort_by_key(|(_, record)| record.action != "activate");
-        let snapshot = self.settings.snapshot()?;
         let selected: Vec<&str> = snapshot
             .config
             .profiles

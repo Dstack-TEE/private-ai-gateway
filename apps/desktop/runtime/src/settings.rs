@@ -158,12 +158,26 @@ impl Snapshot {
         self.profile_key(&self.config.active_profile)
     }
 
+    pub(crate) fn target_mismatch(&self, id: &str) -> bool {
+        self.config.profiles.contains_key(id)
+            && self.credentials.profiles.contains_key(id)
+            && self.profile_key(id).is_none()
+    }
+
+    /// A queued revocation can refer to the same key under another ID.
+    pub(crate) fn withheld_key(&self, key: &str) -> bool {
+        self.credentials
+            .profiles
+            .iter()
+            .any(|(id, credential)| credential.api_key == key && self.profile_key(id).is_none())
+    }
+
     fn target_error(&self) -> Option<String> {
         let id = self
-            .credentials
+            .config
             .profiles
             .keys()
-            .find(|id| self.profile_key(id).is_none())?;
+            .find(|id| self.target_mismatch(id))?;
         Some(format!(
             "credentials.toml: Credential for profile '{id}' does not match config.toml. Restore the matching profile, re-enter the key or sign in again."
         ))
@@ -236,6 +250,15 @@ impl Settings {
 
     pub fn snapshot(&self) -> Result<Snapshot, String> {
         Ok(self.lock()?.current.clone())
+    }
+
+    /// Cleanup needs a complete view of both files, including inactive keys.
+    pub(crate) fn cleanup_snapshot(&self) -> Result<Option<Snapshot>, String> {
+        let applied = self.lock()?;
+        if applied.config_error.is_some() || applied.credentials_error.is_some() {
+            return Ok(None);
+        }
+        Ok(Some(applied.current.clone()))
     }
 
     pub fn config(&self) -> Result<Config, String> {

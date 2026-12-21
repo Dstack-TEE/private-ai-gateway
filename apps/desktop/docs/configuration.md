@@ -57,9 +57,12 @@ normalized URL, plus the account, organization and workspace IDs when present.
 If a save is interrupted or the files are synced separately, the service
 withholds a mismatched key and reports the profile in `pap settings show`.
 Restore the matching profile or save the intended endpoint and key together
-(or sign in again). Account cleanup waits until the files agree. Legacy and
-hand-written entries without a target still work by profile ID. Re-enter the
-key to bind one to its current profile.
+(or sign in again). Account cleanup for the affected profile waits until the
+files agree. If the profile is missing, the service ignores its bound key
+and continues cleanup for unrelated profiles.
+
+Legacy and hand-written entries without a target still work by profile ID.
+Re-enter the key to bind it to its current profile.
 
 Existing RedPill and Phala profiles with their previous preset URLs use the
 Rapid endpoints when loaded. The next settings write saves the new URLs.

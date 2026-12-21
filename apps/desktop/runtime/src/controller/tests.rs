@@ -2296,6 +2296,110 @@ fn rotating_a_key_refuses_to_patch_an_externally_removed_target() {
 }
 
 #[test]
+fn interrupted_switch_defers_only_affected_cleanup_before_the_batch_limit() {
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = test_runtime(&executor, directory.path());
+    let path = directory.path().join("settings/config.toml");
+    let profiles = r#"[profiles.a]
+name = "A"
+provider = "custom"
+remote-url = "https://new.invalid"
+[profiles.b]
+name = "B"
+provider = "redpill"
+remote-url = "https://rapid.api.redpill.ai"
+"#;
+    std::fs::write(&path, profiles).unwrap();
+    executor.block_on(runtime.apply_settings_files());
+    runtime.set_profile_key("a", "new-a").unwrap();
+    runtime.set_profile_key("b", "current-b").unwrap();
+    let queue = |profile: &str, action: &str, key: &str| {
+        runtime
+            .queue_retired(RetiredCredential {
+                profile_id: profile.into(),
+                action: action.into(),
+                provider: ServiceProvider::Redpill,
+                key: key.into(),
+                revoke: false,
+                extra: Default::default(),
+            })
+            .unwrap();
+    };
+    for key in ["new-a", "pending-1", "pending-2", "pending-3"] {
+        queue("a", "activate", key);
+    }
+    queue("a", "revoke", "old-a");
+    queue("b", "revoke", "new-a");
+    queue("b", "activate", "current-b");
+    queue("b", "revoke", "old-b");
+    let cleanup = || {
+        executor.block_on(runtime.cleanup_retired()).unwrap();
+        runtime.local_state.read().unwrap().account_cleanup
+    };
+
+    // Pending disk edits and unreadable settings still defer the entire queue.
+    std::fs::write(&path, "active-profile = [").unwrap();
+    assert_eq!(cleanup().len(), 8);
+    executor.block_on(runtime.apply_settings_files());
+    assert_eq!(cleanup().len(), 8);
+
+    std::fs::write(&path, profiles.replace("new.invalid", "old.invalid")).unwrap();
+    executor.block_on(runtime.apply_settings_files());
+    assert!(runtime.settings.files().error.is_some());
+    let remaining = cleanup();
+    assert_eq!(remaining.len(), 6);
+    assert!(remaining
+        .values()
+        .all(|record| record.profile_id == "a" || record.key == "new-a"));
+}
+
+#[test]
+fn crash_before_first_profile_write_leaves_a_silent_unusable_orphan() {
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = test_runtime(&executor, directory.path());
+    let profile = settings_config::Profile {
+        name: "Work".into(),
+        provider: ServiceProvider::Custom,
+        remote_url: "https://new.invalid".into(),
+        auth: ProfileAuth::ApiKey,
+        verified_at: None,
+    };
+    runtime
+        .set_profile_credential(
+            "work",
+            Some(crate::settings::ProfileCredential::bound(
+                "orphan-key".into(),
+                &profile,
+            )),
+        )
+        .unwrap();
+    drop(runtime);
+
+    let restarted = test_runtime(&executor, directory.path());
+    assert!(restarted.settings.files().error.is_none());
+    assert!(restarted.load_profile_key("work").unwrap().is_none());
+    restarted
+        .queue_retired(RetiredCredential {
+            profile_id: "other".into(),
+            action: "revoke".into(),
+            provider: ServiceProvider::Redpill,
+            key: "retired-key".into(),
+            revoke: false,
+            extra: Default::default(),
+        })
+        .unwrap();
+    executor.block_on(restarted.cleanup_retired()).unwrap();
+    assert!(restarted
+        .local_state
+        .read()
+        .unwrap()
+        .account_cleanup
+        .is_empty());
+}
+
+#[test]
 fn account_change_at_the_same_url_stops_protection_and_defers_cleanup() {
     use desktop_core::contracts::AccountBalanceTarget;
     let executor = tokio::runtime::Runtime::new().unwrap();
