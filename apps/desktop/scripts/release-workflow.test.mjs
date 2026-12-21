@@ -130,15 +130,51 @@ test("only release tags publish, after every package, in order", async () => {
   assert.equal(generated.length, 3);
 });
 
-test("only a release tag's call uploads to App Store Connect", async () => {
+test("TestFlight binds the upload to reviewed main and leaves room for the next stable build", async () => {
+  const workflow = await readWorkflow("desktop-testflight.yml");
+  assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
+  assert.deepEqual(Object.keys(workflow.jobs), ["candidate", "upload"]);
+  assert.equal(workflow.jobs.upload.uses, "./.github/workflows/desktop-mac-app-store.yml");
+  const resolve = workflow.jobs.candidate.steps.find((step) => step.id === "resolve");
+  const store = await readWorkflow("desktop-mac-app-store.yml");
+  const guard = store.jobs.package.steps.find((step) => step.name === "Check TestFlight source before delivery");
+  const dir = await mkdtemp(path.join(tmpdir(), "desktop-testflight-"));
+  try {
+    const output = path.join(dir, "output");
+    const sha = "a".repeat(40);
+    const repo = "example/repo";
+    const env = {
+      PATH: process.env.PATH, GITHUB_REPOSITORY: repo, GITHUB_RUN_NUMBER: "2", GITHUB_OUTPUT: output,
+      GITHUB_REF: "refs/heads/main", GITHUB_SHA: sha, MAIN_SHA: sha, GITHUB_EVENT_NAME: "workflow_dispatch",
+      GITHUB_WORKFLOW_REF: `${repo}/.github/workflows/desktop-testflight.yml@refs/heads/main`,
+    };
+    const release = { event: "push", conclusion: "success", head_branch: "desktop-v0.3.0-beta.1", run_number: 4 };
+    const run = (step, response, overrides = {}) => execFileSync("bash", ["-c", `gh() { echo "$RESPONSE"; }\n${step.run}`], {
+      env: { ...env, RESPONSE: response, ...overrides }, stdio: "pipe",
+    });
+    const candidate = (changes, overrides) => run(resolve, JSON.stringify({ workflow_runs: [{ ...release, ...changes }] }), overrides);
+    candidate({});
+    assert.equal(await readFile(output, "utf8"), "tag=desktop-v0.3.0-beta.1\nbuild_number=104.2\n");
+    assert.throws(() => candidate({}, { MAIN_SHA: "stale" }));
+    assert.throws(() => candidate({}, { GITHUB_REF: "refs/heads/topic" }));
+    assert.throws(() => candidate({ conclusion: "failure" }));
+    assert.throws(() => candidate({ head_branch: "desktop-v0.3.0" }));
+    run(guard, sha);
+    assert.throws(() => run(guard, "new-main"));
+    assert.throws(() => run(guard, sha, { GITHUB_WORKFLOW_REF: "other" }));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("App Store delivery requires a caller-supplied build number and successful validation", async () => {
   const appStore = await readWorkflow("desktop-mac-app-store.yml");
   const steps = appStore.jobs.package.steps;
   const validate = steps.findIndex((step) => step.run?.includes("altool --validate-app"));
   const uploads = steps.flatMap((step, index) => (step.run?.includes("asc builds upload") ? [index] : []));
   assert.notEqual(validate, -1);
   assert.equal(steps[validate].if, undefined);
-  // Only desktop-native.yml passes a build number; a manual run has none, so
-  // it validates the package but never uploads it.
+  // A direct dispatch cannot supply an upload number.
   assert.equal(uploads.length, 1);
   const upload = steps[uploads[0]];
   assert.equal(upload.if, "inputs.build_number != ''");

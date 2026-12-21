@@ -97,7 +97,7 @@ needs a fresh submission because every item in the previous completed submission
 was removed. Apple publishes the stable version after approval. See the
 [Mac App Store runbook](mac-app-store.md#submit-and-rollback) for dry runs and recovery.
 
-The App Store build's CFBundleVersion is `100 + <Desktop release run number>`.
+The stable App Store build's CFBundleVersion is `100 + <Desktop release run number>`.
 A Mac app's build number must increase with every upload, across versions, and
 is at most three integers and 18 characters
 ([TN2420](https://developer.apple.com/library/archive/technotes/tn2420/_index.html)).
@@ -315,6 +315,10 @@ lists only the commits since the last beta, so curate the notes before merging.
 2. Check the App Store path: `gh workflow run desktop-mac-app-store.yml --ref main`.
    A manual run packages, signs and validates the App Store build without
    uploading it ([Mac App Store](mac-app-store.md#build-and-signing-prerequisites)).
+   Use the separate [TestFlight candidate](mac-app-store.md#testflight-candidate)
+   workflow on the reviewed main commit for signed Mac testing. Complete the
+   [signed Mac and TestFlight gates](mac-app-store.md#signed-mac-and-testflight-gates)
+   before merging the stable release PR.
 3. Push an empty commit with the stable version in a `Release-As` footer, then
    run `Desktop release PR`, because an empty commit does not match its path
    filter:

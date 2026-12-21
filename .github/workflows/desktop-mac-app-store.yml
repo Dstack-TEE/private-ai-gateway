@@ -1,14 +1,16 @@
 name: Desktop Mac App Store
 
 on:
-  # Stable release tags call this through desktop-native.yml to package and
-  # upload. A manual run also packages, signs and validates by default, but
-  # never uploads; every other trigger only verifies.
+  # Stable tags and the separate TestFlight workflow supply upload numbers.
+  # Direct dispatches of this workflow only verify or validate.
   workflow_call:
     inputs:
       build_number:
         description: Increasing CFBundleVersion
         required: true
+        type: string
+      testflight_tag:
+        description: Latest desktop beta tag for a pre-release TestFlight upload
         type: string
     outputs:
       version:
@@ -197,6 +199,7 @@ jobs:
         working-directory: apps/desktop
         env:
           UPLOAD: ${{ inputs.build_number != '' }}
+          TESTFLIGHT_TAG: ${{ inputs.testflight_tag }}
         run: node scripts/release-request.mjs app-store
       - name: Import App Store signing material
         shell: bash
@@ -311,6 +314,18 @@ jobs:
           set -euo pipefail
           cd "$APPLE_API_KEY_ROOT"
           xcrun altool --validate-app --type macos --file "$APPLE_APP_STORE_PACKAGE" --apiKey "$APPLE_API_KEY" --apiIssuer "$APPLE_API_ISSUER"
+      - name: Check TestFlight source before delivery
+        if: inputs.testflight_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ||
+                "$GITHUB_WORKFLOW_REF" != "$GITHUB_REPOSITORY/.github/workflows/desktop-testflight.yml@refs/heads/main" ||
+                "$GITHUB_SHA" != "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" ]]; then
+            echo 'TestFlight delivery requires a current main dispatch from Desktop TestFlight.' >&2
+            exit 1
+          fi
       - name: Upload to App Store Connect
         id: upload
         if: inputs.build_number != ''

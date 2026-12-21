@@ -15,6 +15,7 @@ on:
       - '.github/workflows/desktop-native.yml'
       - '.github/workflows/desktop-package.yml'
       - '.github/workflows/desktop-release.yml'
+      - '.github/workflows/desktop-testflight.yml'
       - '.github/workflows/desktop-mac-app-store.yml'
       - '.github/workflows/desktop-mac-app-store-review.yml'
       - '.github/workflows/desktop-update-feed.yml'
