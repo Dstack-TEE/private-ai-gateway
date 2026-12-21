@@ -684,17 +684,19 @@ impl UpstreamConfigManager {
                     forwarded_body_hash: digest::sha256_hex(b""),
                     required: true,
                 };
-                let event = verifier.verify(request.clone()).await;
-                if event.result != VerificationResult::Verified {
+                let Some(event) = verifier
+                    .cached(&request)
+                    .filter(|event| event.result == VerificationResult::Verified)
+                else {
                     results.push(UpstreamSessionRefreshResult {
                         upstream_name: cfg.name.clone(),
                         model_id,
                         result: "failed".to_string(),
                         refreshed_nonces: 0,
-                        reason: event.diagnostic,
+                        reason: Some("no current verification".to_string()),
                     });
                     continue;
-                }
+                };
                 match backend
                     .refresh_verified_sessions_for_model(&model_id, &event)
                     .await
