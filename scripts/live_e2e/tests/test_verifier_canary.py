@@ -9,6 +9,27 @@ from scripts import verifier_canary as canary
 
 
 class CanaryTests(unittest.TestCase):
+    def test_router_expectations_are_provider_specific(self):
+        reply = {"result": "verified"}
+        self.assertEqual(canary.classify("near-ai", reply), "verified")
+        self.assertEqual(canary.classify("tinfoil", reply), "degraded")
+
+    def test_missing_or_changed_router_facts_fail_without_retry(self):
+        for claims in (
+            {"router_gpus": 0},
+            {"router_debug": False},
+            {"router_gpus": 1, "router_debug": False},
+            {"router_gpus": 0, "router_debug": True},
+            {"router_gpus": False, "router_debug": False},
+            {"router_gpus": 0, "router_debug": 0},
+        ):
+            reply = {"result": "verified", "provider_claims": claims}
+            with self.subTest(claims=claims), patch.object(
+                subprocess, "check_output", return_value=json.dumps(reply)
+            ) as bridge:
+                self.assertEqual(canary.verify("tinfoil")[0], "degraded")
+                bridge.assert_called_once()
+
     def test_rejections_stop_immediately(self):
         for reply in (
             {"result": "failed", "reason": "invalid signature"},
@@ -30,7 +51,10 @@ class CanaryTests(unittest.TestCase):
             "failure": "evidence_unavailable",
             "reason": "Server error '503 Service Unavailable'",
         })
-        success = json.dumps({"result": "verified", "provider_claims": {"release_tag": "v1"}})
+        success = json.dumps({
+            "result": "verified",
+            "provider_claims": {"release_tag": "v1", "router_gpus": 0, "router_debug": False},
+        })
         with patch.object(subprocess, "check_output", side_effect=[timeout, transient, success]):
             self.assertEqual(canary.verify("tinfoil"), ("verified", "v1"))
         unavailable = json.dumps({"result": "failed", "failure": "evidence_unavailable"})
@@ -58,6 +82,6 @@ class CanaryTests(unittest.TestCase):
                     issues.clear()
 
         with patch.object(canary, "gh", gh):
-            for verdict in ("failed", "network_error", "verified", "verified"):
+            for verdict in ("degraded", "degraded", "verified", "verified"):
                 canary.reconcile({"near-ai": "verified", "tinfoil": verdict}, "https://example.org/run")
         self.assertEqual(events, ["create", "comment", "close"])

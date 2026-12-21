@@ -15,14 +15,26 @@ PROVIDERS = {
     "tinfoil": {"url_origin": "https://inference.tinfoil.sh"},
     "near-ai": {"url_origin": "https://cloud-api.near.ai", "model_id": "Qwen/Qwen3.8-27B"},
 }
+EXPECTED_CLAIMS = {
+    "tinfoil": {"router_gpus": 0, "router_debug": False},
+}
 
 
-def classify(reply: dict) -> str:
+def classify(provider: str, reply: dict) -> str:
     if not isinstance(reply, dict) or reply.get("result") not in ("verified", "failed"):
         return "bridge_error"
     failure = reply.get("failure")
     if reply["result"] == "verified":
-        return "bridge_error" if failure else "verified"
+        if failure:
+            return "bridge_error"
+        claims = reply.get("provider_claims")
+        for name, expected in EXPECTED_CLAIMS.get(provider, {}).items():
+            actual = claims.get(name) if isinstance(claims, dict) else None
+            # JSON false and 0 compare equal in Python but have distinct meanings here.
+            if type(actual) is not type(expected) or actual != expected:
+                print(f"{provider}: degraded: expected {name}={expected!r}, got {actual!r:.100}")
+                return "degraded"
+        return "verified"
     if failure in (
         "evidence_unavailable", "provenance_not_accepted", "no_channel_binding",
         "evidence_invalid", "binding_mismatch", "verifier_misconfigured",
@@ -48,10 +60,10 @@ def verify(provider: str) -> tuple[str, str]:
         except (subprocess.CalledProcessError, json.JSONDecodeError) as exc:
             print(f"{provider}: {exc}")
             return "bridge_error", "—"
-        verdict = classify(reply)
+        verdict = classify(provider, reply)
         if verdict == "bridge_error":
             return verdict, "—"
-        if verdict != "verified":
+        if verdict not in ("verified", "degraded"):
             print(f"{provider}: {verdict}: {str(reply.get('reason', ''))[:500]!r}")
         if verdict != "evidence_unavailable":
             claims = reply.get("provider_claims")

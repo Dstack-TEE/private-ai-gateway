@@ -11,6 +11,9 @@ on:
       - 'scripts/provider_verifier/**'
       - 'scripts/confidential_verifier/**'
       - scripts/private_ai_provider_verifier.py
+      - scripts/dstack_os_image.py
+      - scripts/verifier_dcap.py
+      - scripts/verifier_http.py
       - scripts/verifier_canary.py
       - scripts/live_e2e/tests/test_verifier_canary.py
       - .github/workflows/verifier-canary.yml

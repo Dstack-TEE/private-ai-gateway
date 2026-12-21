@@ -14,8 +14,9 @@ The **Verifier canary** checks public Tinfoil router and NEAR AI attestations
 daily, on manual dispatch, and on relevant PRs and pushes to main. Only
 scheduled runs open a tracking issue per failing provider and add one comment
 per day while the failure persists. Check the linked run for a verification
-rejection or exhausted retries. The next successful scheduled check comments
-and closes the issue.
+rejection or exhausted retries. A `degraded` Tinfoil verdict means the bridge
+verified the router but could not confirm both zero GPUs and disabled debug
+mode. The next successful scheduled check comments and closes the issue.
 
 To silence one provider, record the reason in its tracking issue and open a PR
 removing its entry from `PROVIDERS` in `scripts/verifier_canary.py`. Close the
