@@ -1132,7 +1132,7 @@ async fn forward(
         .retry_after(Some(1))
         .response(surface);
     };
-    let mut event = ProxyEvent {
+    let event = ProxyEvent {
         usage_epoch: state.usage_epoch(),
         generation,
         request_id,
@@ -1155,23 +1155,25 @@ async fn forward(
         model: event.model.clone(),
         at: event.at,
     };
+    // The client can disconnect while we await response headers, too.
+    let mut report = UsageReport {
+        event,
+        permit: Some(usage),
+        capture: None,
+    };
     let upstream = match call_verified(service, request, Some(context), &delivery).await {
         Ok(response) => response,
-        Err(rejection) => return reject_forwarded(usage, event, surface, rejection),
+        Err(rejection) => return report.reject(surface, rejection),
     };
+    report.event.status = upstream.status().as_u16();
     if let Some(refusal) = upstream.extensions().get::<VerifierRefusal>().copied() {
-        event.left_device = refusal != VerifierRefusal::NotSent;
-        return reject_forwarded(
-            usage,
-            event,
-            surface,
-            verifier_rejection(upstream, refusal).await,
-        );
+        report.event.left_device = refusal != VerifierRefusal::NotSent;
+        return report.reject(surface, verifier_rejection(upstream, refusal).await);
     }
     if upstream.status() == StatusCode::UNAUTHORIZED {
-        return reject_forwarded(usage, event, surface, service_key_rejection(upstream).await);
+        return report.reject(surface, service_key_rejection(upstream).await);
     }
-    event.status = upstream.status().as_u16();
+    let event = &mut report.event;
     event.streamed = upstream
         .headers()
         .get(header::CONTENT_TYPE)
@@ -1191,10 +1193,7 @@ async fn forward(
             builder = builder.header(name.as_str(), value.as_bytes());
         }
     }
-    let report = UsageReport {
-        capture: Some((UsageCapture::new(event.streamed, surface), usage)),
-        event,
-    };
+    report.capture = Some(UsageCapture::new(event.streamed, surface));
     let body = deliver_body(upstream.into_body(), delivery, Some(report));
     builder.body(body).unwrap_or_else(|_| {
         error_response(
@@ -1278,7 +1277,7 @@ fn deliver_body(upstream: Body, delivery: CancellationToken, report: Option<Usag
             let Some(chunk) = chunk else { break; };
             match chunk {
                 Ok(bytes) => {
-                    if let Some((capture, _)) = report.as_mut().and_then(|report| report.capture.as_mut()) {
+                    if let Some(capture) = report.as_mut().and_then(|report| report.capture.as_mut()) {
                         capture.push(&bytes);
                     }
                     yield Ok::<Bytes, std::io::Error>(bytes);
@@ -1375,18 +1374,6 @@ fn reject(
         at: now_secs(),
         ..ProxyEvent::default()
     });
-    rejection.response(surface)
-}
-
-fn reject_forwarded(
-    usage: mpsc::OwnedPermit<ProxyEvent>,
-    mut event: ProxyEvent,
-    surface: Surface,
-    rejection: Rejection,
-) -> Response {
-    event.status = rejection.status.as_u16();
-    event.detail.clone_from(&rejection.message);
-    usage.send(event);
     rejection.response(surface)
 }
 

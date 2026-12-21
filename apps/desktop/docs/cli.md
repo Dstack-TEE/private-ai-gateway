@@ -921,7 +921,9 @@ transcription models), capabilities, and every price that applies.
 protected share of forwarded requests), then shows each record's id, local
 time, agent (`Local API` for the Local API's own key), model (or path), usage,
 reported cost and result (as the app shows it, such as `Protected`, `Cancelled`
-or `Upstream failed`). Usage is billed images, audio duration, or speech
+or `Upstream failed`). When a client cancels before a response arrives,
+the record has status 0 because no HTTP status was received. Delivery to the
+service is unconfirmed. Usage is billed images, audio duration, or speech
 characters of a media request, then its token count. `usage show <id>` prints
 the receipt dialog: verdict, request, outcome, network, usage, cost, receipt
 ID, notes and verification details. `status` adds a `Media` line to the

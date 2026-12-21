@@ -2,7 +2,7 @@
 import { computed, resource, Scroll, signal, Text, token, View, type JSX } from "nsh";
 import type { RequestActivity } from "../../shared/contracts";
 import { api, state } from "../session";
-import { agentName, currency, formatAudioDuration, formatDay, formatMoney, formatTimestamp, hasMediaUsage, isStreamCancelled, outcomeOf, usageParts, usageTokens } from "./format";
+import { agentName, currency, formatAudioDuration, formatDay, formatMoney, formatTimestamp, hasMediaUsage, isRequestCancelled, outcomeOf, usageParts, usageTokens } from "./format";
 import { AgentMark, Detail, Icon, IconButton, icons, ModelMark, Sheet, StateLabel, TONE_TEXT, toneColor, Value, PressTarget } from "../ui";
 import { dayKey } from "./usage-data";
 import { displayName } from "./models";
@@ -144,10 +144,10 @@ function ReceiptSheet(props: { listed: RequestActivity; onClose: () => void }): 
 }
 
 function verdict(activity: RequestActivity) {
-  const cancelled = isStreamCancelled(activity);
+  const cancelled = isRequestCancelled(activity);
   const receiptVerified = activity.leftDevice && activity.verified === true && Boolean(activity.receiptId);
   const tone = cancelled ? "neutral" : receiptVerified ? "success" : activity.leftDevice && activity.verified === false ? "danger" : "neutral";
-  const title = cancelled ? "Response stream cancelled" : !activity.leftDevice ? "Request kept on this device" : receiptVerified ? "Signed receipt verified" : activity.verified === false ? "Receipt verification failed" : "No verified receipt";
+  const title = cancelled ? (activity.status ? "Response stream cancelled" : "Request cancelled") : !activity.leftDevice ? "Request kept on this device" : receiptVerified ? "Signed receipt verified" : activity.verified === false ? "Receipt verification failed" : "No verified receipt";
   const detail = cancelled ? activity.detail
     : !activity.leftDevice ? "Nothing was sent to the provider. No remote receipt is needed."
     : activity.verified === false ? "Receipt audit failed. Content may already have reached the client and cannot be retracted. See the recorded reason below."
@@ -161,8 +161,8 @@ function Evidence(props: { activity: RequestActivity }): JSX.Element {
   const a = () => props.activity;
   const result = computed(() => verdict(a()));
   const outcome = () => outcomeOf(a());
-  const failed = () => a().leftDevice && (a().status < 200 || a().status >= 300);
-  const deliveryUnconfirmed = () => a().leftDevice && a().verified !== false && !a().receiptId && (a().status === 502 || a().status === 504);
+  const failed = () => a().leftDevice && a().status !== 0 && (a().status < 200 || a().status >= 300);
+  const deliveryUnconfirmed = () => a().leftDevice && a().verified !== false && !a().receiptId && [0, 502, 504].includes(a().status);
   const notes = () => [
     a().streamed ? "Streamed response." : undefined,
     a().localPolicyApplied ? "The verifier applied its routing policy before sending; the receipt binds those bytes." : undefined,
@@ -218,7 +218,7 @@ function Evidence(props: { activity: RequestActivity }): JSX.Element {
         <If when={a().receiptId}><Detail term="Receipt ID"><Value mono text={a().receiptId ?? ""} /></Detail></If>
         <If when={notes()}><Detail term="Notes"><Value text={notes()} /></Detail></If>
       </View>
-      <If when={!isStreamCancelled(a()) && a().detail}>
+      <If when={!isRequestCancelled(a()) && a().detail}>
         <If when={detailIsPlain()} else={<Note title="Verification details" text={a().detail} />}>
           <Text class="select-text text-sm text-foreground">{a().detail}</Text>
         </If>

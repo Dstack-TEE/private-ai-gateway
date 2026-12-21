@@ -1516,6 +1516,39 @@ async fn verifier_failure(service: Arc<dyn VerifiedService>) -> (Response, Proxy
 }
 
 #[tokio::test]
+async fn cancellation_while_waiting_for_headers_records_one_unconfirmed_request() {
+    let (state, mut events) = state();
+    let headers = HeaderMap::new();
+    let mut request = Box::pin(forward(
+        state.clone(),
+        Arc::new(HangingService),
+        7,
+        "test-session",
+        "test-key",
+        "codex",
+        Surface::Responses,
+        "/v1/responses",
+        PathAndQuery::from_static("/v1/responses"),
+        &headers,
+        Bytes::new(),
+        None,
+        CancellationToken::new(),
+    ));
+    assert!(futures_util::poll!(&mut request).is_pending());
+    drop(request);
+    let event = events.try_recv().unwrap();
+    assert_eq!(
+        event.response_interruption,
+        Some(ResponseInterruption::ClientCancelled)
+    );
+    assert_eq!(event.status, 0);
+    assert!(event.left_device);
+    assert!(event.receipt_id.is_none());
+    assert!(events.try_recv().is_err());
+    assert_eq!(events.capacity(), events.max_capacity());
+}
+
+#[tokio::test]
 async fn busy_usage_queue_refuses_before_calling_the_verifier() {
     let (sender, mut events) = mpsc::channel(2);
     sender.try_send(ProxyEvent::default()).unwrap();

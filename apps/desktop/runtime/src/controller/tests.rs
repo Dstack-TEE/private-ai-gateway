@@ -88,7 +88,7 @@ fn test_runtime_with(
     directory: &std::path::Path,
     launcher: Arc<dyn VerifierLauncher>,
 ) -> Arc<DesktopRuntime> {
-    let (events, _) = tokio::sync::mpsc::channel(8);
+    let (events, receiver) = tokio::sync::mpsc::channel(8);
     let proxy = ProxyState::new(events, std::time::Duration::ZERO).unwrap();
     let usage = Arc::new(UsageStore::memory().unwrap());
     let manager = Arc::new(SessionManager::new(
@@ -99,6 +99,7 @@ fn test_runtime_with(
         AppState::default(),
     ));
     Arc::new(DesktopRuntime {
+        usage_writer: UsageWriter::start(executor.handle(), &manager, receiver),
         manager,
         proxy,
         usage,
@@ -665,14 +666,39 @@ fn update_restart_preserves_only_an_active_protection_session() {
             });
         }
 
-        executor
-            .block_on(runtime.shutdown(
-                mode,
-                true,
-                Instant::now() + crate::server::LOCAL_API_DRAIN_BUDGET,
-            ))
+        executor.block_on(async {
+            let sender = runtime.proxy.event_sender();
+            let final_usage = sender.clone().try_reserve_owned().unwrap();
+            let deadline = Instant::now() + crate::server::LOCAL_API_DRAIN_BUDGET;
+            // An audit can finish after the listener and the verifier have stopped.
+            let finish = async {
+                sender.closed().await;
+                final_usage.send(ProxyEvent {
+                    request_id: "in-flight".into(),
+                    session_id: "update-session".into(),
+                    path: "/v1/responses".into(),
+                    input_tokens: Some(31),
+                    ..ProxyEvent::default()
+                });
+            };
+            let (result, ()) = tokio::time::timeout_at(deadline, async {
+                tokio::join!(runtime.shutdown(mode, true, deadline), finish)
+            })
+            .await
             .unwrap();
-
+            result.unwrap();
+        });
+        let resumed = SessionManager::new(
+            runtime.proxy.clone(),
+            runtime.usage.clone(),
+            Arc::new(NoVerifier),
+            executor.handle().clone(),
+            AppState::default(),
+        );
+        assert_eq!(
+            resumed.snapshot().session_usage.input_tokens,
+            if preserved { 31 } else { 0 }
+        );
         let state = runtime.state();
         assert_eq!(state.status, VerificationStatus::Stopped);
         assert_eq!(state.reconnecting, preserved);
@@ -846,6 +872,9 @@ fn assert_local_api_drain(finish_in_time: bool, stop_endpoint: bool) {
             return;
         }
 
+        // An outstanding audit must not extend the deadline on a forced drain.
+        let _stalled_audit =
+            (!finish_in_time).then(|| runtime.proxy.event_sender().try_reserve_owned().unwrap());
         let budget = crate::server::LOCAL_API_DRAIN_BUDGET;
         let deadline = Instant::now() + budget;
         let worker = runtime.clone();

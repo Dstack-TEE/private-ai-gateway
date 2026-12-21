@@ -184,8 +184,13 @@ the Local API responds with a retryable 503 before contacting the service.
 The backend commits up to 32 ready events together on a blocking worker.
 Each write merges the receipt and usage in one row. The old and returned rows
 update the running totals by difference, including corrections outside the
-activity preview. A resumed session rebuilds its totals from SQLite. Clearing
-history advances a separate usage epoch so late results cannot recreate records.
+activity preview. After a stop or profile switch, late events still count toward
+their original session in SQLite. Only the current verifier updates the live
+preview. Graceful shutdown closes the queue and waits for reserved slots and
+pending writes within the Local API drain deadline. An interrupted audit may
+leave a request without a verdict. A resumed session rebuilds its totals from
+SQLite. Clearing history advances a separate usage epoch so late results
+cannot recreate records.
 On disk, a read-only WAL connection serves pages and streams exports while
 recording continues.
 

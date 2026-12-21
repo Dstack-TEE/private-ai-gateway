@@ -105,6 +105,14 @@ impl UsageStore {
             .ok_or("The usage database path has no parent")?;
         private_fs::create_private_dir(parent)
             .map_err(|error| format!("Cannot create the app data directory: {error}"))?;
+        // SQLite NOFOLLOW rejects symlinks in *any* component, including
+        // macOS /var. Resolve the directory only, never the database itself.
+        #[cfg(unix)]
+        let path = parent
+            .join(".")
+            .canonicalize()
+            .map_err(|error| format!("Cannot resolve the app data directory: {error}"))?
+            .join(path.file_name().ok_or("Missing usage database filename")?);
         match fs::symlink_metadata(&path) {
             Ok(meta) if meta.file_type().is_symlink() => {
                 return Err("Refusing to open a symlink as the usage database".to_string());
@@ -117,8 +125,11 @@ impl UsageStore {
             Err(error) => return Err(format!("Cannot inspect the usage database: {error}")),
         }
         let mut store = Self::new(
-            Connection::open(&path)
-                .map_err(|error| format!("Cannot open the usage database: {error}"))?,
+            Connection::open_with_flags(
+                &path,
+                OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+            )
+            .map_err(|error| format!("Cannot open the usage database: {error}"))?,
         )?;
         secure_file(&path)?;
         // WAL readers can hold a consistent snapshot without blocking the writer.
@@ -753,8 +764,12 @@ fn db_error(error: rusqlite::Error) -> String {
 
 #[cfg(unix)]
 fn secure_file(path: &Path) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .and_then(|file| file.set_permissions(fs::Permissions::from_mode(0o600)))
         .map_err(|error| format!("Cannot secure the usage database: {error}"))
 }
 
@@ -998,6 +1013,20 @@ mod tests {
             })
             .unwrap();
         assert_eq!(second.items[0].id, "older");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn usage_accepts_a_linked_parent_but_refuses_a_linked_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(dir.path(), &alias).unwrap();
+        let path = alias.join("usage.sqlite3");
+        let store = UsageStore::open(path.clone()).unwrap();
+        assert!(store.reader.is_some());
+        let link = alias.join("linked.sqlite3");
+        std::os::unix::fs::symlink(path, &link).unwrap();
+        assert!(UsageStore::open(link).is_err());
     }
 
     #[test]

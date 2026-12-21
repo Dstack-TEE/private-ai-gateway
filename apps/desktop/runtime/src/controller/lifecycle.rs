@@ -244,6 +244,7 @@ impl DesktopRuntime {
         let drained = self.endpoint.drain(local_api_deadline).await;
         tracing::info!("Shutdown: stopping protection");
         let stopped = self.stop_verifier(preserve_session, false);
+        self.usage_writer.drain(local_api_deadline).await;
         self.web_ui.stop().await;
         // After the listener closes, a teardown error cannot refuse shutdown.
         let result = restored.and(drained).and(stopped.map(|_| ()));

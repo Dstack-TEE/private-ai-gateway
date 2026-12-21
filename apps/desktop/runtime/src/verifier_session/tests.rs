@@ -1238,50 +1238,60 @@ fn record(manager: &SessionManager, event: ProxyEvent) {
 }
 
 #[tokio::test]
-async fn stale_verifier_generation_cannot_record_activity() {
-    let (events, _) = tokio::sync::mpsc::channel(8);
-    let proxy = ProxyState::new(events, std::time::Duration::ZERO).unwrap();
+async fn late_usage_after_stop_counts_for_its_session_without_reopening_activity() {
+    let (sender, _) = tokio::sync::mpsc::channel(8);
+    let proxy = ProxyState::new(sender, Duration::ZERO).unwrap();
     let manager = SessionManager::new(
-        proxy,
+        proxy.clone(),
         Arc::new(UsageStore::memory().unwrap()),
         Arc::new(WaitingSidecar),
         Handle::current(),
-        AppState::default(),
-    );
-    manager.lock().unwrap().generation = 2;
-
-    record(
-        &manager,
-        ProxyEvent {
-            usage_epoch: 0,
-            generation: 1,
-            request_id: "stale-request".to_string(),
-            session_id: "stale-session".to_string(),
-            agent: Some("codex".to_string()),
-            method: "POST".to_string(),
-            path: "/v1/responses".to_string(),
-            model: Some("test-model".to_string()),
-            status: 200,
-            streamed: true,
-            receipt_id: Some("stale-receipt".to_string()),
-            verified: Some(false),
-            detail: "late verdict".to_string(),
-            at: 1,
-            local_policy_applied: Some(true),
-            rewritten: Some(false),
-            left_device: true,
-            ..ProxyEvent::default()
+        AppState {
+            session_id: Some("active".into()),
+            ..AppState::default()
         },
     );
-
-    assert!(manager.snapshot().activity.is_empty());
+    let late = ProxyEvent {
+        generation: proxy.session().generation,
+        session_id: "active".into(),
+        request_id: "late".into(),
+        path: "/v1/responses".into(),
+        status: 200,
+        input_tokens: Some(31),
+        receipt: Some("{}".into()),
+        verified: Some(true),
+        left_device: true,
+        ..ProxyEvent::default()
+    };
+    manager.stop().unwrap();
+    let current = ProxyEvent {
+        generation: proxy.session().generation,
+        request_id: "current".into(),
+        ..late.clone()
+    };
+    let previous = ProxyEvent {
+        session_id: "previous".into(),
+        request_id: "previous".into(),
+        ..late.clone()
+    };
+    manager
+        .record_proxy_events(vec![late, current, previous])
+        .unwrap();
+    let state = manager.snapshot();
+    assert_eq!(state.activity.len(), 1);
+    assert_eq!(state.activity[0].id, "current");
+    assert_eq!(state.session_usage.input_tokens, 62);
+    assert_eq!(
+        manager.usage.receipt("late").unwrap(),
+        Some(Some("{}".into()))
+    );
     assert_eq!(
         manager
             .usage
-            .session_summary("stale-session")
+            .session_summary("previous")
             .unwrap()
-            .requests,
-        0
+            .input_tokens,
+        31
     );
 }
 

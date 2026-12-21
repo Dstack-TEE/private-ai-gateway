@@ -717,35 +717,52 @@ impl SessionManager {
             .usage_writer
             .lock()
             .map_err(|_| "Usage writer unavailable")?;
-        let generation = self.lock()?.generation;
+        // Stop or a profile switch can retire the verifier before its last
+        // response finishes. Only a successful clear retires the stored history.
         let epoch = self.proxy.usage_epoch();
-        let items: Vec<_> = events
+        let mut events = events
             .into_iter()
-            .filter(|event| {
-                event.generation == generation
-                    && event.usage_epoch == epoch
-                    && event.path != "/v1/models"
-            })
-            .map(activity_record)
-            .collect();
-        if items.is_empty() {
-            return Ok(());
+            .filter(|event| event.usage_epoch == epoch && event.path != "/v1/models")
+            .peekable();
+        while let Some(first) = events.next() {
+            let generation = first.generation;
+            let mut items = vec![activity_record(first)];
+            while let Some(event) = events.next_if(|event| event.generation == generation) {
+                items.push(activity_record(event));
+            }
+            self.record_generation(generation, &items)?;
         }
-        let changes = match self.usage.record(&items) {
+        Ok(())
+    }
+
+    fn record_generation(
+        &self,
+        generation: u64,
+        items: &[(RequestActivity, Option<String>)],
+    ) -> Result<(), String> {
+        let changes = match self.usage.record(items) {
             Ok(changes) => changes,
-            // A malformed row must not discard the rest of a rolled-back batch.
-            Err(_) if items.len() > 1 => {
+            // Isolate malformed records and report a batch failure only once.
+            Err(error) if items.len() > 1 => {
                 let mut saved = Vec::new();
-                for item in &items {
-                    match self.usage.record(std::slice::from_ref(item)) {
-                        Ok(changes) => saved.extend(changes),
-                        Err(error) => self.report_error(error),
+                for item in items {
+                    if let Ok(changes) = self.usage.record(std::slice::from_ref(item)) {
+                        saved.extend(changes);
                     }
+                }
+                if saved.len() < items.len() {
+                    self.report_error(error);
                 }
                 saved
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                self.report_error(error);
+                return Ok(());
+            }
         };
+        if changes.is_empty() {
+            return Ok(());
+        }
         let mut runtime = self.lock()?;
         let current = generation == runtime.generation;
         let state = &mut runtime.state;
