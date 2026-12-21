@@ -54,7 +54,7 @@ the live check.
   signature timestamp. [Certificates](https://github.com/tinfoilsh/tinfoil-python/blob/v0.16.1/src/tinfoil/verifier/_sigstore/certificate.py),
   [registry keys](https://github.com/tinfoilsh/tinfoil-python/blob/v0.16.1/src/tinfoil/verifier/_sigstore/keyed.py).
 - SDK-pinned TLS connections require TLS 1.3 and, on Python 3.15+, hybrid
-  post-quantum groups. The attestation fetch uses the SDK's ordinary HTTPS
+  post-quantum groups. The public fetch hook uses the bridge's bounded HTTPS
   transport. Rust enforces the verified SPKI on gateway forwarding.
   [SDK transport](https://github.com/tinfoilsh/tinfoil-python/blob/v0.16.1/README.md).
 

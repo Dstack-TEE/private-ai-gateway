@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlparse
 
-from .accepted_releases import GITHUB_ACTIONS_ISSUER, fetch as fetch_https
+from .accepted_releases import GITHUB_ACTIONS_ISSUER, fetch as fetch_https, trust_root_verifier
 from .common import emit, failed, json_evidence_bundle, provider_options, verifier_id_for
 
 _DEBUG_FLAG = re.compile(r"--?debug(=.*)?")
@@ -58,7 +58,7 @@ def _release_facts(document: bytes, facts: Any) -> dict[str, Any]:
     import yaml
     from cryptography import x509
     from sigstore.models import Bundle
-    from sigstore.verify import Verifier, policy
+    from sigstore.verify import policy
 
     if facts.config_repo != _ROUTER or not facts.code_tag or not facts.code_digest:
         raise ValueError("expected a tagged router release")
@@ -81,9 +81,7 @@ def _release_facts(document: bytes, facts: Any) -> dict[str, Any]:
         policy.OIDCSourceRepositoryURI(repo),
         policy.OIDCSourceRepositoryRef(ref),
     ])
-    # The document includes the Rekor inclusion proof. Use the installed trust
-    # root so a secondary network fetch cannot block router verification.
-    media_type, payload = Verifier.production(offline=True).verify_dsse(bundle, wanted)
+    media_type, payload = trust_root_verifier().verify_dsse(bundle, wanted)
     if media_type != "application/vnd.in-toto+json":
         raise ValueError("unexpected release payload type")
     statement = json.loads(payload)
@@ -234,13 +232,15 @@ async def verify_tinfoil(request: dict[str, Any]) -> None:
         return
 
     router_facts = {}
+    warning = None
     try:
         if config is None:
             router_facts = await asyncio.to_thread(_release_facts, document, facts)
         else:
             router_facts = router_config_facts(document, identity["config_digest"], spki)
     except Exception as exc:  # Optional facts fail closed even on Sigstore or YAML errors.
-        print(f"Tinfoil router config facts unavailable: {exc}", file=sys.stderr)
+        warning = f"Tinfoil router config facts unavailable: {exc}"
+        print(warning, file=sys.stderr)
 
     deadline = facts.freshness_expires_at
     if deadline is None or deadline <= datetime.now(timezone.utc):
@@ -249,6 +249,7 @@ async def verify_tinfoil(request: dict[str, Any]) -> None:
     emit(
         {
             "result": "verified",
+            **({"warning": warning} if warning else {}),
             "verifier_id": verifier_id_for(provider),
             "attested_scope": "router",
             "freshness_expires_at": int(deadline.timestamp()),

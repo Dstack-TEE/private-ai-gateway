@@ -41,9 +41,10 @@ uses the bridge's bounded HTTPS fetcher to retain the exact document verified
 by the SDK. It accepts up to 32 MiB with a 30-second request timeout.
 
 For v2 releases the bridge independently verifies the `code` collateral's
-Sigstore DSSE bundle offline against the local production trust root. Sigstore
-needs writable user cache and data directories to initialize its local TUF
-files, even in offline mode. Verification requires Rekor inclusion, the router's GitHub Actions workflow URI on a
+Sigstore DSSE bundle. It first asks Sigstore to refresh the production trust
+root, then falls back to the cached or packaged root if refresh fails. Sigstore
+needs writable user cache and data directories for its local TUF files.
+Verification requires Rekor inclusion, the router's GitHub Actions workflow URI on a
 GitHub-hosted runner, the exact verified tag ref and the verified release
 SHA-256 subject. The signed multiplatform predicate must match the verified
 SNP launch register or both TDX RTMR1 and RTMR2. The decoded YAML must hash
@@ -61,7 +62,9 @@ config digest. It reads these [JSON fields](https://github.com/tinfoilsh/tinfoil
 
 A reference-only entry, failed binding check or unreadable config leaves both
 facts absent. A missing or unverifiable release bundle has the same effect.
-`no_unattested_accelerators` stays unknown. The bridge makes no secondary fetch.
+`no_unattested_accelerators` stays unknown. If Sigstore cannot load a trust
+root, the gateway logs a warning and the bridge omits both facts. The bundle and config
+come from the attestation document itself.
 
 ## Release pins
 
@@ -139,7 +142,7 @@ AMD signature covers the whole report:
 - The gateway delegates the hardware, TCB, and source-provenance checks to
   [Tinfoil SDK 0.16.1](https://github.com/tinfoilsh/tinfoil-python/tree/v0.16.1), pinned in `pyproject.toml` and `uv.lock`.
 - The default path proves the confidential router channel. Per-model TEE coverage, including the model enclaves' GPU attestation, depends on the verified router's own model-enclave policy and is not independently recorded by this gateway.
-- Verification needs egress to the router attestation endpoint. The SDK verifies bundled collateral offline.
+- Verification needs egress to the router attestation endpoint. Refreshing the trust root for v2 router facts also uses Sigstore TUF endpoints.
 - The adapter does not establish model-weight provenance in the ACI session claims.
 
 ## Reproduce

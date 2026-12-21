@@ -8,8 +8,9 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import call, patch
 
+from sigstore.verify import Verifier
 from tinfoil import AttestationError, ConfigurationError, NetworkError
 from tinfoil.verifier import (
     ConfigVerification,
@@ -83,17 +84,38 @@ class TinfoilVerifierTests(unittest.IsolatedAsyncioTestCase):
             code_measurement=ExpectedSEVSNP(launch),
             enclave_measurement=SEVSNP(launch),
         )
-        result = await run_verifier(release, raw=raw)
+        local = Verifier.production(offline=True)
+        with patch.object(Verifier, "production", return_value=local) as production:
+            result = await run_verifier(release, raw=raw)
+        production.assert_called_once_with(offline=False)
+        self.assertNotIn("warning", result)
         self.assertEqual(result["provider_claims"]["router_gpus"], 0)
         self.assertIs(result["provider_claims"]["router_debug"], False)
         self.assertEqual(result["freshness_expires_at"], int(release.freshness_expires_at.timestamp()))
+        with patch.object(Verifier, "production", side_effect=[OSError("offline"), local]) as production:
+            fallback = await run_verifier(release, raw=raw)
+        self.assertEqual(production.call_args_list, [call(offline=False), call(offline=True)])
+        self.assertEqual(fallback["provider_claims"], result["provider_claims"])
+
+        warning = io.StringIO()
+        with (
+            patch.object(Verifier, "production", side_effect=OSError("no trust root")),
+            contextlib.redirect_stderr(warning),
+        ):
+            unavailable = await run_verifier(release, raw=raw)
+        self.assertEqual(unavailable["result"], "verified")
+        self.assertNotIn("router_gpus", unavailable["provider_claims"])
+        self.assertNotIn("router_debug", unavailable["provider_claims"])
+        self.assertIn("router config facts unavailable: no trust root", unavailable["warning"])
+        self.assertIn(unavailable["warning"], warning.getvalue())
+
         for change in (
             {"code_digest": "ff" * 32},
             {"code_tag": "v0.0.192"},
             {"config_repo": "other/confidential-model-router"},
             {"code_measurement": ExpectedSEVSNP(LAUNCH)},
         ):
-            with self.subTest(change=change):
+            with self.subTest(change=change), patch.object(Verifier, "production", return_value=local):
                 result = await run_verifier(replace(release, **change), raw=raw)
                 self.assertEqual(result["result"], "verified")
                 self.assertNotIn("router_gpus", result["provider_claims"])

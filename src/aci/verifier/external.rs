@@ -395,6 +395,9 @@ impl ExternalProviderVerifier {
         match self.event_from_output(request.clone(), &output) {
             Ok(event) => {
                 if event.result == VerificationResult::Verified {
+                    if let Some(warning) = &output.warning {
+                        tracing::warn!(upstream = %request.upstream_name, provider = self.provider, %warning, "provider verification warning");
+                    }
                     if let Err(err) = self.record_provider_session(&output) {
                         return self.failed_event(request, err);
                     }
@@ -721,6 +724,8 @@ struct ExternalProviderVerifierOutput {
     failure: VerificationFailure,
     /// The verifier's own account, for the log and the operator only.
     reason: Option<String>,
+    /// An operator-only warning on successful verification, excluded from receipts.
+    warning: Option<String>,
     evidence: Option<Value>,
     #[serde(default)]
     channel_bindings: Vec<ExternalChannelBinding>,
