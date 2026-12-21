@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12"
 
 [[package]]
@@ -1197,7 +1197,7 @@ requires-dist = [
     { name = "python-dotenv", specifier = ">=1.0.1" },
     { name = "pyyaml", specifier = ">=6.0.3" },
     { name = "requests", specifier = ">=2.32.5" },
-    { name = "secretvm-verify", specifier = "==0.12.0" },
+    { name = "secretvm-verify", specifier = "==0.14.0" },
     { name = "tinfoil", specifier = "==0.15.0" },
 ]
 
@@ -1726,7 +1726,7 @@ wheels = [
 
 [[package]]
 name = "secretvm-verify"
-version = "0.12.0"
+version = "0.14.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cryptography" },
@@ -1735,9 +1735,9 @@ dependencies = [
     { name = "requests" },
     { name = "web3" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e4/65/446db9d3f29c27d7db53967c3bc982d166331ab86ef19c1f9246a4d3eff6/secretvm_verify-0.12.0.tar.gz", hash = "sha256:709c1ad7082c3a5090550a5b537274585b64006a9719f861880a54f08d8f6893", size = 66335, upload-time = "2026-07-15T12:25:13.581Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/62/20/c416384df825fea7b09c75b047a473acc81c04b1dd12b6eb6e0a8c14765d/secretvm_verify-0.14.0.tar.gz", hash = "sha256:d352f39d463156ec50d3115d66c3478f5b351e577c4ffcb9c087d7553d9839c2", size = 80058, upload-time = "2026-12-17T01:11:27.855Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/2c/ea/4acb141485f2bd0c9f9ed11c7d2e61a3bedf2aee3e9a18c08c392ecaecbb/secretvm_verify-0.12.0-py3-none-any.whl", hash = "sha256:9d0016076fbd22cdbdcb7b1e40425a1dd5d6cc82bb23bfb53da6dd85210bffd6", size = 57259, upload-time = "2026-07-15T12:25:12.487Z" },
+    { url = "https://files.pythonhosted.org/packages/d2/16/2f812191fa63d6705a8f16a30cf22f0f047cde7afb55980eef75f3601392/secretvm_verify-0.14.0-py3-none-any.whl", hash = "sha256:d2a24e7a75e3ecd7c5df118096939d7024a3288f35582400bf5d2f6d933c3b4c", size = 64627, upload-time = "2026-12-17T01:11:26.703Z" },
 ]
 
 [[package]]
