@@ -180,10 +180,7 @@ pub(super) fn fields(agent: Agent, inputs: &Inputs<'_>) -> Result<Vec<Field>, Ag
                 .iter()
                 .map(|model| {
                     let mut entry = serde_json::json!({
-                        "supports_vision": model
-                            .string_array("input_modalities")
-                            .iter()
-                            .any(|value| value == "image"),
+                        "supports_vision": model.strings("input_modalities").any(|value| value == "image"),
                     });
                     if let Some(context) = model.remote.context_length.filter(|value| *value > 0) {
                         entry["context_length"] = context.into();
@@ -356,12 +353,10 @@ pub(super) fn model_rows(
                     row.insert("maxTokens".into(), json!(value));
                 }
             }
-            let listed = model.string_array("input_modalities");
-            let input: Vec<_> = listed
-                .iter()
-                .filter(|value| rows.input.contains(&value.as_str()))
-                .collect();
-            if !input.is_empty() || (rows.any_input && !listed.is_empty()) {
+            let mut listed = model.strings("input_modalities").peekable();
+            let include_empty = rows.any_input && listed.peek().is_some();
+            let input: Vec<_> = listed.filter(|value| rows.input.contains(value)).collect();
+            if !input.is_empty() || include_empty {
                 row.insert("input".into(), json!(input));
             }
             reasoning(model, &mut row);

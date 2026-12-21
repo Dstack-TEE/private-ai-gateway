@@ -286,14 +286,14 @@ fn opencode_process_overrides_follow_official_merge_order() {
             );
         }
         let result = sandbox.projector.check_opencode_merge(&expected);
-        assert_eq!(
-            result.is_ok(),
-            matches!(
-                case.as_str(),
-                "global" | "explicit" | "directory" | "content"
-            ),
-            "{case}: {result:?}"
-        );
+        match case.as_str() {
+            "invalid-content" => assert!(result.is_err()),
+            "global" | "content" => assert_eq!(result.unwrap().as_deref(), Some("other")),
+            "explicit" | "directory" => {
+                assert_eq!(result.unwrap().as_deref(), Some("private-ai-proxy"))
+            }
+            _ => panic!("unknown case {case}"),
+        }
         return;
     }
     let root = tempfile::tempdir().unwrap();

@@ -535,7 +535,7 @@ impl DesktopRuntime {
                 if runtime.closing() {
                     break;
                 }
-                if runtime.state().is_protected() {
+                if runtime.manager.read_state(AppState::is_protected) {
                     if let Err(error) = runtime.refresh_catalog().await {
                         tracing::warn!("{error}");
                     }

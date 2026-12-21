@@ -250,15 +250,10 @@ impl Projector {
                 let provider = |key| ["providers", "private-ai-proxy", key];
                 if doc.contains(scope) {
                     let owned = prior.is_some_and(|record| {
-                        let fields: Vec<_> = record
-                            .fields
-                            .iter()
-                            .filter(|field| {
-                                field.path.starts_with(&owned(scope))
-                                    && !is_model_selection_field(agent, field)
-                            })
-                            .collect();
-                        !fields.is_empty()
+                        let scope = owned(scope);
+                        record.fields.iter().any(|field| {
+                            field.path.starts_with(&scope) && !is_model_selection_field(agent, field)
+                        })
                     });
                     if !owned {
                         return Err(AgentError::ConfigurationConflict("The Hermes private-ai-proxy provider already exists outside this connection; it will not be overwritten".to_string()));
@@ -324,7 +319,8 @@ impl Projector {
     /// only the projected shape may define `private-ai-proxy` across them.
     /// Project/managed/remote sources need CLI context; references stay opaque
     /// here so inspection never reads an API key file or executes anything.
-    pub(super) fn check_opencode_merge(&self, doc: &ConfigDoc) -> Result<(), String> {
+    /// Return the selected provider from the same layers used to decide access.
+    pub(super) fn check_opencode_merge(&self, doc: &ConfigDoc) -> Result<Option<String>, String> {
         let Some(projected) = doc.as_json() else {
             return Err("OpenCode requires a JSON projection".to_string());
         };
@@ -353,18 +349,10 @@ impl Projector {
             let layer = if path == target {
                 projected.clone()
             } else {
-                let unverified = |reason: &str| {
-                    format!(
-                        "Cannot verify OpenCode config merge: {} is {reason}. Access is disabled; \
-                         fix that file or Disconnect to restore the original config.",
-                        path.display(),
-                    )
+                let Some(layer) = read_opencode_layer(&path)? else {
+                    continue;
                 };
-                match fs::read_to_string(&path) {
-                    Ok(text) => parse_jsonc(&text).map_err(|reason| unverified(&reason))?,
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                    Err(_) => return Err(unverified("unreadable")),
-                }
+                layer
             };
             sources.push(path.display().to_string());
             merge_opencode_config(&mut merged, layer);
@@ -381,9 +369,9 @@ impl Projector {
                     .and_then(parse_jsonc)
                     .map_err(|reason| {
                         format!(
-                        "Cannot verify OpenCode config merge: OPENCODE_CONFIG_CONTENT is {reason}. \
-                         Access is disabled; fix that override or Disconnect.",
-                    )
+                            "Cannot verify OpenCode config merge: OPENCODE_CONFIG_CONTENT is {reason}. \
+                             Access is disabled; fix that override or Disconnect.",
+                        )
                     })?;
                 sources.push(OPENCODE_CONFIG_CONTENT.to_string());
                 merge_opencode_config(&mut merged, layer);
@@ -395,35 +383,20 @@ impl Projector {
                 system_dir.join("opencode.json"),
                 system_dir.join("opencode.jsonc"),
             ] {
-                let text = match fs::read_to_string(&path) {
-                    Ok(text) => text,
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                    Err(_) => {
-                        return Err(format!(
-                            "Cannot verify OpenCode config merge: {} is unreadable. Access is disabled; fix that file or Disconnect to restore the original config.",
-                            path.display()
-                        ));
-                    }
+                let Some(layer) = read_opencode_layer(&path)? else {
+                    continue;
                 };
-                let layer = parse_jsonc(&text).map_err(|reason| {
-                    format!(
-                        "Cannot verify OpenCode config merge: {} is {reason}. Access is disabled; fix that file or Disconnect to restore the original config.",
-                        path.display()
-                    )
-                })?;
                 sources.push(path.display().to_string());
                 merge_opencode_config(&mut merged, layer);
             }
         }
         if let Some(policies) = merged.get("policies") {
-            let policies = policies.as_array().ok_or_else(|| {
+            let invalid = || {
                 "OpenCode's merged policies are invalid. Resolve them in OpenCode; they will not be overwritten".to_string()
-            })?;
+            };
             let mut denied = false;
-            for policy in policies {
-                let object = policy.as_object().ok_or_else(|| {
-                    "OpenCode's merged policies are invalid. Resolve them in OpenCode; they will not be overwritten".to_string()
-                })?;
+            for policy in policies.as_array().ok_or_else(invalid)? {
+                let object = policy.as_object().ok_or_else(invalid)?;
                 let matches = object.get("action").and_then(serde_json::Value::as_str)
                     == Some("provider.use")
                     && object
@@ -439,32 +412,24 @@ impl Projector {
                 return Err("OpenCode's merged policies deny provider.use for private-ai-proxy. Resolve those policies in OpenCode; they will not be overwritten".to_string());
             }
         }
-        if merged.get("disabled_providers").is_some_and(|values| {
-            values.as_array().is_none_or(|values| {
-                values
-                    .iter()
-                    .any(|value| !value.is_string() || value.as_str() == Some("private-ai-proxy"))
-            })
-        }) || merged.get("enabled_providers").is_some_and(|values| {
-            values.as_array().is_none_or(|values| {
-                values.iter().any(|value| !value.is_string())
-                    || !values
-                        .iter()
-                        .any(|value| value.as_str() == Some("private-ai-proxy"))
-            })
-        }) {
-            return Err("OpenCode's enabled_providers/disabled_providers exclude private-ai-proxy or are invalid. Resolve those filters in OpenCode; they will not be overwritten".to_string());
+        for (field, required) in [("disabled_providers", false), ("enabled_providers", true)] {
+            let Some(values) = merged.get(field) else {
+                continue;
+            };
+            let valid = values.as_array().is_some_and(|values| {
+                values.iter().all(serde_json::Value::is_string)
+                    && values.iter().any(|value| value == "private-ai-proxy") == required
+            });
+            if !valid {
+                return Err("OpenCode's enabled_providers/disabled_providers exclude private-ai-proxy or are invalid. Resolve those filters in OpenCode; they will not be overwritten".to_string());
+            }
         }
-        let v2 = projected.pointer("/providers/private-ai-proxy").is_some();
-        let provider_pointer = if v2 {
-            "/providers/private-ai-proxy"
+        let v1 = "/provider/private-ai-proxy";
+        let v2 = "/providers/private-ai-proxy";
+        let (provider_pointer, other_pointer) = if projected.pointer(v2).is_some() {
+            (v2, v1)
         } else {
-            "/provider/private-ai-proxy"
-        };
-        let other_pointer = if v2 {
-            "/provider/private-ai-proxy"
-        } else {
-            "/providers/private-ai-proxy"
+            (v1, v2)
         };
         for (pointer, expected) in [
             (provider_pointer, projected.pointer(provider_pointer)),
@@ -479,7 +444,11 @@ impl Projector {
                 ));
             }
         }
-        Ok(())
+        let provider = merged.get("model").and_then(|model| match model {
+            serde_json::Value::String(value) => value.split('/').next(),
+            _ => model.get("providerID")?.as_str(),
+        });
+        Ok(provider.map(str::to_owned))
     }
 
     fn glob_matches(pattern: &str, value: &str) -> bool {
@@ -500,58 +469,6 @@ impl Projector {
             }
         }
         matches(pattern.as_bytes(), value.as_bytes())
-    }
-
-    pub(super) fn merged_opencode_selector(
-        &self,
-        doc: &ConfigDoc,
-        system_dir: Option<PathBuf>,
-    ) -> Option<serde_json::Value> {
-        let projected = doc.as_json()?;
-        let global = self
-            .tool_env
-            .path(XDG_CONFIG_HOME)
-            .unwrap_or_else(|| self.home.join(".config"))
-            .join("opencode");
-        let target = Agent::OpenCode.config_path(&self.home, &self.tool_env);
-        let mut paths = vec![
-            global.join("config.json"),
-            global.join("opencode.json"),
-            global.join("opencode.jsonc"),
-        ];
-        if self.tool_env.enabled() {
-            if let Some(path) = self.tool_env.path(OPENCODE_CONFIG) {
-                paths.push(path);
-            }
-            if let Some(dir) = self.tool_env.path(OPENCODE_CONFIG_DIR) {
-                paths.extend([dir.join("opencode.json"), dir.join("opencode.jsonc")]);
-            }
-        }
-        let mut merged = serde_json::json!({});
-        for path in paths {
-            let layer = if path == target {
-                projected.clone()
-            } else {
-                let Ok(text) = fs::read_to_string(path) else {
-                    continue;
-                };
-                parse_jsonc(&text).ok()?
-            };
-            merge_opencode_config(&mut merged, layer);
-        }
-        if self.tool_env.enabled() {
-            if let Some(content) = self.tool_env.value(OPENCODE_CONFIG_CONTENT) {
-                merge_opencode_config(&mut merged, parse_jsonc(&content.into_string().ok()?).ok()?);
-            }
-        }
-        if let Some(system_dir) = system_dir {
-            for name in ["opencode.json", "opencode.jsonc"] {
-                if let Ok(text) = fs::read_to_string(system_dir.join(name)) {
-                    merge_opencode_config(&mut merged, parse_jsonc(&text).ok()?);
-                }
-            }
-        }
-        merged.get("model").cloned()
     }
 
     pub(super) fn status(
@@ -764,30 +681,7 @@ impl Projector {
                     .to_string(),
             );
         } else if status.connected {
-            if agent == Agent::OpenCode
-                && self
-                    .merged_opencode_selector(
-                        doc.as_ref().unwrap(),
-                        opencode_system_config_dir(env::consts::OS, &self.tool_env),
-                    )
-                    .as_ref()
-                    .and_then(ConfigValue::from_json)
-                    .and_then(|value| match value {
-                        ConfigValue::Str(value) => value.split('/').next().map(str::to_string),
-                        ConfigValue::Json(value) => value
-                            .get("providerID")
-                            .and_then(serde_json::Value::as_str)
-                            .map(str::to_string),
-                        _ => None,
-                    })
-                    .is_some_and(|provider| provider != "private-ai-proxy")
-            {
-                status.connected = false;
-                status.attention = Some(
-                    "OpenCode's selected model uses another provider, so this agent is not routed through Private AI Proxy. Choose a private-ai-proxy model to use the connection."
-                        .to_string(),
-                );
-            } else if agent == Agent::OpenClaw
+            if agent == Agent::OpenClaw
                 && openclaw::entry_models(doc.as_ref().unwrap())
                     .iter()
                     .any(|model| !model.starts_with("private-ai-proxy/"))
@@ -814,7 +708,18 @@ impl Projector {
         if let (true, Some(doc)) = (status.authorized, &doc) {
             let (mut refusal, mut repair) = (None, None);
             if agent == Agent::OpenCode {
-                refusal = self.check_opencode_merge(doc).err();
+                match self.check_opencode_merge(doc) {
+                    Err(reason) => refusal = Some(reason),
+                    Ok(Some(provider)) if provider != "private-ai-proxy" => {
+                        status.connected = false;
+                        status.attention = Some(
+                            "OpenCode's selected model uses another provider, so this agent is not \
+                             routed through Private AI Proxy. Choose a private-ai-proxy model to \
+                             use the connection.".to_string(),
+                        );
+                    }
+                    Ok(_) => {}
+                }
             }
             if refusal.is_none() {
                 match self.validate_native_config(
@@ -829,11 +734,11 @@ impl Projector {
                     Err(error) => refusal = Some(error.to_string()),
                 }
             }
-            let dsh_home = dsh::home_dir(&self.home, &self.tool_env);
             if refusal.is_none()
                 && agent == Agent::Dsh
-                && (self.tokens.read(agent.id()).ok().flatten())
-                    .is_none_or(|token| !dsh::credential_holds(&dsh_home, &token))
+                && (self.tokens.read(agent.id()).ok().flatten()).is_none_or(|token| {
+                    !dsh::credential_holds(&dsh::home_dir(&self.home, &self.tool_env), &token)
+                })
             {
                 refusal = Some(format!("dsh's credential store no longer holds this connection's token ({}). Reconnect this agent", dsh::TOKEN_REF));
                 repair = Some(AgentRepairAction::Reconnect);
@@ -923,6 +828,23 @@ fn helper_fields_hold(agent: Agent, record: &Connection, doc: Option<&ConfigDoc>
         .iter()
         .filter(|field| is_helper_field(agent, field))
         .all(|field| field.holds(owned_value(doc, field).as_ref()))
+}
+
+fn read_opencode_layer(path: &Path) -> Result<Option<serde_json::Value>, String> {
+    let unverified = |reason: &str| {
+        format!(
+            "Cannot verify OpenCode config merge: {} is {reason}. Access is disabled; \
+             fix that file or Disconnect to restore the original config.",
+            path.display(),
+        )
+    };
+    match fs::read_to_string(path) {
+        Ok(text) => parse_jsonc(&text)
+            .map(Some)
+            .map_err(|reason| unverified(&reason)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(unverified("unreadable")),
+    }
 }
 
 pub(super) fn opencode_system_config_dir(os: &str, tool_env: &ToolEnvironment) -> Option<PathBuf> {
