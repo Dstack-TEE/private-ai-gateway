@@ -115,20 +115,26 @@ after waiting for a background permit, since caches and deadlines can change.
 The period p is a positive `verification_refresh_seconds`, or
 `max(verifier_cache_seconds - verifier_request_timeout_seconds,
 verifier_cache_seconds / 2, 1)` by default (240 seconds with defaults). The
-half-TTL floor limits background verification to at most two starts per cache
+half-TTL floor normally limits background verification to two starts per cache
 TTL, so a long verifier timeout cannot make refresh continuous while leaving
 half the TTL for a replacement verification to finish before expiry. Zero
 disables refresh. The lead is `max(TTL - p, 0)`,
-and warm entries become due at the capped expiry minus that lead, subject
-to the minimum start interval below. Successful external and
-ACI-service cache TTLs begin at verification start. The NEAR AI failure TTL
+and warm entries become due at the capped expiry minus that lead. Successful
+external and ACI-service cache TTLs begin at verification start. The NEAR AI failure TTL
 begins when verification reports the failure. ACI-service caps expiry at keyset `not_after`,
 rechecked when verification completes; appraisal uses the wall clock after the
 response. Cold requests and background refresh share its single-flight lock.
 
 All tasks share `upstream_verification_concurrency` permits (default 4);
-request-time verification is independent. After success, a target cannot start
-again before its previous start plus p, including cacheless verifiers.
+request-time verification is independent. After success the normal next start
+is the previous start plus p. For a cached result with a freshness deadline,
+the earlier of that start and the capped expiry minus the lead wins. With a
+300-second TTL and a 60-second lead, evidence expiring 120 seconds after the
+start triggers refresh at 60 seconds instead of 240. This uses the remaining
+cache lifetime at completion, so verification time counts toward the interval.
+If the previous refresh already started inside the lead window, the next
+attempt waits until the earlier of normal start and expiry to avoid repeatedly
+refreshing the same deadline. Cacheless verifiers keep the normal interval.
 
 A failed refresh with a valid cache entry can retry once before expiry. It samples
 a delay uniformly from one-quarter to one-half of the remaining validity, subject
