@@ -702,6 +702,15 @@ impl Rejection {
         }
     }
 
+    fn shutdown() -> Self {
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "shutdown_in_progress",
+            "The Local API is restarting; retry shortly",
+        )
+        .retry_after(Some(SHUTDOWN_RETRY_SECS))
+    }
+
     fn catalog_unavailable(message: impl Into<String>) -> Self {
         Self::new(
             StatusCode::BAD_GATEWAY,
@@ -791,12 +800,6 @@ async fn relay(
         Err(rejection) => return reject(&state, None, "POST", path, None, surface, rejection),
     };
     if state.draining() {
-        let rejection = Rejection::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "shutdown_in_progress",
-            "The Local API is restarting; retry shortly",
-        )
-        .retry_after(Some(SHUTDOWN_RETRY_SECS));
         return reject(
             &state,
             Some(initial_auth.agent),
@@ -804,7 +807,7 @@ async fn relay(
             path,
             None,
             surface,
-            rejection,
+            Rejection::shutdown(),
         );
     }
     state.verification_settled().await;

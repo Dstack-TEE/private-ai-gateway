@@ -10,13 +10,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
-pub(crate) const IMAGES_GENERATIONS_PATH: &str = "/v1/images/generations";
-pub(crate) const AUDIO_TRANSCRIPTIONS_PATH: &str = "/v1/audio/transcriptions";
-pub(crate) const EMBEDDINGS_PATH: &str = "/v1/embeddings";
-pub(crate) const AUDIO_SPEECH_PATH: &str = "/v1/audio/speech";
-pub(crate) const RERANK_PATH: &str = "/v1/rerank";
-pub(crate) const IMAGE_EDITS_PATH: &str = "/v1/images/edits";
-
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct RemoteModel {
     pub id: String,
@@ -60,19 +53,46 @@ impl Surface {
         Self::ImageEdits,
     ];
 
-    pub fn path(self) -> &'static str {
+    pub const fn path(self) -> &'static str {
         match self {
             Surface::ChatCompletions => "/v1/chat/completions",
             Surface::Messages => "/v1/messages",
             Surface::Responses => "/v1/responses",
             Surface::SystemOne => "/v1/systemone",
-            Surface::Images => IMAGES_GENERATIONS_PATH,
-            Surface::AudioTranscriptions => AUDIO_TRANSCRIPTIONS_PATH,
-            Surface::Embeddings => EMBEDDINGS_PATH,
-            Surface::Speech => AUDIO_SPEECH_PATH,
-            Surface::Rerank => RERANK_PATH,
-            Surface::ImageEdits => IMAGE_EDITS_PATH,
+            Surface::Images => "/v1/images/generations",
+            Surface::AudioTranscriptions => "/v1/audio/transcriptions",
+            Surface::Embeddings => "/v1/embeddings",
+            Surface::Speech => "/v1/audio/speech",
+            Surface::Rerank => "/v1/rerank",
+            Surface::ImageEdits => "/v1/images/edits",
         }
+    }
+
+    // Fixed Local API allowlist. Helpers share their parent surface's scope
+    // and model checks but forward their own path.
+    pub(crate) const ROUTES: &'static [(&'static str, Self)] = &[
+        Self::ChatCompletions.route(),
+        Self::Messages.route(),
+        ("/v1/messages/count_tokens", Self::Messages),
+        Self::Responses.route(),
+        ("/v1/responses/compact", Self::Responses),
+        Self::SystemOne.route(),
+        Self::Embeddings.route(),
+        Self::Images.route(),
+        Self::AudioTranscriptions.route(),
+        Self::Speech.route(),
+        Self::Rerank.route(),
+        Self::ImageEdits.route(),
+    ];
+
+    const fn route(self) -> (&'static str, Self) {
+        (self.path(), self)
+    }
+
+    pub(crate) fn for_path(path: &str) -> Option<Self> {
+        Self::ROUTES
+            .iter()
+            .find_map(|&(route, surface)| (route == path).then_some(surface))
     }
 
     fn output_modality(self) -> &'static str {

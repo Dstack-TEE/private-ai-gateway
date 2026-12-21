@@ -275,22 +275,30 @@ impl UsageStore {
     }
 
     pub fn page(&self, query: &UsageQuery) -> Result<UsagePage, String> {
-        let (where_sql, bindings) = filters(query, true)?;
-        let (summary_where, summary_bindings) = filters(query, false)?;
+        let (where_sql, mut bindings) = filters(query)?;
+        // Only the item query is paginated. Totals cover the whole filtered range.
+        let filter_count = bindings.len();
+        let cursor_sql = if let Some(cursor) = &query.cursor {
+            let (at, id) = parse_cursor(cursor)?;
+            bindings.push(SqlValue::Integer(to_i64(at)?));
+            bindings.push(SqlValue::Text(id));
+            " AND (at, id) < (?, ?)"
+        } else {
+            ""
+        };
         let limit = query
             .limit
             .unwrap_or(DEFAULT_PAGE_SIZE)
             .clamp(1, MAX_PAGE_SIZE);
         let mut reader = self.reader()?;
         let connection = reader.transaction().map_err(db_error)?;
-        let mut item_bindings = bindings;
-        item_bindings.push(SqlValue::Integer((limit + 1) as i64));
+        bindings.push(SqlValue::Integer((limit + 1) as i64));
         let mut items = query_all(
             &connection,
             &format!(
-                "SELECT {COLUMNS} FROM usage_records {where_sql} ORDER BY at DESC, id DESC LIMIT ?"
+                "SELECT {COLUMNS} FROM usage_records {where_sql}{cursor_sql} ORDER BY at DESC, id DESC LIMIT ?"
             ),
-            &item_bindings,
+            &bindings,
             row_to_activity,
         )?;
         let has_more = items.len() > limit;
@@ -299,9 +307,10 @@ impl UsageStore {
             .then(|| items.last().map(|item| format!("{}:{}", item.at, item.id)))
             .flatten();
 
-        let summary = summary(&connection, &summary_where, &summary_bindings)?;
-        let series = series(&connection, &summary_where, &summary_bindings)?;
-        let model_series = model_series(&connection, &summary_where, &summary_bindings)?;
+        let filters = &bindings[..filter_count];
+        let summary = summary(&connection, &where_sql, filters)?;
+        let series = series(&connection, &where_sql, filters)?;
+        let model_series = model_series(&connection, &where_sql, filters)?;
         let agents = facet(&connection, "agent")?;
         let models = facet(&connection, "model")?;
         connection.commit().map_err(db_error)?;
@@ -321,7 +330,7 @@ impl UsageStore {
             session_id: Some(session_id.to_string()),
             ..UsageQuery::default()
         };
-        let (where_sql, bindings) = filters(&query, false)?;
+        let (where_sql, bindings) = filters(&query)?;
         let connection = self.lock()?;
         summary(&connection, &where_sql, &bindings)
     }
@@ -360,7 +369,7 @@ impl UsageStore {
         if path.as_os_str().is_empty() {
             return Err("Choose a destination for the CSV export".to_string());
         }
-        let (where_sql, bindings) = filters(query, false)?;
+        let (where_sql, bindings) = filters(query)?;
         let mut count = 0;
         private_fs::publish(path, Publish::NoClobber, |file| {
             let mut csv = csv::Writer::from_writer(file);
@@ -518,37 +527,28 @@ const MIGRATIONS_SLICE: &[M<'_>] = &[
 ];
 const MIGRATIONS: Migrations<'_> = Migrations::from_slice(MIGRATIONS_SLICE);
 
-fn filters(query: &UsageQuery, include_cursor: bool) -> Result<(String, Vec<SqlValue>), String> {
-    let mut clauses = vec!["path != '/v1/models'".to_string()];
+fn filters(query: &UsageQuery) -> Result<(String, Vec<SqlValue>), String> {
+    let mut clauses = vec!["path != '/v1/models'"];
     let mut values = Vec::new();
     if let Some(agent) = clean_filter(query.agent.as_deref(), "agent")? {
-        clauses.push("agent = ?".to_string());
+        clauses.push("agent = ?");
         values.push(SqlValue::Text(agent));
     }
     if let Some(model) = clean_filter(query.model.as_deref(), "model")? {
-        clauses.push("model = ?".to_string());
+        clauses.push("model = ?");
         values.push(SqlValue::Text(model));
     }
     if let Some(session_id) = clean_filter(query.session_id.as_deref(), "session")? {
-        clauses.push("session_id = ?".to_string());
+        clauses.push("session_id = ?");
         values.push(SqlValue::Text(session_id));
     }
     if let Some(since) = query.since {
-        clauses.push("at >= ?".to_string());
+        clauses.push("at >= ?");
         values.push(SqlValue::Integer(to_i64(since)?));
     }
     if let Some(until) = query.until {
-        clauses.push("at < ?".to_string());
+        clauses.push("at < ?");
         values.push(SqlValue::Integer(to_i64(until)?));
-    }
-    if include_cursor {
-        if let Some(cursor) = query.cursor.as_deref() {
-            let (at, id) = parse_cursor(cursor)?;
-            clauses.push("(at < ? OR (at = ? AND id < ?))".to_string());
-            values.push(SqlValue::Integer(to_i64(at)?));
-            values.push(SqlValue::Integer(to_i64(at)?));
-            values.push(SqlValue::Text(id));
-        }
     }
     Ok((format!("WHERE {}", clauses.join(" AND ")), values))
 }
@@ -589,9 +589,9 @@ fn summary(
                         coalesce(sum(cost_usd), 0),
                         coalesce(sum(image_count), 0), coalesce(sum(audio_seconds), 0),
                         coalesce(sum(speech_characters), 0),
-                        coalesce(sum(CASE WHEN verified = 1 AND status BETWEEN 200 AND 299 THEN 1 ELSE 0 END), 0),
-                        coalesce(sum(CASE WHEN left_device = 0 THEN 1 ELSE 0 END), 0),
-                        coalesce(sum(CASE WHEN verified = 0 THEN 1 ELSE 0 END), 0)
+                        count(*) FILTER (WHERE verified = 1 AND status BETWEEN 200 AND 299),
+                        count(*) FILTER (WHERE left_device = 0),
+                        count(*) FILTER (WHERE verified = 0)
                  FROM usage_records {where_sql}"
             ),
             params_from_iter(bindings.iter()),
@@ -995,24 +995,22 @@ mod tests {
         store
             .upsert(&item("tag:request/agent@example", 10, "hermes", "model-a"))
             .unwrap();
-        store
-            .upsert(&item("older", 9, "hermes", "model-a"))
-            .unwrap();
-        let first = store
-            .page(&UsageQuery {
-                limit: Some(1),
-                ..UsageQuery::default()
-            })
-            .unwrap();
+        store.upsert(&item("a", 10, "hermes", "model-a")).unwrap();
+        store.upsert(&item("b", 10, "pi", "model-a")).unwrap();
+        let mut query = UsageQuery {
+            limit: Some(1),
+            agent: Some("hermes".into()),
+            ..UsageQuery::default()
+        };
+        let first = store.page(&query).unwrap();
         assert_eq!(first.items[0].id, "tag:request/agent@example");
-        let second = store
-            .page(&UsageQuery {
-                cursor: first.next_cursor,
-                limit: Some(1),
-                ..UsageQuery::default()
-            })
-            .unwrap();
-        assert_eq!(second.items[0].id, "older");
+        query.cursor = first.next_cursor;
+        let second = store.page(&query).unwrap();
+        assert_eq!(second.items[0].id, "a");
+        assert!(second.next_cursor.is_none());
+        assert_eq!(second.summary.requests, 2);
+        assert_eq!(second.series[0].requests, 2);
+        assert_eq!(second.model_series[0].requests, 2);
     }
 
     #[cfg(unix)]

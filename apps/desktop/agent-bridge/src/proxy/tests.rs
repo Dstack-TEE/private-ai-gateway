@@ -1621,6 +1621,8 @@ async fn every_path_is_relayed_without_rewriting_request_or_response() {
             .route("/v1/chat/completions", post(echo))
             .route("/v1/messages", post(echo))
             .route("/v1/responses", post(echo))
+            .route("/v1/responses/compact", post(echo))
+            .route("/v1/messages/count_tokens", post(echo))
             .route(
                 "/v1/models",
                 get(|| async { Json(json!({ "data": [{ "id": "openai/gpt-oss-20b" }] })) }),
@@ -1639,6 +1641,8 @@ async fn every_path_is_relayed_without_rewriting_request_or_response() {
         ("/v1/chat/completions", "opencode-token"),
         ("/v1/messages", "claude-token"),
         ("/v1/responses", "codex-token"),
+        ("/v1/responses/compact", "codex-token"),
+        ("/v1/messages/count_tokens", "claude-token"),
     ] {
         let response = client
             .post(format!("{proxy}{path}?beta=true&v=2"))

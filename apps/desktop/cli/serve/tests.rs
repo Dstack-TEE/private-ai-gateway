@@ -90,6 +90,7 @@ fn recorded_ring_recovers_after_a_panic_in_a_request_handler() {
     })
     .join();
     state.record(RecordedExchange {
+        record_id: uuid::Uuid::new_v4(),
         receipt_id: "after-poison".into(),
         path: "/v1/responses".into(),
         status: 200,
@@ -512,6 +513,7 @@ async fn client_cancelled_stream_is_not_a_failed_proof() {
     let (tx, mut outcomes) = mpsc::unbounded_channel();
     let state = state_over("http://127.0.0.1:9".to_string(), tx);
     let exchange = RecordedExchange {
+        record_id: uuid::Uuid::new_v4(),
         receipt_id: "rcpt-cancelled".to_string(),
         path: "/v1/responses".to_string(),
         status: 200,
@@ -574,6 +576,7 @@ async fn audits_past_the_concurrency_limit_wait_instead_of_being_skipped() {
     let limit = state.audits.available_permits();
     let audits = limit + 4;
     let exchange = || RecordedExchange {
+        record_id: uuid::Uuid::new_v4(),
         receipt_id: "rcpt-0001".to_string(),
         path: "/v1/chat/completions".to_string(),
         status: 200,
@@ -588,18 +591,29 @@ async fn audits_past_the_concurrency_limit_wait_instead_of_being_skipped() {
         context: None,
         local_policy_applied: false,
     };
-    for _ in 0..audits {
+    let first = exchange();
+    state.record(first.clone());
+    audit_exchange(state.clone(), state.snapshot(), first, None);
+    for _ in 1..audits {
         audit_exchange(state.clone(), state.snapshot(), exchange(), None);
     }
     wait_until(|| receipt_calls.load(Ordering::SeqCst) == limit).await;
     assert!(outcomes.try_recv().is_err(), "no audit is skipped");
 
+    // A second response can cite the same receipt within the same second.
+    // Its verdict must stay pending while the earlier audits finish.
+    state.record(exchange());
     open.send(true).unwrap();
     for _ in 0..audits {
         let outcome = outcomes.recv().await.unwrap();
         assert_eq!(outcome.verified, Some(true), "{}", outcome.detail);
     }
     assert_eq!(receipt_calls.load(Ordering::SeqCst), audits);
+    {
+        let recorded = state.recorded.lock().unwrap();
+        assert_eq!(recorded[0].verified, Some(true));
+        assert_eq!(recorded[1].verified, None);
+    }
 
     // One still queued when protection stops is reported as not audited,
     // not left pending.
@@ -621,6 +635,7 @@ async fn standalone_control_lists_and_retries_recorded_exchanges() {
     let (tx, _outcomes) = mpsc::unbounded_channel();
     let state = state_over("http://127.0.0.1:9".to_string(), tx);
     state.record(RecordedExchange {
+        record_id: uuid::Uuid::new_v4(),
         receipt_id: "rcpt-control".to_string(),
         path: "/v1/responses".to_string(),
         status: 200,
@@ -678,6 +693,7 @@ async fn an_oversized_receipt_is_refused_once_and_not_kept() {
     let (tx, _outcomes) = mpsc::unbounded_channel();
     let state = state_over(base, tx);
     let exchange = RecordedExchange {
+        record_id: uuid::Uuid::new_v4(),
         receipt_id: "rcpt-0001".to_string(),
         path: "/v1/chat/completions".to_string(),
         status: 200,
@@ -743,6 +759,7 @@ async fn transient_receipt_and_session_fetches_are_retried() {
     let (tx, _outcomes) = mpsc::unbounded_channel();
     let state = state_over(base, tx);
     let exchange = RecordedExchange {
+        record_id: uuid::Uuid::new_v4(),
         receipt_id: "rcpt-0001".to_string(),
         path: "/v1/chat/completions".to_string(),
         status: 200,
@@ -2969,6 +2986,7 @@ async fn unknown_receipt_digest_reverifies_once_then_audit_fails() {
         state
     };
     let exchange = RecordedExchange {
+        record_id: uuid::Uuid::new_v4(),
         receipt_id: "rcpt-0001".to_string(),
         path: "/v1/chat/completions".to_string(),
         status: 200,
