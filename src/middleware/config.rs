@@ -55,9 +55,7 @@ pub struct MiddlewareConfig {
     #[serde(default)]
     pub send_request_features: Option<bool>,
     /// The upstream providers each provider name a request uses stands for.
-    /// Keys are lowercase. The gateway holds `provider.only`, `provider.order`
-    /// without fallbacks, and `provider.ignore` to these names; see
-    /// `completion::hold_provider_block`.
+    /// Keys are lowercase. See `completion::hold_provider_block`.
     #[serde(default)]
     pub provider_names: BTreeMap<String, Vec<UpstreamProvider>>,
 }

@@ -1020,17 +1020,11 @@ async fn run_inner(
     }
 }
 
-/// Hold the control plane's candidates to the request's `provider` block, as
-/// far as the gateway can tell which provider each route belongs to:
-///
-/// - `only`, and `order` when `allow_fallbacks` is `false`: keep only routes of
-///   the listed providers, when every listed name is stated in
-///   `provider_names`;
-/// - `ignore`: drop routes of every listed provider the configuration states;
-/// - `allow_fallbacks: false` without `order`: keep only the first route, so
-///   the request is not retried on another.
-///
-/// Names the configuration does not state are left to the control plane.
+/// Hold the control plane's candidates to the providers a request's `provider`
+/// block allows: `only`, `order` when `allow_fallbacks` is `false`, and
+/// `ignore`. A list is held only when every name in it is stated in
+/// `provider_names`; `ignore` drops what it states. Anything else is left to
+/// the control plane.
 fn hold_provider_block(
     candidates: &mut Vec<RouteCandidate>,
     names: &BTreeMap<String, Vec<UpstreamProvider>>,
@@ -1040,32 +1034,23 @@ fn hold_provider_block(
     let Some(provider) = provider else {
         return;
     };
-    let mut retain = |field: &str, keep: &dyn Fn(Option<UpstreamProvider>) -> bool| {
-        candidates.retain(|candidate| {
-            let kept = keep(route_provider(&candidate.route_id));
-            if !kept {
-                tracing::warn!(route_id = %candidate.route_id, field, "dropped a candidate the provider block excludes");
-            }
-            kept
-        });
-    };
-    if let Some(allowed) = listed_providers(names, provider.get("only")) {
-        retain("only", &|p| p.is_some_and(|p| allowed.contains(&p)));
-    }
-    let fallbacks = provider.get("allow_fallbacks").and_then(Value::as_bool) != Some(false);
-    let order = provider.get("order");
-    if !fallbacks {
-        if let Some(allowed) = listed_providers(names, order) {
-            retain("order", &|p| p.is_some_and(|p| allowed.contains(&p)));
-        }
+    let mut allowed = vec![listed_providers(names, provider.get("only"))];
+    if provider.get("allow_fallbacks").and_then(Value::as_bool) == Some(false) {
+        allowed.push(listed_providers(names, provider.get("order")));
     }
     let ignored = stated_providers(names, provider.get("ignore"));
-    if !ignored.is_empty() {
-        retain("ignore", &|p| !p.is_some_and(|p| ignored.contains(&p)));
-    }
-    if !fallbacks && request_names(order).is_none_or(|order| order.is_empty()) {
-        candidates.truncate(1);
-    }
+    candidates.retain(|candidate| {
+        let provider = route_provider(&candidate.route_id);
+        let kept = allowed
+            .iter()
+            .flatten()
+            .all(|allowed| provider.is_some_and(|p| allowed.contains(&p)))
+            && !provider.is_some_and(|p| ignored.contains(&p));
+        if !kept {
+            tracing::warn!(route_id = %candidate.route_id, "dropped a candidate outside the provider block");
+        }
+        kept
+    });
 }
 
 /// A list of provider names, normalized as the control plane does: trimmed,
@@ -2078,19 +2063,14 @@ mod tests {
     }
 
     #[test]
-    fn without_fallbacks_order_restricts_and_no_order_keeps_the_first_route() {
-        assert_eq!(held(json!({"allow_fallbacks": false})), ["t:m"]);
-        assert_eq!(
-            held(json!({"allow_fallbacks": false, "order": [""]})),
-            ["t:m"]
-        );
+    fn without_fallbacks_order_restricts_like_only() {
         assert_eq!(
             held(json!({"allow_fallbacks": false, "order": ["gamma", "alpha"]})),
             ["p:m", "n:m"]
         );
-        // With fallbacks, order is a preference the control plane already applied.
+        // With fallbacks, order is the control plane's preference.
         assert_eq!(held(json!({"order": ["gamma"]})), ["t:m", "p:m", "n:m"]);
-        // An order naming a provider the configuration does not state is not held.
+        // A name the configuration does not state is the control plane's.
         assert_eq!(
             held(json!({"allow_fallbacks": false, "order": ["gamma", "delta"]})),
             ["t:m", "p:m", "n:m"]
@@ -2102,10 +2082,6 @@ mod tests {
         assert_eq!(
             held(json!({"only": ["alpha", "gamma"], "ignore": ["gamma"]})),
             ["p:m"]
-        );
-        assert_eq!(
-            held(json!({"only": ["beta", "gamma"], "allow_fallbacks": false})),
-            ["t:m"]
         );
         assert_eq!(
             held(json!({"only": ["alpha"], "order": ["gamma"], "allow_fallbacks": false})),
