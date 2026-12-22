@@ -364,18 +364,8 @@ async fn run_inner(
     let mut candidates =
         drop_conflicting_route_twins(consult.candidates.clone().unwrap_or_default());
     // None left takes the `model_not_found` exit below.
-    if let Some(allowed) = only_providers(provider_names, provider) {
-        candidates.retain(|candidate| {
-            let keep = service
-                .upstream()
-                .route_provider(&candidate.route_id)
-                .is_some_and(|provider| allowed.contains(&provider));
-            if !keep {
-                tracing::warn!(route_id = %candidate.route_id, "dropped a candidate outside provider.only");
-            }
-            keep
-        });
-    }
+    let route_provider = |route_id: &str| service.upstream().route_provider(route_id);
+    hold_provider_block(&mut candidates, provider_names, provider, route_provider);
     // Shape one body per candidate (typed per-route contract).
     let shaped = match build_candidates(
         &params,
@@ -1030,24 +1020,81 @@ async fn run_inner(
     }
 }
 
-/// The providers `provider.only` allows, or `None` when it is absent, malformed
-/// or lists a name the configuration does not state: the control plane decides.
-fn only_providers(
+/// Hold the control plane's candidates to the providers a request's `provider`
+/// block allows: `only`, `order` when `allow_fallbacks` is `false`, and
+/// `ignore`. A list is held only when every name in it is stated in
+/// `provider_names`; `ignore` drops what it states. Anything else is left to
+/// the control plane.
+fn hold_provider_block(
+    candidates: &mut Vec<RouteCandidate>,
     names: &BTreeMap<String, Vec<UpstreamProvider>>,
     provider: Option<&Value>,
-) -> Option<Vec<UpstreamProvider>> {
-    let mut allowed = None;
-    for name in provider?.get("only")?.as_array()? {
-        // Normalized as the control plane does, which also ignores an empty
-        // name, so a spelling cannot skip the check.
-        let name = name.as_str()?.trim().to_lowercase();
-        if !name.is_empty() {
-            allowed
-                .get_or_insert_with(Vec::new)
-                .extend(names.get(&name)?);
-        }
+    route_provider: impl Fn(&str) -> Option<UpstreamProvider>,
+) {
+    let Some(provider) = provider else {
+        return;
+    };
+    let mut allowed = vec![listed_providers(names, provider.get("only"))];
+    if provider.get("allow_fallbacks").and_then(Value::as_bool) == Some(false) {
+        allowed.push(listed_providers(names, provider.get("order")));
     }
-    allowed
+    let ignored = stated_providers(names, provider.get("ignore"));
+    candidates.retain(|candidate| {
+        let provider = route_provider(&candidate.route_id);
+        let kept = allowed
+            .iter()
+            .flatten()
+            .all(|allowed| provider.is_some_and(|p| allowed.contains(&p)))
+            && !provider.is_some_and(|p| ignored.contains(&p));
+        if !kept {
+            tracing::warn!(route_id = %candidate.route_id, "dropped a candidate outside the provider block");
+        }
+        kept
+    });
+}
+
+/// A list of provider names, normalized as the control plane does: trimmed,
+/// lowercased, empty names ignored, so a spelling cannot skip a check. `None`
+/// when the field is absent or not a list of strings.
+fn request_names(field: Option<&Value>) -> Option<Vec<String>> {
+    field?
+        .as_array()?
+        .iter()
+        .map(|name| name.as_str().map(|name| name.trim().to_lowercase()))
+        .filter(|name| name.as_ref().is_none_or(|name| !name.is_empty()))
+        .collect()
+}
+
+/// The providers a list allows, or `None` when it is absent, malformed, empty
+/// or names one the configuration does not state: the control plane decides.
+fn listed_providers(
+    names: &BTreeMap<String, Vec<UpstreamProvider>>,
+    field: Option<&Value>,
+) -> Option<Vec<UpstreamProvider>> {
+    let listed = request_names(field)?;
+    if listed.is_empty() {
+        return None;
+    }
+    let mut allowed = Vec::new();
+    for name in listed {
+        allowed.extend(names.get(&name)?);
+    }
+    Some(allowed)
+}
+
+/// The providers of every name in a list that the configuration states; a name
+/// it does not state is left to the control plane.
+fn stated_providers(
+    names: &BTreeMap<String, Vec<UpstreamProvider>>,
+    field: Option<&Value>,
+) -> Vec<UpstreamProvider> {
+    request_names(field)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|name| names.get(name))
+        .flatten()
+        .copied()
+        .collect()
 }
 
 /// Enforce at the consult boundary what the selected-format lookups below
@@ -1940,6 +1987,7 @@ fn insert_header(headers: &mut HeaderMap, name: &str, value: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     /// A report's source decides whose health a failure counts against.
     #[test]
@@ -1975,6 +2023,70 @@ mod tests {
             reasoning_format: None,
             reasoning_policy: None,
         }
+    }
+
+    /// Hold three routes of three providers to a provider block and name the
+    /// routes left, in order.
+    fn held(provider: Value) -> Vec<String> {
+        let names = BTreeMap::from([
+            ("alpha".to_string(), vec![UpstreamProvider::PhalaDirect]),
+            ("beta".to_string(), vec![UpstreamProvider::Tinfoil]),
+            ("gamma".to_string(), vec![UpstreamProvider::NearAi]),
+        ]);
+        let mut candidates = vec![
+            twin("t:m", ProviderFormat::Openai),
+            twin("p:m", ProviderFormat::Openai),
+            twin("n:m", ProviderFormat::Openai),
+        ];
+        let route_provider = |route_id: &str| match route_id {
+            "t:m" => Some(UpstreamProvider::Tinfoil),
+            "p:m" => Some(UpstreamProvider::PhalaDirect),
+            "n:m" => Some(UpstreamProvider::NearAi),
+            _ => None,
+        };
+        hold_provider_block(&mut candidates, &names, Some(&provider), route_provider);
+        candidates.into_iter().map(|c| c.route_id).collect()
+    }
+
+    #[test]
+    fn ignore_drops_the_routes_of_every_stated_provider() {
+        assert_eq!(held(json!({"ignore": ["beta"]})), ["p:m", "n:m"]);
+        assert_eq!(held(json!({"ignore": [" BETA ", "gamma"]})), ["p:m"]);
+        // A name the configuration does not state is the control plane's.
+        assert_eq!(held(json!({"ignore": ["delta", "beta"]})), ["p:m", "n:m"]);
+        assert_eq!(
+            held(json!({"ignore": ["alpha", "beta", "gamma"]})),
+            Vec::<String>::new()
+        );
+        // Not a list of names: left to the control plane, which refuses it.
+        assert_eq!(held(json!({"ignore": "beta"})), ["t:m", "p:m", "n:m"]);
+    }
+
+    #[test]
+    fn without_fallbacks_order_restricts_like_only() {
+        assert_eq!(
+            held(json!({"allow_fallbacks": false, "order": ["gamma", "alpha"]})),
+            ["p:m", "n:m"]
+        );
+        // With fallbacks, order is the control plane's preference.
+        assert_eq!(held(json!({"order": ["gamma"]})), ["t:m", "p:m", "n:m"]);
+        // A name the configuration does not state is the control plane's.
+        assert_eq!(
+            held(json!({"allow_fallbacks": false, "order": ["gamma", "delta"]})),
+            ["t:m", "p:m", "n:m"]
+        );
+    }
+
+    #[test]
+    fn the_constraints_compose() {
+        assert_eq!(
+            held(json!({"only": ["alpha", "gamma"], "ignore": ["gamma"]})),
+            ["p:m"]
+        );
+        assert_eq!(
+            held(json!({"only": ["alpha"], "order": ["gamma"], "allow_fallbacks": false})),
+            Vec::<String>::new()
+        );
     }
 
     #[test]

@@ -54,9 +54,8 @@ pub struct MiddlewareConfig {
     /// byte-for-byte — the rollback lever if extraction ever misbehaves.
     #[serde(default)]
     pub send_request_features: Option<bool>,
-    /// The upstream providers each `provider.only` name stands for. Keys are
-    /// lowercase. When a request's `only` lists nothing but these names, the
-    /// gateway drops candidates of any other provider.
+    /// The upstream providers each provider name a request uses stands for.
+    /// Keys are lowercase. See `completion::hold_provider_block`.
     #[serde(default)]
     pub provider_names: BTreeMap<String, Vec<UpstreamProvider>>,
 }
