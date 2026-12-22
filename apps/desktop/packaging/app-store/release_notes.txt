@@ -1,8 +1,15 @@
-0.15.0
-A new Models page lists the service's models by kind, with prices, context length, cache prices, deprecation dates and a details view for each model.
-Search the Models page by name or ID, and see which models run in a TEE or are uncensored.
-The Local API now relays text-to-speech, rerank and image edit requests over the verified connection, and its examples now include embeddings, speech and rerank.
-Usage shows images, audio and speech characters for media requests, alongside tokens.
-Costs now show as reported by the service, with up to six decimal places.
-The Models page is ⌘4 in the View menu, and Settings moves to ⌘5; ⌘, still opens Settings.
-Switches in Settings, Agents and the protection toggle now appear in their saved state instead of sliding on when a page opens.
+0.16.0
+Private AI Proxy now requires macOS 14 or later.
+The redesigned Overview puts Local API controls beside your agents.
+Usage shows the agent and model in separate columns on wide screens and remembers your filters and chart selection when you switch pages.
+You can copy a model ID from the catalog and see publisher icons in Local API examples.
+Review your RedPill organization, workspace and available billing options before saving a profile.
+Closing the window removes the app from the Dock and keeps it available in the menu bar.
+Your preferences reload when the background service reconnects.
+Newly saved keys stay tied to their provider and account after interrupted profile changes.
+Agent repair respects revoked access.
+Private AI Proxy keeps checking agent access even when it needs to retry a Codex catalog repair.
+Usage keeps late results with their original session when you switch profiles.
+Late receipts can no longer restore records after you clear your history.
+Usage finds older requests faster when you page through a long history.
+Revoking agent access also stops pending model list requests that are waiting for verification.
