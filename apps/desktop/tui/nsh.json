@@ -2,7 +2,20 @@
   "name": "Private AI Proxy",
   "id": "org.dstack.private-ai-proxy.tui",
   "entry": "App.tsx",
-  "dependencies": {
-    "pap-tui": { "path": "./ext/pap-tui" }
+  "capabilities": {
+    "process": {
+      "exit": true,
+      "execute": ["private-ai-proxy"],
+      "env": [
+        "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
+        "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "SSH_CONNECTION",
+        "PRIVATE_AI_PROXY_HOME", "PRIVATE_AI_PROXY_DATA_DIR", "PRIVATE_AI_PROXY_CONFIG_DIR",
+        "CODEX_HOME", "CLAUDE_CONFIG_DIR", "OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR",
+        "OPENCODE_CONFIG_CONTENT", "PI_CODING_AGENT_DIR", "PI_CONFIG_DIR", "OMP_PROFILE",
+        "PI_PROFILE", "HERMES_HOME", "OPENCLAW_CONFIG_PATH", "OPENCLAW_STATE_DIR",
+        "OPENCLAW_HOME", "OPENCLAW_PROFILE", "OPENCLAW_NIX_MODE", "DSH_HOME",
+        "PRIVATE_AI_PROXY_DSH_TOKEN", "ProgramData"
+      ]
+    }
   }
 }

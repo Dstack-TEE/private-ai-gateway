@@ -1,58 +1,60 @@
-# Terminal dashboard
+# Private AI Proxy in the terminal
 
-A read-only terminal view of the Private AI Proxy background service, built
-with the [Native Shell 0.10 terminal target](https://nsh.dev/docs/tui). It
-shows protection, the active profile, the Local API endpoint, session usage,
-coding agents and a searchable model list.
-
-This is a development entry point, run from source. It is not part of any
-package, installer or release, and it does not change the desktop app, the web
-UI or the `pap` CLI.
-
-## Run
-
-Requirements: `nsh` 0.10.0 and the Rust toolchain in
-[`rust-toolchain.toml`](../rust-toolchain.toml). The dashboard reads a running
-background service of the same version; it never starts, stops or configures
-one. Start it with `pap service start` (or the desktop app) first.
+The terminal app runs independently of the desktop window. Install the
+[Private AI Proxy CLI](../docs/cli-distribution.md) with its matching service
+and credential helper. Put `private-ai-proxy` on PATH, then use
+[Native Shell 0.10.0](https://nsh.dev/docs/tui) from this directory.
 
 ```sh
 cd apps/desktop/tui
 nsh run --target tui
 ```
 
-The first run builds the terminal development host with the
-[`pap-tui`](ext/pap-tui) crate. The screen fits 80 × 24 and grows with the
-terminal.
+The TUI uses the current user's real PAP installation and agent configuration.
+When the service is offline, select **Start service**, press Enter and confirm
+with `y`. Open **Profiles** to sign in or add an API key. Select **Start
+protection** on Home, then choose an agent and review its configuration changes.
 
-| Key | Does |
+| Key | Controls |
 | --- | --- |
-| `1` `2` `3` | Overview, Agents, Models |
-| `/` | Search models |
-| `r` | Read the service again (it also refreshes every 5 seconds) |
-| `q`, Ctrl+C | Quit and restore the terminal |
-| Tab, arrows | Move between controls ([NSH keyboard](https://nsh.dev/docs/tui#keyboard)) |
+| `1` Home | Session totals, verification details, protection, service and login supervision |
+| `2` Agents | Connections, default model, repairs, restoration and configuration paths |
+| `3` Models | Verified catalog, model details and prices. Press `/` to search by ID, name or kind |
+| `4` Profiles | Account sign-in, API keys, switching, verification, editing, removal and backups |
+| `5` Usage | Filters, pages, requests, signed receipts, CSV export and history deletion |
+| `6` Settings | Current values, Local API and web listeners, notifications, startup, appearance, update channel, schema and reset |
+| `7` Tools | Tokens and passwords, diagnostics, CLI registration, app opening and updates |
 
-## Design
+Use ↑/↓ or `j`/`k` to move, Page Up/Down for longer lists and Enter to select.
+Press Esc to go back, `r` to refresh and `q` to quit. The main lists refresh
+every five seconds. For file operations enter an absolute path. Exports create
+new files. During account login, follow the authorization URL in the terminal.
+Use Esc to stop waiting. An unused authorization expires automatically.
 
-- `App.tsx` is the screen; `status.ts` holds the snapshot type and formatting.
-- [`ext/pap-tui`](ext/pap-tui/src/lib.rs) is a native module with one call,
-  `PapTui.snapshot()`. On a blocking thread it uses the core management client
-  (`desktop_core::client::Client`) as the CLI does: the version handshake,
-  then `GetState` and `ListAgents` on the same service instance. It returns a
-  small projection: no credentials or credential references, no file paths,
-  no request content, and no service error text. The service URL is reduced to
-  its host.
-- When no service runs, or one of another version answers, the screen says so
-  with the command to run, and `r` retries.
+## How it works
 
-There is no new endpoint or protocol: the dashboard is another client of the
-existing management API over the local socket or named pipe.
+The terminal project uses NSH's process API to invoke the fixed executable
+`private-ai-proxy` with separate arguments. It uses the desktop contract types
+and the [management CLI](../docs/cli.md#coverage) for enforcement, including
+platform-specific restrictions. Run it from a trusted PATH in the same
+environment as your agents. Its process capability forwards PAP, XDG, session
+and agent environment overrides so path and credential checks work as in the CLI.
 
-## Test
+Changes and secret reveals require `y`. Single-agent changes submit the revision
+from the displayed dry run. API keys and passwords use masked fields and stdin.
+A requested token or password stays on screen for up to 20 seconds. Press Esc
+to dismiss it sooner.
+
+## Check and package
 
 ```sh
-(cd ext/pap-tui && cargo test)   # the projection keeps secrets out
-nsh check .                      # type check
-nsh test .                       # the screen, headless, with a stand-in module
+nsh check .
+nsh test .
+nsh package --target tui --name pap-tui
 ```
+
+The package includes the terminal runtime. It still needs the CLI on PATH.
+The headless tests use a stand-in for the process module. For an end-to-end
+check use a disposable container with the CLI, service and helper, then start
+and stop the service, change a setting and check the result with `private-ai-proxy
+settings show`. Check terminal restoration at 80 × 24 and 120 × 36.
