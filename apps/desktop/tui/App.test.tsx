@@ -85,6 +85,18 @@ test("a boolean setting is a value, and a second confirmation cannot repeat it",
   expect(calls.filter(call => call.includes("set"))).toEqual([["--non-interactive", "--yes", "settings", "set", "connect-on-launch", "false"]]);
 });
 
+test("verification discloses activation and interrupted traffic before consent", async () => {
+  const { app, keys, calls } = await launch(() => ({ gateway: { ...gateway, activeProfileId: "other" } }));
+  await app.waitFor("Protected");
+  await keys("4", "enter", "j", "j", "enter");
+  const prompt = app.texts().join(" ");
+  expect(prompt).toContain("makes the profile active");
+  expect(prompt).toContain("may restart protection, ending requests in flight");
+  expect(prompt).toContain("Work · work · custom");
+  await keys("n");
+  expect(calls.some(call => call.includes("verify"))).toBe(false);
+});
+
 test("changing the active profile during confirmation stops credential removal", async () => {
   let activeProfileId = "work";
   const { app, keys, calls } = await launch(() => ({ gateway: { ...gateway, activeProfileId } }));

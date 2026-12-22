@@ -32,13 +32,14 @@ const name = { label: "Display name", flag: "--name" };
 const provider = { label: "Provider", flag: "--provider", choices: ["redpill", "phala", "custom"], optional: true };
 const url = { label: "Service URL · required for custom", flag: "--url", optional: true };
 const key = { label: "API key", flag: "--key-stdin", secret: true };
+const activation = " This makes the profile active and may restart protection, ending requests in flight.";
 const login: Action = {
   label: "Sign in with an account", args: ["profiles", "login"],
   fields: [id, { ...provider, choices: ["redpill", "phala"] }, { ...name, optional: true },
     { label: "Workspace ID", flag: "--workspace", optional: true },
     { label: "RedPill funding", flag: "--funding", optional: true, choices: ["subscription", "balance"] },
     { label: "Subscription overflow to balance", optional: true, switchChoice: true, choices: ["balance-use", "no-balance-use"] }],
-  confirm: "Sign in and select this profile? Active protection may reconnect.",
+  confirm: "Sign in?" + activation,
 };
 
 function profiles(state?: AppState): Action[] {
@@ -46,18 +47,20 @@ function profiles(state?: AppState): Action[] {
     label: profile.name, detail: `${profile.id} · ${profile.provider}${state?.activeProfileId === profile.id ? " · active" : ""}`,
     children: [
       { label: "Profile details", args: ["profiles", "show", profile.id] },
-      { label: "Use profile", args: ["profiles", "use", profile.id], confirm: "Switch profile and reconnect if active?" },
-      { label: "Verify", args: ["profiles", "verify", profile.id], confirm: "Verify and save this profile?" },
-      { label: "Replace API key", args: ["profiles", "verify", profile.id], fields: [key], confirm: "Verify and replace the saved key?" },
+      { label: "Use profile", args: ["profiles", "use", profile.id], confirm: "Switch profile?" + activation },
+      { label: "Verify", args: ["profiles", "verify", profile.id], fields: profile.credentialSaved ? [] : [key],
+        confirm: "Verify and save this profile?" + activation },
+      { label: "Replace API key", args: ["profiles", "verify", profile.id], fields: [key],
+        confirm: "Verify and replace the saved key?" + activation },
       { label: "Edit profile", args: ["profiles", "edit", profile.id],
         fields: [{ ...name, optional: true }, provider, url, { ...key, optional: true }],
-        confirm: "Save edits? Changing the endpoint or provider requires a new key." },
+        confirm: "Save edits? Changing the endpoint or provider requires a new key." + activation },
       { label: "Delete profile", args: ["profiles", "remove", profile.id], confirm: "Delete this profile and its credential?" },
     ],
   }));
   return [...saved, login,
     { label: "Add API key profile", args: ["profiles", "add"], fields: [{ ...id, flag: "--id" }, name, provider, url, key],
-      confirm: "Verify, save the key and select this profile?" },
+      confirm: "Verify and save the key?" + activation },
     { label: "Import profiles", args: ["profiles", "import"], fields: [{ label: "Backup · absolute path", path: true }],
       confirm: "Import unverified profiles without credentials?" },
     { label: "Export profiles", args: ["profiles", "export"], fields: [output], confirm: "Write profile metadata without credentials?" },
