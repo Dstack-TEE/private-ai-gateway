@@ -77,10 +77,9 @@ increase with every upload, across versions
 ([TN2420](https://developer.apple.com/library/archive/technotes/tn2420/_index.html)).
 Releases number it `100 + <Desktop release run number>` (see
 [Release orchestration](distribution.md#release-orchestration)).
-`Desktop release` runs only for `desktop-v*` tags and only stable tags upload,
-so builds skip the numbers of beta tags. There is no manual upload path; a new
-build number needs a new release tag. ASC confirms uniqueness and ordering; the
-repository validates syntax only. For a local unsigned build of a stable
+`Desktop release` runs only for `desktop-v*` tags and only stable tags upload.
+[TestFlight candidates](#testflight-candidate) use a dotted suffix between
+release numbers. ASC confirms uniqueness and ordering. For a local unsigned build of a stable
 version on macOS:
 
 ```sh
@@ -109,15 +108,15 @@ still supports altool validation and upload; its [deprecation applies to notariz
 Do not attempt to make the distribution package
 locally runnable or weaken its signature to satisfy CI.
 
-Pull requests and pushes to `main` only verify. Uploads happen only when a
-stable release tag calls the workflow; the upload must run from that tag and
-passes App Store validation before delivery. The workflow downloads asc
+Pull requests and pushes to `main` only verify. Stable release tags and the
+separate TestFlight workflow both run App Store validation before delivery.
+The workflow downloads asc
 [5.14.3](https://github.com/rorkai/App-Store-Connect-CLI/releases/tag/5.14.3) for the
 runner's architecture and verifies a hardcoded SHA-256 from that release's
 official checksums. asc uses the same API key file with keychain bypass and
 strict authentication, without storing a profile. Upload requests are bounded
 at 15 minutes. The upload job records the accepted version and build number in
-its summary and retains the signed pkg as a workflow artifact. The review job
+its summary and retains the signed pkg as a workflow artifact. The stable tag's review job
 waits up to 45 minutes with `asc builds wait` for that build to become `VALID`.
 After a processing timeout, use **Re-run failed jobs** once the build is
 `VALID`. If Apple reports `INVALID` or `FAILED`, inspect the processing error
@@ -148,6 +147,30 @@ on a re-run ([Variables](https://docs.github.com/en/actions/reference/workflows-
 An asc processing failure or timeout can follow a successful upload. Check App
 Store Connect for the build or pending upload before retrying; do not upload
 the same build number again. See [App Store job recovery](distribution.md#if-the-app-store-job-fails-on-the-tag).
+
+## TestFlight candidate
+
+After the latest desktop beta tag finishes successfully, review the changes
+on `main` and check that its committed version still matches that beta. Run
+[Desktop TestFlight](../../../.github/workflows/desktop-testflight.yml) once
+with the full reviewed SHA. The workflow checks the SHA at dispatch and again
+before upload. It builds the upcoming stable marketing version from `main`.
+
+```sh
+gh workflow run desktop-testflight.yml --ref main -f main_sha="$reviewed_sha"
+```
+
+The build number appends the TestFlight workflow run number to the latest
+desktop release's build number. For example, release run 67 and TestFlight
+run 1 produce `167.1`, leaving `168` for the next release. A re-run keeps the
+same number. Check ASC for an existing or pending upload before retrying.
+
+This workflow stops after upload. It creates no tag, publishes no Direct
+packages and starts no App Store review. Check processing in App Store Connect,
+confirm the exact build is available to the intended internal testing group,
+then complete the [signed tests](#signed-mac-and-testflight-gates) using the
+downloaded app. Record the source SHA, version, build, architectures and results.
+Repeat for a new candidate if the app changes before promotion.
 
 ## Privacy and export compliance
 
