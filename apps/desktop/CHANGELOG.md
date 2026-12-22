@@ -1,5 +1,46 @@
 # Changelog
 
+## [0.16.0](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.16.0-beta.3...desktop-v0.16.0) (2026-12-22)
+
+
+### Bug Fixes
+
+* **desktop:** bind saved PAP credentials to their profile targets ([#891](https://github.com/Dstack-TEE/private-ai-gateway/issues/891)) ([1d5c4b4](https://github.com/Dstack-TEE/private-ai-gateway/commit/1d5c4b4f9953cfbccbe0d0cc83c5dda7fefa2339))
+* **desktop:** isolate receipt verdicts and simplify proxy routing and usage queries ([#895](https://github.com/Dstack-TEE/private-ai-gateway/issues/895)) ([fa6411f](https://github.com/Dstack-TEE/private-ai-gateway/commit/fa6411feadecfb3d2371845d7bc3cd61e665cf23))
+* **desktop:** keep the macOS 13 CLI and clean up the Native Shell migration ([#882](https://github.com/Dstack-TEE/private-ai-gateway/issues/882)) ([13be19d](https://github.com/Dstack-TEE/private-ai-gateway/commit/13be19d7c0ce5d44cbc81a383364f0627709d2bc))
+* **desktop:** keep usage and receipt recording bounded and consistent ([#893](https://github.com/Dstack-TEE/private-ai-gateway/issues/893)) ([2fb2cb3](https://github.com/Dstack-TEE/private-ai-gateway/commit/2fb2cb3bd9ec1044c564fc087d8d0eaaccd7fab0))
+* **desktop:** recheck agent access and bound concurrent response streams ([#908](https://github.com/Dstack-TEE/private-ai-gateway/issues/908)) ([bf05f1f](https://github.com/Dstack-TEE/private-ai-gateway/commit/bf05f1fac1fd15a9e3276b96fa33ebd6d5580260))
+* **desktop:** relaunch the installed app after package replacement ([#880](https://github.com/Dstack-TEE/private-ai-gateway/issues/880)) ([c1261ad](https://github.com/Dstack-TEE/private-ai-gateway/commit/c1261adfced39b9fd68454bcc4ae415f6f5b3668))
+* **desktop:** stabilize Usage navigation and clarify profile billing and catalog layout ([#879](https://github.com/Dstack-TEE/private-ai-gateway/issues/879)) ([39396f6](https://github.com/Dstack-TEE/private-ai-gateway/commit/39396f6a4b7e725f036522d01707b4d4f5001f61))
+* **desktop:** stage imported SVGs inside the Mac App Store project ([#890](https://github.com/Dstack-TEE/private-ai-gateway/issues/890)) ([6e399bd](https://github.com/Dstack-TEE/private-ai-gateway/commit/6e399bd466efd12dcde5f1884ba56d4927d59391))
+
+
+### Performance Improvements
+
+* **desktop:** share HTTP serving and trim catalog and agent refresh work ([#896](https://github.com/Dstack-TEE/private-ai-gateway/issues/896)) ([0503227](https://github.com/Dstack-TEE/private-ai-gateway/commit/05032270a0e3b56fd29f0fb4ecb1dbd37562bb77))
+* **desktop:** streamline request preparation and session filtering ([#910](https://github.com/Dstack-TEE/private-ai-gateway/issues/910)) ([6c4fed8](https://github.com/Dstack-TEE/private-ai-gateway/commit/6c4fed873bdef3cea8c9e20455a1d3156d0eb7cd))
+
+
+### Miscellaneous Chores
+
+* **desktop:** consolidate dependency bumps and align Chromium and updater tests ([#894](https://github.com/Dstack-TEE/private-ai-gateway/issues/894)) ([e6083d1](https://github.com/Dstack-TEE/private-ai-gateway/commit/e6083d1b83c8fc9f91a9b71ee6a4fd9547cd1208))
+
+
+### Code Refactoring
+
+* **desktop:** share CLI verification and audit fixtures ([#911](https://github.com/Dstack-TEE/private-ai-gateway/issues/911)) ([384a168](https://github.com/Dstack-TEE/private-ai-gateway/commit/384a168c3069329ceb4f79c356955611ea662941))
+
+
+### Tests
+
+* **desktop:** consolidate proxy, verifier and agent regression fixtures ([#900](https://github.com/Dstack-TEE/private-ai-gateway/issues/900)) ([af995bc](https://github.com/Dstack-TEE/private-ai-gateway/commit/af995bc638c796fa9e74e74eba4e92ca1752d0c2))
+* **desktop:** simplify CLI fixtures and check builds with and without web support ([#903](https://github.com/Dstack-TEE/private-ai-gateway/issues/903)) ([9cbdf50](https://github.com/Dstack-TEE/private-ai-gateway/commit/9cbdf50d26468c2f6f4485e1d5519fc4f980d1cb))
+
+
+### Continuous Integration
+
+* **desktop:** build pre-tag Mac TestFlight candidates from reviewed main ([#912](https://github.com/Dstack-TEE/private-ai-gateway/issues/912)) ([7bd5f66](https://github.com/Dstack-TEE/private-ai-gateway/commit/7bd5f66faf4b5300954d3e57a2eba388d8ba792c))
+
 ## [0.16.0-beta.3](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.16.0-beta.2...desktop-v0.16.0-beta.3) (2026-12-20)
 
 
