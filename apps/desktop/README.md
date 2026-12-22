@@ -51,6 +51,7 @@ Working on it:
 | Path | Responsibility |
 | --- | --- |
 | `src/nsh` | Native Shell TSX screens shared by the desktop and browser |
+| [`tui`](tui/README.md) | Standalone Native Shell terminal interface for managing PAP through the CLI |
 | `src/shared` | Generated contracts, transports and shared presentation logic |
 | `ext/pap-host` | Native Shell Rust bridge, operating system integration and updates |
 | `src-tauri` | Installer metadata, artwork and platform hooks for the prebuilt NSH executable |
