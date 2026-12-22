@@ -159,6 +159,7 @@ to what that list says.
 | `accepted_releases.signer_identity` | string | required | Identity of the GitHub Actions workflow that signs the list, as written in the signing certificate: `https://github.com/<owner>/<repo>/.github/workflows/<file>.yml@refs/heads/<branch>`. The repository in it is also where the signature is fetched from. Any other shape is a startup error. |
 | `accepted_releases.refresh_seconds` | positive integer | `300` | Polling cadence. Replicas apply ±10% jitter; failures retry with bounded exponential backoff. |
 | `accepted_releases.request_timeout_seconds` | positive integer | `30` | Timeout of each fetch. |
+| `accepted_releases.require_for_phala_direct` | boolean | `false` | Refuse every `phala-direct` upstream whose compose hash the list does not accept, whatever each workload's `enforce` says. See *Holding every `phala-direct` upstream* below. |
 
 The list:
 
@@ -205,6 +206,22 @@ the upstream chosen for it. A model the list does not name, a workload with
 `enforce: false`, and a request that does not require verification are never
 refused by this check. Per-upstream `accepted_subjects` still apply: an
 upstream must pass both.
+
+**Holding every `phala-direct` upstream.** `enforce` follows the model: it also
+keeps an enforced model off every other provider, and it does not reach a model
+name the list lacks. `require_for_phala_direct: true` follows the upstream
+instead. For a request that requires verification, a `phala-direct` upstream is
+refused unless its measured compose hash is accepted for the model the client
+asked for or, when the list does not name that model (an alias, for example),
+for any model on the list. Upstreams of other providers are not affected, so a
+model can still be served by several. The refusal is the same
+`provenance_not_accepted`, and the next candidate is tried. The setting is in the
+measured config, so a client can check that it is on; the list cannot turn it
+off. `enforce` keeps its meaning, and both checks apply.
+
+With it on, accept a release before a node that runs it takes traffic, and
+revoke one only after no node runs it. To keep a request on such upstreams
+altogether, combine it with a `provider.only` the gateway holds ([`middleware.provider_names`](#middleware-fields)).
 
 **The signature.** The gateway fetches the list, then the GitHub artifact
 attestation for its SHA-256 from

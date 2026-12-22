@@ -725,7 +725,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         (Some(config), Some(seed_path)) => {
             let releases = Arc::new(
                 AcceptedReleases::open(Path::new(seed_path), &state_dir, &config.signer_identity)
-                    .map_err(invalid_input)?,
+                    .map_err(invalid_input)?
+                    .with_required_for_phala_direct(config.require_for_phala_direct),
             );
             let puller =
                 AcceptedReleasesPuller::new(config, releases.clone()).map_err(invalid_input)?;
@@ -1202,6 +1203,10 @@ kBH1U3IsAJyU8UbZqzFEUGG7Ro3vdOQ=
         let accepted_releases = config.accepted_releases.unwrap();
         assert_eq!(accepted_releases.refresh_seconds, 300);
         assert_eq!(accepted_releases.request_timeout_seconds, 30);
+        assert!(!accepted_releases.require_for_phala_direct);
+        let required = source.replace("main\"", "main\", \"require_for_phala_direct\": true");
+        let config = load(&format!("{{{required}, {seed}}}")).unwrap();
+        assert!(config.accepted_releases.unwrap().require_for_phala_direct);
 
         // The seed is the floor a signed list is held to; neither works alone.
         assert!(load(&format!("{{{source}}}"))

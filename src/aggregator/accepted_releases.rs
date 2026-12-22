@@ -43,6 +43,14 @@
 //! the names the list gives a model; a request under another name is not held
 //! to the list.
 //!
+//! Enforcing a workload also keeps its models off every other provider. A
+//! gateway that serves a model through several providers can set
+//! `require_for_phala_direct` in its measured config instead. That check
+//! follows the upstream, not the workload's `enforce`: a `phala-direct`
+//! upstream serves a request that requires verification only on an accepted
+//! hash, whatever name the client asked for, and other providers are left to
+//! their own verifiers. The two checks are independent, and both apply.
+//!
 //! `sequence` only moves forward. The seed list shipped with the measured
 //! config is the floor, so a gateway that lost its state cannot be handed an
 //! older signed list in which a since-revoked release is still accepted.
@@ -76,6 +84,10 @@ pub struct AcceptedReleasesConfig {
     pub refresh_seconds: u64,
     #[serde(default = "default_request_timeout_seconds")]
     pub request_timeout_seconds: u64,
+    /// Refuse every `phala-direct` upstream whose compose hash the list does
+    /// not accept, whatever each workload's `enforce` says.
+    #[serde(default)]
+    pub require_for_phala_direct: bool,
 }
 
 const fn default_refresh_seconds() -> u64 {
@@ -277,6 +289,19 @@ impl AcceptedReleaseList {
     fn model(&self, model: &str) -> Option<&ModelReleases> {
         self.models.get(&model.to_ascii_lowercase())
     }
+
+    /// Whether `hash` is accepted for `model`, or for any model when the list
+    /// does not name this one (an alias, say).
+    fn accepts(&self, model: Option<&str>, hash: &str) -> bool {
+        let hash = hash.to_ascii_lowercase();
+        match model.and_then(|model| self.model(model)) {
+            Some(listed) => listed.releases.contains_key(&hash),
+            None => self
+                .models
+                .values()
+                .any(|listed| listed.releases.contains_key(&hash)),
+        }
+    }
 }
 
 /// The compose hash a verified `phala-direct` event measured, and nothing for
@@ -324,6 +349,8 @@ pub struct AcceptedReleases {
     state: RwLock<AcceptedReleasesState>,
     state_path: Option<PathBuf>,
     signer_identity: Option<String>,
+    /// See [`AcceptedReleasesConfig::require_for_phala_direct`].
+    require_for_phala_direct: bool,
 }
 
 fn now_secs() -> u64 {
@@ -396,6 +423,7 @@ impl AcceptedReleases {
             }),
             state_path: Some(state_path),
             signer_identity: Some(signer_identity.to_string()),
+            require_for_phala_direct: false,
         })
     }
 
@@ -408,7 +436,14 @@ impl AcceptedReleases {
             }),
             state_path: None,
             signer_identity: None,
+            require_for_phala_direct: false,
         }
+    }
+
+    /// Set [`AcceptedReleasesConfig::require_for_phala_direct`].
+    pub fn with_required_for_phala_direct(mut self, required: bool) -> Self {
+        self.require_for_phala_direct = required;
+        self
     }
 
     pub fn current(&self) -> Arc<AcceptedReleaseList> {
@@ -470,22 +505,35 @@ impl AcceptedReleases {
     }
 
     /// Why this upstream may not serve a request for `user_model`, or `None`
-    /// when it may. Only a request that requires verification, for a model
-    /// whose workload is enforced, can be refused here.
+    /// when it may. Only a request that requires verification can be refused
+    /// here: by the upstream, when `phala-direct` upstreams are held to the
+    /// list, and by the model, when its workload is enforced.
     pub fn refusal(
         &self,
         user_model: Option<&str>,
         verification_required: bool,
         event: &UpstreamVerifiedEvent,
     ) -> Option<String> {
-        let user_model = user_model?;
-        let list = self.current();
-        let model = list.model(user_model)?;
-        if !(model.enforce && verification_required) {
+        if !verification_required {
             return None;
         }
-        if measured_compose_hash(event)
-            .is_some_and(|hash| model.releases.contains_key(&hash.to_ascii_lowercase()))
+        let list = self.current();
+        let hash = measured_compose_hash(event);
+        if self.require_for_phala_direct
+            && event.provider_type.as_deref() == Some(PROVIDER)
+            && !hash.is_some_and(|hash| list.accepts(user_model, hash))
+        {
+            return Some(format!(
+                "phala-direct upstream {:?} runs no accepted release for model {:?} (accepted releases sequence {})",
+                event.upstream_name,
+                user_model.unwrap_or_default(),
+                list.sequence
+            ));
+        }
+        let user_model = user_model?;
+        let model = list.model(user_model)?;
+        if !model.enforce
+            || hash.is_some_and(|hash| model.releases.contains_key(&hash.to_ascii_lowercase()))
         {
             return None;
         }
@@ -723,6 +771,63 @@ mod tests {
     }
 
     #[test]
+    fn a_phala_direct_upstream_is_held_to_the_list_whatever_the_model_or_enforce() {
+        let two = json!({"schema": SCHEMA, "sequence": 1, "workloads": {
+            "a": {"models": ["org/a"], "enforce": false, "releases": [{"release": "a/1", "apps": [app(1, HASH_A)]}]},
+            "b": {"models": ["org/b"], "enforce": false, "releases": [{"release": "b/1", "apps": [app(2, HASH_B)]}]},
+        }})
+        .to_string();
+        let unlisted = "2".repeat(64);
+        let held = releases(&two).with_required_for_phala_direct(true);
+        let refused = |model, event: &UpstreamVerifiedEvent| held.refusal(model, true, event);
+
+        assert_eq!(refused(Some("org/a"), &event(PROVIDER, HASH_A)), None);
+        assert_eq!(
+            refused(
+                Some("ORG/A"),
+                &event(PROVIDER, &HASH_A.to_ascii_uppercase())
+            ),
+            None
+        );
+        // A listed model takes only its own releases.
+        assert!(refused(Some("org/a"), &event(PROVIDER, HASH_B)).is_some());
+        // A name the list does not give takes any accepted release and nothing else.
+        for alias in [Some("org/a-latest"), None] {
+            assert_eq!(refused(alias, &event(PROVIDER, HASH_B)), None);
+            assert!(refused(alias, &event(PROVIDER, &unlisted)).is_some());
+        }
+        // A hash that was not verified is not a measurement.
+        let mut unmeasured = event(PROVIDER, HASH_A);
+        unmeasured.provider_claims = Some(json!({"compose_hash": HASH_A}));
+        assert!(refused(Some("org/a"), &unmeasured).is_some());
+        let mut other_verifier = event(PROVIDER, HASH_A);
+        other_verifier.verifier_id = "someone-else/v1".to_string();
+        assert!(refused(Some("org/a"), &other_verifier).is_some());
+
+        // Other providers, and requests that do not require verification, are left alone.
+        assert_eq!(refused(Some("org/a"), &event("tinfoil", &unlisted)), None);
+        assert_eq!(
+            held.refusal(Some("org/a"), false, &event(PROVIDER, &unlisted)),
+            None
+        );
+        // Off, the default, nothing here changes.
+        assert_eq!(
+            releases(&two).refusal(Some("org/a"), true, &event(PROVIDER, &unlisted)),
+            None
+        );
+    }
+
+    #[test]
+    fn an_enforced_workload_keeps_its_own_rule_beside_the_upstream_one() {
+        let held = releases(&list(1, true, &[HASH_A])).with_required_for_phala_direct(true);
+        let model = Some("org/embed");
+        assert_eq!(held.refusal(model, true, &event(PROVIDER, HASH_A)), None);
+        assert!(held
+            .refusal(model, true, &event("tinfoil", HASH_A))
+            .is_some());
+    }
+
+    #[test]
     fn a_list_this_gateway_cannot_fully_read_is_refused() {
         for (change, expected) in [
             (r#""schema": "accepted-releases/v0""#, "schema"),
@@ -807,6 +912,7 @@ mod tests {
             signer_identity: signer.to_string(),
             refresh_seconds: 300,
             request_timeout_seconds: 30,
+            require_for_phala_direct: false,
         };
 
         let releases = AcceptedReleases::open(&seed, &state, signer).unwrap();
@@ -902,6 +1008,7 @@ mod tests {
                 .to_string(),
             refresh_seconds: 300,
             request_timeout_seconds: 30,
+            require_for_phala_direct: false,
         };
         config.validate().unwrap();
         // The seed's digest is not offered as already verified.
@@ -957,6 +1064,7 @@ mod tests {
             signer_identity: identity.to_string(),
             refresh_seconds: 300,
             request_timeout_seconds: 30,
+            require_for_phala_direct: false,
         };
         let identity = "https://github.com/o/r/.github/workflows/sign.yml@refs/heads/main";
         assert!(config("https://x.example/l.json", identity)

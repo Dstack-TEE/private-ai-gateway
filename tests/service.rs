@@ -1806,6 +1806,13 @@ async fn assert_buffered_receipt_uses_current_keyset(direct: bool) {
 const ACCEPTED_HASH: &str = "eca03e7986aa3b87c045937fea17a04a374fbfffecb83ac3fd16bc9b36ae170a";
 
 fn service_with_accepted_releases(enforce: bool) -> (AciService, ReceivedBody) {
+    service_holding_accepted_releases(enforce, false)
+}
+
+fn service_holding_accepted_releases(
+    enforce: bool,
+    require_for_phala_direct: bool,
+) -> (AciService, ReceivedBody) {
     use private_ai_gateway::aggregator::accepted_releases::{
         AcceptedReleaseList, AcceptedReleases,
     };
@@ -1828,9 +1835,10 @@ fn service_with_accepted_releases(enforce: bool) -> (AciService, ReceivedBody) {
         serving: "aggregator".to_string(),
         ..Default::default()
     };
-    cfg.accepted_releases = Some(Arc::new(AcceptedReleases::fixed(
-        AcceptedReleaseList::parse(&list).unwrap(),
-    )));
+    cfg.accepted_releases = Some(Arc::new(
+        AcceptedReleases::fixed(AcceptedReleaseList::parse(&list).unwrap())
+            .with_required_for_phala_direct(require_for_phala_direct),
+    ));
     let svc = AciService::new(
         Arc::new(StaticKeyProvider::default()),
         Arc::new(StubQuoter::default()),
@@ -1963,6 +1971,45 @@ async fn the_accepted_releases_check_refuses_only_what_the_list_enforces() {
         ))
     ));
     assert!(received.lock().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_required_phala_direct_upstream_off_the_list_receives_nothing_under_any_name() {
+    // The workload is listed and not enforced: the refusal is the upstream's.
+    let other = "22".repeat(32);
+    for name in [Some("org/embed"), Some("org/embed-latest"), None] {
+        let (svc, received) = service_holding_accepted_releases(false, true);
+        let err = forward_for_model(&svc, name, true, phala_direct_event(&other))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ServiceError::UpstreamVerification(UpstreamVerificationError::VerifierFailed(
+                    VerificationFailure::ProvenanceNotAccepted
+                ))
+            ),
+            "{name:?}: {err:?}"
+        );
+        assert!(received.lock().unwrap().is_none(), "{name:?}");
+
+        assert!(
+            forward_for_model(&svc, name, true, phala_direct_event(ACCEPTED_HASH))
+                .await
+                .is_ok(),
+            "{name:?}"
+        );
+    }
+    // Another provider of the same model keeps serving.
+    let (svc, received) = service_holding_accepted_releases(false, true);
+    let tinfoil = UpstreamVerifiedEvent {
+        provider_type: Some("tinfoil".to_string()),
+        ..verified_event("stub-upstream", "x")
+    };
+    assert!(forward_for_model(&svc, Some("org/embed"), true, tinfoil)
+        .await
+        .is_ok());
+    assert!(received.lock().unwrap().is_some());
 }
 
 #[tokio::test]
