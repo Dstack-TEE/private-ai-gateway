@@ -1,5 +1,46 @@
 # Changelog
 
+## [0.16.0](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.15.0...desktop-v0.16.0) (2026-12-21)
+
+This release covers every change since 0.15.0, including 0.16.0-beta.1, 0.16.0-beta.2 and 0.16.0-beta.3.
+
+### ⚠ BREAKING CHANGES
+
+* **macOS:** the desktop app requires macOS 14 or later. Upgrade macOS before installing 0.16.0. On macOS 13, the direct-download edition of 0.15.0 can still download 0.16.0 in the background. Once the update is ready, both **Restart to Update** and **Stop Background Service and Quit…** can install it. The updated app cannot open on macOS 13. The standalone CLI and web UI still support macOS 13. ([5c0ac4e](https://github.com/Dstack-TEE/private-ai-gateway/commit/5c0ac4e18f720ab859ccc43170d468fdf5ec7aa5), [13be19d](https://github.com/Dstack-TEE/private-ai-gateway/commit/13be19d7c0ce5d44cbc81a383364f0627709d2bc))
+* **Linux:** the desktop packages require glibc 2.39 or later, GTK 4.14 or later and WebKitGTK 6.0. The standalone CLI works on both glibc and musl distributions. ([5c0ac4e](https://github.com/Dstack-TEE/private-ai-gateway/commit/5c0ac4e18f720ab859ccc43170d468fdf5ec7aa5))
+
+### Upgrade notes
+
+* **Linux:** if you update from a 0.16.0 beta and the window does not reopen after installation, launch Private AI Proxy once from your applications menu. ([c1261ad](https://github.com/Dstack-TEE/private-ai-gateway/commit/c1261adfced39b9fd68454bcc4ae415f6f5b3668))
+* **profiles:** existing keys still work by profile ID. Re-enter a key or sign in again to bind it to its provider, URL and account. ([1d5c4b4](https://github.com/Dstack-TEE/private-ai-gateway/commit/1d5c4b4f9953cfbccbe0d0cc83c5dda7fefa2339))
+* **Local API:** when prolonged receipt delays or a busy usage database fill the queue, the Local API returns HTTP 503 with a Retry-After header before forwarding new requests. ([2fb2cb3](https://github.com/Dstack-TEE/private-ai-gateway/commit/2fb2cb3bd9ec1044c564fc087d8d0eaaccd7fab0))
+* **Local API:** streaming responses count toward the 64 concurrent inference requests until the stream ends or the client disconnects. When all slots are in use, new requests receive HTTP 429 with a one-second retry delay. ([bf05f1f](https://github.com/Dstack-TEE/private-ai-gateway/commit/bf05f1fac1fd15a9e3276b96fa33ebd6d5580260))
+
+### Features
+
+* **desktop:** the desktop app and web UI now use Native Shell. Overview places Local API controls beside your agents, and Usage shows the agent and model in separate columns on wide screens. ([5c0ac4e](https://github.com/Dstack-TEE/private-ai-gateway/commit/5c0ac4e18f720ab859ccc43170d468fdf5ec7aa5), [004fb6e](https://github.com/Dstack-TEE/private-ai-gateway/commit/004fb6e35b5e3bf763530ed7e4680949d419bca6), [39396f6](https://github.com/Dstack-TEE/private-ai-gateway/commit/39396f6a4b7e725f036522d01707b4d4f5001f61))
+* **models:** identify model publishers by their icons in the catalog and Local API examples, and copy a model ID using the button beside it. ([004fb6e](https://github.com/Dstack-TEE/private-ai-gateway/commit/004fb6e35b5e3bf763530ed7e4680949d419bca6), [39396f6](https://github.com/Dstack-TEE/private-ai-gateway/commit/39396f6a4b7e725f036522d01707b4d4f5001f61))
+* **profiles:** review the RedPill organization, workspace and billing choice before saving. Subscription and overflow options appear only for eligible accounts. ([39396f6](https://github.com/Dstack-TEE/private-ai-gateway/commit/39396f6a4b7e725f036522d01707b4d4f5001f61))
+
+### Bug Fixes
+
+* **profiles:** switching accounts or organizations clears the previous billing choice. A failed balance lookup offers a retry or the option to save with Balance. ([39396f6](https://github.com/Dstack-TEE/private-ai-gateway/commit/39396f6a4b7e725f036522d01707b4d4f5001f61))
+* **usage:** returning to Usage restores your filters and chart selection and keeps the history table in place as data refreshes. ([39396f6](https://github.com/Dstack-TEE/private-ai-gateway/commit/39396f6a4b7e725f036522d01707b4d4f5001f61))
+* **desktop:** dialogs stay on the page that opened them. On macOS, closing the window removes the running app from the Dock and keeps it available in the menu bar. ([f91af45](https://github.com/Dstack-TEE/private-ai-gateway/commit/f91af459db3775c29444065fe9eadf2f3103dd1e), [004fb6e](https://github.com/Dstack-TEE/private-ai-gateway/commit/004fb6e35b5e3bf763530ed7e4680949d419bca6))
+* **desktop:** show recovery actions when service startup fails and reload preferences when the service reconnects. ([4640d41](https://github.com/Dstack-TEE/private-ai-gateway/commit/4640d419fcceef83fc78adc5bd2c569c7fa053f1), [004fb6e](https://github.com/Dstack-TEE/private-ai-gateway/commit/004fb6e35b5e3bf763530ed7e4680949d419bca6))
+* **desktop:** show balances and totals to the cent and small costs with up to four significant digits. ([be16f4c](https://github.com/Dstack-TEE/private-ai-gateway/commit/be16f4cf87c8f8deb9475e2b8a51358e4ad78402))
+* **Linux:** restarting after an in-app or package manager update launches the newly installed executable. ([c1261ad](https://github.com/Dstack-TEE/private-ai-gateway/commit/c1261adfced39b9fd68454bcc4ae415f6f5b3668))
+* **profiles:** after an interrupted save or a partial settings sync, withhold a bound key if its destination has changed. An interrupted sign-in save can be retried. ([1d5c4b4](https://github.com/Dstack-TEE/private-ai-gateway/commit/1d5c4b4f9953cfbccbe0d0cc83c5dda7fefa2339))
+* **web UI:** password changes revoke existing browser sessions even if the Local API cannot restart. ([1d5c4b4](https://github.com/Dstack-TEE/private-ai-gateway/commit/1d5c4b4f9953cfbccbe0d0cc83c5dda7fefa2339))
+* **agents:** keep revoked tokens disabled during automatic repairs and skip inactive connections when refreshing access. ([34846d9](https://github.com/Dstack-TEE/private-ai-gateway/commit/34846d90fe2be5de3c295a9693db87c95b5038b9))
+* **agents:** generate the Codex model catalog when you connect Codex and keep checking agent access while a catalog repair waits to retry. ([0503227](https://github.com/Dstack-TEE/private-ai-gateway/commit/05032270a0e3b56fd29f0fb4ecb1dbd37562bb77))
+* **usage:** keep late usage with its original session after stopping or switching profiles, drain pending writes on restart and prevent late receipts from restoring cleared records. If you cancel before a response arrives, the app and CLI mark delivery as unconfirmed. ([2fb2cb3](https://github.com/Dstack-TEE/private-ai-gateway/commit/2fb2cb3bd9ec1044c564fc087d8d0eaaccd7fab0))
+* **usage:** update session totals without rescanning the full history and stream CSV exports to disk. ([2fb2cb3](https://github.com/Dstack-TEE/private-ai-gateway/commit/2fb2cb3bd9ec1044c564fc087d8d0eaaccd7fab0))
+* **receipts:** in standalone serve mode, each audit updates the request it checked, even when two responses share a receipt ID. ([fa6411f](https://github.com/Dstack-TEE/private-ai-gateway/commit/fa6411feadecfb3d2371845d7bc3cd61e665cf23))
+* **usage:** retrieve older requests faster when paging through a long history. ([fa6411f](https://github.com/Dstack-TEE/private-ai-gateway/commit/fa6411feadecfb3d2371845d7bc3cd61e665cf23))
+* **agents:** if you revoke access while an agent is waiting for verification, its pending model list request is denied. ([bf05f1f](https://github.com/Dstack-TEE/private-ai-gateway/commit/bf05f1fac1fd15a9e3276b96fa33ebd6d5580260))
+* **receipts:** record a cancelled response even if delivery stops before the first read. ([bf05f1f](https://github.com/Dstack-TEE/private-ai-gateway/commit/bf05f1fac1fd15a9e3276b96fa33ebd6d5580260))
+
 ## [0.16.0-beta.3](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.16.0-beta.2...desktop-v0.16.0-beta.3) (2026-12-20)
 
 

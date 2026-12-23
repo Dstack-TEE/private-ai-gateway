@@ -1,7 +1,7 @@
 {
   "name": "Private AI Proxy",
   "id": "org.dstack.private-ai-proxy",
-  "version": "0.16.0-beta.3",
+  "version": "0.16.0",
   "entry": "src/nsh/App.tsx",
   "theme": "src/nsh/theme.json",
   "icon": {
@@ -16,7 +16,7 @@
   "dependencies": {
     "pap-host": {
       "path": "./ext/pap-host",
-      "version": "0.16.0-beta.3",
+      "version": "0.16.0",
       "targets": [
         "macos",
         "windows",
