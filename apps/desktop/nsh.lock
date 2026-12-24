@@ -3,7 +3,7 @@
   "packages": [
     {
       "name": "pap-host",
-      "version": "0.16.0",
+      "version": "0.17.0-beta.1",
       "path": "./ext/pap-host",
       "module": "pap-host"
     }
