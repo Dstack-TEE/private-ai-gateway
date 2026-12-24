@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.17.0-beta.1](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.16.0...desktop-v0.17.0-beta.1) (2026-12-24)
+
+
+### ⚠ BREAKING CHANGES
+
+* **desktop:** 0.16.0 is the last release for Intel Macs.
+
+### Features
+
+* **desktop:** stop building for Intel Macs ([#917](https://github.com/Dstack-TEE/private-ai-gateway/issues/917)) ([852ddba](https://github.com/Dstack-TEE/private-ai-gateway/commit/852ddbaad5dc1c37f13e2c6f75286ba15d696704))
+
 ## [0.16.0](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.15.0...desktop-v0.16.0) (2026-12-21)
 
 This release covers every change since 0.15.0, including 0.16.0-beta.1, 0.16.0-beta.2 and 0.16.0-beta.3.
