@@ -177,7 +177,9 @@ the live key.
 
 ## Release gate
 
-The **Release gate** job runs on `main` for a full live run without a tag.
+The **Release gate** job runs on `main` for a full, manually dispatched live run
+without a tag. Nightly runs skip the deprecated `macos-x64` rows, so they have
+no gate.
 It requires all same-run package builds, both live agent jobs, the Linux
 systemd rows, macOS DMG, Windows NSIS and the Windows script rows to pass.
 [Pre-tag runbook](../docs/distribution.md#pre-tag-live-e2e-gate)

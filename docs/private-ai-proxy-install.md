@@ -16,6 +16,14 @@ app and require glibc 2.39 or newer, GTK 4.14 or newer and WebKitGTK 6.0.
 on macOS 13, where the window cannot open. To keep using macOS 13, install
 the [standalone CLI](#native-install-recommended) and use the web UI.
 
+**Intel Macs are deprecated** — The last release of July 2027 is the final one
+for Intel Macs, for the desktop app and the CLI on every install channel. Until
+then they get the same releases as Apple silicon Macs. After that, installed
+versions get no updates, including security fixes. GitHub plans to
+[retire its Intel macOS runners](https://github.com/actions/runner-images/issues/13045)
+in August 2027, and Homebrew plans to
+[drop Intel Macs](https://docs.brew.sh/Support-Tiers) in or after September 2027.
+
 Install commands default to the stable release. The update and uninstall
 instructions apply to 0.12.0 and later. If you are upgrading from 0.1 or an
 early 0.2 prerelease,

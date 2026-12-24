@@ -372,8 +372,9 @@ jobs:
   release-gate:
     name: Release gate
     needs: [package, agents, systemd, native-package, native-artifacts]
+    # Nightly runs skip the Intel Mac rows, so they cannot approve a release.
     if: >-
-      !cancelled() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+      !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
       && inputs.tag == '' && inputs.matrix == '' && !inputs.skip_request
     runs-on: ubuntu-24.04
     timeout-minutes: 5

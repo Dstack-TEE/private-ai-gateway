@@ -5,7 +5,7 @@ import { appendFileSync } from "node:fs";
 import { artifactName } from "../scripts/release-artifacts.mjs";
 import { versionRelease } from "../scripts/release-channel.mjs";
 
-const { GITHUB_OUTPUT, GITHUB_REPOSITORY, ROW, TAG, EXPLICIT_TAG, PACKAGE_SOURCE } = process.env;
+const { GITHUB_EVENT_NAME, GITHUB_OUTPUT, GITHUB_REPOSITORY, ROW, TAG, EXPLICIT_TAG, PACKAGE_SOURCE } = process.env;
 assert.ok(PACKAGE_SOURCE === "artifacts" || PACKAGE_SOURCE === "published", "Expected a native package source");
 const rows = [
   ["macos-arm64", "macos-26", "dmg"],
@@ -17,7 +17,9 @@ const rows = [
   ["windows-x64", "windows-2025", "script"],
   ["windows-arm64", "windows-11-arm", "script"],
   ["windows-x64", "windows-2025", "winget", "windows-winget"],
-].map(([platform, runner, method, name = `${platform}-${method}`]) => ({ platform, runner, method, name }));
+].map(([platform, runner, method, name = `${platform}-${method}`]) => ({ platform, runner, method, name }))
+  // Intel Macs are deprecated: test them before a release, not every night.
+  .filter(({ platform }) => GITHUB_EVENT_NAME !== "schedule" || platform !== "macos-x64");
 const selected = rows.filter(({ name, method }) => name === ROW || (method !== "winget" && (!ROW || ROW === "native")));
 assert.ok(selected.length, `Unknown macOS or Windows install row ${ROW}`);
 

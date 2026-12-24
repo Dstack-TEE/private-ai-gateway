@@ -11,6 +11,7 @@ import { releaseChannel } from "./release-channel.mjs";
 const downloadsBlock = "desktop-downloads";
 const integrityBlock = "desktop-integrity";
 const macAppStore = "https://apps.apple.com/app/private-ai-proxy/id6814051406";
+const intelMacNotice = "**Intel Macs:** support is deprecated and ends with the last release of July 2027. Apple silicon Macs are not affected.";
 const linuxPrimaryFingerprint = "1857 9A14 41C5 278F B2B1 A943 060C 5C65 1FC4 6140";
 
 const platformTitles = {
@@ -60,6 +61,7 @@ export async function releaseSections(directory, repository, commit) {
     if (installers.length > 0) downloads.push(row(title, installers));
   }
   if (dmg) downloads.push("", "Download the DMG for a manual macOS installation. The `.app.tar.gz` files and `latest.json` are updater assets.");
+  if (files.has(artifactName({ version: release.version, platform: "macos", arch: "x64", suffix: ".dmg" }))) downloads.push("", intelMacNotice);
   // Only stable versions are uploaded to the App Store.
   if (!release.prerelease) downloads.push("", `Also on the [Mac App Store](${macAppStore}).`);
   downloads.push("", "<details>", "<summary>Standalone CLI downloads</summary>", "", "| Platform | Archive |", "| --- | --- |");

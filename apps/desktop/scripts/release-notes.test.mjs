@@ -32,6 +32,7 @@ test("download links lead the notes and integrity details close them", async () 
     }
     assert.match(notes, /\| macOS Apple Silicon \| \[DMG\]\(https:\/\/github\.com\/Dstack-TEE\/private-ai-gateway\/releases\/download\/desktop-v0\.3\.0\/private-ai-proxy-0\.3\.0-macos-arm64\.dmg\) \|/);
     assert.match(notes, /\| Linux x64 \| \[DEB\]\([^)]+-linux-x64\.deb\) · \[RPM\]\([^)]+-linux-x64\.rpm\) · \[ARCH\]\([^)]+-linux-x64\.pkg\.tar\.zst\) \|/);
+    assert.match(notes, /\*\*Intel Macs:\*\* support is deprecated/);
     assert.match(notes, /Also on the \[Mac App Store\]/);
     assert.match(notes, /<summary>Standalone CLI downloads<\/summary>/);
     assert.match(notes, /\| Windows x64 \| \[ZIP\]\([^)]+private-ai-proxy-cli-0\.3\.0-windows-x64\.zip\) \|/);
