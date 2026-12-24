@@ -7,9 +7,7 @@ import {
   distribution,
   MAC_APP_STORE_DISTRIBUTION,
   MAC_APP_STORE_SIDECARS,
-  MACOS_TARGETS,
   runtimeBuildVersion,
-  UNIVERSAL_MACOS_TARGET,
 } from "./distribution.mjs";
 import { assertWebBundle } from "./package-cli.mjs";
 
@@ -30,9 +28,6 @@ const targetTriple = explicitTarget || rustcOutput.match(/^host: (.+)$/m)?.[1];
 if (!targetTriple) {
   throw new Error("Cannot determine the Rust host target triple");
 }
-const universal = targetTriple === UNIVERSAL_MACOS_TARGET;
-if (universal && process.platform !== "darwin") throw new Error("Universal macOS builds require macOS and Xcode");
-const targets = universal ? MACOS_TARGETS : [targetTriple];
 
 const { target_directory: targetDirectory } = JSON.parse(execFileSync(cargo, [
   "metadata", "--no-deps", "--format-version", "1",
@@ -60,32 +55,23 @@ if (!appStore) {
 }
 
 for (const [name, packageName] of sidecars) {
-  for (const target of targets) {
-    const buildArgs = ["build", "--locked", "--package", packageName, "--bin", name];
-    if (appStore) {
-      // Replacing the default features drops the CLI package's web UI.
-      buildArgs.push("--no-default-features", "--features", "mac-app-store");
-    }
-    if (explicitTarget) buildArgs.push("--target", target);
-    if (!debug) buildArgs.push("--release");
-    const build = spawnSync(cargo, buildArgs, { cwd: appRoot, env: buildEnv, stdio: "inherit" });
-    if (build.error) throw build.error;
-    if (build.status !== 0) throw new Error(`cargo build ${name} (${target}) failed: ${build.status ?? "unknown"}`);
+  const buildArgs = ["build", "--locked", "--package", packageName, "--bin", name];
+  if (appStore) {
+    // Replacing the default features drops the CLI package's web UI.
+    buildArgs.push("--no-default-features", "--features", "mac-app-store");
   }
+  if (explicitTarget) buildArgs.push("--target", targetTriple);
+  if (!debug) buildArgs.push("--release");
+  const build = spawnSync(cargo, buildArgs, { cwd: appRoot, env: buildEnv, stdio: "inherit" });
+  if (build.error) throw build.error;
+  if (build.status !== 0) throw new Error(`cargo build ${name} (${targetTriple}) failed: ${build.status ?? "unknown"}`);
   const executable = process.platform === "win32" ? `${name}.exe` : name;
-  const sources = targets.map((target) => path.join(targetDirectory, ...(explicitTarget ? [target] : []), profile, executable));
+  const source = path.join(targetDirectory, ...(explicitTarget ? [targetTriple] : []), profile, executable);
   const destination = path.join(destinationDir, `${name}-${targetTriple}${process.platform === "win32" ? ".exe" : ""}`);
   const scratch = await mkdtemp(path.join(destinationDir, ".stage-"));
   try {
     const staged = path.join(scratch, executable);
-    if (universal) {
-      execFileSync("xcrun", ["lipo", "-create", ...sources, "-output", staged], { stdio: "inherit" });
-      // Xcode 27's lipo accepts one architecture per -verify_arch, so compare -archs.
-      const archs = execFileSync("xcrun", ["lipo", "-archs", staged], { encoding: "utf8" }).trim().split(/\s+/).sort().join(" ");
-      if (archs !== "arm64 x86_64") throw new Error(`${name} is not a Universal macOS executable: ${archs}`);
-    } else {
-      await copyFile(sources[0], staged);
-    }
+    await copyFile(source, staged);
     if (process.platform !== "win32") await chmod(staged, 0o755);
     await rename(staged, destination);
   } finally {

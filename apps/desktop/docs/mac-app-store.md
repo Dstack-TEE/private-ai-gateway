@@ -49,7 +49,7 @@ version. See [Release orchestration](distribution.md#release-orchestration).
 
 The `Desktop Mac App Store` worker pins the GitHub-hosted **xcode-27** image
 (macOS 27, Apple Silicon) for verification and production packaging, retaining
-`universal-apple-darwin`. It does not use `macos-latest`; record the actual
+`aarch64-apple-darwin`. It does not use `macos-latest`; record the actual
 Xcode version in the build log.
 
 Configure the protected `mac-app-store` environment using the step-scoped
@@ -89,7 +89,7 @@ APPLE_APP_STORE_BUILD_NUMBER=1 npm run dist:app-store -- --bundles app
 The build number in the example is not an ASC reservation. The dedicated
 Tauri overlay disables native updates and produces an app rather than a DMG.
 The packaging script checks identifier, Developer Tools category, macOS >=14,
-versions, exact executable inventory, both architectures, and profile validity
+versions, exact executable inventory, the arm64 architecture, and profile validity
 before signing children, app, then installer. The app receives App Sandbox,
 network client/server, user-selected read/write, app-scoped bookmark and
 profile-derived identity entitlements. Children receive only sandbox and inherit
@@ -99,7 +99,7 @@ See [Settings files](configuration.md).
 
 Apple does not allow a Mac App Store distribution-signed app to launch before
 App Store processing. The workflow therefore smoke-tests a temporary ad-hoc
-signed copy of the same Universal MAS binaries with the shared runtime sandbox
+signed copy of the same MAS binaries with the shared runtime sandbox
 entitlements, then signs the untouched build output for distribution. The smoke
 copy omits the profile-derived identity entitlements. The packaging script
 validates those on the final app, and `altool --validate-app` validates
@@ -123,7 +123,7 @@ After a processing timeout, use **Re-run failed jobs** once the build is
 in App Store Connect and prepare a corrected build with a higher build number.
 
 A manual run (`gh workflow run desktop-mac-app-store.yml --ref main`) also
-takes the release path up to that validation: Universal build, smoke test,
+takes the release path up to that validation: build, smoke test,
 signing and `altool --validate-app`, plus the asc checksum, authentication and
 read-only app lookup checks, but no upload. Run it before promoting a
 stable version, and after changing the packaging. The `mac-app-store`
@@ -209,8 +209,8 @@ References: [SDK requirements](https://developer.apple.com/support/third-party-S
 
 ## Signed Mac and TestFlight gates
 
-- Verify the submitted pkg signatures, profile, entitlements and arm64/x86_64
-  slices. Test both architectures through a development-signed build or
+- Verify the submitted pkg signatures, profile, entitlements and arm64
+  architecture. Test through a development-signed build or
   TestFlight; a Mac App Store distribution-signed app cannot run directly before
   App Store processing.
 - Confirm macOS 14+ login registration requires a user toggle, approval-required

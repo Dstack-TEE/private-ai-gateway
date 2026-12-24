@@ -13,12 +13,15 @@ export const desktopPackages = cliTargets.flatMap(({ platform, arch }) => {
 
 export const desktopTargets = desktopPackages.map((entry) => entry.target);
 
+// Releases up to 0.16.0 carry this target, and their feeds can be published again.
+const retiredTargets = ["darwin-x86_64"];
+
 export function manifestTargets(manifest) {
   const targets = Object.keys(manifest?.platforms ?? {});
   if (targets.length === 0) {
     throw new Error("Update manifest contains no desktop targets");
   }
-  const unsupported = targets.filter((target) => !desktopTargets.includes(target));
+  const unsupported = targets.filter((target) => ![...desktopTargets, ...retiredTargets].includes(target));
   if (unsupported.length > 0) {
     throw new Error(`Update manifest contains unsupported desktop targets: ${unsupported.join(", ")}`);
   }

@@ -6,8 +6,8 @@ repositories. Install the desktop app from the [Mac App Store](https://apps.appl
 the Homebrew cask, GitHub Releases, or the signed APT, RPM, and pacman repositories.
 [The CLI reference](../apps/desktop/docs/cli.md) describes `pap` and its aliases.
 
-The desktop app supports macOS 14 or later, Windows, and Linux on arm64 and
-x64. Linux CLI archives and CLI-only packages are static musl builds and run
+The desktop app supports macOS 14 or later on Apple silicon, and Windows and Linux
+on arm64 and x64. Linux CLI archives and CLI-only packages are static musl builds and run
 on glibc and musl distributions. Desktop Linux packages include the graphical
 app and require glibc 2.39 or newer, GTK 4.14 or newer and WebKitGTK 6.0.
 
@@ -15,6 +15,15 @@ app and require glibc 2.39 or newer, GTK 4.14 or newer and WebKitGTK 6.0.
 0.16.0 desktop app. The direct download's updater can offer the new version
 on macOS 13, where the window cannot open. To keep using macOS 13, install
 the [standalone CLI](#native-install-recommended) and use the web UI.
+
+**Intel Macs** — 0.16.0 is the last release for Intel Macs, for the desktop app and
+the CLI on every install channel. It keeps working but gets no updates, including
+security fixes. Do not update past it: `pap update` can still offer a newer
+version, which fails to install or, with npm, does not run. Get 0.16.0 from its
+[release page](https://github.com/Dstack-TEE/private-ai-gateway/releases/tag/desktop-v0.16.0),
+with `--version 0.16.0` on the install script, or with
+`npm install --global private-ai-proxy@0.16.0`. If you run the Intel build on
+an Apple silicon Mac, reinstall to get the arm64 build.
 
 Install commands default to the stable release. The update and uninstall
 instructions apply to 0.12.0 and later. If you are upgrading from 0.1 or an
@@ -43,7 +52,7 @@ curl -fsSLO https://redpill.ai/private-ai-proxy/install.sh
 sh install.sh
 ```
 
-The script supports macOS and Linux on arm64 and x86_64. It installs without
+The script supports macOS on Apple silicon, and Linux on arm64 and x86_64. It installs without
 root, verifies the release archive against `SHA256SUMS`, validates its contents,
 stops the previous user background service during an upgrade, and atomically switches the
 three commands. It never edits shell startup files; if `$HOME/.local/bin` is

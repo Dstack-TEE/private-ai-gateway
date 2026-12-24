@@ -12,7 +12,7 @@ const script = new URL("./publish-update-feed.mjs", import.meta.url);
 const bridgeKey = "desktop-updates-stable/latest.json";
 const bridgePath = `/releases/download/${bridgeKey}`;
 const targets = [
-  "darwin-aarch64", "darwin-x86_64", "windows-x86_64", "windows-aarch64",
+  "darwin-aarch64", "windows-x86_64", "windows-aarch64",
   "linux-x86_64-deb", "linux-x86_64-rpm", "linux-aarch64-deb", "linux-aarch64-rpm",
 ];
 

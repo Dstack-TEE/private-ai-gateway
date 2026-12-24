@@ -15,7 +15,6 @@ const linuxPrimaryFingerprint = "1857 9A14 41C5 278F B2B1 A943 060C 5C65 1FC4 61
 
 const platformTitles = {
   "macos-arm64": "macOS Apple Silicon",
-  "macos-x64": "macOS Intel",
   "windows-x64": "Windows x64",
   "windows-arm64": "Windows ARM64",
   "linux-x64": "Linux x64",

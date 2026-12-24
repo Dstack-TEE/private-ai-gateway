@@ -193,7 +193,7 @@ jobs:
       - name: Install build targets
         run: |
           xcodebuild -version
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          rustup target add aarch64-apple-darwin
       - uses: ./.github/actions/desktop-node # zizmor: ignore[ self-repository ]
       - name: Validate release request
         working-directory: apps/desktop
@@ -232,13 +232,13 @@ jobs:
             echo "APPLE_APP_STORE_KEYCHAIN=$keychain"
             echo "APPLE_APP_STORE_PROFILE=$profile"
           } >> "$GITHUB_ENV"
-      - name: Build unsigned Universal app
+      - name: Build unsigned app
         working-directory: apps/desktop
         shell: bash
         run: |
           set -euo pipefail
           npm run dist:app-store -- --bundles app
-          app_bundle="$(find target/nsh/mac-app-store/universal-apple-darwin/release/bundle/macos -maxdepth 1 -type d -name '*.app' -print -quit)"
+          app_bundle="$(find target/nsh/mac-app-store/aarch64-apple-darwin/release/bundle/macos -maxdepth 1 -type d -name '*.app' -print -quit)"
           test -s "$app_bundle/Contents/Resources/nsh/bundle.nshc"
           echo "APPLE_APP_STORE_APP=$PWD/$app_bundle" >> "$GITHUB_ENV"
       - name: Smoke test App Store runtime

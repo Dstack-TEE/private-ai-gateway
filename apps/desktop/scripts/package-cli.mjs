@@ -4,7 +4,7 @@ import { chmod, copyFile, mkdir, mkdtemp, rm, stat, symlink } from "node:fs/prom
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { aliases, binaries, UNIVERSAL_MACOS_TARGET } from "./distribution.mjs";
+import { aliases, binaries } from "./distribution.mjs";
 import { aliasLinks, buildLinuxPackages, packagedUnit, releaseVersionParts } from "./package-linux.mjs";
 import { artifactName } from "./release-artifacts.mjs";
 
@@ -30,11 +30,6 @@ export async function stagePortable({ sourceDir, targetTriple, platform, destina
       throw new Error(`Missing staged CLI binary ${source}`);
     }
     await copyFile(source, target);
-    if (targetTriple === UNIVERSAL_MACOS_TARGET) {
-      // Xcode 27's lipo accepts one architecture per -verify_arch, so compare -archs.
-      const archs = execFileSync("xcrun", ["lipo", "-archs", target], { encoding: "utf8" }).trim().split(/\s+/).sort().join(" ");
-      if (archs !== "arm64 x86_64") throw new Error(`${name} is not a Universal macOS executable: ${archs}`);
-    }
     if (platform !== "windows") {
       await chmod(target, 0o755);
     }
@@ -107,13 +102,13 @@ function parseArguments(args) {
   if (!["windows", "macos", "linux"].includes(platform)) {
     throw new Error(`Unsupported CLI package platform ${JSON.stringify(platform)}`);
   }
-  if (!["x64", "arm64", "universal"].includes(arch)) {
+  if (!["x64", "arm64"].includes(arch)) {
     throw new Error(`Unsupported CLI package architecture ${JSON.stringify(arch)}`);
   }
   if (!targetTriple || !/^[A-Za-z0-9_.-]+$/.test(targetTriple)) {
     throw new Error("A valid --target-triple is required");
   }
-  const targetArch = targetTriple === UNIVERSAL_MACOS_TARGET ? "universal" : targetTriple.startsWith("x86_64-") ? "x64" : targetTriple.startsWith("aarch64-") ? "arm64" : undefined;
+  const targetArch = targetTriple.startsWith("x86_64-") ? "x64" : targetTriple.startsWith("aarch64-") ? "arm64" : undefined;
   const targetPlatform = targetTriple.endsWith("apple-darwin") ? "macos" : targetTriple.includes("-windows-") ? "windows" : targetTriple.includes("-linux-") ? "linux" : undefined;
   releaseVersionParts(version);
   if (platform !== targetPlatform || arch !== targetArch) {

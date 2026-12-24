@@ -80,6 +80,23 @@ esac
   assert.equal(invalid.stderr.trimEnd(), "private-ai-proxy installer: invalid version for the stable channel");
 });
 
+test("Unix installer uses arm64 under Rosetta and stops on Intel Macs", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "pap-installer-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const command = (name, body) => writeFile(path.join(root, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  await command("uname", 'case "$1" in -s) echo Darwin ;; -m) echo x86_64 ;; esac');
+  await command("sysctl", 'echo "$APPLE_SILICON"');
+  await command("curl", 'for url do :; done\ncase "$url" in */latest-version) echo 9.9.9 ;; *) echo "$url" >&2; exit 1 ;; esac');
+  const installer = fileURLToPath(new URL("../../../scripts/install-private-ai-proxy.sh", import.meta.url));
+  const run = (appleSilicon, ...args) => spawnSync("sh", [installer, ...args], {
+    encoding: "utf8", timeout: 10_000,
+    env: { ...process.env, HOME: root, TMPDIR: root, PATH: `${root}${path.delimiter}${process.env.PATH}`, APPLE_SILICON: appleSilicon },
+  }).stderr;
+  assert.match(run("1"), /private-ai-proxy-cli-9\.9\.9-macos-arm64\.tar\.gz/);
+  assert.match(run("0"), /0\.16\.0 is the last release for Intel Macs/);
+  assert.match(run("0", "--version", "0.16.0"), /private-ai-proxy-cli-0\.16\.0-macos-x64\.tar\.gz/);
+});
+
 test("Unix installer preserves the previous version and reports recovery after a restart failure", { skip: !supportedUnix }, async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "pap-installer-"));
   t.after(() => rm(root, { recursive: true, force: true }));

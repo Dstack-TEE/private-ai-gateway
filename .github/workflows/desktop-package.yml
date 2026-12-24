@@ -303,23 +303,18 @@ jobs:
           app_bundle="$(find "$PAP_BUNDLE_DIR/macos" -type d -name '*.app' -print -quit)"
           test -n "$app_bundle"
           test -s "$app_bundle/Contents/Resources/nsh/bundle.nshc"
-          architecture=arm64
-          if [[ "$PAP_BUILD_TARGET" == x86_64-apple-darwin ]]; then architecture=x86_64; fi
           read -r -a binaries <<< "$PAP_BINARIES"
           for binary in private-ai-proxy-desktop "${binaries[@]}"; do
-            test "$(xcrun lipo -archs "$app_bundle/Contents/MacOS/$binary")" = "$architecture"
+            test "$(xcrun lipo -archs "$app_bundle/Contents/MacOS/$binary")" = arm64
             if [[ "$binary" != private-ai-proxy-desktop ]]; then
               minimum="$(xcrun vtool -show-build "$app_bundle/Contents/MacOS/$binary" | awk '$1 == "minos" {print $2}')"
               echo "$binary minimum macOS: $minimum"
               [[ "$minimum" == 13.0 || "$minimum" == 13.0.0 ]]
             fi
           done
-          if [[ "$architecture" == x86_64 ]] && ! arch -x86_64 /usr/bin/true 2>/dev/null; then
-            softwareupdate --install-rosetta --agree-to-license
-          fi
-          arch "-$architecture" "$app_bundle/Contents/MacOS/private-ai-proxy" --version
-          arch "-$architecture" "$app_bundle/Contents/MacOS/private-ai-proxy-service" --version
-          arch "-$architecture" "$app_bundle/Contents/MacOS/private-ai-proxy-helper" --help
+          "$app_bundle/Contents/MacOS/private-ai-proxy" --version
+          "$app_bundle/Contents/MacOS/private-ai-proxy-service" --version
+          "$app_bundle/Contents/MacOS/private-ai-proxy-helper" --help
 
       - name: Verify Linux glibc compatibility
         if: runner.os == 'Linux'

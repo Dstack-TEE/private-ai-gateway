@@ -196,9 +196,9 @@ every macOS and Windows row.
 
 | Row | Package source |
 | --- | --- |
-| `macos-arm64-dmg`, `macos-x64-dmg` | Same-run or tagged release DMG, copied to `/Applications` |
+| `macos-arm64-dmg` | Same-run or tagged release DMG, copied to `/Applications` |
 | `windows-x64-nsis`, `windows-arm64-nsis` | Previous stable, then the same-run or tagged installer in silent `/UPDATE` mode |
-| `macos-arm64-homebrew`, `macos-x64-homebrew` | Official Homebrew formula |
+| `macos-arm64-homebrew` | Official Homebrew formula |
 | `windows-x64-script`, `windows-arm64-script` | Previous stable, then the checkout's PowerShell installer and same-run CLI archive. The published row uses the official hosted installer |
 
 With a `tag` input, the DMG and NSIS rows verify the tagged release's

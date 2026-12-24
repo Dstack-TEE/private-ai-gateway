@@ -23,7 +23,7 @@ Gateway server. Build and submission instructions live in [Mac App Store](mac-ap
 | Provider billing from balance | Available | Available when the provider returns `canTopUp` and a scoped account slug | Shared external cloud-account action |
 | Account / Get API key web portals | Available | Hidden and native commands denied pending neutral destinations | Free companion review policy |
 | Backend after GUI exit | Existing persistent service | Stops on GUI exit, including parent loss | MAS lifecycle requirement |
-| Packaging | Platform packages and updater artifacts | Universal app and signed pkg, provisioning profile | Channel requirement |
+| Packaging | Platform packages and updater artifacts | App and signed pkg, provisioning profile | Channel requirement |
 
 Capabilities describe only channel policy: `nativeUpdates`, `cliRegistration`,
 `accountPortalLinks`, and `sandboxHomeAccess`. Autostart backend,

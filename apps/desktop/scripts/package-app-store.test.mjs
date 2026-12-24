@@ -113,7 +113,7 @@ const manifest = {
   LSApplicationCategoryType: "public.app-category.developer-tools",
 };
 
-test("package manifest requires a stable Universal-era app and valid build version", () => {
+test("package manifest requires a stable app and valid build version", () => {
   const identifier = manifest.CFBundleIdentifier;
   assert.deepEqual(validateAppStoreManifest(manifest, identifier), [manifest.CFBundleExecutable, ...MAC_APP_STORE_SIDECARS]);
   for (const patch of [
