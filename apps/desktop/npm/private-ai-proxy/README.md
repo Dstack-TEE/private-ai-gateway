@@ -11,7 +11,8 @@ the agent credential helper.
 npm install --global private-ai-proxy
 ```
 
-It runs on macOS 13 or later, Windows, and Linux on arm64 and x64. Linux uses
+It runs on macOS 13 or later on Apple silicon, and on Windows and Linux on arm64
+and x64. Linux uses
 a static build that supports both musl and glibc distributions. Do not install with
 `--omit=optional`, and install a tag or
 an exact version rather than a prerelease range. The

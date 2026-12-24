@@ -10,7 +10,7 @@ Private AI Proxy release publishes seven versions of it:
   `private-ai-proxy` and `aci` commands; its [package README](private-ai-proxy/README.md)
   is the npm page
 - one platform version per target, `private-ai-proxy@<version>-<os>-<cpu>` for
-  `darwin-arm64`, `darwin-x64`, `linux-arm64`, `linux-x64`, `win32-arm64` and
+  `darwin-arm64`, `linux-arm64`, `linux-x64`, `win32-arm64` and
   `win32-x64`, each holding `private-ai-proxy`, `private-ai-proxy-service` and
   `private-ai-proxy-helper` together, because the native processes enforce that
   sibling layout

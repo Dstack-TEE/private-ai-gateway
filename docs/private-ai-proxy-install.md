@@ -6,8 +6,8 @@ repositories. Install the desktop app from the [Mac App Store](https://apps.appl
 the Homebrew cask, GitHub Releases, or the signed APT, RPM, and pacman repositories.
 [The CLI reference](../apps/desktop/docs/cli.md) describes `pap` and its aliases.
 
-The desktop app supports macOS 14 or later, Windows, and Linux on arm64 and
-x64. Linux CLI archives and CLI-only packages are static musl builds and run
+The desktop app supports macOS 14 or later on Apple silicon, and Windows and Linux
+on arm64 and x64. Linux CLI archives and CLI-only packages are static musl builds and run
 on glibc and musl distributions. Desktop Linux packages include the graphical
 app and require glibc 2.39 or newer, GTK 4.14 or newer and WebKitGTK 6.0.
 
@@ -16,13 +16,13 @@ app and require glibc 2.39 or newer, GTK 4.14 or newer and WebKitGTK 6.0.
 on macOS 13, where the window cannot open. To keep using macOS 13, install
 the [standalone CLI](#native-install-recommended) and use the web UI.
 
-**Intel Macs are deprecated** — The last release of July 2027 is the final one
-for Intel Macs, for the desktop app and the CLI on every install channel. Until
-then they get the same releases as Apple silicon Macs. After that, installed
-versions get no updates, including security fixes. GitHub plans to
-[retire its Intel macOS runners](https://github.com/actions/runner-images/issues/13045)
-in August 2027, and Homebrew plans to
-[drop Intel Macs](https://docs.brew.sh/Support-Tiers) in or after September 2027.
+**Intel Macs** — 0.16.0 is the last release for Intel Macs, for the desktop app and
+the CLI on every install channel. It keeps working but gets no updates, including
+security fixes, and its update checks report an error once a newer version is out.
+Download it from the
+[0.16.0 release](https://github.com/Dstack-TEE/private-ai-gateway/releases/tag/desktop-v0.16.0),
+or pass `--version 0.16.0` to the install script. If you run the Intel build on
+an Apple silicon Mac, reinstall to get the arm64 build.
 
 Install commands default to the stable release. The update and uninstall
 instructions apply to 0.12.0 and later. If you are upgrading from 0.1 or an
@@ -51,7 +51,7 @@ curl -fsSLO https://redpill.ai/private-ai-proxy/install.sh
 sh install.sh
 ```
 
-The script supports macOS and Linux on arm64 and x86_64. It installs without
+The script supports macOS on Apple silicon, and Linux on arm64 and x86_64. It installs without
 root, verifies the release archive against `SHA256SUMS`, validates its contents,
 stops the previous user background service during an upgrade, and atomically switches the
 three commands. It never edits shell startup files; if `$HOME/.local/bin` is

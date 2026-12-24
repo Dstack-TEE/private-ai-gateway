@@ -3,8 +3,8 @@ import { copyFile, cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "nod
 import path from "node:path";
 import { parseArgs } from "node:util";
 import {
-  MAC_APP_STORE_DISTRIBUTION, MACOS_TARGETS, runtimeBuildVersion,
-  takeDistributionArgument, UNIVERSAL_MACOS_TARGET,
+  MAC_APP_STORE_DISTRIBUTION, MACOS_TARGET, runtimeBuildVersion,
+  takeDistributionArgument,
 } from "./distribution.mjs";
 import { versionRelease } from "./release-channel.mjs";
 import { releaseConfig } from "./release-config.mjs";
@@ -21,11 +21,11 @@ const { values } = parseArgs({ args, options: {
 const store = distribution === MAC_APP_STORE_DISTRIBUTION;
 const platform = { darwin: "macos", win32: "windows", linux: "linux" }[process.platform];
 const requested = values.target ?? process.env.PAP_BUILD_TARGET?.trim();
-const target = store ? UNIVERSAL_MACOS_TARGET : requested;
+const target = store ? MACOS_TARGET : requested;
 const formats = store ? "app" : { macos: "app,dmg", windows: "nsis", linux: "deb,rpm" }[platform];
 const bundles = values.bundles ?? formats;
 if (!platform || (store && platform !== "macos")) throw new Error(`Unsupported ${distribution} platform ${process.platform}`);
-if (requested && (store ? requested !== target : platform !== "macos" || !MACOS_TARGETS.includes(requested))) {
+if (requested && (platform !== "macos" || requested !== MACOS_TARGET)) {
   throw new Error(`Unsupported ${distribution} build target ${requested}`);
 }
 if (bundles !== formats && !(platform === "macos" && bundles === "app")) throw new Error(`Expected --bundles ${formats}`);
@@ -57,12 +57,11 @@ await mkdir(staging, { recursive: true });
 const scratch = await mkdtemp(path.join(staging, ".package-"));
 try {
   const project = store ? await stageStoreProject(scratch, manifest) : root;
-  const arch = { "aarch64-apple-darwin": "arm64", "x86_64-apple-darwin": "x86_64", [UNIVERSAL_MACOS_TARGET]: "universal" }[target];
   run(env.NSH_BIN || "nsh", [
     "package", project, "--target", platform, "--out", scratch,
     "--name", productName, "--id", identifier, "--app-version", version,
     "--icon", path.join(project, "src-tauri/icons/icon.png"),
-    ...(arch ? ["--arch", arch] : []),
+    ...(target ? ["--arch", "arm64"] : []),
   ]);
   const mac = platform === "macos";
   const directory = mac ? path.join(scratch, `${productName}.app/Contents`) : path.join(scratch, productName);

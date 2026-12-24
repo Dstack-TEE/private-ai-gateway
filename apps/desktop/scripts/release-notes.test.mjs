@@ -27,12 +27,11 @@ test("download links lead the notes and integrity details close them", async () 
     assert.ok(notes.startsWith("<!-- desktop-downloads -->\n\n## Downloads\n"));
     assert.ok(notes.indexOf("</details>") < notes.indexOf(changelog.trim()));
     assert.ok(notes.indexOf(changelog.trim()) < notes.indexOf("## Integrity and updates"));
-    for (const [earlier, later] of [["macOS Apple Silicon", "macOS Intel"], ["macOS Intel", "Windows x64"], ["Windows ARM64", "Linux x64"], ["Linux x64", "Linux ARM64"]]) {
+    for (const [earlier, later] of [["macOS Apple Silicon", "Windows x64"], ["Windows ARM64", "Linux x64"], ["Linux x64", "Linux ARM64"]]) {
       assert.ok(notes.indexOf(`| ${earlier} |`) < notes.indexOf(`| ${later} |`), `${earlier} before ${later}`);
     }
     assert.match(notes, /\| macOS Apple Silicon \| \[DMG\]\(https:\/\/github\.com\/Dstack-TEE\/private-ai-gateway\/releases\/download\/desktop-v0\.3\.0\/private-ai-proxy-0\.3\.0-macos-arm64\.dmg\) \|/);
     assert.match(notes, /\| Linux x64 \| \[DEB\]\([^)]+-linux-x64\.deb\) · \[RPM\]\([^)]+-linux-x64\.rpm\) · \[ARCH\]\([^)]+-linux-x64\.pkg\.tar\.zst\) \|/);
-    assert.match(notes, /\*\*Intel Macs:\*\* support is deprecated/);
     assert.match(notes, /Also on the \[Mac App Store\]/);
     assert.match(notes, /<summary>Standalone CLI downloads<\/summary>/);
     assert.match(notes, /\| Windows x64 \| \[ZIP\]\([^)]+private-ai-proxy-cli-0\.3\.0-windows-x64\.zip\) \|/);
@@ -65,7 +64,7 @@ test("a rerun replaces the sections, including one appended by an earlier layout
 test("beta releases, which skip the App Store, do not link it", async () => {
   await withRelease("0.3.0-beta.1", "beta", async (directory) => {
     const { downloads } = await releaseSections(directory, repository, "c".repeat(40));
-    assert.match(downloads, /desktop-v0\.3\.0-beta\.1\/private-ai-proxy-0\.3\.0-beta\.1-macos-x64\.dmg/);
+    assert.match(downloads, /desktop-v0\.3\.0-beta\.1\/private-ai-proxy-0\.3\.0-beta\.1-macos-arm64\.dmg/);
     assert.doesNotMatch(downloads, /Mac App Store/);
   });
 });

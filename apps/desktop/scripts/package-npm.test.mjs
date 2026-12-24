@@ -32,7 +32,6 @@ test("aliases one platform version of the same package per target", () => {
   const wrapper = wrapperManifest(version);
   assert.deepEqual(wrapper.optionalDependencies, {
     "private-ai-proxy-darwin-arm64": `npm:private-ai-proxy@${version}-darwin-arm64`,
-    "private-ai-proxy-darwin-x64": `npm:private-ai-proxy@${version}-darwin-x64`,
     "private-ai-proxy-linux-arm64": `npm:private-ai-proxy@${version}-linux-arm64`,
     "private-ai-proxy-linux-x64": `npm:private-ai-proxy@${version}-linux-x64`,
     "private-ai-proxy-win32-arm64": `npm:private-ai-proxy@${version}-win32-arm64`,
@@ -64,7 +63,7 @@ test("the launcher resolves the same alias the wrapper declares for each target"
       executable: `vendor/private-ai-proxy${npmPlatform === "win32" ? ".exe" : ""}`,
     });
   }
-  for (const [platform, arch] of [["linux", "ia32"], ["freebsd", "x64"], ["darwin", "ppc64"]]) {
+  for (const [platform, arch] of [["linux", "ia32"], ["freebsd", "x64"], ["darwin", "x64"]]) {
     assert.equal(launcherModule.platformPackage(platform, arch, optionalDependencies), undefined);
   }
 });

@@ -184,10 +184,8 @@ async function main() {
     for (const name of [mainExecutable, ...children]) {
       const executable = path.join(executableDirectory, name);
       await requireFile(executable, `Bundled ${name} executable`);
-      const architectures = new Set(run("xcrun", ["lipo", "-archs", executable], { capture: true }).trim().split(/\s+/));
-      if (!architectures.has("arm64") || !architectures.has("x86_64")) {
-        throw new Error(`${name} is not a Universal macOS executable`);
-      }
+      const architectures = run("xcrun", ["lipo", "-archs", executable], { capture: true }).trim();
+      if (architectures !== "arm64") throw new Error(`${name} is not an arm64 macOS executable: ${architectures}`);
     }
     for (const name of children) {
       const executable = path.join(executableDirectory, name);

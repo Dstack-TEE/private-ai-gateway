@@ -23,7 +23,7 @@ Gateway server. Build and submission instructions live in [Mac App Store](mac-ap
 | Provider billing from balance | Available | Available when the provider returns `canTopUp` and a scoped account slug | Shared external cloud-account action |
 | Account / Get API key web portals | Available | Hidden and native commands denied pending neutral destinations | Free companion review policy |
 | Backend after GUI exit | Existing persistent service | Stops on GUI exit, including parent loss | MAS lifecycle requirement |
-| Packaging | Platform packages and updater artifacts | Universal app and signed pkg, provisioning profile | Channel requirement |
+| Packaging | Platform packages and updater artifacts | App and signed pkg, provisioning profile | Channel requirement |
 
 Capabilities describe only channel policy: `nativeUpdates`, `cliRegistration`,
 `accountPortalLinks`, and `sandboxHomeAccess`. Autostart backend,
@@ -154,8 +154,7 @@ live RedPill service, its verified usage record, restoration on disconnect and
 token revocation, then fail-closed behavior and restoration on stop
 ([E2E harness](../e2e/README.md)). A second job repeats the OpenCode checks
 with OpenCode 2. Nightly and manual runs on `main` without a tag build
-the current Linux, macOS and Windows packages. Nightly runs skip Intel Macs,
-which are deprecated. The live agent jobs use the
+the current Linux, macOS and Windows packages. The live agent jobs use the
 same-run Linux x64 desktop DEB. The no-tag run also reports Homebrew, hosted
 installer and npm rows as `published stable <version> channel check` jobs.
 A `tag` dispatch pins published rows to that release where the channel
@@ -258,8 +257,8 @@ and the Windows script rows. Record the run and its head SHA. Run the gate again
 `main` advances before the release PR is merged.
 
 The nightly and manual no-tag runs report independently failing published
-channels under `published stable <version> channel check`. In a manual run, read
-**Release gate** for the candidate verdict and the channel jobs for the published
+channels under `published stable <version> channel check`. Read **Release
+gate** for the candidate verdict and the channel jobs for the published
 version's results. Check the upgrade logs for the previous stable version.
 The pre-tag RPM jobs use DNF because same-run packages are unsigned. The
 signed Fedora 43 check runs after tagging. It verifies that stock `rpm -U`
