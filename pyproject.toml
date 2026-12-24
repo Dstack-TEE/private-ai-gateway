@@ -11,7 +11,7 @@ dependencies = [
   # provider-verifier bridge runs entirely from the gateway's own uv environment
   # (no sibling private-ai-verifier checkout required). See
   # scripts/confidential_verifier/VENDOR.md.
-  "cryptography>=46.0.3",
+  "cryptography>=51.0.1",
   # Pin exactly because DCAP quote and collateral verification determines admission.
   "dcap-qvl==0.7.1",
   "pydantic>=2.14.4",
