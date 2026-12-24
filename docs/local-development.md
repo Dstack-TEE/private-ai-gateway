@@ -77,6 +77,11 @@ bridge. The bridge uses the [vendored](../scripts/confidential_verifier/VENDOR.m
 `scripts/confidential_verifier` package by default. Set `PRIVATE_AI_VERIFIER_DIR` only when testing an intentional external
 verifier checkout.
 
+On an Intel Mac, uv builds `cryptography` from source because the project no
+longer publishes wheels for that platform. Install the OpenSSL and Rust build
+dependencies in its [macOS build instructions](https://cryptography.io/en/latest/installation/#building-cryptography-on-macos)
+first.
+
 ## Run the repository checks
 
 Run the same checks as the main CI workflow:
