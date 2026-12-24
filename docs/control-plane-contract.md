@@ -114,7 +114,7 @@ An allow response:
 | Response field | Required | Contract |
 | --- | --- | --- |
 | `allow` | Yes | Boolean decision. |
-| `pricing` | No | Per-token prices as numeric strings or numbers: `inputCostPerToken`, `outputCostPerToken`, `cacheReadCostPerToken`, and `cacheCreationCostPerToken`. A missing input or output price counts as zero; a missing cache price uses the input price. When pricing is present, the gateway prices the upstream usage and adds the result to the client's response as `usage.cost`, in buffered and streaming responses. The object is copied to post-consult reports. `imageCostPerImage` adds per-image pricing; see [Image generation](#image-generation). |
+| `pricing` | No | Per-token prices as numeric strings or numbers: `inputCostPerToken`, `outputCostPerToken`, `cacheReadCostPerToken`, and `cacheCreationCostPerToken`. A missing input or output price counts as zero; a missing cache price uses the input price. When pricing is present, the gateway prices the upstream usage and adds the result to the client's response as `usage.cost`, in buffered and streaming responses. The object is copied to post-consult reports. `imageCostPerImage` adds per-image pricing; see [Image generation](#image-generation). An optional `routes` object maps a `routeId` to a complete price block with the same fields, which replaces the top-level prices when that route serves the request; a route without an entry uses the top-level prices. |
 | `candidates` | Required for an allowed inference | Ordered route candidates. An empty or missing list produces a no-route error. |
 | `candidates[].routeId` | Yes | `<upstream name>:<public model ID>` matching the active gateway upstream config. |
 | `candidates[].format` | Yes | `openai` or `anthropic`. Selects request and response transformation. For every streaming operation, the resulting route protocol must agree with any protocol declared by the selected backend for the shaped upstream wire operation, independently of its URL path. This declaration validates the route protocol and never replaces source decoding. A contradiction is a route-attributed routing failure before forwarding. An unknown backend declaration retains forwarding with this format, but requires clean adapter EOF for receipt publication. |
@@ -482,7 +482,7 @@ The stable fields are:
 | `usage` | Always, nullable | Filtered source-protocol usage before client conversion and cost injection; audio transcription uses duration-only usage with no provider token counters or cost. |
 | `audio` | Successful transcription only | `{seconds, raw_duration?}`; `seconds` is a positive ceil integer. See [Audio transcription](#audio-transcription). |
 | `images` | Successful image generation only | `{count, size, quality}`: upstream image count before canonicalization; size and quality resolved from response, then request, then `"auto"`. Used with `imageCostPerImage` as described above. |
-| `pricing` | Always, nullable | Pricing returned by the pre-consult. |
+| `pricing` | Always, nullable | Pricing returned by the pre-consult, unchanged and including any `routes`. |
 | `ttftMs` | Optional | Time to first token for a streaming attempt. |
 | `isStreaming` | Optional | Whether the report covers a streaming path. |
 | `attemptIndex` | Optional | Zero-based attempt order. Use this with `requestId` when ingesting retries. |

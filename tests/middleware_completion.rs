@@ -2216,6 +2216,58 @@ async fn buffered_success_transforms_injects_cost_and_meters() {
 }
 
 #[tokio::test]
+async fn cost_uses_the_price_of_the_route_that_served() {
+    // After a failover, in both serving modes: the serving route's own prices
+    // when it has an entry, else the top-level ones. Usage is one token in, one out.
+    for (route, cost) in [("second:gpt-test", 7), ("other:gpt-test", 3)] {
+        for stream in [false, true] {
+            let pricing = json!({
+                "inputCostPerToken": "1", "outputCostPerToken": "2",
+                "routes": {
+                    "first:gpt-test": { "inputCostPerToken": "10", "outputCostPerToken": "20" },
+                    route: { "inputCostPerToken": "3", "outputCostPerToken": "4" }
+                }
+            });
+            let (control_url, posts) = spawn_control_capturing(
+                200,
+                json!({
+                    "allow": true, "pricing": pricing,
+                    "candidates": [
+                        { "routeId": "first:gpt-test", "format": "openai" },
+                        { "routeId": "second:gpt-test", "format": "openai" }
+                    ]
+                }),
+            )
+            .await;
+            let (service, _) = cache_salt_service(
+                &[
+                    ("first:gpt-test", None, 503),
+                    ("second:gpt-test", None, 200),
+                ],
+                None,
+                stream,
+                ProviderFormat::Openai,
+            );
+            let mut input = chat_input();
+            input.stream = stream;
+            input.params["stream"] = json!(stream);
+            let response = middleware(control_url)
+                .handle_completion(&service, input)
+                .await;
+            let (_, body) = raw_body(response).await;
+            let usage = if stream {
+                sse_events(&body).last().unwrap()["usage"].clone()
+            } else {
+                serde_json::from_str::<Value>(&body).unwrap()["usage"].clone()
+            };
+            assert_eq!(usage["cost"], cost, "{route} stream={stream} {body}");
+            let report = wait_for_post(&posts, |r| r["status"] == 200).await;
+            assert_eq!(report["pricing"], pricing);
+        }
+    }
+}
+
+#[tokio::test]
 async fn responses_tool_arguments_are_delivered_or_marked_incomplete() {
     // A malformed call from a model that finished reaches the client as the
     // model wrote it; only one cut off mid-way is incomplete.

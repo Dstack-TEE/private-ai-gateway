@@ -130,6 +130,19 @@ fn rate(pricing: &Value, key: &str) -> Option<Decimal> {
     }
 }
 
+/// The price block for the route that served the request: its entry in
+/// `pricing.routes`, else the top-level prices. `None` without pricing.
+pub(super) fn for_route<'a>(
+    pricing: Option<&'a Value>,
+    route_id: Option<&str>,
+) -> Option<&'a Value> {
+    let pricing = pricing.filter(|pricing| !pricing.is_null())?;
+    let route = route_id
+        .and_then(|route_id| pricing.get("routes")?.get(route_id))
+        .filter(|route| route.is_object());
+    Some(route.unwrap_or(pricing))
+}
+
 /// Compute the request cost from usage and pricing, as an `f64`.
 pub fn compute_cost(usage: &Value, pricing: &Value) -> f64 {
     token_cost(usage, pricing)
