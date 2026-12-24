@@ -140,10 +140,11 @@ def chutes_instance(*, nonce="nonce-a", changes=None):
     quote = quote_fixture(report_data=binding + bytes(32), changes=changes)
     material = tdx_session_material(quote)["tdx_report"]
     report = SimpleNamespace(advisory_ids=["SA-B", "SA-A", "SA-B"], to_json=lambda: json.dumps({"status": "UpToDate", "report": {"TD10": material}}))
-    profile = {"name": "profile", "mrtd": material["mr_td"], "runtime_rtmrs": {f"RTMR{i}": material[f"rt_mr{i}"] for i in range(4)}}
+    profile = {"name": "profile", "version": "1.5.0", "mrtd": material["mr_td"], "runtime_rtmrs": {f"RTMR{i}": material[f"rt_mr{i}"] for i in range(4)}}
     with patch.object(dcap_qvl, "get_collateral_and_verify", new=AsyncMock(return_value=report)) as verify:
         result, _, _ = asyncio.run(chutes.chutes_verify_instance(
             {"instance_id": "instance-a", "quote": base64.b64encode(quote).decode()}, nonce, key, [profile],
+            "chute-a", None,
         ))
         verify.assert_awaited_once_with(quote)
         return result
@@ -183,6 +184,7 @@ def chutes_output(instances, *, timeout_seconds=60):
     }))
     profile = {
         "name": "profile",
+        "version": "1.5.0",
         "mrtd": material["tdx_report"]["mr_td"],
         **{f"rtmr{i}": material["tdx_report"][f"rt_mr{i}"] for i in range(4)},
     }
@@ -697,7 +699,7 @@ class SessionMaterialTests(unittest.TestCase):
         profile = {"mrtd": report["mr_td"], **{f"rtmr{i}": report[f"rt_mr{i}"] for i in range(4)}}
         for rtmr3 in (None, "ff" * 48):
             with self.subTest(rtmr3=rtmr3):
-                self.assertIsNone(chutes.chutes_measurement_name(
+                self.assertIsNone(chutes.chutes_measurement_profile(
                     {"report": {"TD10": report}}, [dict(profile, rtmr3=rtmr3)],
                 ))
 

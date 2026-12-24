@@ -26,6 +26,11 @@ update. [Current verification algorithm](verification.md#verification-algorithm)
 evidence, and public-key response sizes.
 [Current verification algorithm](verification.md#verification-algorithm)
 
+**Adapter update, 2026-12-24 PST.** The adapter accepts the `report_data`
+layout of sek8s guest images from 1.6.0, which also binds the workload and the
+raw GPU and NVSwitch evidence. The guest image itself was not reviewed.
+[Current verification algorithm](verification.md#verification-algorithm)
+
 ## Round 2 (2026-11-23 PST)
 
 The deployed TDX fleet runs sek8s guest images 1.4.0, 1.4.1, and 1.5.0.

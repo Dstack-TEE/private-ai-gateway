@@ -453,12 +453,12 @@ pub(super) fn chutes_accelerators_claim(event: &UpstreamVerifiedEvent) -> Claim 
         return Claim::unknown();
     }
     // Protected PCIe trusts NVLink: the NVSwitches carrying plaintext must be
-    // attested, and Chutes serves no NVSwitch evidence.
+    // attested, and the verifier checks no Chutes NVSwitch evidence.
     Claim::refuted(
         ClaimSource::VerifierDerived,
         "the GPUs' signed reports show Protected PCIe mode, where NVLink traffic between \
-         GPUs is not encrypted and passes through NVSwitches; Chutes serves no NVSwitch \
-         evidence",
+         GPUs is not encrypted and passes through NVSwitches, whose evidence the \
+         verifier does not check",
     )
 }
 
