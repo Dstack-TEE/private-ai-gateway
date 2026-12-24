@@ -748,7 +748,9 @@ async fn run_inner(
                 // Priced from the usage that is reported, so the cost shown is the
                 // cost billed: the bridge's Responses usage cannot carry
                 // cache-creation tokens.
-                if let Some(pricing_config) = consult.pricing.as_ref().filter(|p| !p.is_null()) {
+                if let Some(pricing_config) =
+                    pricing::for_route(consult.pricing.as_ref(), Some(&forward.selected_route))
+                {
                     if meter.audio.is_some() || meter.images.is_some() {
                         let cost = if let Some(audio) = meter.audio.as_ref() {
                             pricing::compute_audio_cost(pricing_config, audio)

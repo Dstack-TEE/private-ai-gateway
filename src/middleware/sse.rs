@@ -239,7 +239,10 @@ impl AccountingState {
             .settle(status, self.last_usage.take(), self.ttft_ms, failure);
     }
     fn price(&self) -> Option<Value> {
-        let prices = self.report.pricing.as_ref().filter(|p| !p.is_null())?;
+        let prices = pricing::for_route(
+            self.report.pricing.as_ref(),
+            self.report.selected_route_id.as_deref(),
+        )?;
         Some(pricing::cost_to_json(pricing::compute_cost(
             self.last_usage.as_ref().unwrap_or(&Value::Null),
             prices,
