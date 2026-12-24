@@ -441,11 +441,25 @@ async function verifyDsh() {
 const addProfile = (id, name) =>
   pap(["profiles", "add", "--id", id, "--name", name, "--provider", "redpill", "--key-stdin", "--yes"], { input: apiKey });
 
+// `pap start` exits on the first network error while the service keeps
+// retrying, so wait for that retry. Any other failure ends the run.
+async function startProtection() {
+  const args = ["start", "--yes"];
+  const result = run(PAP, args, { stdio: serviceStdio(args) });
+  if (result.status === 0) return;
+  const reason = result.stderr?.trim() ?? "see the command output";
+  assert.match(reason, /Cannot reach .+ keeps retrying until pap stop\./s, `pap start --yes exited ${result.status}: ${reason}`);
+  console.log(`pap start --yes: ${reason}`);
+  await waitFor("protection after a network error", () => protection() === "protected", 90_000);
+  // Only a successful start registers the service to run at login.
+  pap(args);
+}
+
 before(async () => {
   assert.ok(apiKey, "Pass the RedPill API key on stdin");
   pap(["service", "start"]);
   addProfile("redpill", "RedPill");
-  pap(["start", "--yes"]);
+  await startProtection();
   if (NATIVE_INSTALL) {
     const status = papJson("status");
     assert.equal(status.gateway.protection.phase, "protected", "The native install did not start verified protection");
