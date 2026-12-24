@@ -19,6 +19,8 @@ test("only complete manifests advance a channel feed", () => {
   assert.deepEqual(feeds(beta), { "latest.json": beta });
   const stable = manifest("0.3.0", "stable");
   assert.deepEqual(feeds(stable), { "latest.json": stable });
+  const withIntelMac = manifest("0.16.0", "stable", [...desktopTargets, "darwin-x86_64"]);
+  assert.deepEqual(feeds(withIntelMac), { "latest.json": withIntelMac });
   const partial = manifest("0.3.0-beta.3", "beta", ["darwin-aarch64"]);
   assert.deepEqual(feeds(partial), {});
 });

@@ -18,10 +18,11 @@ the [standalone CLI](#native-install-recommended) and use the web UI.
 
 **Intel Macs** — 0.16.0 is the last release for Intel Macs, for the desktop app and
 the CLI on every install channel. It keeps working but gets no updates, including
-security fixes, and its update checks report an error once a newer version is out.
-Download it from the
-[0.16.0 release](https://github.com/Dstack-TEE/private-ai-gateway/releases/tag/desktop-v0.16.0),
-or pass `--version 0.16.0` to the install script. If you run the Intel build on
+security fixes. Do not update past it: `pap update` can still offer a newer
+version, which fails to install or, with npm, does not run. Get 0.16.0 from its
+[release page](https://github.com/Dstack-TEE/private-ai-gateway/releases/tag/desktop-v0.16.0),
+with `--version 0.16.0` on the install script, or with
+`npm install --global private-ai-proxy@0.16.0`. If you run the Intel build on
 an Apple silicon Mac, reinstall to get the arm64 build.
 
 Install commands default to the stable release. The update and uninstall
