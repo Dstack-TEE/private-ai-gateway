@@ -451,6 +451,8 @@ async function startProtection() {
   assert.match(reason, /Cannot reach .+ keeps retrying until pap stop\./s, `pap start --yes exited ${result.status}: ${reason}`);
   console.log(`pap start --yes: ${reason}`);
   await waitFor("protection after a network error", () => protection() === "protected", 90_000);
+  // Only a successful start registers the service to run at login.
+  pap(args);
 }
 
 before(async () => {
