@@ -8,6 +8,7 @@ import binascii
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import time
 from typing import Any
@@ -49,6 +50,8 @@ NRAS_GPU_CONCURRENCY = 8
 MAX_MEASUREMENTS_BYTES = 1024 * 1024
 MAX_EVIDENCE_BYTES = 40 * 1024 * 1024
 MAX_PUBLIC_KEYS_BYTES = 40 * 1024 * 1024
+# From this VM image version, report_data also binds the instance's workload.
+WORKLOAD_BINDING_VERSION = (1, 6, 0)
 
 
 def chutes_headers(api_key: str, basic_auth: bool = False) -> dict[str, str]:
@@ -134,10 +137,10 @@ def chutes_discovery_interval_seconds(options: dict[str, str]) -> float:
     return interval
 
 
-def chutes_measurement_name(
+def chutes_measurement_profile(
     dcap_result: dict[str, Any],
     measurements: list[dict[str, Any]],
-) -> str | None:
+) -> dict[str, Any] | None:
     td10 = ((dcap_result.get("report") or {}).get("TD10") or {})
     mrtd = str(td10.get("mr_td") or "").lower()
     rtmrs = {
@@ -158,8 +161,48 @@ def chutes_measurement_name(
         if isinstance(expected, dict) and all(
             str(expected.get(k) or "").lower() == v for k, v in rtmrs.items()
         ):
-            return str(profile.get("name") or "unnamed")
+            return profile
     return None
+
+
+def chutes_vm_version(profile: dict[str, Any]) -> tuple[int, ...]:
+    """The X.Y.Z of a published measurement's VM image version, ignoring any suffix."""
+    match = re.fullmatch(r"([0-9]+)\.([0-9]+)\.([0-9]+)(?:-.*)?", str(profile.get("version")))
+    if not match:
+        raise ValueError("Chutes measurement profile has no valid VM image version")
+    return tuple(int(part) for part in match.groups())
+
+
+def chutes_workload_report_data(
+    evidence: dict[str, Any], key_binding: bytes, chute_id: str, config_id: Any
+) -> bytes:
+    """report_data[:32] from VM image 1.6.0, after checking the workload is the expected one.
+
+    https://github.com/chutesai/sek8s/blob/9cc25b07742307204c7a0e2c44bc231c32299272/docs/tee-verification.md#key-concepts
+    """
+    workload = evidence.get("workload")
+    if not isinstance(workload, dict):
+        raise ValueError("Chutes evidence has no workload, which its VM image version requires")
+    image_digest = workload.get("image_digest")
+    if not isinstance(image_digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", image_digest):
+        raise ValueError("Chutes workload image_digest is malformed")
+    bound = [
+        workload.get("chute_id"),
+        workload.get("config_id"),
+        evidence.get("gpu_evidence_raw"),
+        evidence.get("nvswitch_evidence_raw"),
+    ]
+    if not all(isinstance(value, str) and value for value in bound):
+        raise ValueError("Chutes workload evidence is malformed")
+    if workload["chute_id"] != chute_id.lower():
+        raise ValueError("Chutes workload is for another chute")
+    if workload["config_id"] != config_id:
+        raise ValueError("Chutes workload config_id is not the one listed for the instance")
+    return hashlib.sha256(
+        key_binding
+        + bytes.fromhex(image_digest.removeprefix("sha256:"))
+        + b"".join(hashlib.sha256(value.encode()).digest() for value in bound)
+    ).digest()
 
 
 def chutes_signed_gpu_evidence(
@@ -206,8 +249,11 @@ def chutes_signed_gpu_evidence(
         raise ValueError("Chutes signed attestation body quote is not the verified quote")
     if body.get("nonce") != nonce:
         raise ValueError("Chutes signed attestation body nonce is not the request nonce")
-    nvtrust = inner.get("nvtrust_evidence")
-    gpu_evidence = json.loads(nvtrust) if isinstance(nvtrust, str) else None
+    # VM image 1.6.0 renamed `nvtrust_evidence` to `gpu_evidence`.
+    gpu_fields = [inner[key] for key in ("gpu_evidence", "nvtrust_evidence") if key in inner]
+    if len(gpu_fields) != 1 or not isinstance(gpu_fields[0], str):
+        raise ValueError("Chutes signed attestation body must carry exactly one GPU evidence")
+    gpu_evidence = json.loads(gpu_fields[0])
     if not isinstance(gpu_evidence, list) or not all(isinstance(g, dict) for g in gpu_evidence):
         raise ValueError("Chutes signed attestation body has malformed GPU evidence")
     return gpu_evidence
@@ -406,6 +452,8 @@ async def chutes_verify_instance(
     nonce: str,
     e2e_pubkey: str,
     measurements: list[dict[str, Any]],
+    chute_id: str,
+    config_id: Any,
 ) -> tuple[dict[str, Any], str, list[dict[str, Any]] | None]:
     instance_id = evidence.get("instance_id")
     quote_b64 = evidence.get("quote")
@@ -413,10 +461,6 @@ async def chutes_verify_instance(
         raise ValueError("Chutes evidence is missing instance_id or quote")
 
     quote_bytes = base64.b64decode(quote_b64)
-    expected_report_data = hashlib.sha256((nonce + e2e_pubkey).encode()).hexdigest()
-    report_data = chutes_report_data(quote_bytes)
-    if report_data[:32].hex() != expected_report_data:
-        raise ValueError("Chutes E2EE key binding does not match report_data")
     if chutes_debug_enabled(quote_bytes):
         raise ValueError("Chutes TDX quote has debug mode enabled")
 
@@ -427,9 +471,21 @@ async def chutes_verify_instance(
     # The quote signature/collateral, report_data binding, debug-mode bit and
     # measurement match above and below remain hard gates.
     tcb_status = dcap_result.get("status")
-    measurement = chutes_measurement_name(dcap_result, measurements)
-    if not measurement:
+    profile = chutes_measurement_profile(dcap_result, measurements)
+    if profile is None:
         raise ValueError("Chutes quote measurements do not match a public profile")
+    # The attested VM image, not the unsigned JSON, decides the report_data layout.
+    key_binding = hashlib.sha256((nonce + e2e_pubkey).encode()).digest()
+    if chutes_vm_version(profile) >= WORKLOAD_BINDING_VERSION:
+        expected_report_data = chutes_workload_report_data(
+            evidence, key_binding, chute_id, config_id
+        )
+    elif evidence.get("workload") is not None:
+        raise ValueError("Chutes evidence has a workload its VM image version does not bind")
+    else:
+        expected_report_data = key_binding
+    if chutes_report_data(quote_bytes)[:32] != expected_report_data:
+        raise ValueError("Chutes E2EE key binding does not match report_data")
     try:
         signed_gpu_evidence = chutes_signed_gpu_evidence(evidence, quote_bytes, nonce)
     except ValueError:
@@ -440,12 +496,13 @@ async def chutes_verify_instance(
         **tdx_session_material(quote_bytes),
         "advisory_ids": sorted(set(verified_report.advisory_ids)),
         "instance_id": instance_id,
-        "measurement": measurement,
+        "measurement": str(profile.get("name") or "unnamed"),
         "public_key_sha256": sha256_base64_key(e2e_pubkey),
         "tcb_status": tcb_status,
         "gpu": chutes_gpu_metadata(evidence.get("gpu_evidence"), signed_gpu_evidence),
     }
-    return instance, expected_report_data, signed_gpu_evidence
+    # The GPU evidence nonce is the key binding in both layouts.
+    return instance, key_binding.hex(), signed_gpu_evidence
 
 
 async def verify_chutes(request: dict[str, Any]) -> None:
@@ -569,11 +626,13 @@ async def _verify_chutes(request: dict[str, Any]) -> None:
                 {
                     "instance_id": instance_id,
                     "e2e_pubkey": e2e_pubkey,
+                    "config_id": item.get("config_id"),
                     "nonces": [],
                 },
             )
             if existing["e2e_pubkey"] != e2e_pubkey:
                 existing["e2e_pubkey"] = e2e_pubkey
+                existing["config_id"] = item.get("config_id")
                 existing["nonces"] = []
             seen = set(existing["nonces"])
             for nonce_token in item.get("nonces") or []:
@@ -613,7 +672,14 @@ async def _verify_chutes(request: dict[str, Any]) -> None:
 
     results = await asyncio.gather(
         *(
-            chutes_verify_instance(evidence, nonce, e2e_pubkey, measurements)
+            chutes_verify_instance(
+                evidence,
+                nonce,
+                e2e_pubkey,
+                measurements,
+                chute_id,
+                pubkey_items[evidence["instance_id"]]["config_id"],
+            )
             for evidence, e2e_pubkey in eligible
         ),
         return_exceptions=True,
@@ -623,10 +689,10 @@ async def _verify_chutes(request: dict[str, Any]) -> None:
     gpu_jobs = []
     for result in results:
         if isinstance(result, tuple):
-            instance, expected_report_data, signed_gpu_evidence = result
+            instance, gpu_nonce, signed_gpu_evidence = result
             verified.append(instance)
             if signed_gpu_evidence and instance["gpu"]["gpu_arch"]:
-                gpu_jobs.append((instance, signed_gpu_evidence, expected_report_data))
+                gpu_jobs.append((instance, signed_gpu_evidence, gpu_nonce))
         elif isinstance(result, Exception):
             errors.append(str(result))
     bindings = [
