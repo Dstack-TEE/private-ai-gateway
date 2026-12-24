@@ -95,7 +95,7 @@
     "buffer": "^6.0.3",
     "esbuild": "^0.28.2",
     "publint": "^0.3.25",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   },
   "dependencies": {
     "@panva/hpke-noble": "1.1.9",
