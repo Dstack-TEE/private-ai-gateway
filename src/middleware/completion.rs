@@ -322,7 +322,6 @@ async fn run_inner(
         }
     };
 
-    *spend_mode_out = consult.spend_mode;
     let mut meter = Meter {
         control: control.clone(),
         request_id: request_id.clone(),
@@ -381,6 +380,7 @@ async fn run_inner(
         return finalize_generated(status, body, &[], e2ee, outcome_ctx);
     }
 
+    *spend_mode_out = consult.spend_mode;
     let mut candidates =
         drop_conflicting_route_twins(consult.candidates.clone().unwrap_or_default());
     // None left takes the `model_not_found` exit below.

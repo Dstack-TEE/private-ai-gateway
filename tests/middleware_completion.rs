@@ -7298,6 +7298,11 @@ async fn charged_to_header_omitted_on_non_2xx_denials_and_upstream_errors() {
             json!({"allow": false, "status": 403, "message": "forbidden", "spendMode": "subscription"}),
             403,
         ),
+        // Malformed denial with a 2xx status must still omit the header.
+        (
+            json!({"allow": false, "status": 200, "message": "denied", "spendMode": "subscription"}),
+            200,
+        ),
     ] {
         let control_url = spawn_control(200, pre).await;
         let service = build_service_with_upstream(200, b"{}".to_vec());
@@ -7357,6 +7362,37 @@ async fn charged_to_header_present_on_streaming_2xx() {
     let (headers, body) = raw_body(response).await;
     assert_eq!(headers["x-phala-charged-to"], "plan");
     assert!(body.contains("[DONE]"), "{body}");
+}
+
+#[tokio::test]
+async fn charged_to_header_present_on_bridged_responses_2xx() {
+    // Candidate lists chat only, so /v1/responses bridges through chat completion.
+    let control_url = spawn_control(
+        200,
+        json!({
+            "allow": true,
+            "candidates": [{ "routeId": "acme:model-a", "format": "openai" }],
+            "spendMode": "regular",
+        }),
+    )
+    .await;
+    let (service, requests) = build_recording_service(
+        200,
+        br#"{"id":"chat-1","object":"chat.completion","model":"gpt-test","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}"#.to_vec(),
+        "application/json",
+    );
+    let response = middleware(control_url)
+        .handle_completion(&service, responses_input(false))
+        .await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()["x-phala-charged-to"], "credits");
+    let (_, body) = raw_body(response).await;
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(body["object"], json!("response"));
+    assert_eq!(
+        requests.lock().unwrap()[0].path.as_deref(),
+        Some("/v1/chat/completions")
+    );
 }
 
 #[tokio::test]

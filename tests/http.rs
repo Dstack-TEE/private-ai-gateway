@@ -215,7 +215,8 @@ async fn health_endpoint_reports_ok() {
 async fn cors_exposes_charged_to_header_and_keeps_permissive_rules() {
     let h = make_harness();
 
-    // Actual response exposes x-phala-charged-to by name (not `*`) and keeps wildcard origin.
+    // Non-inference 2xx responses never carry the billing header, but do expose
+    // all relied-upon gateway headers by name (works for credentialed browsers too).
     let resp = build_router(h.service.clone())
         .oneshot(
             Request::builder()
@@ -227,6 +228,7 @@ async fn cors_exposes_charged_to_header_and_keeps_permissive_rules() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
+    assert!(!resp.headers().contains_key("x-phala-charged-to"));
     assert_eq!(resp.headers()["access-control-allow-origin"], "*");
     let expose: Vec<String> = resp.headers()["access-control-expose-headers"]
         .to_str()
@@ -234,7 +236,27 @@ async fn cors_exposes_charged_to_header_and_keeps_permissive_rules() {
         .split(',')
         .map(|part| part.trim().to_ascii_lowercase())
         .collect();
-    assert!(expose.contains(&"x-phala-charged-to".to_string()));
+    for expected in [
+        "x-phala-charged-to",
+        "x-receipt-id",
+        "x-aci-keyset-digest",
+        "x-aci-version",
+        "x-request-id",
+        "request-id",
+        "x-typesafe-request-id",
+        "x-e2ee-applied",
+        "x-e2ee-version",
+        "x-e2ee-algo",
+        "retry-after",
+        "x-ratelimit-limit",
+        "x-ratelimit-remaining",
+        "x-ratelimit-reset",
+    ] {
+        assert!(
+            expose.contains(&expected.to_string()),
+            "missing {expected} in {expose:?}"
+        );
+    }
 
     // Preflight stays permissive on origin, methods, and headers.
     let resp = build_router(h.service.clone())

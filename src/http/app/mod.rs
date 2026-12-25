@@ -313,11 +313,25 @@ fn api_router(state: AppState, gateway: Option<Router<AppState>>) -> Router {
         .merge(gateway.unwrap_or_default())
         // Permissive CORS so browser clients can call the gateway directly.
         // It answers preflight OPTIONS before routing, which otherwise 405s
-        // since the routes only declare GET/POST/PUT. Expose the billing header
-        // by name: credentialed browser requests ignore `*` in expose-headers.
-        .layer(
-            CorsLayer::permissive().expose_headers([HeaderName::from_static("x-phala-charged-to")]),
-        )
+        // since the routes only declare GET/POST/PUT. Expose gateway response
+        // headers by name rather than `*`: credentialed browser requests ignore
+        // `*` in expose-headers, and explicit names work for all requests.
+        .layer(CorsLayer::permissive().expose_headers([
+            HeaderName::from_static("x-phala-charged-to"),
+            HeaderName::from_static("x-receipt-id"),
+            HeaderName::from_static("x-aci-keyset-digest"),
+            HeaderName::from_static("x-aci-version"),
+            HeaderName::from_static("x-request-id"),
+            HeaderName::from_static("request-id"),
+            HeaderName::from_static("x-typesafe-request-id"),
+            HeaderName::from_static("x-e2ee-applied"),
+            HeaderName::from_static("x-e2ee-version"),
+            HeaderName::from_static("x-e2ee-algo"),
+            HeaderName::from_static("retry-after"),
+            HeaderName::from_static("x-ratelimit-limit"),
+            HeaderName::from_static("x-ratelimit-remaining"),
+            HeaderName::from_static("x-ratelimit-reset"),
+        ]))
         // Outermost, so §5.2's "every response" includes CORS preflights.
         .layer(middleware::from_fn_with_state(
             state.clone(),

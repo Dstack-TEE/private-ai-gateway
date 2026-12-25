@@ -17,8 +17,13 @@ All responses, including errors, carry:
 | `X-ACI-Version` | `aci/1` |
 | `X-ACI-Keyset-Digest` | digest of the keyset current when the response headers were produced; the exchange's receipt cites the same digest. |
 
-The router permits cross-origin browser requests and exposes
-`X-Phala-Charged-To` via `Access-Control-Expose-Headers`. Inference handlers read JSON
+The router permits cross-origin browser requests and sets an explicit
+`Access-Control-Expose-Headers` list naming `X-Phala-Charged-To`, `X-Receipt-Id`,
+`X-ACI-Keyset-Digest`, `X-ACI-Version`, `X-Request-Id`, `Request-Id`,
+`X-Typesafe-Request-Id`, `X-E2EE-Applied`, `X-E2EE-Version`, `X-E2EE-Algo`,
+`Retry-After`, `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and
+`X-RateLimit-Reset` (explicit names work for credentialed browser requests,
+where `*` is ignored). Inference handlers read JSON
 bodies under a 32 MiB limit. A larger body receives `413` in the surface's JSON
 error envelope. The Anthropic envelope includes the request ID; the OpenAI
 envelope does not.
