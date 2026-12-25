@@ -1616,6 +1616,15 @@ async fn chutes_instances_handler() -> Json<Value> {
     }))
 }
 
+// Its config_id differs from the listed one, so the report must take each from its own source.
+fn chutes_workload() -> Value {
+    serde_json::json!({
+        "image_digest": format!("sha256:{}", "ab".repeat(32)),
+        "chute_id": "00000000-0000-0000-0000-0000000c1234",
+        "config_id": "cfg-other",
+    })
+}
+
 async fn chutes_evidence_handler() -> Json<Value> {
     Json(serde_json::json!({
         "evidence": [{
@@ -1626,7 +1635,7 @@ async fn chutes_evidence_handler() -> Json<Value> {
             "instance_id": "inst-2",
             "quote": "cXVvdGUtYjY0",
             "gpu_evidence": [{"arch": "BLACKWELL"}],
-            "workload": {"image_digest": "sha256:ab", "chute_id": "c", "config_id": "cfg-2"},
+            "workload": chutes_workload(),
             "gpu_evidence_raw": "[{\"arch\": \"BLACKWELL\"}]",
             "nvswitch_evidence_raw": "[]",
         }]
@@ -1679,10 +1688,7 @@ async fn attestation_report_chutes_multi_instance_shape() {
     assert_eq!(entries[0].as_object().unwrap().len(), 5);
 
     // From 1.6.0 it carries every other input of the quote's report_data, byte for byte.
-    assert_eq!(
-        entries[1]["workload"],
-        serde_json::json!({"image_digest": "sha256:ab", "chute_id": "c", "config_id": "cfg-2"})
-    );
+    assert_eq!(entries[1]["workload"], chutes_workload());
     assert_eq!(entries[1]["config_id"], "cfg-2");
     assert_eq!(entries[1]["gpu_evidence_raw"], r#"[{"arch": "BLACKWELL"}]"#);
     assert_eq!(entries[1]["nvswitch_evidence_raw"], "[]");
