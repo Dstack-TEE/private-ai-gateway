@@ -347,7 +347,17 @@ async fn run_inner(
         }
         if status == 429 {
             if let Some(rate_limit) = &consult.rate_limit {
-                let body = errors::rate_limit_envelope_bytes(surface, message, Some(&request_id));
+                // Weekly subscription allowance exhaustion gets a distinct
+                // OpenAI error code so clients can tell it apart from RPM or
+                // concurrency rate limits without matching message text.
+                // Without `rateLimit` (not a shape the control plane sends
+                // for quota denials) the fallback below stays unchanged.
+                let code = match consult.code.as_deref() {
+                    Some("subscription_allowance_exhausted") => "subscription_allowance_exhausted",
+                    _ => "rate_limit_exceeded",
+                };
+                let body =
+                    errors::rate_limit_envelope_bytes(surface, message, code, Some(&request_id));
                 let extra = errors::rate_limit_headers(rate_limit.limit, rate_limit.reset_at);
                 return finalize_generated(429, body, &extra, e2ee, outcome_ctx);
             }

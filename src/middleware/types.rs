@@ -218,6 +218,10 @@ pub struct PreConsult {
     pub user_tier: Option<String>,
     #[serde(default)]
     pub rate_limit: Option<RateLimit>,
+    /// Machine-readable denial reason from the control plane, when present
+    /// (for example `subscription_allowance_exhausted` on weekly quota 429s).
+    #[serde(default)]
+    pub code: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -246,6 +250,8 @@ struct PreConsultWire {
     user_tier: Option<String>,
     #[serde(default)]
     rate_limit: Option<RateLimit>,
+    #[serde(default)]
+    code: Option<String>,
 }
 
 impl TryFrom<PreConsultWire> for PreConsult {
@@ -289,6 +295,7 @@ impl TryFrom<PreConsultWire> for PreConsult {
             spend_mode: wire.spend_mode,
             user_tier: wire.user_tier,
             rate_limit: wire.rate_limit,
+            code: wire.code,
         })
     }
 }
@@ -575,6 +582,33 @@ mod tests {
         .unwrap();
         assert!(anonymous.tenant.user_id.is_none());
         assert!(anonymous.tenant.organization.is_none());
+        assert!(anonymous.code.is_none());
+        assert!(user_with_resources.code.is_none());
+    }
+
+    #[test]
+    fn pre_consult_parses_optional_denial_code() {
+        let quota: PreConsult = serde_json::from_value(serde_json::json!({
+            "allow": false,
+            "status": 429,
+            "message": "Subscription usage limit reached.",
+            "rateLimit": { "limit": 100, "resetAt": 4_000_000_000_i64 },
+            "code": "subscription_allowance_exhausted"
+        }))
+        .unwrap();
+        assert_eq!(
+            quota.code.as_deref(),
+            Some("subscription_allowance_exhausted")
+        );
+
+        let rpm: PreConsult = serde_json::from_value(serde_json::json!({
+            "allow": false,
+            "status": 429,
+            "message": "Too many requests",
+            "rateLimit": { "limit": 100, "resetAt": 4_000_000_000_i64 }
+        }))
+        .unwrap();
+        assert_eq!(rpm.code, None);
     }
 
     #[test]

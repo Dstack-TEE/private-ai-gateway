@@ -356,6 +356,7 @@ fn fail_closed() -> PreConsult {
         spend_mode: None,
         user_tier: None,
         rate_limit: None,
+        code: None,
     }
 }
 

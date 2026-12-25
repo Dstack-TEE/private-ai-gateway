@@ -1960,8 +1960,136 @@ async fn rate_limit_denial_sets_headers_and_code() {
     assert_eq!(status, 429);
     assert_eq!(headers.get("x-ratelimit-limit").unwrap(), "5");
     assert_eq!(headers.get("x-ratelimit-remaining").unwrap(), "0");
+    assert_eq!(headers.get("x-ratelimit-reset").unwrap(), "4000000000");
     assert!(headers.get("retry-after").is_some());
+    assert_eq!(body["error"]["type"], json!("rate_limit_error"));
     assert_eq!(body["error"]["code"], json!("rate_limit_exceeded"));
+}
+
+#[tokio::test]
+async fn subscription_allowance_exhausted_denial_sets_openai_code_and_headers() {
+    let message = "Subscription usage limit reached. Resets at 2026-11-27T09:00:00.000Z.";
+    let control_url = spawn_control(
+        200,
+        json!({
+            "allow": false,
+            "status": 429,
+            "message": message,
+            "code": "subscription_allowance_exhausted",
+            "rateLimit": { "limit": 50, "resetAt": 4_000_000_000_i64 }
+        }),
+    )
+    .await;
+    let mw = middleware(control_url);
+    let service = build_service();
+
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let (status, headers, body) =
+        response_parts(mw.handle_completion(&service, chat_input()).await).await;
+    let after = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+
+    assert_eq!(status, 429);
+    assert_eq!(headers.get("x-ratelimit-limit").unwrap(), "50");
+    assert_eq!(headers.get("x-ratelimit-remaining").unwrap(), "0");
+    assert_eq!(headers.get("x-ratelimit-reset").unwrap(), "4000000000");
+    let retry_after: i64 = headers
+        .get("retry-after")
+        .expect("retry-after header")
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((4_000_000_000 - after..=4_000_000_000 - before).contains(&retry_after));
+
+    assert_eq!(body["error"]["type"], json!("rate_limit_error"));
+    assert_eq!(
+        body["error"]["code"],
+        json!("subscription_allowance_exhausted")
+    );
+    assert_eq!(body["error"]["message"], json!(message));
+}
+
+#[tokio::test]
+async fn other_denial_code_on_429_keeps_rate_limit_exceeded() {
+    let control_url = spawn_control(
+        200,
+        json!({
+            "allow": false,
+            "status": 429,
+            "message": "Too many concurrent requests for this subscription. Please retry shortly.",
+            "code": "concurrency_limit_exceeded",
+            "rateLimit": { "limit": 5, "resetAt": 4_000_000_000_i64 }
+        }),
+    )
+    .await;
+    let mw = middleware(control_url);
+    let service = build_service();
+
+    let (status, _, body) =
+        response_parts(mw.handle_completion(&service, chat_input()).await).await;
+    assert_eq!(status, 429);
+    assert_eq!(body["error"]["type"], json!("rate_limit_error"));
+    assert_eq!(body["error"]["code"], json!("rate_limit_exceeded"));
+}
+
+#[tokio::test]
+async fn subscription_allowance_429_without_ratelimit_keeps_fallback() {
+    // Quota denials from the control plane always carry `rateLimit`; if one
+    // omits it, the pre-existing non-rateLimit 429 fallback applies unchanged.
+    let control_url = spawn_control(
+        200,
+        json!({
+            "allow": false,
+            "status": 429,
+            "message": "Subscription usage limit reached.",
+            "code": "subscription_allowance_exhausted"
+        }),
+    )
+    .await;
+    let mw = middleware(control_url);
+    let service = build_service();
+
+    let (status, headers, body) =
+        response_parts(mw.handle_completion(&service, chat_input()).await).await;
+    assert_eq!(status, 429);
+    assert!(headers.get("retry-after").is_none());
+    assert_eq!(body["error"]["type"], json!("rate_limit_error"));
+    assert!(body["error"]["code"].is_null());
+}
+
+#[tokio::test]
+async fn subscription_allowance_exhausted_denial_on_anthropic_keeps_envelope_shape() {
+    let message = "Subscription usage limit reached.";
+    let control_url = spawn_control(
+        200,
+        json!({
+            "allow": false,
+            "status": 429,
+            "message": message,
+            "code": "subscription_allowance_exhausted",
+            "rateLimit": { "limit": 50, "resetAt": 4_000_000_000_i64 }
+        }),
+    )
+    .await;
+    let mw = middleware(control_url);
+    let service = build_service();
+
+    let (status, headers, body) =
+        response_parts(mw.handle_completion(&service, messages_input(false)).await).await;
+    assert_eq!(status, 429);
+    assert_eq!(headers.get("x-ratelimit-reset").unwrap(), "4000000000");
+    assert!(headers.get("retry-after").is_some());
+    assert_eq!(body["type"], json!("error"));
+    assert_eq!(body["error"]["type"], json!("rate_limit_error"));
+    assert_eq!(body["error"]["message"], json!(message));
+    assert!(body["error"].get("code").is_none());
+    assert_eq!(body["request_id"], json!("req-messages"));
 }
 
 #[tokio::test]
