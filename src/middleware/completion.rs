@@ -346,20 +346,27 @@ async fn run_inner(
             meter.gateway_failure(status, ErrorSource::Control, class, stream);
         }
         if status == 429 {
+            // Weekly subscription allowance exhaustion gets a distinct OpenAI
+            // error code so clients can tell it apart from RPM or concurrency
+            // rate limits without matching message text, with or without a
+            // finite `rateLimit` reset window.
+            let quota_code = match consult.code.as_deref() {
+                Some(code @ "subscription_allowance_exhausted") => Some(code),
+                _ => None,
+            };
             if let Some(rate_limit) = &consult.rate_limit {
-                // Weekly subscription allowance exhaustion gets a distinct
-                // OpenAI error code so clients can tell it apart from RPM or
-                // concurrency rate limits without matching message text.
-                // Without `rateLimit` (not a shape the control plane sends
-                // for quota denials) the fallback below stays unchanged.
-                let code = match consult.code.as_deref() {
-                    Some("subscription_allowance_exhausted") => "subscription_allowance_exhausted",
-                    _ => "rate_limit_exceeded",
-                };
+                let code = quota_code.unwrap_or("rate_limit_exceeded");
                 let body =
                     errors::rate_limit_envelope_bytes(surface, message, code, Some(&request_id));
                 let extra = errors::rate_limit_headers(rate_limit.limit, rate_limit.reset_at);
                 return finalize_generated(429, body, &extra, e2ee, outcome_ctx);
+            }
+            if let Some(code) = quota_code {
+                // No finite reset window: no `Retry-After` / `X-RateLimit-*`
+                // headers, and the Anthropic envelope still has no `code`.
+                let body =
+                    errors::rate_limit_envelope_bytes(surface, message, code, Some(&request_id));
+                return finalize_generated(429, body, &[], e2ee, outcome_ctx);
             }
         }
         let body = errors::envelope_bytes(

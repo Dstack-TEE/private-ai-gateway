@@ -2039,9 +2039,10 @@ async fn other_denial_code_on_429_keeps_rate_limit_exceeded() {
 }
 
 #[tokio::test]
-async fn subscription_allowance_429_without_ratelimit_keeps_fallback() {
-    // Quota denials from the control plane always carry `rateLimit`; if one
-    // omits it, the pre-existing non-rateLimit 429 fallback applies unchanged.
+async fn subscription_allowance_429_without_ratelimit_sets_openai_code() {
+    // A pool without a finite reset window omits `rateLimit`; the OpenAI error
+    // code still distinguishes weekly allowance exhaustion, with no extra
+    // rate-limit headers.
     let control_url = spawn_control(
         200,
         json!({
@@ -2059,8 +2060,30 @@ async fn subscription_allowance_429_without_ratelimit_keeps_fallback() {
         response_parts(mw.handle_completion(&service, chat_input()).await).await;
     assert_eq!(status, 429);
     assert!(headers.get("retry-after").is_none());
+    assert!(headers.get("x-ratelimit-limit").is_none());
+    assert!(headers.get("x-ratelimit-reset").is_none());
     assert_eq!(body["error"]["type"], json!("rate_limit_error"));
-    assert!(body["error"]["code"].is_null());
+    assert_eq!(
+        body["error"]["code"],
+        json!("subscription_allowance_exhausted")
+    );
+    assert_eq!(
+        body["error"]["message"],
+        json!("Subscription usage limit reached.")
+    );
+
+    let (status, headers, body) =
+        response_parts(mw.handle_completion(&service, messages_input(false)).await).await;
+    assert_eq!(status, 429);
+    assert!(headers.get("retry-after").is_none());
+    assert!(headers.get("x-ratelimit-reset").is_none());
+    assert_eq!(body["type"], json!("error"));
+    assert_eq!(body["error"]["type"], json!("rate_limit_error"));
+    assert_eq!(
+        body["error"]["message"],
+        json!("Subscription usage limit reached.")
+    );
+    assert!(body["error"].get("code").is_none());
 }
 
 #[tokio::test]
