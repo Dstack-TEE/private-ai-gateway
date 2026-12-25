@@ -212,6 +212,54 @@ async fn health_endpoint_reports_ok() {
 }
 
 #[tokio::test]
+async fn cors_exposes_charged_to_header_and_keeps_permissive_rules() {
+    let h = make_harness();
+
+    // Actual response exposes x-phala-charged-to by name (not `*`) and keeps wildcard origin.
+    let resp = build_router(h.service.clone())
+        .oneshot(
+            Request::builder()
+                .uri("/health")
+                .header("origin", "https://app.example")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()["access-control-allow-origin"], "*");
+    let expose: Vec<String> = resp.headers()["access-control-expose-headers"]
+        .to_str()
+        .unwrap()
+        .split(',')
+        .map(|part| part.trim().to_ascii_lowercase())
+        .collect();
+    assert!(expose.contains(&"x-phala-charged-to".to_string()));
+
+    // Preflight stays permissive on origin, methods, and headers.
+    let resp = build_router(h.service.clone())
+        .oneshot(
+            Request::builder()
+                .method("OPTIONS")
+                .uri("/v1/chat/completions")
+                .header("origin", "https://app.example")
+                .header("access-control-request-method", "POST")
+                .header(
+                    "access-control-request-headers",
+                    "authorization,content-type",
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()["access-control-allow-origin"], "*");
+    assert_eq!(resp.headers()["access-control-allow-methods"], "*");
+    assert_eq!(resp.headers()["access-control-allow-headers"], "*");
+}
+
+#[tokio::test]
 async fn attestation_report_endpoint_shape() {
     let h = make_harness();
     let app = build_router(h.service.clone());

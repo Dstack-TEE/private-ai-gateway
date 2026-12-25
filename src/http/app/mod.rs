@@ -313,8 +313,11 @@ fn api_router(state: AppState, gateway: Option<Router<AppState>>) -> Router {
         .merge(gateway.unwrap_or_default())
         // Permissive CORS so browser clients can call the gateway directly.
         // It answers preflight OPTIONS before routing, which otherwise 405s
-        // since the routes only declare GET/POST/PUT.
-        .layer(CorsLayer::permissive())
+        // since the routes only declare GET/POST/PUT. Expose the billing header
+        // by name: credentialed browser requests ignore `*` in expose-headers.
+        .layer(
+            CorsLayer::permissive().expose_headers([HeaderName::from_static("x-phala-charged-to")]),
+        )
         // Outermost, so §5.2's "every response" includes CORS preflights.
         .layer(middleware::from_fn_with_state(
             state.clone(),

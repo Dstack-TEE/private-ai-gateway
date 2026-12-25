@@ -7228,3 +7228,245 @@ async fn provider_only_is_held_against_the_candidates_the_control_plane_returns(
         }
     }
 }
+
+#[tokio::test]
+async fn charged_to_header_maps_spend_mode_on_buffered_2xx() {
+    for (spend_mode, expected) in [
+        ("subscription", "plan"),
+        ("regular", "credits"),
+        ("subscription_overflow", "credits"),
+    ] {
+        let control_url = spawn_control(
+            200,
+            json!({
+                "allow": true,
+                "candidates": [{ "routeId": "acme:model-a", "format": "openai" }],
+                "spendMode": spend_mode,
+            }),
+        )
+        .await;
+        let service = build_service_with_upstream(
+            200,
+            br#"{"id":"chat-1","object":"chat.completion","model":"gpt-test","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}"#.to_vec(),
+        );
+        let response = middleware(control_url)
+            .handle_completion(&service, chat_input())
+            .await;
+        assert_eq!(response.status(), 200, "{spend_mode}");
+        assert_eq!(
+            response
+                .headers()
+                .get("x-phala-charged-to")
+                .map(|v| v.to_str().unwrap()),
+            Some(expected),
+            "{spend_mode}"
+        );
+        let _ = raw_body(response).await;
+    }
+}
+
+#[tokio::test]
+async fn charged_to_header_omitted_when_spend_mode_missing() {
+    let control_url = spawn_control(
+        200,
+        json!({
+            "allow": true,
+            "candidates": [{ "routeId": "acme:model-a", "format": "openai" }],
+        }),
+    )
+    .await;
+    let service = build_service_with_upstream(
+        200,
+        br#"{"id":"chat-1","object":"chat.completion","model":"gpt-test","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}"#.to_vec(),
+    );
+    let response = middleware(control_url)
+        .handle_completion(&service, chat_input())
+        .await;
+    assert_eq!(response.status(), 200);
+    assert!(!response.headers().contains_key("x-phala-charged-to"));
+    let _ = raw_body(response).await;
+}
+
+#[tokio::test]
+async fn charged_to_header_omitted_on_non_2xx_denials_and_upstream_errors() {
+    for (pre, expected_status) in [
+        (
+            json!({"allow": false, "status": 429, "message": "rate limited", "spendMode": "subscription"}),
+            429,
+        ),
+        (
+            json!({"allow": false, "status": 403, "message": "forbidden", "spendMode": "subscription"}),
+            403,
+        ),
+    ] {
+        let control_url = spawn_control(200, pre).await;
+        let service = build_service_with_upstream(200, b"{}".to_vec());
+        let response = middleware(control_url)
+            .handle_completion(&service, chat_input())
+            .await;
+        assert_eq!(response.status(), expected_status);
+        assert!(!response.headers().contains_key("x-phala-charged-to"));
+        let _ = raw_body(response).await;
+    }
+
+    // Admitted as subscription, but upstream fails: the 5xx response is not billed.
+    let control_url = spawn_control(
+        200,
+        json!({
+            "allow": true,
+            "candidates": [{ "routeId": "acme:model-a", "format": "openai" }],
+            "spendMode": "subscription",
+        }),
+    )
+    .await;
+    let service = build_service_with_upstream(502, br#"{"error":"upstream down"}"#.to_vec());
+    let response = middleware(control_url)
+        .handle_completion(&service, chat_input())
+        .await;
+    assert!(!response.status().is_success());
+    assert!(!response.headers().contains_key("x-phala-charged-to"));
+    let _ = raw_body(response).await;
+}
+
+#[tokio::test]
+async fn charged_to_header_present_on_streaming_2xx() {
+    let control_url = spawn_control(
+        200,
+        json!({
+            "allow": true,
+            "candidates": [{ "routeId": "acme:model-a", "format": "openai" }],
+            "spendMode": "subscription",
+        }),
+    )
+    .await;
+    let sse = concat!(
+        "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gpt-test\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let (service, _) = build_recording_service(200, sse.as_bytes().to_vec(), "text/event-stream");
+    let mut input = chat_input();
+    input.stream = true;
+    input.params["stream"] = json!(true);
+    input.received_body = serde_json::to_vec(&input.params).unwrap().into();
+
+    let response = middleware(control_url)
+        .handle_completion(&service, input)
+        .await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()["x-phala-charged-to"], "plan");
+    let (headers, body) = raw_body(response).await;
+    assert_eq!(headers["x-phala-charged-to"], "plan");
+    assert!(body.contains("[DONE]"), "{body}");
+}
+
+#[tokio::test]
+async fn charged_to_header_present_on_early_streaming_2xx() {
+    use axum::{body::Body, http::Request};
+    use tokio::sync::Notify;
+    use tower::ServiceExt;
+
+    struct PausedStreamUpstream {
+        entered: Arc<Notify>,
+        release: Arc<Notify>,
+    }
+
+    #[async_trait]
+    impl UpstreamBackend for PausedStreamUpstream {
+        fn response_protocol(
+            &self,
+            _req: &private_ai_gateway::aci::upstream::PreparedUpstreamRequest,
+            _operation: Endpoint,
+        ) -> Option<private_ai_gateway::aci::upstream::SseProtocol> {
+            None
+        }
+
+        fn name(&self) -> &str {
+            "paused-stream"
+        }
+        fn url_origin(&self) -> Option<&str> {
+            None
+        }
+        async fn forward(&self, _: UpstreamRequest) -> Result<UpstreamResponse, UpstreamError> {
+            unreachable!("test only streams")
+        }
+        async fn forward_stream_verified_prepared(
+            &self,
+            _: PreparedUpstreamRequest,
+            _: &UpstreamVerifiedEvent,
+        ) -> Result<UpstreamStreamResponse, UpstreamError> {
+            self.entered.notify_one();
+            self.release.notified().await;
+            Ok(UpstreamStreamResponse {
+                status_code: 200,
+                headers: [("content-type".to_string(), "text/event-stream".to_string())].into(),
+                body: Box::pin(futures_util::stream::once(async {
+                    Ok(Bytes::from_static(b"data: [DONE]\n\n"))
+                })),
+                served_instance_id: None,
+            })
+        }
+    }
+
+    let control_url = spawn_control(
+        200,
+        json!({
+            "allow": true,
+            "candidates": [{ "routeId": "openai:gpt", "format": "openai" }],
+            "spendMode": "subscription_overflow",
+        }),
+    )
+    .await;
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let service = Arc::new(
+        AciService::new_with_upstream_verifier(
+            Arc::new(StaticKeyProvider::default()),
+            Arc::new(StubQuoter::default()),
+            Arc::new(PausedStreamUpstream {
+                entered: entered.clone(),
+                release: release.clone(),
+            }),
+            Arc::new(OkVerifier),
+            Arc::new(InMemoryReceiptStore::default()),
+            AciServiceConfig::for_test(),
+            Arc::new(FixedClock(1_700_000_000)),
+        )
+        .unwrap(),
+    );
+    let directory = tempfile::tempdir().unwrap();
+    let manager = Arc::new(
+        UpstreamConfigManager::load(directory.path().join("upstreams.json"), runtime_options())
+            .unwrap(),
+    );
+    let router = private_ai_gateway::http::build_router_with_admin_and_middleware(
+        service,
+        manager,
+        None,
+        Arc::new(middleware_with_keepalive(control_url, 10)),
+    );
+    let forward = tokio::spawn(
+        router.oneshot(
+            Request::builder()
+                .header("host", TEST_NON_TEE_HOST)
+                .method("POST")
+                .uri("/v1/chat/completions")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"model":"gpt","messages":[],"stream":true}"#))
+                .unwrap(),
+        ),
+    );
+    tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .expect("upstream is awaiting release");
+    let response = tokio::time::timeout(Duration::from_secs(5), forward)
+        .await
+        .expect("early response does not wait for upstream headers")
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()["x-phala-charged-to"], "credits");
+    assert!(!response.headers().contains_key("x-receipt-id"));
+    release.notify_one();
+    let (_, body) = raw_body(response).await;
+    assert!(body.contains("data: [DONE]"), "{body}");
+}
