@@ -661,7 +661,11 @@ Without `model`, the route returns the gateway report on any host. With
 `alias_target` names. Any other host or model returns `404`, and
 a catalog that cannot be read returns `502`. An answered request may add
 upstream GPU evidence for supported providers, and Chutes returns its own
-multi-instance legacy report. New ACI verifiers should use the canonical
+multi-instance legacy report. Entries from Chutes VM image 1.6.0 or later also
+carry `workload`, the listed `config_id`, `gpu_evidence_raw`, and
+`nvswitch_evidence_raw`, which the
+[`report_data` check](providers/chutes/verification.md#verification-algorithm)
+needs. New ACI verifiers should use the canonical
 endpoints and follow the receipt's session reference.
 
 ## Operations endpoints

@@ -1608,7 +1608,10 @@ async fn attestation_report_degrades_to_empty_nvidia_on_upstream_error() {
 
 async fn chutes_instances_handler() -> Json<Value> {
     Json(serde_json::json!({
-        "instances": [{"instance_id": "inst-1", "e2e_pubkey": "pk-1", "nonces": ["n1"]}],
+        "instances": [
+            {"instance_id": "inst-1", "e2e_pubkey": "pk-1", "nonces": ["n1"], "config_id": "cfg-1"},
+            {"instance_id": "inst-2", "e2e_pubkey": "pk-2", "nonces": ["n2"], "config_id": "cfg-2"},
+        ],
         "nonce_expires_in": 60,
     }))
 }
@@ -1619,6 +1622,13 @@ async fn chutes_evidence_handler() -> Json<Value> {
             "instance_id": "inst-1",
             "quote": "cXVvdGUtYjY0",
             "gpu_evidence": [{"arch": "HOPPER"}],
+        }, {
+            "instance_id": "inst-2",
+            "quote": "cXVvdGUtYjY0",
+            "gpu_evidence": [{"arch": "BLACKWELL"}],
+            "workload": {"image_digest": "sha256:ab", "chute_id": "c", "config_id": "cfg-2"},
+            "gpu_evidence_raw": "[{\"arch\": \"BLACKWELL\"}]",
+            "nvswitch_evidence_raw": "[]",
         }]
     }))
 }
@@ -1659,12 +1669,23 @@ async fn attestation_report_chutes_multi_instance_shape() {
     assert_eq!(body["attestation_type"], "chutes");
     let nonce = body["nonce"].as_str().unwrap();
     let entries = body["all_attestations"].as_array().unwrap();
-    assert_eq!(entries.len(), 1);
+    assert_eq!(entries.len(), 2);
     assert_eq!(entries[0]["instance_id"], "inst-1");
     assert_eq!(entries[0]["e2e_pubkey"], "pk-1");
     assert_eq!(entries[0]["nonce"].as_str().unwrap(), nonce);
     assert_eq!(entries[0]["intel_quote"], "cXVvdGUtYjY0");
     assert!(entries[0]["gpu_evidence"].is_array());
+    // Before VM image 1.6.0 the entry keeps its original shape.
+    assert_eq!(entries[0].as_object().unwrap().len(), 5);
+
+    // From 1.6.0 it carries every other input of the quote's report_data, byte for byte.
+    assert_eq!(
+        entries[1]["workload"],
+        serde_json::json!({"image_digest": "sha256:ab", "chute_id": "c", "config_id": "cfg-2"})
+    );
+    assert_eq!(entries[1]["config_id"], "cfg-2");
+    assert_eq!(entries[1]["gpu_evidence_raw"], r#"[{"arch": "BLACKWELL"}]"#);
+    assert_eq!(entries[1]["nvswitch_evidence_raw"], "[]");
 }
 
 // A model-scoped report claims the model runs in a TEE, so it answers only on a
