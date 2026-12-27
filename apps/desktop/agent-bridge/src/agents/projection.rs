@@ -1407,7 +1407,7 @@ fn restore_exact(
 }
 
 pub(super) const MANAGED_CREDENTIAL: &str = "Managed local credential";
-pub(super) const PREFERRED_DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1017";
+pub(super) const PREFERRED_DEFAULT_MODEL: &str = "deepseek/deepseek-flash-latest";
 
 /// A change to a credential: its values are never shown.
 pub(super) fn secret_change(
