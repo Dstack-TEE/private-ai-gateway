@@ -116,7 +116,8 @@ pub async fn run(
     input: CompletionInput,
 ) -> Response {
     let mut inference_permit = None;
-    let response = run_inner(
+    let mut spend_mode = None;
+    let mut response = run_inner(
         control,
         service,
         sse_keepalive_ms,
@@ -126,9 +127,26 @@ pub async fn run(
         cache_salt_key,
         input,
         &mut inference_permit,
+        &mut spend_mode,
     )
     .await;
+    if response.status().is_success() {
+        if let Some(value) = spend_mode.map(charged_to_value) {
+            response.headers_mut().insert(
+                HeaderName::from_static("x-phala-charged-to"),
+                HeaderValue::from_static(value),
+            );
+        }
+    }
     super::admission::hold_permit(response, inference_permit)
+}
+
+/// Value of `X-Phala-Charged-To` for the admitted pre-consult spend mode.
+fn charged_to_value(spend_mode: SpendMode) -> &'static str {
+    match spend_mode {
+        SpendMode::Subscription => "plan",
+        SpendMode::Regular | SpendMode::SubscriptionOverflow => "credits",
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -142,6 +160,7 @@ async fn run_inner(
     cache_salt_key: &CacheSaltKey,
     input: CompletionInput,
     inference_permit: &mut Option<tokio::sync::OwnedSemaphorePermit>,
+    spend_mode_out: &mut Option<SpendMode>,
 ) -> Response {
     let CompletionInput {
         form,
@@ -361,6 +380,7 @@ async fn run_inner(
         return finalize_generated(status, body, &[], e2ee, outcome_ctx);
     }
 
+    *spend_mode_out = consult.spend_mode;
     let mut candidates =
         drop_conflicting_route_twins(consult.candidates.clone().unwrap_or_default());
     // None left takes the `model_not_found` exit below.

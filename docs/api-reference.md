@@ -17,7 +17,13 @@ All responses, including errors, carry:
 | `X-ACI-Version` | `aci/1` |
 | `X-ACI-Keyset-Digest` | digest of the keyset current when the response headers were produced; the exchange's receipt cites the same digest. |
 
-The router permits cross-origin browser requests. Inference handlers read JSON
+The router permits cross-origin browser requests and sets an explicit
+`Access-Control-Expose-Headers` list naming `X-Phala-Charged-To`, `X-Receipt-Id`,
+`X-ACI-Keyset-Digest`, `X-ACI-Version`, `X-Request-Id`, `Request-Id`,
+`X-Typesafe-Request-Id`, `X-E2EE-Applied`, `X-E2EE-Version`, `X-E2EE-Algo`,
+`Retry-After`, `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and
+`X-RateLimit-Reset` (explicit names work for credentialed browser requests,
+where `*` is ignored). Inference handlers read JSON
 bodies under a 32 MiB limit. A larger body receives `413` in the surface's JSON
 error envelope. The Anthropic envelope includes the request ID; the OpenAI
 envelope does not.
@@ -310,6 +316,12 @@ The normal provider-backed response path adds:
 | `X-E2EE-Applied` | `true` when the gateway encrypted the response under ACI or legacy E2EE, otherwise `false` on normal completed inference responses. |
 | `X-E2EE-Version` | E2EE wire version when encryption was applied. |
 | `X-E2EE-Algo` | Selected E2EE key algorithm when encryption was applied. |
+
+Every HTTP 2xx inference response — buffered, streaming SSE, and
+early-committed streaming — carries `X-Phala-Charged-To` when the pre-consult
+returned `spendMode`: `plan` for `subscription`, or `credits` for `regular` and
+`subscription_overflow`. It is omitted on non-2xx responses and when `spendMode`
+is absent (for example, an older control plane).
 
 For a normal streaming call, the gateway sends `X-Receipt-Id` before the stream
 is complete. Publication at the first destination terminal requires the source
