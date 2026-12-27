@@ -1,7 +1,7 @@
 //! The verified remote catalog (`GET /v1/models` through the ACI verifier) is
 //! the only source of model truth. Entries are validated and kept as the
-//! service gives them, newest first; nothing is added or inferred. The display name shown
-//! in the app and agent pickers is derived from each entry and is part of the
+//! service gives them, recommended first, then newest; nothing is added or
+//! inferred. The display name shown in the app and agent pickers is derived from each entry and is part of the
 //! catalog revision, so connected agents pick up a new name like any other
 //! catalog update.
 
@@ -165,6 +165,11 @@ impl CatalogModel {
         self.remote.extra.get(name).and_then(Value::as_bool)
     }
 
+    /// The model's place in the service's recommended order, lowest first.
+    pub fn priority(&self) -> Option<u64> {
+        self.remote.extra.get("priority")?.as_u64()
+    }
+
     pub fn string_field(&self, name: &str) -> Option<String> {
         self.remote
             .extra
@@ -299,13 +304,17 @@ impl CatalogModel {
     }
 }
 
-/// The service lists models in no particular order. Newest first, then by
-/// id, pickers lead with what was just added and a reordered list is the same
-/// catalog.
-fn sort_newest_first(models: &mut [CatalogModel]) {
+/// The models the service recommends lead, in its order. The rest follow
+/// newest first, then by id, so pickers show what was just added and a
+/// reordered list is the same catalog.
+fn sort_models(models: &mut [CatalogModel]) {
     models.sort_by(|a, b| {
+        let priority = |model: &CatalogModel| model.priority().unwrap_or(u64::MAX);
         let created = |model: &CatalogModel| model.remote.extra.get("created")?.as_u64();
-        created(b).cmp(&created(a)).then_with(|| a.id().cmp(b.id()))
+        priority(a)
+            .cmp(&priority(b))
+            .then_with(|| created(b).cmp(&created(a)))
+            .then_with(|| a.id().cmp(b.id()))
     });
 }
 
@@ -407,7 +416,7 @@ impl Catalog {
                 models.push(model.clone());
             }
         }
-        sort_newest_first(&mut models);
+        sort_models(&mut models);
         Self::from_models(models, self.fetched_at)
     }
 
@@ -447,7 +456,7 @@ impl Catalog {
                 remote: entry,
             });
         }
-        sort_newest_first(&mut models);
+        sort_models(&mut models);
         Ok(models)
     }
 

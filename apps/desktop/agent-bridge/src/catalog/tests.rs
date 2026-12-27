@@ -141,20 +141,34 @@ fn speech_rerank_and_image_edits_require_their_advertised_endpoints() {
     assert_eq!(catalog.get("speech").unwrap().price("speech", 6), Some(1.0));
 }
 
-/// Newest first, then by id; entries without a listing time come last. The
+/// Recommended first, then newest, then by id; entries without a listing time
+/// come last. The
 /// order the service lists them in does not make a different catalog.
 #[test]
-fn catalog_lists_the_newest_models_first() {
+fn catalog_lists_recommended_then_newest_models_first() {
     let entries = [
         json!({ "id": "b/undated" }),
         json!({ "id": "b/old", "created": 100 }),
+        json!({ "id": "c/second", "created": 200, "priority": 5 }),
+        json!({ "id": "c/top", "created": 50, "priority": 0 }),
         json!({ "id": "z/new", "created": 300 }),
         json!({ "id": "a/undated" }),
         json!({ "id": "a/new", "created": 300 }),
     ];
     let catalog = Catalog::from_remote(&json!({ "data": entries }), 1).unwrap();
     let ids: Vec<_> = catalog.models.iter().map(CatalogModel::id).collect();
-    assert_eq!(ids, ["a/new", "z/new", "b/old", "a/undated", "b/undated"]);
+    assert_eq!(
+        ids,
+        [
+            "c/top",
+            "c/second",
+            "a/new",
+            "z/new",
+            "b/old",
+            "a/undated",
+            "b/undated"
+        ]
+    );
     let reversed: Vec<_> = entries.iter().rev().collect();
     assert_eq!(
         Catalog::from_remote(&json!({ "data": reversed }), 1)
