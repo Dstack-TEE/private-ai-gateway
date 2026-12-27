@@ -1407,7 +1407,8 @@ fn restore_exact(
 }
 
 pub(super) const MANAGED_CREDENTIAL: &str = "Managed local credential";
-pub(super) const PREFERRED_DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1017";
+/// The default when the service marks no usable model `is_default`.
+pub(super) const PREFERRED_DEFAULT_MODEL: &str = "deepseek/deepseek-flash-latest";
 
 /// A change to a credential: its values are never shown.
 pub(super) fn secret_change(
@@ -1477,24 +1478,22 @@ pub(super) fn connection_options(
     } else {
         current.or(saved)
     };
-    let preferred_default = catalog.is_some_and(|catalog| {
-        catalog
-            .get(PREFERRED_DEFAULT_MODEL)
-            .is_some_and(|model| agent.can_use(catalog, model))
+    let default_model = preferred.or_else(|| {
+        let catalog = catalog?;
+        let usable = || {
+            catalog
+                .models
+                .iter()
+                .filter(|model| agent.can_use(catalog, model))
+        };
+        usable()
+            .find(|model| model.bool_field("is_default") == Some(true))
+            .or_else(|| usable().find(|model| model.id() == PREFERRED_DEFAULT_MODEL))
+            .or_else(|| usable().next())
+            .map(|model| model.id().to_string())
     });
     ConnectOptions {
-        default_model: preferred
-            .or_else(|| preferred_default.then(|| PREFERRED_DEFAULT_MODEL.to_string()))
-            .or_else(|| {
-                catalog
-                    .and_then(|catalog| {
-                        catalog
-                            .models
-                            .iter()
-                            .find(|model| agent.can_use(catalog, model))
-                    })
-                    .map(|model| model.id().to_string())
-            }),
+        default_model,
         ..options.clone()
     }
 }

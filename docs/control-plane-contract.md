@@ -634,6 +634,9 @@ The control plane owns the response schema and status. The gateway relays the
 body and status with `content-type: application/json`. A transport failure
 becomes `502 control plane unavailable`.
 
+A model entry may carry `"is_default": true`. Private AI Proxy then selects that
+model for an agent that has no usable model of its own. Mark at most one entry.
+
 For a TEE-only hostname, the gateway forces `tee=true` in the relayed query.
 The control plane must implement that filter if the deployment relies on the
 catalog to hide non-TEE models. Backend serving still requires a verified TEE
