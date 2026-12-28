@@ -63,11 +63,15 @@ backend binary lives in `cli` because it injects the in-process verifier, which
 `cli` owns, into `runtime` through `VerifierLauncher`.
 
 "Gateway" names the remote Private AI Gateway. The renderer, desktop shell,
-web UI and backend ship together (clients require a matching `BUILD_VERSION`, and
-web UI sessions end when the service restarts), so their internal contract,
+web UI and backend ship together, so their internal contract,
 command and event names can change in one release. Only persisted data keeps
 older names: the `gateway` notification preference, which covers local
 protection problems, is stored under that key.
+
+Clients require a matching `BUILD_VERSION`. Web UI sessions outlast an upgrade,
+so an open page compares its own build with `/api/bootstrap` after signing in
+and whenever its event stream reconnects, and reloads when they differ, at most
+once per backend version.
 
 ## Module boundaries
 

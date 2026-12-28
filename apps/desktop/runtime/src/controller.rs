@@ -415,7 +415,7 @@ impl DesktopRuntime {
             usage,
             settings,
             settings_watcher: Mutex::new(None),
-            local_state,
+            local_state: local_state.clone(),
             data_dir,
             credentials: ClientCredentials::new().map_err(|error| error.to_string())?,
             account_login: tokio::sync::Mutex::new(None),
@@ -436,7 +436,7 @@ impl DesktopRuntime {
             #[cfg(all(target_os = "macos", feature = "mac-app-store"))]
             agent_home,
             instance: Some(instance),
-            web_ui: crate::web_ui::WebUi::new(task_runtime.clone()),
+            web_ui: crate::web_ui::WebUi::new(task_runtime.clone(), local_state),
             admission: Arc::default(),
         });
 
@@ -461,9 +461,13 @@ impl DesktopRuntime {
         for error in usage_error.into_iter().chain(settings_problems) {
             runtime.report_error(error);
         }
-        runtime
-            .web_ui
-            .set_password(snapshot.credentials.web_ui.secret());
+        // Browser sessions outlast a restart, unless the web UI is now off.
+        let password = snapshot.credentials.web_ui.secret();
+        if snapshot.config.web_ui.enabled {
+            runtime.web_ui.restore(password);
+        } else {
+            runtime.web_ui.set_password(password);
+        }
         runtime.open_web_ui(&snapshot.config.web_ui);
         match crate::settings::spawn_watcher(
             &runtime.settings,

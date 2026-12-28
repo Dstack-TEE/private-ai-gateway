@@ -590,11 +590,14 @@ it asks `Web UI is off. Enable it on <address>:<port>? [y/N]`; `--yes` enables i
 
 Signing in sets a session cookie, so reloading and other tabs of the same
 browser share the session until it ends. As in code-server, sessions do not
-time out. They end when the page signs out (Settings > Connections > Sign
-Out), when the password changes, when the web UI is turned off or its listener
-moves, when settings are reset, when the service restarts, and, for the least
-recently used of 16 open sessions, when another browser signs in. The page then
-returns to the sign-in page. Browsers cannot read or change the password; as
+time out and outlast a restart or upgrade of the service; a page left open
+across an upgrade reloads to match the new version. Sessions end
+when the page signs out (Settings > Connections > Sign Out), when the password
+changes (also in `credentials.toml` while the service is stopped), when the web
+UI is turned off or the running service moves its listener, when settings are
+reset, when the service starts with the web UI off, and, for the least recently
+used of 16 open sessions, when another browser signs in. The page then returns
+to the sign-in page. Browsers cannot read or change the password; as
 with code-server and Jupyter, it is managed outside the browser.
 
 Security model:
@@ -607,8 +610,16 @@ Security model:
   version is verified with Argon2id until replaced.
 - Sessions are server-side. The browser holds only a 256-bit random token in a
   `pap_session_<port>` cookie with `HttpOnly; SameSite=Strict; Path=/` and a
-  400-day `Max-Age`, the longest browsers keep; the service stores only its SHA-256 digest, so page
-  scripts never see it. The cookie cannot be `Secure` because the listener
+  400-day `Max-Age`, the longest browsers keep; page scripts never see it.
+  The service keeps only an HMAC-SHA256 of the password keyed by that token, in
+  memory and in the owner-only `local-state.json`. It neither opens a session
+  nor allows guessing the password without the token, and it stops matching
+  once the password differs.
+- If `local-state.json` is damaged or cannot be written, signing in and out
+  still works but is not saved, and the service logs a warning: a new session
+  then ends with the service, and a session signed out meanwhile can return
+  after a restart. Changing the password ends it for good.
+- The cookie cannot be `Secure` because the listener
   speaks plain HTTP, even on loopback. Cookies are not scoped to a port, so the
   name carries the port: a local web UI and a tunneled one on another port keep
   separate sessions. Signing out, and any response to an ended session,

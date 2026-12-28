@@ -15,7 +15,7 @@
     "build:web": "node scripts/build-nsh-web.mjs",
     "build:sidecars": "node scripts/bundle-sidecars.mjs",
     "build:sidecars:debug": "node scripts/bundle-sidecars.mjs --debug",
-    "check": "nsh check . && tsc --noEmit && node --test scripts/agent-integrations.test.mjs scripts/app-state.test.mjs scripts/create-api.test.mjs scripts/dialog-queue.test.mjs scripts/download-progress.test.mjs scripts/error-message.test.mjs scripts/format.test.mjs scripts/listener-config.test.mjs scripts/local-api-example.test.mjs scripts/protection.test.mjs scripts/return-path.test.mjs scripts/update-status.test.mjs",
+    "check": "nsh check . && tsc --noEmit && node --test scripts/agent-integrations.test.mjs scripts/app-state.test.mjs scripts/build-version.test.mjs scripts/create-api.test.mjs scripts/dialog-queue.test.mjs scripts/download-progress.test.mjs scripts/error-message.test.mjs scripts/format.test.mjs scripts/listener-config.test.mjs scripts/local-api-example.test.mjs scripts/protection.test.mjs scripts/return-path.test.mjs scripts/update-status.test.mjs",
     "check:contracts": "node scripts/generate-contracts.mjs --check",
     "dev": "npm run build:sidecars:debug && nsh run .",
     "dev:ui": "nsh dev Preview.tsx --target web --host 127.0.0.1",

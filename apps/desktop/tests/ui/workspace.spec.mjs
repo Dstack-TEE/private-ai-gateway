@@ -1,6 +1,7 @@
 import { resolve, sep } from "node:path";
 import { expect, test } from "@playwright/test";
 import { LOADING_STATE, STATE_EVENT, UNAVAILABLE_STATE } from "../../src/shared/contracts.generated.ts";
+import app from "../../nsh.json" with { type: "json" };
 
 async function serveApp(page, overrides = {}) {
   const site = resolve(import.meta.dirname, "../../runtime/web-dist");
@@ -12,7 +13,7 @@ async function serveApp(page, overrides = {}) {
   };
   await page.route("https://pap.test/**", async (route) => {
     const { pathname } = new URL(route.request().url());
-    if (pathname === "/api/bootstrap") return route.fulfill({ json: { version: "0.15.0" } });
+    if (pathname === "/api/bootstrap") return route.fulfill({ json: { version: app.version } });
     if (pathname === "/api/events") return route.fulfill({ contentType: "text/event-stream", body: "retry: 60000\n\n" });
     if (!pathname.startsWith("/api/rpc/")) {
       const path = resolve(site, ["/", "/settings", "/usage"].includes(pathname) ? "index.html" : pathname.slice(1));
@@ -201,6 +202,55 @@ test("a pending protection change cannot lock the next sign-in", async ({ page }
   stop.resolve();
   await lateAnswer;
   await expect(toggle).toBeChecked();
+});
+
+test("a page open across an upgrade reloads once, and not after a restart of the same version", async ({ page }) => {
+  await serveApp(page);
+  let version = app.version;
+  let documents = 0;
+  let streams = 0;
+  page.on("request", (request) => {
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents++;
+  });
+  await page.route("**/api/bootstrap", (route) => route.fulfill({ json: { version } }));
+  // Each stream ends at once, so EventSource keeps reconnecting by itself.
+  await page.route("**/api/events", (route) => {
+    streams++;
+    return route.fulfill({ contentType: "text/event-stream", body: "retry: 50\n\n" });
+  });
+  const reconnected = async () => {
+    const seen = streams;
+    await expect.poll(() => streams).toBeGreaterThan(seen + 5);
+  };
+  await page.goto("https://pap.test/settings");
+  await reconnected();
+  expect(documents).toBe(1);
+  version = "999.0.0";
+  await expect.poll(() => documents).toBe(2);
+  // The served page is still the old build here; it must not reload again.
+  await reconnected();
+  expect(documents).toBe(2);
+  await expect(page).toHaveURL("https://pap.test/settings");
+  await expect(page).toHaveTitle("Settings · Private AI Proxy");
+});
+
+test("signing in on a page left open across an upgrade reloads it", async ({ page }) => {
+  await serveApp(page);
+  let signedIn = false;
+  let documents = 0;
+  page.on("request", (request) => {
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents++;
+  });
+  await page.route("**/api/bootstrap", (route) => route.fulfill(signedIn ? { json: { version: "999.0.0" } } : { status: 401, json: {} }));
+  await page.route("**/api/session", (route) => {
+    signedIn = true;
+    return route.fulfill({ status: 204 });
+  });
+  await page.goto("https://pap.test/");
+  await page.getByRole("textbox", { name: "Password" }).fill("test");
+  await page.getByRole("button", { name: "Sign In" }).click();
+  await expect(page).toHaveTitle("Overview · Private AI Proxy");
+  expect(documents).toBe(2);
 });
 
 test("changing pages resets scroll and keeps every model filter reachable on a phone", async ({ page }) => {

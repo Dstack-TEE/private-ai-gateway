@@ -31,7 +31,7 @@ impl DesktopRuntime {
         Ok(self.state())
     }
 
-    /// Closes any running listener, revoking its sessions, then opens the configured one.
+    /// Closes any running listener and ends every browser session, then opens the configured one.
     pub(super) async fn apply_web_ui(self: &Arc<Self>, config: &WebUiConfig) {
         self.web_ui.stop().await;
         self.open_web_ui(config);
