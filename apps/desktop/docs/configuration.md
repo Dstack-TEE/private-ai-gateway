@@ -253,8 +253,8 @@ helper's DACL may grant modification rights only to those principals.
   response was delivered, and a failed audit is reported in Usage; it cannot
   retract bytes the agent already received.
 - **Agent model choices stay user-owned.** An agent with no usable model selected
-  starts on the model the service marks as its default, or on
-  `deepseek/deepseek-flash-latest` when it marks none. Changing an agent's model
+  starts on the first one the service recommends, or on
+  `deepseek/deepseek-flash-latest` when it recommends none. Changing an agent's model
   keeps its connection authorized. An unavailable model or one from another provider
   can show a notice. Changing routing or credential settings inside the
   Private AI Proxy provider pauses that agent without restoring its file

@@ -278,8 +278,8 @@ image and transcription surfaces require an explicit `image` or
 OpenRouter's `endpoints` and LiteLLM's `supported_endpoints` do, is offered on
 exactly those paths instead (`/v1/chat/completions` also covers Messages and
 Responses); this decides the routes, the Local API examples and the agents'
-pickers. Models are listed newest first (the entry's
-`created` time), then by id, wherever the catalog is shown: `GET /v1/models`,
+pickers. Models the service recommends (the entry's `priority`, lowest first)
+lead the list. The rest follow newest first (`created`), then by id, wherever the catalog is shown: `GET /v1/models`,
 the app, and connected agents' pickers.
 
 After verification the app also reads the gateway's `/v1/embeddings/models`

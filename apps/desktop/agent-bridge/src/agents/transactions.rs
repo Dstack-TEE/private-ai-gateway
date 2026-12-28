@@ -385,6 +385,7 @@ impl Projector {
         let path = record
             .restore_path()
             .map_err(AgentError::ConfigurationConflict)?;
+        let native_model = selection::selected_model(agent, &record);
         if record.disabled || matches!(agent, Agent::Dsh | Agent::Pi | Agent::OhMyPi) {
             if let Some(journal) = &record.selection {
                 if let Some(selection) =
@@ -405,8 +406,9 @@ impl Projector {
                 path.display()
             ))
         })?;
-        let default_model =
-            selected_model(agent, Some(&doc)).or_else(|| record.options.default_model.clone());
+        let default_model = selected_model(agent, Some(&doc))
+            .or(native_model)
+            .or_else(|| record.options.default_model.clone());
         let edit = if text.is_some() {
             restore(agent, &mut doc, &record, self.secrets.as_ref())?
         } else {

@@ -122,15 +122,14 @@ fn opencode_v2_model_and_preferred_default_are_supported() {
 }
 
 #[test]
-fn the_service_default_leads_only_when_usable_and_nothing_is_selected() {
-    let default_for = |doc: &str, marked: serde_json::Value| {
-        let catalog = Catalog::from_remote(
-            &serde_json::json!({
-                "data": [{"id": "first/model"}, {"id": PREFERRED_DEFAULT_MODEL}, marked]
-            }),
-            1,
-        )
-        .unwrap();
+fn the_default_is_the_first_usable_model_the_service_recommends() {
+    let default_for = |doc: &str, recommended: serde_json::Value| {
+        let mut data = vec![
+            serde_json::json!({"id": "first/model"}),
+            serde_json::json!({"id": PREFERRED_DEFAULT_MODEL}),
+        ];
+        data.extend(recommended.as_array().unwrap().clone());
+        let catalog = Catalog::from_remote(&serde_json::json!({ "data": data }), 1).unwrap();
         connection_options(
             Agent::OpenCode,
             &ConfigDoc::Json(doc.into()),
@@ -141,14 +140,18 @@ fn the_service_default_leads_only_when_usable_and_nothing_is_selected() {
         .default_model
         .unwrap()
     };
-    let marked = serde_json::json!({"id": "vendor/marked", "is_default": true});
-    assert_eq!(default_for("{}", marked.clone()), "vendor/marked");
+    let recommended = serde_json::json!([
+        {"id": "vendor/second", "priority": 2},
+        {"id": "vendor/top", "priority": 1},
+        {"id": "vendor/no-tools", "priority": 0, "supported_features": []}
+    ]);
+    assert_eq!(default_for("{}", recommended.clone()), "vendor/top");
     assert_eq!(
-        default_for(r#"{"model": "private-ai-proxy/first/model"}"#, marked),
+        default_for(r#"{"model": "private-ai-proxy/first/model"}"#, recommended),
         "first/model"
     );
-    let without_tools = serde_json::json!({
-        "id": "vendor/marked", "is_default": true, "supported_features": []
-    });
-    assert_eq!(default_for("{}", without_tools), PREFERRED_DEFAULT_MODEL);
+    let unusable = serde_json::json!([
+        {"id": "vendor/no-tools", "priority": 0, "supported_features": []}
+    ]);
+    assert_eq!(default_for("{}", unusable), PREFERRED_DEFAULT_MODEL);
 }

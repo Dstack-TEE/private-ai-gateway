@@ -1407,7 +1407,7 @@ fn restore_exact(
 }
 
 pub(super) const MANAGED_CREDENTIAL: &str = "Managed local credential";
-/// The default when the service marks no usable model `is_default`.
+/// The default when the service recommends no usable model.
 pub(super) const PREFERRED_DEFAULT_MODEL: &str = "deepseek/deepseek-flash-latest";
 
 /// A change to a credential: its values are never shown.
@@ -1469,7 +1469,9 @@ pub(super) fn connection_options(
                 .is_some_and(|entry| agent.can_use(catalog, entry))
         })
     };
-    let current = selected_model(agent, Some(doc)).filter(compatible);
+    let current = selected_model(agent, Some(doc))
+        .or_else(|| selection::selected_model(agent, prior?))
+        .filter(compatible);
     let saved = prior
         .and_then(|record| record.options.default_model.clone())
         .filter(compatible);
@@ -1487,7 +1489,7 @@ pub(super) fn connection_options(
                 .filter(|model| agent.can_use(catalog, model))
         };
         usable()
-            .find(|model| model.bool_field("is_default") == Some(true))
+            .find(|model| model.priority().is_some())
             .or_else(|| usable().find(|model| model.id() == PREFERRED_DEFAULT_MODEL))
             .or_else(|| usable().next())
             .map(|model| model.id().to_string())

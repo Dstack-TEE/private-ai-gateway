@@ -139,6 +139,69 @@ fn pi_default_model_edit_restores_when_provider_still_belongs_to_pap() {
 }
 
 #[test]
+fn a_model_picked_in_pi_or_omp_survives_catalog_changes_and_restarts() {
+    for (agent, file, format, path, prefix, original) in [
+        (
+            Agent::Pi,
+            "settings.json",
+            Format::Json,
+            &["defaultModel"][..],
+            "",
+            r#"{"defaultProvider":"original","defaultModel":"native"}"#,
+        ),
+        (
+            Agent::OhMyPi,
+            "config.yml",
+            Format::Yaml,
+            &["modelRoles", "default"][..],
+            "private-ai-proxy/",
+            "modelRoles:\n  default: original/native\n",
+        ),
+    ] {
+        let sandbox = sandbox("native-pick");
+        let config = agent.config_path(&sandbox.home, &ToolEnvironment::Disabled);
+        write(&config, "{}");
+        let settings = config.with_file_name(file);
+        write(&settings, original);
+        let selected = || {
+            ConfigDoc::parse(format, &fs::read_to_string(&settings).unwrap())
+                .unwrap()
+                .get_str(path)
+                .unwrap()
+        };
+        apply_connect(&sandbox, agent, &catalog(), &claude_options());
+        let picked = format!("{prefix}phala/qwen");
+        let mut doc = ConfigDoc::parse(format, &fs::read_to_string(&settings).unwrap()).unwrap();
+        doc.set_str(path, &picked).unwrap();
+        write(&settings, &doc.render().unwrap());
+
+        let reordered = Catalog::from_remote(
+            &json!({ "data": [
+                { "id": "openai/gpt-oss-20b", "context_length": 131072, "priority": 0 },
+                { "id": "phala/qwen" }
+            ]}),
+            2,
+        )
+        .unwrap();
+        let reconcile = || {
+            let failures = sandbox.projector.reconcile(Some(&reordered)).unwrap();
+            assert!(failures.is_empty(), "{}: {failures:?}", agent.id());
+        };
+        reconcile();
+        assert_eq!(selected(), picked);
+
+        let mut store = sandbox.projector.load_store().unwrap();
+        sandbox.projector.suspend(agent, &mut store).unwrap();
+        assert!(selected().ends_with("native"));
+        reconcile();
+        assert_eq!(selected(), picked);
+
+        disconnect(&sandbox, agent);
+        assert!(selected().ends_with("native"));
+    }
+}
+
+#[test]
 fn omp_default_role_edit_restores_private_model_on_disconnect() {
     let sandbox = sandbox("omp-selector-restore");
     let config = Agent::OhMyPi.config_path(&sandbox.home, &ToolEnvironment::Disabled);
