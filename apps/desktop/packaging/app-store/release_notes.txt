@@ -1,15 +1,5 @@
-0.16.0
-Private AI Proxy now requires macOS 14 or later.
-The redesigned Overview puts Local API controls beside your agents.
-Usage shows the agent and model in separate columns on wide screens and remembers your filters and chart selection when you switch pages.
-You can copy a model ID from the catalog and see publisher icons in Local API examples.
-Review your RedPill organization, workspace and available billing options before saving a profile.
-Closing the window removes the app from the Dock and keeps it available in the menu bar.
-Your preferences reload when the background service reconnects.
-Newly saved keys stay tied to their provider and account after interrupted profile changes.
-Agent repair respects revoked access.
-Private AI Proxy keeps checking agent access even when it needs to retry a Codex catalog repair.
-Usage keeps late results with their original session when you switch profiles.
-Late receipts can no longer restore records after you clear your history.
-Usage finds older requests faster when you page through a long history.
-Revoking agent access also stops pending model list requests that are waiting for verification.
+0.17.0
+Private AI Proxy now requires a Mac with Apple silicon.
+New agent connections start on a model your service recommends, or on DeepSeek Flash Latest, which follows the newest DeepSeek Flash version.
+Recommended models appear first in the model list and in your agents' model pickers.
+The model you pick in Pi or Oh My Pi stays selected when the model catalog changes or protection restarts.
