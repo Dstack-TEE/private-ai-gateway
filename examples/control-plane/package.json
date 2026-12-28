@@ -20,7 +20,7 @@
   },
   "devDependencies": {
     "@types/node": "20.8.3",
-    "esbuild": "^0.24.0",
+    "esbuild": "^0.28.2",
     "tsx": "^4.7.0",
     "typescript": "^5.4.0"
   }
