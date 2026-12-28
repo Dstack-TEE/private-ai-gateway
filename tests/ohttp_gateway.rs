@@ -982,21 +982,22 @@ async fn sealed_connection_fields_and_content_length_are_ignored() {
 #[tokio::test]
 async fn each_endpoint_keeps_its_own_body_limit_through_the_gateway() {
     const MIB: usize = 1024 * 1024;
-    const LARGEST: usize = private_ai_gateway::middleware::image_edits::MAX_BODY_BYTES;
+    const LARGEST: usize = 100 * MIB;
     let h = harness();
 
     // A body exactly at the largest plaintext limit passes the gateway's cap
-    // with its sealing overhead and meets the chat endpoint's own 32 MiB
+    // with its sealing overhead. Image edits refuse it under their own smaller
     // limit: a 413 inside the seal.
     let body = vec![b' '; LARGEST];
-    let inner = Inner::post_json("/v1/chat/completions", &body).encode();
+    let mut inner = Inner::post_json("/v1/images/edits", &body);
+    inner
+        .headers
+        .push(("authorization", "Bearer tenant-key".to_string()));
+    let inner = inner.encode();
     drop(body);
     let opened = exchange_whole(&h.app, inner).await;
     assert_eq!(opened.status, 413);
-    assert!(opened.json()["error"]["message"]
-        .as_str()
-        .unwrap()
-        .contains("32 MiB"));
+    assert_eq!(opened.json()["error"]["code"], "request_too_large");
     assert!(h.received.lock().unwrap().is_empty());
 
     // Well past the cap: a plain 413 before decryption. Streamed, not held.

@@ -1040,7 +1040,10 @@ fn body_too_large_response(
     let body = crate::middleware::errors::envelope_bytes(
         surface,
         crate::middleware::errors::error_type(surface, 413),
-        "request body exceeds the 32 MiB limit",
+        &format!(
+            "request body exceeds the {} MiB limit",
+            super::MAX_REQUEST_BODY_BYTES / (1024 * 1024)
+        ),
         Some(request_id),
     );
     let mut headers = HeaderMap::new();
