@@ -528,7 +528,16 @@ test("fails closed while the network is down", { skip: NATIVE_INSTALL && "requir
   const clientToken = pap(["token", "show", "--yes"]).trim();
 
   await setNetwork("down");
-  pap(["profiles", "use", "redpill-alt", "--yes"]);
+  // The service notices the outage too, and refuses the switch while it pauses
+  // protection. Any other failure ends the test.
+  const args = ["profiles", "use", "redpill-alt", "--yes"];
+  let refused;
+  await waitFor("the service to accept the profile switch", () => {
+    const result = run(PAP, args, { stdio: serviceStdio(args) });
+    refused = result.status === 0 ? undefined : (result.stderr?.trim() ?? "see the command output");
+    return !refused || !refused.includes("Another operation is in progress");
+  });
+  assert.equal(refused, undefined, `pap ${args.join(" ")}: ${refused}`);
   const phase = await waitFor("verification to fail", () => {
     const current = protection();
     return !["protected", "verifying"].includes(current) && current;
