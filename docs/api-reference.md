@@ -18,7 +18,7 @@ All responses, including errors, carry:
 | `X-ACI-Keyset-Digest` | digest of the keyset current when the response headers were produced; the exchange's receipt cites the same digest. |
 
 The router permits cross-origin browser requests. Inference handlers read JSON
-bodies under a 32 MiB limit. A larger body receives `413` in the surface's JSON
+bodies under a 100 MiB limit. A larger body receives `413` in the surface's JSON
 error envelope. The Anthropic envelope includes the request ID; the OpenAI
 envelope does not.
 
@@ -600,7 +600,7 @@ A request that does not decrypt under the gateway key gets a plain `400` with
 the `ohttp-key` problem type; one shorter than the 7-byte OHTTP header gets a
 plain `400` with no body. A `message/ohttp-req` request with an outer
 `Authorization` also gets a plain `400`, before it is read. A sealed request
-larger than the largest plaintext body limit plus sealing overhead, about 68
+larger than the largest plaintext body limit plus sealing overhead, about 106
 MiB, gets a plain `413`.
 
 Refusals after decryption are sealed, and each carries a request id header:

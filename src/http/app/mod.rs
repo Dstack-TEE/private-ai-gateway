@@ -83,11 +83,11 @@ use tower::ServiceExt as _;
 use tower_http::cors::CorsLayer;
 
 /// Request-body cap for the inference surface. Multimodal chat payloads with
-/// base64 image parts routinely run 5–20 MB; axum's 2 MB default rejected them
-/// with an extractor-level 413 that reached clients as a connection reset.
+/// base64 image and video parts run to tens of MB; axum's 2 MB default rejected
+/// them with an extractor-level 413 that reached clients as a connection reset.
 /// Bodies are buffered in memory, so the cap stays bounded rather than
 /// unlimited.
-pub(super) const MAX_REQUEST_BODY_BYTES: usize = 32 * 1024 * 1024;
+pub(super) const MAX_REQUEST_BODY_BYTES: usize = 100 * 1024 * 1024;
 
 use crate::aggregator::service::{
     AciService, AUDIO_SPEECH_PATH, AUDIO_TRANSCRIPTIONS_PATH, CHAT_COMPLETIONS_PATH,

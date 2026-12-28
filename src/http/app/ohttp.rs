@@ -72,18 +72,18 @@ const RELAY_PATHS: [&str; 11] = [
 /// How long a relay's event stream stays silent before a keep-alive (§5.2).
 const RELAY_KEEP_ALIVE: Duration = Duration::from_secs(15);
 
-/// Cap on a sealed request: the largest body any endpoint accepts (image
-/// edits) plus sealing overhead, so each endpoint's own limit applies after
+/// Cap on a sealed request: the largest body any endpoint accepts (the JSON
+/// limit) plus sealing overhead, so each endpoint's own limit applies after
 /// decryption exactly as in plaintext.
-const MAX_SEALED_REQUEST_BYTES: usize = image_edits::MAX_BODY_BYTES
+const MAX_SEALED_REQUEST_BYTES: usize = MAX_REQUEST_BODY_BYTES
     // Chunk framing (a varint length and a 16-byte tag per chunk), for chunks
     // down to ~320 bytes, plus the OHTTP header, encapsulated key, and the
     // Binary HTTP control data and header section.
-    + image_edits::MAX_BODY_BYTES / 16
+    + MAX_REQUEST_BODY_BYTES / 16
     + 64 * 1024;
 const _: () = assert!(
-    image_edits::MAX_BODY_BYTES >= MAX_REQUEST_BODY_BYTES
-        && image_edits::MAX_BODY_BYTES >= audio::MAX_BODY_BYTES
+    MAX_REQUEST_BODY_BYTES >= image_edits::MAX_BODY_BYTES
+        && MAX_REQUEST_BODY_BYTES >= audio::MAX_BODY_BYTES
 );
 
 /// Fields that describe one connection, not the message (RFC 9110 §7.6.1).

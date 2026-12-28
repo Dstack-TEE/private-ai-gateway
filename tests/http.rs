@@ -616,7 +616,7 @@ async fn responses_carry_the_gateway_request_id_per_surface() {
     let e2ee = ("x-e2ee-version", "2");
     let auth = ("authorization", "Bearer k");
     let provider = ("x-aci-provider", "{}");
-    let oversize = ("content-length", "33554433");
+    let oversize = ("content-length", "104857601");
     let openai = "x-request-id";
     // (path, request headers, body, status, request-id header)
     type Case<'a> = (
@@ -1978,13 +1978,35 @@ async fn chat_unconstrained_forwards_and_signs_receipt_with_failed_event() {
 }
 
 #[tokio::test]
+async fn body_at_the_size_limit_is_forwarded() {
+    let h = make_harness();
+    let mut body = br#"{"model":"x","messages":[]}"#.to_vec();
+    body.resize(100 * 1024 * 1024, b' ');
+    let resp = build_router(h.service.clone())
+        .oneshot(
+            Request::builder()
+                .header("host", TEST_NON_TEE_HOST)
+                .method("POST")
+                .uri("/v1/chat/completions")
+                .header("content-type", "application/json")
+                .header("content-length", body.len().to_string())
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(h.received.lock().unwrap().is_some());
+}
+
+#[tokio::test]
 async fn oversized_body_is_a_json_413() {
-    // A body past the 32 MiB inference limit must be a proper JSON 413, not
+    // A body past the 100 MiB inference limit must be a proper JSON 413, not
     // the extractor's bare connection reset. (The OpenAI envelope shape carries
     // no request id by design; the /v1/messages test below covers the id.)
     let h = make_harness();
     let app = build_router(h.service.clone());
-    let oversize = vec![b'a'; 33 * 1024 * 1024];
+    let oversize = vec![b'a'; 101 * 1024 * 1024];
     let len = oversize.len();
     let resp = app
         .oneshot(
@@ -2005,7 +2027,7 @@ async fn oversized_body_is_a_json_413() {
     assert!(value["error"]["message"]
         .as_str()
         .unwrap_or("")
-        .contains("32 MiB"));
+        .contains("100 MiB"));
 }
 
 #[tokio::test]
@@ -2015,7 +2037,7 @@ async fn oversized_chunked_body_without_content_length_is_still_a_413() {
     // wherever it sits in the wrapper chain, not fall back to a 400.
     let h = make_harness();
     let app = build_router(h.service.clone());
-    let chunks: Vec<Result<Bytes, std::io::Error>> = (0..33)
+    let chunks: Vec<Result<Bytes, std::io::Error>> = (0..101)
         .map(|_| Ok(Bytes::from(vec![b'a'; 1024 * 1024])))
         .collect();
     let resp = app
