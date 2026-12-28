@@ -1469,7 +1469,9 @@ pub(super) fn connection_options(
                 .is_some_and(|entry| agent.can_use(catalog, entry))
         })
     };
-    let current = selected_model(agent, Some(doc)).filter(compatible);
+    let current = selected_model(agent, Some(doc))
+        .or_else(|| selection::selected_model(agent, prior?))
+        .filter(compatible);
     let saved = prior
         .and_then(|record| record.options.default_model.clone())
         .filter(compatible);
