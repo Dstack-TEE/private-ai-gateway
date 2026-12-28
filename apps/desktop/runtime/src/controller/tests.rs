@@ -2105,6 +2105,78 @@ fn key_usage_requires_the_protected_gateway_even_when_cached() {
     assert!(balance().is_none());
 }
 
+/// After an update the new backend resumes protection while the updater also
+/// asks it to start. The refused start unloaded the key of the running session,
+/// so every Local API request failed until protection was restarted.
+#[test]
+fn a_start_while_protection_runs_leaves_the_session_and_its_key() {
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let launcher = Arc::new(AnsweringVerifier {
+        answers: Arc::new(std::sync::atomic::AtomicU8::new(ANSWERS)),
+    });
+    let runtime = test_runtime_with(&executor, directory.path(), launcher);
+    executor
+        .block_on(runtime.save_configuration(
+            work_profile("https://tee.invalid"),
+            Some("sk-test-key-0123456789".into()),
+        ))
+        .unwrap();
+    let token = runtime.client_key().unwrap();
+    let mut tokens = TokenSet::default();
+    tokens.insert(token.clone(), LOCAL_TOOLS_AGENT.to_string());
+    runtime.proxy.set_tokens(tokens);
+    let listener = proxy::bind_std("127.0.0.1:0".parse().unwrap()).unwrap();
+    let address = listener.local_addr().unwrap();
+    runtime
+        .endpoint
+        .start(
+            runtime.manager.clone(),
+            runtime.proxy.clone(),
+            listener,
+            ListenConfig::default(),
+        )
+        .unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    // The service itself asserts that the request carries the saved key.
+    let usage_status = || {
+        executor.block_on(async {
+            client
+                .get(format!("http://{address}/v1/usage"))
+                .bearer_auth(&token)
+                .send()
+                .await
+                .unwrap()
+                .status()
+        })
+    };
+
+    runtime.start_on_launch().unwrap();
+    let session_id = runtime.state().session_id.unwrap();
+    executor
+        .block_on(
+            runtime
+                .manager
+                .wait_for_verification(&session_id, std::time::Duration::from_secs(5)),
+        )
+        .unwrap();
+    assert_eq!(usage_status(), reqwest::StatusCode::OK);
+    let generation = runtime.proxy.session().generation;
+    runtime.recovery.request();
+
+    let error = runtime.start(runtime.state().config).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        crate::error::Error::already_running(&runtime.state()).to_string()
+    );
+    assert_eq!(usage_status(), reqwest::StatusCode::OK);
+    assert!(runtime.state().is_protected());
+    assert_eq!(runtime.proxy.session().generation, generation);
+    // A network change still waiting to be checked is not forgotten either.
+    assert!(runtime.recovery.needs_check());
+    runtime.stop().unwrap();
+}
+
 /// Containers, VPNs and temporary addresses change the address list all the
 /// time. A verified session whose service still answers is left alone: a
 /// restart would end every request in flight.
