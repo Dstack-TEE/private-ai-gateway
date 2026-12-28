@@ -74,7 +74,7 @@ The server reads its config once at startup from `CONTROL_CONFIG_PATH`, defaulti
 
 ## Run
 
-Node.js 18 or newer is required.
+Node.js 20 or newer is required.
 
 ```sh
 npm ci

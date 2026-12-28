@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.17.0](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.16.0...desktop-v0.17.0) (2026-12-28)
+
+This release covers every change since 0.16.0.
+
+### ⚠ BREAKING CHANGES
+
+* **macOS:** Private AI Proxy now requires a Mac with Apple silicon. 0.16.0 is the last release for Intel Macs, including the standalone CLI, and stays available to download. ([852ddba](https://github.com/Dstack-TEE/private-ai-gateway/commit/852ddbaad5dc1c37f13e2c6f75286ba15d696704))
+
+### Upgrade notes
+
+* **agents:** `deepseek/deepseek-v4.1-flash-1017`, the previous default model, retires on December 30, 2026. An agent that still uses it moves to the new default. ([e4dde3d](https://github.com/Dstack-TEE/private-ai-gateway/commit/e4dde3d1d9224a2e3e983f02458e47e2cff337da), [1bf5b9c](https://github.com/Dstack-TEE/private-ai-gateway/commit/1bf5b9c70684a445ad996af45c583e0ea87eebd2))
+
+### Features
+
+* **agents:** an agent with no usable model selected now starts on the first model the service recommends, or on DeepSeek Flash Latest, which follows the newest DeepSeek Flash version. A model you selected is kept while it is available. ([e4dde3d](https://github.com/Dstack-TEE/private-ai-gateway/commit/e4dde3d1d9224a2e3e983f02458e47e2cff337da), [1bf5b9c](https://github.com/Dstack-TEE/private-ai-gateway/commit/1bf5b9c70684a445ad996af45c583e0ea87eebd2))
+* **models:** models the service recommends lead the lists in the app, `GET /v1/models` and agents' pickers. The rest stay newest first. ([1bf5b9c](https://github.com/Dstack-TEE/private-ai-gateway/commit/1bf5b9c70684a445ad996af45c583e0ea87eebd2))
+
+### Bug Fixes
+
+* **agents:** keep the model you pick in Pi or Oh My Pi when the model catalog changes or protection restarts. ([1bf5b9c](https://github.com/Dstack-TEE/private-ai-gateway/commit/1bf5b9c70684a445ad996af45c583e0ea87eebd2))
+* **Linux:** fix a D-Bus issue that let another program on the same computer cut Private AI Proxy off from system services ([RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724)). ([4bb61d7](https://github.com/Dstack-TEE/private-ai-gateway/commit/4bb61d7881faad24654ecd9673cfae4affbec254))
+
 ## [0.16.0](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.15.0...desktop-v0.16.0) (2026-12-21)
 
 This release covers every change since 0.15.0, including 0.16.0-beta.1, 0.16.0-beta.2 and 0.16.0-beta.3.
