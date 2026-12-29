@@ -2118,6 +2118,7 @@ async fn middleware_failover_skips_unaccepted_release_and_uses_next_candidate() 
     let body = br#"{"model":"org/embed","messages":[]}"#;
     let candidates = vec![
         ForwardCandidate {
+            first_pass_user_tier: None,
             format: ProviderFormat::Openai,
             route_id: "route-unaccepted".to_string(),
             endpoint: Endpoint::ChatComplete,
@@ -2125,6 +2126,7 @@ async fn middleware_failover_skips_unaccepted_release_and_uses_next_candidate() 
             body: body.to_vec(),
         },
         ForwardCandidate {
+            first_pass_user_tier: None,
             format: ProviderFormat::Openai,
             route_id: "route-accepted".to_string(),
             endpoint: Endpoint::ChatComplete,

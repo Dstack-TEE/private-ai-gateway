@@ -315,7 +315,7 @@ impl MiddlewareReceiptJournal {
             .clone()
     }
 
-    /// The first-pass tier is spent; later attempts carry `user_tier`.
+    /// The first pass is over; later attempts carry `user_tier`.
     pub(super) fn end_first_pass(&self) {
         let mut inner = self
             .inner
@@ -544,10 +544,6 @@ pub struct GatewayRequestContext {
     /// Optional x-user-tier value to relay to the upstream. None when the
     /// caller supplied no x-user-tier header.
     pub user_tier: Option<String>,
-    /// Optional x-user-tier value for the first walk over the candidates.
-    /// Those that answer it with a capacity signal are tried again at once
-    /// with `user_tier`.
-    pub first_pass_user_tier: Option<String>,
 }
 
 /// One ordered failover candidate: a route id to try, the request body to
@@ -563,6 +559,10 @@ pub struct ForwardCandidate {
     pub body: Vec<u8>,
     pub endpoint: crate::endpoint::Endpoint,
     pub wire_endpoint: crate::endpoint::Endpoint,
+    /// Candidates with a value are asked first, in a pass of their own, with it
+    /// as `x-user-tier`. The ordinary walk with the request's tier follows over
+    /// those that refused it on capacity, then the candidates without a value.
+    pub first_pass_user_tier: Option<String>,
 }
 
 /// Provider HTTP statuses that trigger failover to the next candidate when

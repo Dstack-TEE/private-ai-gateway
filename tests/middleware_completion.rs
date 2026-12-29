@@ -3272,6 +3272,7 @@ async fn aci_session_ids_are_a_preforward_hard_allowlist() {
         e2ee: None,
     };
     let candidate = || ForwardCandidate {
+        first_pass_user_tier: None,
         format: private_ai_gateway::middleware::types::ProviderFormat::Openai,
         route_id: "tee-a:gpt-test".to_string(),
         endpoint: private_ai_gateway::middleware::request_transform::Endpoint::ChatComplete,
@@ -3833,6 +3834,7 @@ fn capacity_retry_request(user_tier: Option<&str>) -> ChatCompletionRequest<'sta
 
 fn plain_candidate(route: &str) -> ForwardCandidate {
     ForwardCandidate {
+        first_pass_user_tier: None,
         format: private_ai_gateway::middleware::types::ProviderFormat::Openai,
         route_id: route.to_string(),
         endpoint: private_ai_gateway::middleware::request_transform::Endpoint::ChatComplete,
@@ -4096,6 +4098,7 @@ async fn capacity_retry_tracks_candidates_by_index_not_route_id() {
     // replay the hard-failed twin too.
     let (service, forwarded, bodies) = build_sequenced_service(vec![500, 429, 200]);
     let twin = |body: &[u8]| ForwardCandidate {
+        first_pass_user_tier: None,
         format: private_ai_gateway::middleware::types::ProviderFormat::Openai,
         route_id: "dup:gpt-test".to_string(),
         endpoint: private_ai_gateway::middleware::request_transform::Endpoint::ChatComplete,
@@ -4315,90 +4318,132 @@ async fn spawn_first_pass_control() -> (String, Arc<Mutex<Vec<Value>>>) {
         json!({
             "allow": true,
             "candidates": [
-                { "routeId": "a:gpt-test", "format": "openai" },
-                { "routeId": "b:gpt-test", "format": "openai" }
+                { "routeId": "a:gpt-test", "format": "openai", "firstPassUserTier": "low" },
+                { "routeId": "b:gpt-test", "format": "openai", "firstPassUserTier": "low" }
             ],
-            "userTier": "high",
-            "firstPassUserTier": "low"
+            "userTier": "high"
         }),
     )
     .await
 }
 
-/// The first pass sends `firstPassUserTier`; the candidates that refused it on
-/// capacity, and only those, are replayed at once with `userTier`. The delayed
-/// capacity retry still follows once, also with `userTier`.
+/// The first pass asks only the candidates with a first-pass tier, with it. The
+/// ordinary walk follows at once with `userTier`: the candidates that refused on
+/// capacity, then the ones held back, never the ones that failed another way.
+/// The delayed capacity retry still follows once.
 #[tokio::test(start_paused = true)]
-async fn first_pass_tier_is_replaced_for_the_candidates_that_refused_it() {
+async fn first_pass_asks_its_candidates_before_the_ordinary_walk() {
     use TierStep::{Slow, Status, Timeout};
-    let instant = Slow(Duration::ZERO);
+    let ok = Slow(Duration::ZERO);
     for stream in [false, true] {
-        for (script, contacts, delayed, outcome) in [
+        // Candidates `a` and `b` have the first-pass tier `low`, `c` has none.
+        for (routes, script, contacts, delayed, outcome) in [
             // The second candidate accepts the first-pass tier.
-            (
-                vec![Status(429), instant],
-                vec![("a", "low"), ("b", "low")],
-                false,
-                Some(200),
-            ),
+            ("ab", vec![Status(429), ok], "a-low b-low", false, Some(200)),
             // Both refuse it.
             (
-                vec![Status(429), Status(429), instant],
-                vec![("a", "low"), ("b", "low"), ("a", "high")],
+                "ab",
+                vec![Status(429), Status(429), ok],
+                "a-low b-low a-high",
                 false,
                 Some(200),
             ),
-            // A hard failure is not replayed, on either side of the refusal.
+            // A hard failure is not asked again, on either side of a refusal.
             (
-                vec![Status(500), Status(429), instant],
-                vec![("a", "low"), ("b", "low"), ("b", "high")],
+                "ab",
+                vec![Status(500), Status(429), ok],
+                "a-low b-low b-high",
                 false,
                 Some(200),
             ),
             (
-                vec![Status(429), Status(500), instant],
-                vec![("a", "low"), ("b", "low"), ("a", "high")],
+                "ab",
+                vec![Status(429), Status(500), ok],
+                "a-low b-low a-high",
                 false,
                 Some(200),
             ),
-            // No refusal, so no replay.
+            // Nothing is left to ask, so the last answer is relayed.
             (
+                "ab",
                 vec![Status(500), Status(503)],
-                vec![("a", "low"), ("b", "low")],
+                "a-low b-low",
                 false,
                 Some(503),
             ),
             // `userTier` is refused too: one delayed retry, then the refusal.
             (
+                "ab",
                 vec![Status(429); 6],
-                vec![
-                    ("a", "low"),
-                    ("b", "low"),
-                    ("a", "high"),
-                    ("b", "high"),
-                    ("a", "high"),
-                    ("b", "high"),
-                ],
+                "a-low b-low a-high b-high a-high b-high",
                 true,
                 Some(429),
             ),
-            // The replay gets no answer: the first-pass refusal is not relayed.
+            // Only refusals of the first-pass tier, then no answer: none of
+            // the refusals is relayed.
             (
-                vec![Status(429), Status(500), Timeout],
-                vec![("a", "low"), ("b", "low"), ("a", "high")],
+                "ab",
+                vec![Status(429), Status(429), Timeout, Timeout],
+                "a-low b-low a-high b-high",
                 false,
                 None,
             ),
+            // A first-pass answer that was no refusal is.
+            (
+                "ab",
+                vec![Status(500), Status(429), Timeout],
+                "a-low b-low b-high",
+                false,
+                Some(500),
+            ),
+            // The candidate held back is not asked while a refusal remains.
+            (
+                "abc",
+                vec![Status(429), Status(429), ok],
+                "a-low b-low a-high",
+                false,
+                Some(200),
+            ),
+            // It is asked once the others failed, in either pass.
+            (
+                "abc",
+                vec![Timeout, Status(500), ok],
+                "a-low b-low c-high",
+                false,
+                Some(200),
+            ),
+            (
+                "abc",
+                vec![Status(429), Status(500), Timeout, ok],
+                "a-low b-low a-high c-high",
+                false,
+                Some(200),
+            ),
+            // The first pass asks its candidates first wherever they stand.
+            (
+                "cab",
+                vec![Status(429), Status(429), Status(500), Status(500), ok],
+                "a-low b-low a-high b-high c-high",
+                false,
+                Some(200),
+            ),
+            // No candidate has a first-pass tier.
+            ("c", vec![Status(429), ok], "c-high c-high", true, Some(200)),
         ] {
-            let case = format!("stream={stream} {script:?}");
+            let case = format!("stream={stream} {routes} {script:?}");
             let (service, seen) = build_tier_service(&script);
-            let mut request = capacity_retry_request(Some("high"));
-            request.context.first_pass_user_tier = Some("low".to_string());
+            let candidates = routes
+                .chars()
+                .map(|route| ForwardCandidate {
+                    first_pass_user_tier: (route != 'c').then(|| "low".to_string()),
+                    ..plain_candidate(&route.to_string())
+                })
+                .collect();
             let started = tokio::time::Instant::now();
             let result = service
                 .forward_chat_completion_for_middleware(
-                    request,
-                    vec![plain_candidate("a"), plain_candidate("b")],
+                    capacity_retry_request(Some("high")),
+                    candidates,
                     stream,
                     MiddlewareReceiptJournal::default(),
                 )
@@ -4420,14 +4465,16 @@ async fn first_pass_tier_is_replaced_for_the_candidates_that_refused_it() {
                 MiddlewareForwardResult::AllFailed(f) => (None, f.failed_attempts),
             };
             assert_eq!(status, outcome, "{case}");
+            let seen: Vec<String> = seen
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(route, tier)| format!("{route}-{}", tier.as_deref().unwrap_or("none")))
+                .collect();
+            assert_eq!(seen.join(" "), contacts, "{case}");
             // Every contact is accounted for: the committed one, or all failed.
             let committed = usize::from(status.is_some());
-            assert_eq!(failed.len() + committed, contacts.len(), "{case}");
-            let expected: Vec<_> = contacts
-                .iter()
-                .map(|(route, tier)| (route.to_string(), Some(tier.to_string())))
-                .collect();
-            assert_eq!(*seen.lock().unwrap(), expected, "{case}");
+            assert_eq!(failed.len() + committed, seen.len(), "{case}");
         }
     }
 }
@@ -4437,7 +4484,8 @@ async fn a_timeout_after_the_first_pass_reaches_the_client_as_504() {
     let (control_url, posts) = spawn_first_pass_control().await;
     let (service, _) = build_tier_service(&[
         TierStep::Status(429),
-        TierStep::Status(500),
+        TierStep::Status(429),
+        TierStep::Timeout,
         TierStep::Timeout,
     ]);
     let (status, _, body) = response_parts(
@@ -4448,7 +4496,7 @@ async fn a_timeout_after_the_first_pass_reaches_the_client_as_504() {
     .await;
     assert_eq!(status, 504);
     assert_eq!(body["error"]["type"], json!("timeout_error"));
-    assert_post_sequence(&posts, &[429, 500, 504, 504]).await;
+    assert_post_sequence(&posts, &[429, 429, 504, 504, 504]).await;
 }
 
 /// A route that refused the first-pass tier and now queues the request under

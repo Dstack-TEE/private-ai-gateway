@@ -148,6 +148,10 @@ pub struct RouteCandidate {
     /// message, for chat templates that reject a system message elsewhere.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hoist_system_messages: bool,
+    /// Asks this candidate in a pass of its own, ahead of the ordinary walk,
+    /// with this value as `x-user-tier`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_pass_user_tier: Option<String>,
 }
 
 impl RouteCandidate {
@@ -217,8 +221,6 @@ pub struct PreConsult {
     #[serde(default)]
     pub user_tier: Option<String>,
     #[serde(default)]
-    pub first_pass_user_tier: Option<String>,
-    #[serde(default)]
     pub rate_limit: Option<RateLimit>,
 }
 
@@ -246,8 +248,6 @@ struct PreConsultWire {
     spend_mode: Option<SpendMode>,
     #[serde(default)]
     user_tier: Option<String>,
-    #[serde(default)]
-    first_pass_user_tier: Option<String>,
     #[serde(default)]
     rate_limit: Option<RateLimit>,
 }
@@ -292,7 +292,6 @@ impl TryFrom<PreConsultWire> for PreConsult {
             virtual_key_id: wire.virtual_key_id,
             spend_mode: wire.spend_mode,
             user_tier: wire.user_tier,
-            first_pass_user_tier: wire.first_pass_user_tier,
             rate_limit: wire.rate_limit,
         })
     }

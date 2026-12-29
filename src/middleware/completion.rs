@@ -444,6 +444,7 @@ async fn run_inner(
             body: serde_json::to_vec(&candidate.body).unwrap_or_default(),
             endpoint: candidate.endpoint,
             wire_endpoint: candidate.wire_endpoint,
+            first_pass_user_tier: candidate.first_pass_user_tier,
         })
         .collect();
 
@@ -454,7 +455,6 @@ async fn run_inner(
         user_model,
         target_route_id: None,
         user_tier: consult.user_tier.clone(),
-        first_pass_user_tier: consult.first_pass_user_tier.clone(),
         cache_salt: consult
             .tenant
             .user_id
@@ -527,8 +527,8 @@ async fn run_inner(
                 Ok(result) => break result,
                 Err(_) => {
                     // Commit only while the candidate being waited on has not
-                    // itself failed under the tier now sent. A same-route retry (the
-                    // capacity second pass above all) usually ends in a
+                    // itself failed under the tier now sent. A same-route
+                    // retry (the delayed capacity pass above all) usually ends in a
                     // relayable HTTP status — a 429 the caller uses to fail
                     // over and that its uptime accounting excludes — which an
                     // early 200 would demote to an in-band error. A fresh
@@ -2027,6 +2027,7 @@ mod tests {
             engine: None,
             reasoning_format: None,
             reasoning_policy: None,
+            first_pass_user_tier: None,
         }
     }
 

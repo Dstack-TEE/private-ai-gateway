@@ -1672,6 +1672,7 @@ async fn privatemode_middleware_capacity_retry_reverifies_the_bound_route() {
                     e2ee: None,
                 },
                 vec![ForwardCandidate {
+                    first_pass_user_tier: None,
                     format: private_ai_gateway::middleware::types::ProviderFormat::Openai,
                     route_id: "privatemode-provider:public-model".to_string(),
                     body: request_body.clone(),
