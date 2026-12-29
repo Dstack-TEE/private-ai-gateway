@@ -3647,8 +3647,8 @@ async fn empty_candidates_returns_model_not_found() {
 enum Step {
     Status(u16),
     Timeout,
-    /// A 200 that takes this long to answer.
-    Slow(Duration),
+    /// A status that takes this long to arrive.
+    Slow(Duration, u16),
 }
 
 // A mock upstream that answers each forward with the next step in a script,
@@ -3707,9 +3707,9 @@ impl UpstreamBackend for SequencedUpstream {
         let status = match step.expect("script exhausted") {
             Step::Status(status) => status,
             Step::Timeout => return Err(UpstreamError::Timeout("read timeout".into())),
-            Step::Slow(delay) => {
+            Step::Slow(delay, status) => {
                 tokio::time::sleep(delay).await;
-                200
+                status
             }
         };
         let mut headers = HashMap::new();
@@ -4286,6 +4286,8 @@ async fn first_pass_asks_its_candidates_before_the_ordinary_walk() {
                 false,
                 Some(200),
             ),
+            // No candidate has a first-pass tier.
+            ("c", vec![Status(429), ok], "c-high c-high", true, Some(200)),
         ] {
             let case = format!("stream={stream} {routes} {script:?}");
             let upstream = SequencedUpstream {
@@ -4301,13 +4303,14 @@ async fn first_pass_asks_its_candidates_before_the_ordinary_walk() {
                     ..plain_candidate(&route.to_string())
                 })
                 .collect();
+            let journal = MiddlewareReceiptJournal::default();
             let started = tokio::time::Instant::now();
             let result = service
                 .forward_chat_completion_for_middleware(
                     capacity_retry_request(Some("high")),
                     candidates,
                     stream,
-                    MiddlewareReceiptJournal::default(),
+                    journal.clone(),
                 )
                 .await
                 .unwrap();
@@ -4324,7 +4327,12 @@ async fn first_pass_asks_its_candidates_before_the_ordinary_walk() {
                 MiddlewareForwardResult::UpstreamError(e) => {
                     (Some(e.error.upstream_status), e.failed_attempts)
                 }
-                MiddlewareForwardResult::AllFailed(f) => (None, f.failed_attempts),
+                MiddlewareForwardResult::AllFailed(f) => {
+                    let timed_out =
+                        ServiceError::Upstream(UpstreamError::Timeout("read timeout".into()));
+                    assert_eq!(f.error.to_string(), timed_out.to_string(), "{case}");
+                    (None, f.failed_attempts)
+                }
             };
             assert_eq!(status, outcome, "{case}");
             let seen: Vec<String> =
@@ -4335,6 +4343,9 @@ async fn first_pass_asks_its_candidates_before_the_ordinary_walk() {
             // Every contact is accounted for: the committed one, or all failed.
             let committed = usize::from(status.is_some());
             assert_eq!(failed.len() + committed, seen.len(), "{case}");
+            // Indices run on across passes: a disconnect is reported with this one.
+            let last = journal.in_flight().unwrap().attempt_index as usize;
+            assert_eq!(last + 1, seen.len(), "{case}");
         }
     }
 }
@@ -4358,7 +4369,7 @@ async fn early_keepalive_commits_200_while_queueing_after_the_first_pass() {
     let script = [
         Step::Status(429),
         Step::Status(429),
-        Step::Slow(Duration::from_secs(1)),
+        Step::Slow(Duration::from_secs(1), 200),
     ];
     let service = build_service_with_backend(Arc::new(SequencedUpstream {
         script: Mutex::new(script.into()),
@@ -5429,56 +5440,10 @@ async fn mid_failover_disconnect_reports_the_finished_attempts_too() {
     assert_post_sequence(&posts, &[504, 499]).await;
 }
 
-// Streams an immediate 429 for every attempt — the same-route capacity-retry
-// shape whose relayable HTTP status the early commit must not demote.
-struct Always429StreamUpstream;
-
-#[async_trait]
-impl UpstreamBackend for Always429StreamUpstream {
-    fn response_protocol(
-        &self,
-        _req: &private_ai_gateway::aci::upstream::PreparedUpstreamRequest,
-        _operation: private_ai_gateway::middleware::request_transform::Endpoint,
-    ) -> Option<private_ai_gateway::aci::upstream::SseProtocol> {
-        None
-    }
-
-    fn name(&self) -> &str {
-        "always-429-upstream"
-    }
-    fn url_origin(&self) -> Option<&str> {
-        Some("https://always-429-upstream.example")
-    }
-    async fn forward(&self, _req: UpstreamRequest) -> Result<UpstreamResponse, UpstreamError> {
-        Err(UpstreamError::Transport("buffered path unused".to_string()))
-    }
-    async fn models(&self) -> Result<UpstreamResponse, UpstreamError> {
-        Err(UpstreamError::Transport("unused".to_string()))
-    }
-    async fn forward_stream_verified_prepared(
-        &self,
-        _req: PreparedUpstreamRequest,
-        _event: &UpstreamVerifiedEvent,
-    ) -> Result<UpstreamStreamResponse, UpstreamError> {
-        let mut headers = HashMap::new();
-        headers.insert("content-type".to_string(), "application/json".to_string());
-        Ok(UpstreamStreamResponse {
-            status_code: 429,
-            headers,
-            body: Box::pin(futures_util::stream::once(async {
-                Ok(Bytes::from(
-                    r#"{"error":{"message":"upstream at capacity"}}"#,
-                ))
-            })),
-            served_instance_id: None,
-        })
-    }
-}
-
 #[tokio::test]
 async fn same_route_retry_is_not_committed_early_and_relays_the_429() {
-    // The whole chain (429 → capacity-retry sleep → 429 again) far outlasts the
-    // keep-alive interval, but the candidate being waited on has already failed
+    // Both the capacity-retry sleep and the second 429 outlast the keep-alive
+    // interval, but the candidate being waited on has already failed
     // once — so no early 200: the client gets the real HTTP 429 it fails over on.
     let (control_url, _posts) = spawn_control_capturing(
         200,
@@ -5486,7 +5451,14 @@ async fn same_route_retry_is_not_committed_early_and_relays_the_429() {
     )
     .await;
     let mw = middleware_with_keepalive(control_url, 100);
-    let service = build_service_with_backend(Arc::new(Always429StreamUpstream));
+    let script = [
+        Step::Status(429),
+        Step::Slow(Duration::from_millis(400), 429),
+    ];
+    let service = build_service_with_backend(Arc::new(SequencedUpstream {
+        script: Mutex::new(script.into()),
+        ..Default::default()
+    }));
     let mut input = chat_input();
     input.stream = true;
 
