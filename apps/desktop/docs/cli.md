@@ -692,6 +692,8 @@ says so.
   fails, the service keeps running and the page shows the reason.
 - If the installation fails after the service stopped, the previous version
   starts again and the page says that the update was not installed.
+- If neither version answers within ten minutes, the page stops waiting and names
+  the commands to run on the host.
 - After an update, protection resumes and the page reloads into the new version.
 
 The updater's output is in `update.log` in the [logs directory](#logs), which

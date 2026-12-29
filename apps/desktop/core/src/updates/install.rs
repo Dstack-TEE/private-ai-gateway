@@ -135,8 +135,11 @@ fn runs_as_systemd_service() -> bool {
 }
 
 /// Runs `program` in a transient unit of the user manager, which stopping this
-/// service does not end. The unit starts with the manager's environment, so it
-/// is told only which installation, settings and data this process uses.
+/// service does not end. The unit starts with the manager's environment, which
+/// may have changed since this service started. So it is given, set or unset,
+/// what locates this process's command, settings and data. A backend missed
+/// only through another `XDG_RUNTIME_DIR` still holds the data directory's
+/// lock, which refuses the update.
 fn systemd_run(program: &Path, environment: impl Fn(&str) -> Option<OsString>) -> Command {
     let mut command = child_command("systemd-run");
     command.args([
@@ -151,17 +154,21 @@ fn systemd_run(program: &Path, environment: impl Fn(&str) -> Option<OsString>) -
     ]);
     for name in [
         "PATH",
+        "HOME",
         paths::HOME_OVERRIDE_ENV,
         paths::APP_DATA_OVERRIDE_ENV,
         paths::CONFIG_OVERRIDE_ENV,
         paths::XDG_CONFIG_HOME,
         paths::XDG_DATA_HOME,
     ] {
-        if let Some(value) = environment(name) {
-            let mut variable = OsString::from(format!("--setenv={name}="));
-            variable.push(value);
-            command.arg(variable);
-        }
+        command.arg(match environment(name) {
+            Some(value) => {
+                let mut variable = OsString::from(format!("--setenv={name}="));
+                variable.push(value);
+                variable
+            }
+            None => format!("--property=UnsetEnvironment={name}").into(),
+        });
     }
     command.arg(program);
     command
@@ -214,7 +221,8 @@ mod tests {
             |name| match name {
                 "PATH" => Some("/home/me/.local/bin:/usr/bin".into()),
                 paths::XDG_DATA_HOME => Some("/data".into()),
-                paths::HOME_OVERRIDE_ENV
+                "HOME"
+                | paths::HOME_OVERRIDE_ENV
                 | paths::APP_DATA_OVERRIDE_ENV
                 | paths::CONFIG_OVERRIDE_ENV
                 | paths::XDG_CONFIG_HOME => None,
@@ -233,6 +241,11 @@ mod tests {
                 "--collect",
                 "--quiet",
                 "--setenv=PATH=/home/me/.local/bin:/usr/bin",
+                "--property=UnsetEnvironment=HOME",
+                "--property=UnsetEnvironment=PRIVATE_AI_PROXY_HOME",
+                "--property=UnsetEnvironment=PRIVATE_AI_PROXY_DATA_DIR",
+                "--property=UnsetEnvironment=PRIVATE_AI_PROXY_CONFIG_DIR",
+                "--property=UnsetEnvironment=XDG_CONFIG_HOME",
                 "--setenv=XDG_DATA_HOME=/data",
                 "/opt/pap dir/private-ai-proxy",
             ]

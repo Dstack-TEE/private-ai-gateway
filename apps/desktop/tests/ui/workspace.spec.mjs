@@ -1057,6 +1057,34 @@ test("the web UI installs only an update its service offers to install", async (
   expect(requests).toEqual([{}, {}, {}]);
 });
 
+const unanswered = () => new Promise(() => undefined);
+for (const { name, install, bootstrap, outcome } of [
+  { name: "an unanswered update stops waiting", install: unanswered,
+    outcome: (page) => page.getByRole("alert").filter({ hasText: "The update did not finish." }) },
+  { name: "an update stops waiting for a service that stalls after a proxy error", install: (route) => route.fulfill({ status: 502, body: "Bad Gateway" }), bootstrap: unanswered,
+    outcome: (page) => page.getByRole("alert").filter({ hasText: "The update did not finish." }) },
+  { name: "an update that ends the session returns to sign-in", install: (route) => route.abort(),
+    bootstrap: (route) => route.fulfill({ status: 401, json: { error: { code: "unauthorized", message: "Sign in." } } }),
+    outcome: (page) => page.getByRole("textbox", { name: "Password" }) },
+]) test(name, async ({ page }) => {
+  // Only the ten-minute limit of the whole update is shortened.
+  await page.addInitScript(() => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    AbortSignal.timeout = (delay) => timeout(delay === 10 * 60_000 ? 4_000 : delay);
+  });
+  await serveApp(page);
+  await page.route("**/api/rpc/get_update_notice", (route) => route.fulfill({ json: { result: { installation: "installScript", channel: "stable", currentVersion: app.version, version: "99.0.0", commands: ["private-ai-proxy update"], canInstall: true } } }));
+  await page.route("**/api/rpc/install_update", async (route) => {
+    if (bootstrap) await page.route("**/api/bootstrap", bootstrap);
+    await install(route);
+  });
+  await page.goto("https://pap.test/settings");
+  await page.getByRole("button", { name: "Install Update", exact: true }).last().click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Install Update", exact: true }).click();
+  await expect(outcome(page)).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText("Restarting to update…", { exact: true })).toHaveCount(0);
+});
+
 test("listener edits keep one action row and revert validation errors", async ({ page }) => {
   await serveApp(page);
   await page.setViewportSize({ width: 390, height: 580 });
