@@ -413,9 +413,12 @@ fn service(client: &Client, global: &Global, command: &Service) -> Result<Value,
             #[cfg(unix)]
             {
                 use std::os::unix::process::CommandExt;
-                let error = desktop_core::launch::child_command(&backend)
-                    .arg("--supervised")
-                    .exec();
+                let mut command = desktop_core::launch::child_command(&backend);
+                command.arg("--supervised");
+                if let Some(path) = path_with_command_link() {
+                    command.env("PATH", path);
+                }
+                let error = command.exec();
                 Err(format!("Cannot run {}: {error}", backend.display()).into())
             }
             #[cfg(not(unix))]
@@ -423,6 +426,20 @@ fn service(client: &Client, global: &Global, command: &Service) -> Result<Value,
         }
         Service::Status => status(client),
     }
+}
+
+/// PATH with the directory of the command link the service manager ran, which
+/// its own PATH may lack. An update started by the backend looks for the link there.
+#[cfg(unix)]
+fn path_with_command_link() -> Option<std::ffi::OsString> {
+    let link = PathBuf::from(std::env::args_os().next()?);
+    let directory = link.parent().filter(|directory| directory.is_absolute())?;
+    let path = std::env::var_os("PATH");
+    let mut directories: Vec<_> = path.iter().flat_map(std::env::split_paths).collect();
+    if !directories.iter().any(|entry| entry == directory) {
+        directories.push(directory.to_owned());
+    }
+    std::env::join_paths(directories).ok()
 }
 
 fn uninstall_cleanup(client: &Client) -> Result<(), CallError> {

@@ -29,7 +29,7 @@ async function serveApp(page, overrides = {}, origin = "https://pap.test") {
       case "get_client_key": return reply("");
       case "get_appearance": return reply("system");
       case "get_launch_preferences": return reply({ openAtLogin: false, backgroundAtLogin: false, connectOnLaunch: false });
-      case "get_update_notice": return reply({ installation: "manual", currentVersion: "0.15.0", version: null, commands: [] });
+      case "get_update_notice": return reply({ installation: "manual", currentVersion: "0.15.0", version: null, commands: [], canInstall: false });
       default: return route.fallback();
     }
   });
@@ -991,6 +991,98 @@ test("long update errors and network choices fit a narrow Settings page", async 
   await option.click();
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByRole("alertdialog")).toContainText(address);
+});
+
+test("the web UI installs only an update its service offers to install", async ({ page }) => {
+  let state = { ...LOADING_STATE, backendConnected: true, backendInstance: "first" };
+  let version = app.version;
+  const notice = { installation: "homebrew", channel: "stable", currentVersion: app.version, version: "99.0.0", commands: ["brew upgrade pap"], canInstall: false };
+  await serveApp(page);
+  await page.route("**/api/bootstrap", (route) => route.fulfill({ json: { version } }));
+  await page.route("**/api/rpc/get_state", (route) => route.fulfill({ json: { result: state } }));
+  await page.route("**/api/rpc/get_update_notice", (route) => route.fulfill({ json: { result: notice } }));
+  const requests = [];
+  let answer;
+  await page.route("**/api/rpc/install_update", async (route) => {
+    requests.push(route.request().postDataJSON());
+    await answer(route);
+  });
+  const install = page.getByRole("button", { name: "Install Update", exact: true }).last();
+  const confirm = page.getByRole("alertdialog").getByRole("button", { name: "Install Update", exact: true });
+  const progress = page.getByText("Restarting to update…", { exact: true });
+  // A double click sends one request; `requests` counts them below.
+  const start = async () => {
+    await install.click();
+    await confirm.dblclick();
+  };
+
+  await page.goto("https://pap.test/settings");
+  await expect(page.getByText("brew upgrade pap", { exact: true })).toBeVisible();
+  await expect(install).toHaveCount(0);
+
+  // Refused or failed before the service stopped.
+  Object.assign(notice, { installation: "installScript", commands: ["private-ai-proxy update"], canInstall: true });
+  const failed = Promise.withResolvers();
+  answer = async (route) => {
+    await failed.promise;
+    await route.fulfill({ status: 500, json: { error: { code: "operation_failed", message: "Could not download SHA256SUMS." } } });
+  };
+  await page.reload();
+  await expect(page.getByText("private-ai-proxy update", { exact: true })).toBeVisible();
+  await start();
+  await expect(progress).toBeVisible();
+  await expect(install).toHaveCount(0);
+  failed.resolve();
+  await expect(page.getByRole("alert")).toContainText("Could not download SHA256SUMS.");
+  await expect(progress).toHaveCount(0);
+
+  // The previous version came back.
+  answer = async (route) => {
+    state = { ...state, backendInstance: "second" };
+    await route.abort();
+  };
+  await start();
+  await expect(page.getByRole("alert")).toContainText("The update was not installed");
+  await expect(progress).toHaveCount(0);
+
+  // The new version came back.
+  answer = async (route) => {
+    version = "99.0.0";
+    await route.abort();
+  };
+  const reloaded = page.waitForEvent("load");
+  await start();
+  await reloaded;
+  await expect(page).toHaveURL("https://pap.test/settings");
+  expect(requests).toEqual([{}, {}, {}]);
+});
+
+const unanswered = () => new Promise(() => undefined);
+for (const { name, install, bootstrap, outcome } of [
+  { name: "an unanswered update stops waiting", install: unanswered,
+    outcome: (page) => page.getByRole("alert").filter({ hasText: "The update did not finish." }) },
+  { name: "an update stops waiting for a service that stalls after a proxy error", install: (route) => route.fulfill({ status: 502, body: "Bad Gateway" }), bootstrap: unanswered,
+    outcome: (page) => page.getByRole("alert").filter({ hasText: "The update did not finish." }) },
+  { name: "an update that ends the session returns to sign-in", install: (route) => route.abort(),
+    bootstrap: (route) => route.fulfill({ status: 401, json: { error: { code: "unauthorized", message: "Sign in." } } }),
+    outcome: (page) => page.getByRole("textbox", { name: "Password" }) },
+]) test(name, async ({ page }) => {
+  // Only the ten-minute limit of the whole update is shortened.
+  await page.addInitScript(() => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    AbortSignal.timeout = (delay) => timeout(delay === 10 * 60_000 ? 4_000 : delay);
+  });
+  await serveApp(page);
+  await page.route("**/api/rpc/get_update_notice", (route) => route.fulfill({ json: { result: { installation: "installScript", channel: "stable", currentVersion: app.version, version: "99.0.0", commands: ["private-ai-proxy update"], canInstall: true } } }));
+  await page.route("**/api/rpc/install_update", async (route) => {
+    if (bootstrap) await page.route("**/api/bootstrap", bootstrap);
+    await install(route);
+  });
+  await page.goto("https://pap.test/settings");
+  await page.getByRole("button", { name: "Install Update", exact: true }).last().click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Install Update", exact: true }).click();
+  await expect(outcome(page)).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText("Restarting to update…", { exact: true })).toHaveCount(0);
 });
 
 test("listener edits keep one action row and revert validation errors", async ({ page }) => {

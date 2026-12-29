@@ -252,7 +252,11 @@ version: string | null,
 /**
  * Shell steps that install `version`, when the installation has them.
  */
-commands: Array<string>, packageUrl?: string | null,
+commands: Array<string>,
+/**
+ * Whether the background service can run those steps for the web UI.
+ */
+canInstall: boolean, packageUrl?: string | null,
 /**
  * Portable archive to extract into a fresh directory.
  */
@@ -450,6 +454,7 @@ export type UiRequests = {
   save_notification_settings: { config: NotificationPreferences, };
   reset_settings: Record<string, never>;
   get_update_notice: Record<string, never>;
+  install_update: Record<symbol, never>;
 };
 /** The result each UI method answers. */
 export type UiResponses = {
@@ -496,6 +501,7 @@ export type UiResponses = {
   save_notification_settings: void;
   reset_settings: AppState;
   get_update_notice: UpdateNotice;
+  install_update: void;
 };
 /** A method the shared UI API accepts. */
 export type UiMethod = keyof UiRequests;

@@ -38,7 +38,7 @@ export interface DesktopApi {
   setUpdateChannel(channel: UpdateChannel): Promise<UpdateChannel>;
   /** Checks for an update and prepares it, reporting its download's progress to `onDownload` where the shell downloads it. */
   prepareUpdate(onDownload?: (event: DownloadEvent) => void): Promise<UpdateInfo>;
-  /** Installs the prepared `version`; refuses when a newer one replaced it. */
+  /** Installs the prepared `version`; refuses when a newer one replaced it. The web UI's service installs the release it offers. */
   restartToUpdate(version: string): Promise<void>;
   getLaunchPreferences(): UiResult<"get_launch_preferences">;
   setLaunchPreference(name: LaunchPreference, enabled: boolean): UiResult<"set_launch_preference">;

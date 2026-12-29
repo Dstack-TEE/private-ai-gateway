@@ -63,11 +63,11 @@ const unavailable = async (): Promise<never> => {
 const platform: UiPlatform = {
   getAppVersion: async () => (await request<WebBootstrap>("/api/bootstrap")).version,
   setUpdateChannel: async (channel) => channel,
-  // The backend's own installation owns updates; the browser only announces them.
+  // The backend's own installation owns updates; the browser announces them and may start one.
   prepareUpdate: async (): Promise<UpdateInfo> => {
     const notice = await rpc("get_update_notice");
     return {
-      enabled: false,
+      enabled: notice.canInstall,
       systemManaged: true,
       packageManagerChannel: notice.installation === "linuxRepo" || notice.installation === "desktopLinuxRepo",
       packageUrl: notice.packageUrl,
@@ -78,7 +78,7 @@ const platform: UiPlatform = {
       downloadUrl: notice.downloadUrl,
     };
   },
-  restartToUpdate: async () => undefined,
+  restartToUpdate: installUpdate,
   getCliRegistration: unavailable,
   takeSupervisionNotice: async () => null,
   setCliRegistration: unavailable,
@@ -154,6 +154,45 @@ function reloadIfUpgraded({ version }: WebBootstrap): boolean {
   return true;
 }
 
+/** How long an update may take in all: the installer's download is retried within this. */
+const UPDATE_DEADLINE = 10 * 60_000;
+
+/**
+ * Has the service install the offered release. It answers only when it keeps
+ * running, with the reason. Otherwise the updater stopped it, and the version
+ * that comes back tells whether the update was installed.
+ */
+async function installUpdate(): Promise<void> {
+  const { backendInstance } = await rpc("get_state");
+  // A stalled connection or updater never answers, so this limits every request below.
+  const deadline = AbortSignal.timeout(UPDATE_DEADLINE);
+  try {
+    await call("install_update", {}, deadline);
+    return;
+  } catch (error) {
+    // Any other failure lost the answer: the connection, a proxy's error or the deadline.
+    if (error instanceof AuthoredError) throw error;
+  }
+  while (!deadline.aborted) {
+    await new Promise((resolve) => window.setTimeout(resolve, 2_000));
+    try {
+      const bootstrap = await request<WebBootstrap>("/api/bootstrap", { signal: deadline });
+      if (bootstrap.version !== appInfo().version) {
+        if (reloadIfUpgraded(bootstrap)) return;
+        throw new AuthoredError(`Version ${bootstrap.version} is installed. Reload this page to use it.`);
+      }
+      // The same instance means only this page's connection was lost.
+      if ((await call("get_state", {}, deadline)).backendInstance !== backendInstance) {
+        throw new AuthoredError("The update was not installed; the previous version is running again. Run `pap update` on the host to see why.");
+      }
+    } catch (error) {
+      // Includes the end of the session, which returns the page to sign-in.
+      if (error instanceof AuthoredError) throw error;
+    }
+  }
+  throw new AuthoredError("The update did not finish. Run `pap status` and `pap update` on the host.");
+}
+
 async function signIn(password: string): Promise<void> {
   const response = await send("/api/session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password }) });
   if (!response.ok) throw errorFrom(await response.json().catch(() => undefined));
@@ -175,9 +214,13 @@ function endSession(notice: string): void {
   for (const listener of endListeners) listener(notice);
 }
 
-async function rpc<M extends UiMethod>(method: M, ...[params]: UiParams<M>): Promise<UiResponses[M]> {
+function rpc<M extends UiMethod>(method: M, ...[params]: UiParams<M>): Promise<UiResponses[M]> {
+  return call(method, params);
+}
+
+async function call<M extends UiMethod>(method: M, params?: UiParams<M>[0], signal?: AbortSignal): Promise<UiResponses[M]> {
   const { result } = await request<{ result: UiResponses[M] }>(`/api/rpc/${encodeURIComponent(method)}`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(params ?? {}),
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(params ?? {}), signal,
   });
   return result;
 }
@@ -193,7 +236,9 @@ function send(path: string, init?: RequestInit): Promise<Response> {
   // Bound startup reads like the native client's management requests. A hung
   // response must eventually reach the retry UI, even if the stream is down.
   const startup = path === "/api/bootstrap" || path === "/api/rpc/get_state" || path === "/api/rpc/get_appearance";
-  return fetch(path, { signal: startup ? AbortSignal.timeout(120_000) : undefined, ...init, cache: "no-store", credentials: "same-origin" });
+  const limit = startup ? AbortSignal.timeout(120_000) : undefined;
+  const signal = limit && init?.signal ? AbortSignal.any([limit, init.signal]) : init?.signal ?? limit;
+  return fetch(path, { ...init, signal, cache: "no-store", credentials: "same-origin" });
 }
 
 async function read<T>(response: Response, started: number): Promise<T> {

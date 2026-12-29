@@ -669,9 +669,35 @@ The browser UI degrades desktop-only integration:
 | Clipboard and external links | Browser clipboard and allowlisted HTTPS tabs. |
 | Open at login, tray/menu state | Hidden. Protect on launch remains shared with the background service. |
 | OS notifications | Hidden. |
-| Software updates | Settings > About announces a newer release in the saved channel with the exact upgrade steps for the background service's installation; it never installs anything. |
+| Software updates | Settings > About announces a newer release in the saved channel with the exact upgrade steps for the background service's installation. For installs made by the macOS or Linux install script, **Install Update** has the service [run them](#updates-from-the-web-ui). |
 | CLI registration | Hidden. |
 | Account sign-in | RedPill and Phala both use a device code, so the sign-in can be approved from any browser; no callback reaches the service machine. |
+
+### Updates from the Web UI
+
+Where the macOS or Linux install script installed PAP, Settings > About offers
+**Install Update** once the saved channel has a newer release. After a
+confirmation the background service runs its own `pap update`, which verifies
+the release as it does in a terminal. The browser sends no version, address,
+channel or path. Every other installation needs root, another package manager
+or its files unlocked, so its page shows the command only.
+
+The updater outlives the service it replaces: under systemd it runs in the
+transient user unit `private-ai-proxy-update.service`, elsewhere in its own
+session. If systemd cannot create the unit, nothing is installed and the page
+says so.
+
+- One update runs at a time; a second request is refused.
+- If the feed, a download made before the service stops, or the verification
+  fails, the service keeps running and the page shows the reason.
+- If the installation fails after the service stopped, the previous version
+  starts again and the page says that the update was not installed.
+- If neither version answers within ten minutes, the page stops waiting and names
+  the commands to run on the host.
+- After an update, protection resumes and the page reloads into the new version.
+
+The updater's output is in `update.log` in the [logs directory](#logs), which
+holds the latest attempt only.
 
 ### Remote Access
 
@@ -882,7 +908,8 @@ The background service writes its diagnostics to `service.<date>.log` in the
 file per day with the last seven kept, like Ollama's `~/.ollama/logs`. The
 CLI and the desktop app print theirs on stderr. Only this app's own events are
 logged, not its libraries'. The service log also records startup, every
-protection status change and error, and each shutdown step. Logs never contain API keys,
+protection status change and error, and each shutdown step. An update started
+from the web UI writes to `update.log` beside it. Logs never contain API keys,
 tokens or the web UI password. The exported diagnostics report names the
 directory with the home directory shown as `~`.
 

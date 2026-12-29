@@ -453,7 +453,7 @@ recognizes both automatic and manual repository setups when the source is enable
 
 | Installation | How to update |
 | --- | --- |
-| macOS or Linux install script | Run `pap update`. If a managed command link is missing from PATH, rerun the [installer](#macos-and-linux) with the original directories. |
+| macOS or Linux install script | Run `pap update`, or use **Install Update** in Settings > About of the web UI. If a managed command link is missing from PATH, rerun the [installer](#macos-and-linux) with the original directories. |
 | Linux DEB package | The signed repository is enabled by default. Run `sudo apt update && sudo apt upgrade`. If you opted out, use Settings > About or `pap update` for direct updates. |
 | Linux RPM package | DNF enables the package repository by default. Run `sudo dnf upgrade`. On openSUSE, [add the repository manually](#dnf-and-zypper) and run `sudo zypper update`. Without a repository, use Settings > About or `pap update` for direct updates. Older desktop RPMs may need a [manual upgrade](#verify-linux-packages) first. |
 | Arch package with the pacman repository | Run `sudo pacman -Syu`. |
