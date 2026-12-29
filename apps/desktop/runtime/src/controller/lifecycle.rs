@@ -132,6 +132,11 @@ impl DesktopRuntime {
 
     pub fn start(self: &Arc<Self>, config: StartConfig) -> Result<AppState, Error> {
         let _operation = self.configuration_change()?;
+        // Refuse before anything changes: `start_inner` replaces the key, and
+        // unloads it on failure, which would cut off the running session.
+        if self.manager.is_running()? {
+            return Err(Error::already_running(&self.state()));
+        }
         self.recovery.cancel();
         // A port that was busy at launch may be free by now.
         let state = self.state();
