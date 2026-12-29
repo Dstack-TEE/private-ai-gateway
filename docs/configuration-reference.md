@@ -338,6 +338,8 @@ early when the request carries `provider.aci_verified`, pinned session IDs, or
 E2EE headers. It also waits while the candidate in flight has already failed
 once in this request, as in the delayed capacity retry, because that attempt
 usually ends in an HTTP status such as `429` that the client should receive.
+A failure under `firstPassUserTier` does not count once the gateway has moved on
+to `userTier`.
 
 An early-committed response cannot carry `X-Receipt-Id` because the upstream
 has not yet been selected. After a successful stream, the receipt is available

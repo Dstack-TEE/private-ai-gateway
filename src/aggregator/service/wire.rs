@@ -235,6 +235,9 @@ struct MiddlewareReceiptJournalState {
     /// them. Never read on a completed request (the forward result carries
     /// the authoritative list).
     abandoned: Vec<FailedAttempt>,
+    /// How many of `abandoned` were sent the first-pass tier, set when the
+    /// walk moves on to `user_tier`.
+    abandoned_in_first_pass: usize,
     source_finished: bool,
     source_hash_finished: bool,
     /// Only matching trusted backend evidence permits publication before EOF.
@@ -310,6 +313,25 @@ impl MiddlewareReceiptJournal {
             .expect("middleware receipt journal poisoned")
             .abandoned
             .clone()
+    }
+
+    /// The first-pass tier is spent; later attempts carry `user_tier`.
+    pub(super) fn end_first_pass(&self) {
+        let mut inner = self
+            .inner
+            .lock()
+            .expect("middleware receipt journal poisoned");
+        inner.abandoned_in_first_pass = inner.abandoned.len();
+    }
+
+    /// [`Self::abandoned_attempts`] without those that were sent a first-pass
+    /// tier the walk has since moved on from.
+    pub(crate) fn abandoned_under_current_tier(&self) -> Vec<FailedAttempt> {
+        let inner = self
+            .inner
+            .lock()
+            .expect("middleware receipt journal poisoned");
+        inner.abandoned[inner.abandoned_in_first_pass..].to_vec()
     }
 
     pub fn reserve_receipt_id(&self, receipt_id: String) {
@@ -522,6 +544,10 @@ pub struct GatewayRequestContext {
     /// Optional x-user-tier value to relay to the upstream. None when the
     /// caller supplied no x-user-tier header.
     pub user_tier: Option<String>,
+    /// Optional x-user-tier value for the first walk over the candidates.
+    /// Those that answer it with a capacity signal are tried again at once
+    /// with `user_tier`.
+    pub first_pass_user_tier: Option<String>,
 }
 
 /// One ordered failover candidate: a route id to try, the request body to

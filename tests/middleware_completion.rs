@@ -4208,6 +4208,294 @@ async fn capacity_retry_streaming_second_pass_commits_the_stream() {
     assert_eq!(forwarded.lock().unwrap().len(), 2);
 }
 
+// ── First-pass user tier ─────────────────────────────────────────────────────
+
+#[derive(Clone, Copy, Debug)]
+enum TierStep {
+    Status(u16),
+    Timeout,
+    /// A 200 that takes this long to answer.
+    Slow(Duration),
+}
+
+/// Each contact as its route and `x-user-tier`, in order.
+type TierContacts = Arc<Mutex<Vec<(String, Option<String>)>>>;
+
+/// Answers each forward with the next step of a script and records the
+/// contact.
+struct TierUpstream {
+    contacts: TierContacts,
+    script: Mutex<std::collections::VecDeque<TierStep>>,
+}
+
+impl TierUpstream {
+    async fn answer(&self, req: &PreparedUpstreamRequest) -> Result<u16, UpstreamError> {
+        self.contacts.lock().unwrap().push((
+            req.request.target_route_id.clone().unwrap_or_default(),
+            req.request.headers.get("x-user-tier").cloned(),
+        ));
+        let step = self.script.lock().unwrap().pop_front();
+        match step.expect("script exhausted") {
+            TierStep::Status(status) => Ok(status),
+            TierStep::Timeout => Err(UpstreamError::Timeout("read timeout".into())),
+            TierStep::Slow(delay) => {
+                tokio::time::sleep(delay).await;
+                Ok(200)
+            }
+        }
+    }
+}
+
+#[async_trait]
+impl UpstreamBackend for TierUpstream {
+    fn response_protocol(
+        &self,
+        _req: &PreparedUpstreamRequest,
+        _operation: private_ai_gateway::middleware::request_transform::Endpoint,
+    ) -> Option<private_ai_gateway::aci::upstream::SseProtocol> {
+        None
+    }
+    fn name(&self) -> &str {
+        "tier-upstream"
+    }
+    fn url_origin(&self) -> Option<&str> {
+        Some("https://tier-upstream.example")
+    }
+    async fn forward(&self, _req: UpstreamRequest) -> Result<UpstreamResponse, UpstreamError> {
+        unreachable!("tier upstream forwards via prepared paths only")
+    }
+    async fn models(&self) -> Result<UpstreamResponse, UpstreamError> {
+        unreachable!("tier upstream lists no models")
+    }
+    async fn forward_verified_prepared(
+        &self,
+        req: PreparedUpstreamRequest,
+        _event: &UpstreamVerifiedEvent,
+    ) -> Result<UpstreamResponse, UpstreamError> {
+        let status_code = self.answer(&req).await?;
+        Ok(UpstreamResponse {
+            response_attestation: None,
+            status_code,
+            body: br#"{"id":"x","choices":[]}"#.to_vec(),
+            headers: [("content-type".to_string(), "application/json".to_string())].into(),
+            served_instance_id: None,
+        })
+    }
+    async fn forward_stream_verified_prepared(
+        &self,
+        req: PreparedUpstreamRequest,
+        _event: &UpstreamVerifiedEvent,
+    ) -> Result<UpstreamStreamResponse, UpstreamError> {
+        let status_code = self.answer(&req).await?;
+        Ok(UpstreamStreamResponse {
+            status_code,
+            headers: [("content-type".to_string(), "text/event-stream".to_string())].into(),
+            body: Box::pin(futures_util::stream::once(async {
+                Ok(Bytes::from_static(
+                    b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n",
+                ))
+            })),
+            served_instance_id: None,
+        })
+    }
+}
+
+fn build_tier_service(script: &[TierStep]) -> (Arc<AciService>, TierContacts) {
+    let contacts = TierContacts::default();
+    let service = build_service_with_backend(Arc::new(TierUpstream {
+        contacts: contacts.clone(),
+        script: Mutex::new(script.iter().copied().collect()),
+    }));
+    (service, contacts)
+}
+
+async fn spawn_first_pass_control() -> (String, Arc<Mutex<Vec<Value>>>) {
+    spawn_control_capturing(
+        200,
+        json!({
+            "allow": true,
+            "candidates": [
+                { "routeId": "a:gpt-test", "format": "openai" },
+                { "routeId": "b:gpt-test", "format": "openai" }
+            ],
+            "userTier": "high",
+            "firstPassUserTier": "low"
+        }),
+    )
+    .await
+}
+
+/// The first pass sends `firstPassUserTier`; the candidates that refused it on
+/// capacity, and only those, are replayed at once with `userTier`. The delayed
+/// capacity retry still follows once, also with `userTier`.
+#[tokio::test(start_paused = true)]
+async fn first_pass_tier_is_replaced_for_the_candidates_that_refused_it() {
+    use TierStep::{Slow, Status, Timeout};
+    let instant = Slow(Duration::ZERO);
+    for stream in [false, true] {
+        for (script, contacts, delayed, outcome) in [
+            // The second candidate accepts the first-pass tier.
+            (
+                vec![Status(429), instant],
+                vec![("a", "low"), ("b", "low")],
+                false,
+                Some(200),
+            ),
+            // Both refuse it.
+            (
+                vec![Status(429), Status(429), instant],
+                vec![("a", "low"), ("b", "low"), ("a", "high")],
+                false,
+                Some(200),
+            ),
+            // A hard failure is not replayed, on either side of the refusal.
+            (
+                vec![Status(500), Status(429), instant],
+                vec![("a", "low"), ("b", "low"), ("b", "high")],
+                false,
+                Some(200),
+            ),
+            (
+                vec![Status(429), Status(500), instant],
+                vec![("a", "low"), ("b", "low"), ("a", "high")],
+                false,
+                Some(200),
+            ),
+            // No refusal, so no replay.
+            (
+                vec![Status(500), Status(503)],
+                vec![("a", "low"), ("b", "low")],
+                false,
+                Some(503),
+            ),
+            // `userTier` is refused too: one delayed retry, then the refusal.
+            (
+                vec![Status(429); 6],
+                vec![
+                    ("a", "low"),
+                    ("b", "low"),
+                    ("a", "high"),
+                    ("b", "high"),
+                    ("a", "high"),
+                    ("b", "high"),
+                ],
+                true,
+                Some(429),
+            ),
+            // The replay gets no answer: the first-pass refusal is not relayed.
+            (
+                vec![Status(429), Status(500), Timeout],
+                vec![("a", "low"), ("b", "low"), ("a", "high")],
+                false,
+                None,
+            ),
+        ] {
+            let case = format!("stream={stream} {script:?}");
+            let (service, seen) = build_tier_service(&script);
+            let mut request = capacity_retry_request(Some("high"));
+            request.context.first_pass_user_tier = Some("low".to_string());
+            let started = tokio::time::Instant::now();
+            let result = service
+                .forward_chat_completion_for_middleware(
+                    request,
+                    vec![plain_candidate("a"), plain_candidate("b")],
+                    stream,
+                    MiddlewareReceiptJournal::default(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                started.elapsed() >= Duration::from_secs(2),
+                delayed,
+                "{case}"
+            );
+            let (status, failed) = match result {
+                MiddlewareForwardResult::Forwarded(f) => {
+                    (Some(f.upstream_status), f.failed_attempts)
+                }
+                MiddlewareForwardResult::Stream(s) => (Some(s.upstream_status), s.failed_attempts),
+                MiddlewareForwardResult::UpstreamError(e) => {
+                    (Some(e.error.upstream_status), e.failed_attempts)
+                }
+                MiddlewareForwardResult::AllFailed(f) => (None, f.failed_attempts),
+            };
+            assert_eq!(status, outcome, "{case}");
+            // Every contact is accounted for: the committed one, or all failed.
+            let committed = usize::from(status.is_some());
+            assert_eq!(failed.len() + committed, contacts.len(), "{case}");
+            let expected: Vec<_> = contacts
+                .iter()
+                .map(|(route, tier)| (route.to_string(), Some(tier.to_string())))
+                .collect();
+            assert_eq!(*seen.lock().unwrap(), expected, "{case}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_timeout_after_the_first_pass_reaches_the_client_as_504() {
+    let (control_url, posts) = spawn_first_pass_control().await;
+    let (service, _) = build_tier_service(&[
+        TierStep::Status(429),
+        TierStep::Status(500),
+        TierStep::Timeout,
+    ]);
+    let (status, _, body) = response_parts(
+        middleware(control_url)
+            .handle_completion(&service, chat_input())
+            .await,
+    )
+    .await;
+    assert_eq!(status, 504);
+    assert_eq!(body["error"]["type"], json!("timeout_error"));
+    assert_post_sequence(&posts, &[429, 500, 504, 504]).await;
+}
+
+/// A route that refused the first-pass tier and now queues the request under
+/// `userTier` is held with heartbeats like any slow candidate.
+#[tokio::test]
+async fn early_keepalive_commits_200_while_queueing_after_the_first_pass() {
+    let (control_url, posts) = spawn_first_pass_control().await;
+    let (service, _) = build_tier_service(&[
+        TierStep::Status(429),
+        TierStep::Status(429),
+        TierStep::Slow(Duration::from_secs(1)),
+    ]);
+    let mut input = chat_input();
+    input.stream = true;
+    let response = middleware_with_keepalive(control_url, 100)
+        .handle_completion(&service, input)
+        .await;
+    assert_eq!(response.status(), 200);
+    let (_, body) = raw_body(response).await;
+    // The upstream sends its only chunk with its headers, so a heartbeat ahead
+    // of it means the 200 was committed before the upstream answered.
+    assert!(body.starts_with(": PROCESSING"), "body: {body}");
+    assert!(body.contains("\"content\":\"hi\""), "body: {body}");
+    assert_post_sequence(&posts, &[429, 429, 200]).await;
+}
+
+#[tokio::test]
+async fn client_disconnect_after_the_first_pass_reports_499_on_the_queueing_route() {
+    let (control_url, posts) = spawn_first_pass_control().await;
+    let (service, _) = build_tier_service(&[
+        TierStep::Status(429),
+        TierStep::Status(429),
+        TierStep::Slow(Duration::from_secs(60)),
+    ]);
+    let mw = middleware(control_url);
+    let result = tokio::time::timeout(
+        Duration::from_millis(500),
+        mw.handle_completion(&service, chat_input()),
+    )
+    .await;
+    assert!(result.is_err(), "the request must still be queueing");
+    let report = wait_for_post(&posts, |r| r["status"] == 499).await;
+    assert_eq!(report["selectedRouteId"], json!("a:gpt-test"));
+    assert_eq!(report["attemptIndex"], json!(2));
+    assert_post_sequence(&posts, &[429, 429, 499]).await;
+}
+
 // ── Request features (Phase C) ───────────────────────────────────────────────
 
 #[tokio::test]

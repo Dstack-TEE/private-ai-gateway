@@ -454,6 +454,7 @@ async fn run_inner(
         user_model,
         target_route_id: None,
         user_tier: consult.user_tier.clone(),
+        first_pass_user_tier: consult.first_pass_user_tier.clone(),
         cache_salt: consult
             .tenant
             .user_id
@@ -526,14 +527,16 @@ async fn run_inner(
                 Ok(result) => break result,
                 Err(_) => {
                     // Commit only while the candidate being waited on has not
-                    // itself failed in this request. A same-route retry (the
+                    // itself failed under the tier now sent. A same-route retry (the
                     // capacity second pass above all) usually ends in a
                     // relayable HTTP status — a 429 the caller uses to fail
                     // over and that its uptime accounting excludes — which an
                     // early 200 would demote to an in-band error. A fresh
                     // candidate that is merely slow is the case this commit
-                    // exists for, whatever happened to its predecessors.
-                    let abandoned = journal.abandoned_attempts();
+                    // exists for, whatever happened to its predecessors. So is
+                    // a candidate that refused the first-pass tier and is now
+                    // queueing the request under the other one.
+                    let abandoned = journal.abandoned_under_current_tier();
                     let waiting_on_clean_candidate = match journal.in_flight() {
                         Some(current) => !abandoned.iter().any(|a| a.route_id == current.route_id),
                         None => abandoned.is_empty(),

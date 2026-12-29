@@ -126,7 +126,8 @@ An allow response:
 | `userId`, `organizationId`, `workspaceId` | No for anonymous traffic; otherwise all three required | Positive integer tenant identity and resource scope, copied to post-consult reports. `userId` also keys the middleware prompt-cache partition on supported providers; organization/workspace IDs do not change that partition. Partial groups, zero, and negative values make the consult response invalid. |
 | `virtualKeyId` | No | Opaque integer copied to post-consult reports. |
 | `spendMode` | No | `regular`, `subscription`, or `subscription_overflow`. |
-| `userTier` | No | Sent to every upstream attempt as the `x-user-tier` header. |
+| `userTier` | No | Sent to every upstream attempt as the `x-user-tier` header, except where `firstPassUserTier` applies. |
+| `firstPassUserTier` | No | Sent instead of `userTier` on the first pass over the candidates. When no candidate succeeds, those that answered `429` or the capacity marker are tried again immediately, in order, with `userTier`. |
 | `rateLimit` | No | Used on a denied `429`; object fields are `limit` and Unix-seconds `resetAt`. |
 
 ### Endpoint eligibility

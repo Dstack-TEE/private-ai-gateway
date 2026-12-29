@@ -217,6 +217,8 @@ pub struct PreConsult {
     #[serde(default)]
     pub user_tier: Option<String>,
     #[serde(default)]
+    pub first_pass_user_tier: Option<String>,
+    #[serde(default)]
     pub rate_limit: Option<RateLimit>,
 }
 
@@ -244,6 +246,8 @@ struct PreConsultWire {
     spend_mode: Option<SpendMode>,
     #[serde(default)]
     user_tier: Option<String>,
+    #[serde(default)]
+    first_pass_user_tier: Option<String>,
     #[serde(default)]
     rate_limit: Option<RateLimit>,
 }
@@ -288,6 +292,7 @@ impl TryFrom<PreConsultWire> for PreConsult {
             virtual_key_id: wire.virtual_key_id,
             spend_mode: wire.spend_mode,
             user_tier: wire.user_tier,
+            first_pass_user_tier: wire.first_pass_user_tier,
             rate_limit: wire.rate_limit,
         })
     }

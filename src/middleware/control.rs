@@ -355,6 +355,7 @@ fn fail_closed() -> PreConsult {
         virtual_key_id: None,
         spend_mode: None,
         user_tier: None,
+        first_pass_user_tier: None,
         rate_limit: None,
     }
 }

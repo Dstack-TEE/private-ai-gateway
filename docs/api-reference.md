@@ -696,7 +696,10 @@ When no candidate succeeds and some answered with `429` or the capacity marker,
 the gateway waits 2000 ms plus up to 2000 ms of random jitter and retries those
 candidates once. When a rejection carried a longer `Retry-After` (in seconds),
 the gateway waits that long instead, up to ten seconds. It skips this retry
-after ten seconds of forwarding. The receipt records the route that served the
+after ten seconds of forwarding. When the control plane sets
+[`firstPassUserTier`](control-plane-contract.md#post-consultpre), those
+candidates are first tried again immediately with `userTier`, and the delayed
+retry applies to that second pass. The receipt records the route that served the
 response. Usage reports carry each attempt to the control plane.
 
 ## Error handling
