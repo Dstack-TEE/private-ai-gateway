@@ -536,11 +536,9 @@ async fn run_inner(
                     // exists for, whatever happened to its predecessors. So is
                     // a candidate that refused the first-pass tier and is now
                     // queueing the request under the other one.
-                    let abandoned = journal.abandoned_under_current_tier();
-                    let waiting_on_clean_candidate = match journal.in_flight() {
-                        Some(current) => !abandoned.iter().any(|a| a.route_id == current.route_id),
-                        None => abandoned.is_empty(),
-                    };
+                    let waiting_on_clean_candidate = journal
+                        .in_flight()
+                        .is_some_and(|current| !current.already_failed);
                     if !waiting_on_clean_candidate {
                         continue;
                     }

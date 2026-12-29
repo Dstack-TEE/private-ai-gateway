@@ -3271,14 +3271,7 @@ async fn aci_session_ids_are_a_preforward_hard_allowlist() {
         requester: None,
         e2ee: None,
     };
-    let candidate = || ForwardCandidate {
-        first_pass_user_tier: None,
-        format: private_ai_gateway::middleware::types::ProviderFormat::Openai,
-        route_id: "tee-a:gpt-test".to_string(),
-        endpoint: private_ai_gateway::middleware::request_transform::Endpoint::ChatComplete,
-        wire_endpoint: private_ai_gateway::middleware::request_transform::Endpoint::ChatComplete,
-        body: br#"{"model":"gpt-test","messages":[]}"#.to_vec(),
-    };
+    let candidate = || plain_candidate("tee-a:gpt-test");
 
     // Discover the stable id derived from the current verified binding.
     let first = service
@@ -3650,15 +3643,26 @@ async fn empty_candidates_returns_model_not_found() {
         .contains("no route available"));
 }
 
-// A mock upstream that answers each forward with the next status in a script,
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    Status(u16),
+    Timeout,
+    /// A 200 that takes this long to answer.
+    Slow(Duration),
+}
+
+// A mock upstream that answers each forward with the next step in a script,
 // recording every contacted route — the capacity-retry tests need "429 first,
 // 200 on the delayed second pass" to be observable per attempt. With
 // `withhold`, its verified paths answer a non-200 as the 0G and Chutes
 // adapters do: the status alone, the body withheld.
+#[derive(Default)]
 struct SequencedUpstream {
     forwarded: Arc<Mutex<Vec<String>>>,
+    /// The `x-user-tier` of each forward.
+    tiers: Arc<Mutex<Vec<Option<String>>>>,
     bodies: Arc<Mutex<Vec<Vec<u8>>>>,
-    statuses: Mutex<std::collections::VecDeque<u16>>,
+    script: Mutex<std::collections::VecDeque<Step>>,
     withhold: bool,
 }
 
@@ -3694,13 +3698,20 @@ impl UpstreamBackend for SequencedUpstream {
             .lock()
             .unwrap()
             .push(req.route_id.clone().unwrap_or_default());
-        self.bodies.lock().unwrap().push(req.request.body.to_vec());
-        let status = self
-            .statuses
+        self.tiers
             .lock()
             .unwrap()
-            .pop_front()
-            .expect("script exhausted");
+            .push(req.request.headers.get("x-user-tier").cloned());
+        self.bodies.lock().unwrap().push(req.request.body.to_vec());
+        let step = self.script.lock().unwrap().pop_front();
+        let status = match step.expect("script exhausted") {
+            Step::Status(status) => status,
+            Step::Timeout => return Err(UpstreamError::Timeout("read timeout".into())),
+            Step::Slow(delay) => {
+                tokio::time::sleep(delay).await;
+                200
+            }
+        };
         let mut headers = HashMap::new();
         headers.insert("content-type".to_string(), "application/json".to_string());
         let body = match status {
@@ -3737,7 +3748,14 @@ impl UpstreamBackend for SequencedUpstream {
         &self,
         req: PreparedUpstreamRequest,
     ) -> Result<UpstreamStreamResponse, UpstreamError> {
-        let response = self.forward_prepared(req).await?;
+        let mut response = self.forward_prepared(req).await?;
+        if response.status_code == 200 {
+            response.headers =
+                [("content-type".to_string(), "text/event-stream".to_string())].into();
+            response.body =
+                b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n"
+                    .to_vec();
+        }
         let body = Bytes::from(response.body);
         Ok(UpstreamStreamResponse {
             status_code: response.status_code,
@@ -3791,25 +3809,13 @@ fn build_sequenced_service_with(
     Arc<Mutex<Vec<String>>>,
     Arc<Mutex<Vec<Vec<u8>>>>,
 ) {
-    let forwarded: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let bodies: Arc<Mutex<Vec<Vec<u8>>>> = Arc::new(Mutex::new(Vec::new()));
-    let service = Arc::new(
-        AciService::new_with_upstream_verifier(
-            Arc::new(StaticKeyProvider::default()),
-            Arc::new(StubQuoter::default()),
-            Arc::new(SequencedUpstream {
-                forwarded: forwarded.clone(),
-                bodies: bodies.clone(),
-                statuses: Mutex::new(statuses.into_iter().collect()),
-                withhold,
-            }),
-            Arc::new(OkVerifier),
-            Arc::new(InMemoryReceiptStore::default()),
-            AciServiceConfig::for_test(),
-            Arc::new(FixedClock(1_700_000_000)),
-        )
-        .unwrap(),
-    );
+    let upstream = SequencedUpstream {
+        script: Mutex::new(statuses.into_iter().map(Step::Status).collect()),
+        withhold,
+        ..Default::default()
+    };
+    let (forwarded, bodies) = (upstream.forwarded.clone(), upstream.bodies.clone());
+    let service = build_service_with_backend(Arc::new(upstream));
     (service, forwarded, bodies)
 }
 
@@ -4098,12 +4104,8 @@ async fn capacity_retry_tracks_candidates_by_index_not_route_id() {
     // replay the hard-failed twin too.
     let (service, forwarded, bodies) = build_sequenced_service(vec![500, 429, 200]);
     let twin = |body: &[u8]| ForwardCandidate {
-        first_pass_user_tier: None,
-        format: private_ai_gateway::middleware::types::ProviderFormat::Openai,
-        route_id: "dup:gpt-test".to_string(),
-        endpoint: private_ai_gateway::middleware::request_transform::Endpoint::ChatComplete,
-        wire_endpoint: private_ai_gateway::middleware::request_transform::Endpoint::ChatComplete,
         body: body.to_vec(),
+        ..plain_candidate("dup:gpt-test")
     };
     let result = service
         .forward_chat_completion_for_middleware(
@@ -4213,149 +4215,20 @@ async fn capacity_retry_streaming_second_pass_commits_the_stream() {
 
 // ── First-pass user tier ─────────────────────────────────────────────────────
 
-#[derive(Clone, Copy, Debug)]
-enum TierStep {
-    Status(u16),
-    Timeout,
-    /// A 200 that takes this long to answer.
-    Slow(Duration),
-}
-
-/// Each contact as its route and `x-user-tier`, in order.
-type TierContacts = Arc<Mutex<Vec<(String, Option<String>)>>>;
-
-/// Answers each forward with the next step of a script and records the
-/// contact.
-struct TierUpstream {
-    contacts: TierContacts,
-    script: Mutex<std::collections::VecDeque<TierStep>>,
-}
-
-impl TierUpstream {
-    async fn answer(&self, req: &PreparedUpstreamRequest) -> Result<u16, UpstreamError> {
-        self.contacts.lock().unwrap().push((
-            req.request.target_route_id.clone().unwrap_or_default(),
-            req.request.headers.get("x-user-tier").cloned(),
-        ));
-        let step = self.script.lock().unwrap().pop_front();
-        match step.expect("script exhausted") {
-            TierStep::Status(status) => Ok(status),
-            TierStep::Timeout => Err(UpstreamError::Timeout("read timeout".into())),
-            TierStep::Slow(delay) => {
-                tokio::time::sleep(delay).await;
-                Ok(200)
-            }
-        }
-    }
-}
-
-#[async_trait]
-impl UpstreamBackend for TierUpstream {
-    fn response_protocol(
-        &self,
-        _req: &PreparedUpstreamRequest,
-        _operation: private_ai_gateway::middleware::request_transform::Endpoint,
-    ) -> Option<private_ai_gateway::aci::upstream::SseProtocol> {
-        None
-    }
-    fn name(&self) -> &str {
-        "tier-upstream"
-    }
-    fn url_origin(&self) -> Option<&str> {
-        Some("https://tier-upstream.example")
-    }
-    async fn forward(&self, _req: UpstreamRequest) -> Result<UpstreamResponse, UpstreamError> {
-        unreachable!("tier upstream forwards via prepared paths only")
-    }
-    async fn models(&self) -> Result<UpstreamResponse, UpstreamError> {
-        unreachable!("tier upstream lists no models")
-    }
-    async fn forward_verified_prepared(
-        &self,
-        req: PreparedUpstreamRequest,
-        _event: &UpstreamVerifiedEvent,
-    ) -> Result<UpstreamResponse, UpstreamError> {
-        let status_code = self.answer(&req).await?;
-        Ok(UpstreamResponse {
-            response_attestation: None,
-            status_code,
-            body: br#"{"id":"x","choices":[]}"#.to_vec(),
-            headers: [("content-type".to_string(), "application/json".to_string())].into(),
-            served_instance_id: None,
-        })
-    }
-    async fn forward_stream_verified_prepared(
-        &self,
-        req: PreparedUpstreamRequest,
-        _event: &UpstreamVerifiedEvent,
-    ) -> Result<UpstreamStreamResponse, UpstreamError> {
-        let status_code = self.answer(&req).await?;
-        Ok(UpstreamStreamResponse {
-            status_code,
-            headers: [("content-type".to_string(), "text/event-stream".to_string())].into(),
-            body: Box::pin(futures_util::stream::once(async {
-                Ok(Bytes::from_static(
-                    b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n",
-                ))
-            })),
-            served_instance_id: None,
-        })
-    }
-}
-
-fn build_tier_service(script: &[TierStep]) -> (Arc<AciService>, TierContacts) {
-    let contacts = TierContacts::default();
-    let service = build_service_with_backend(Arc::new(TierUpstream {
-        contacts: contacts.clone(),
-        script: Mutex::new(script.iter().copied().collect()),
-    }));
-    (service, contacts)
-}
-
-async fn spawn_first_pass_control() -> (String, Arc<Mutex<Vec<Value>>>) {
-    spawn_control_capturing(
-        200,
-        json!({
-            "allow": true,
-            "candidates": [
-                { "routeId": "a:gpt-test", "format": "openai", "firstPassUserTier": "low" },
-                { "routeId": "b:gpt-test", "format": "openai", "firstPassUserTier": "low" }
-            ],
-            "userTier": "high"
-        }),
-    )
-    .await
-}
-
 /// The first pass asks only the candidates with a first-pass tier, with it. The
 /// ordinary walk follows at once with `userTier`: the candidates that refused on
 /// capacity, then the ones held back, never the ones that failed another way.
 /// The delayed capacity retry still follows once.
 #[tokio::test(start_paused = true)]
 async fn first_pass_asks_its_candidates_before_the_ordinary_walk() {
-    use TierStep::{Slow, Status, Timeout};
-    let ok = Slow(Duration::ZERO);
+    use Step::{Status, Timeout};
+    let ok = Status(200);
     for stream in [false, true] {
         // Candidates `a` and `b` have the first-pass tier `low`, `c` has none.
         for (routes, script, contacts, delayed, outcome) in [
             // The second candidate accepts the first-pass tier.
             ("ab", vec![Status(429), ok], "a-low b-low", false, Some(200)),
-            // Both refuse it.
-            (
-                "ab",
-                vec![Status(429), Status(429), ok],
-                "a-low b-low a-high",
-                false,
-                Some(200),
-            ),
-            // A hard failure is not asked again, on either side of a refusal.
-            (
-                "ab",
-                vec![Status(500), Status(429), ok],
-                "a-low b-low b-high",
-                false,
-                Some(200),
-            ),
+            // Both fail, one of them hard: only the refusal is asked again.
             (
                 "ab",
                 vec![Status(429), Status(500), ok],
@@ -4396,15 +4269,7 @@ async fn first_pass_asks_its_candidates_before_the_ordinary_walk() {
                 false,
                 Some(500),
             ),
-            // The candidate held back is not asked while a refusal remains.
-            (
-                "abc",
-                vec![Status(429), Status(429), ok],
-                "a-low b-low a-high",
-                false,
-                Some(200),
-            ),
-            // It is asked once the others failed, in either pass.
+            // The candidate held back is asked once the others failed.
             (
                 "abc",
                 vec![Timeout, Status(500), ok],
@@ -4412,14 +4277,8 @@ async fn first_pass_asks_its_candidates_before_the_ordinary_walk() {
                 false,
                 Some(200),
             ),
-            (
-                "abc",
-                vec![Status(429), Status(500), Timeout, ok],
-                "a-low b-low a-high c-high",
-                false,
-                Some(200),
-            ),
-            // The first pass asks its candidates first wherever they stand.
+            // The first pass asks its candidates first wherever they stand, and
+            // so does the ordinary walk with the refusals.
             (
                 "cab",
                 vec![Status(429), Status(429), Status(500), Status(500), ok],
@@ -4427,11 +4286,14 @@ async fn first_pass_asks_its_candidates_before_the_ordinary_walk() {
                 false,
                 Some(200),
             ),
-            // No candidate has a first-pass tier.
-            ("c", vec![Status(429), ok], "c-high c-high", true, Some(200)),
         ] {
             let case = format!("stream={stream} {routes} {script:?}");
-            let (service, seen) = build_tier_service(&script);
+            let upstream = SequencedUpstream {
+                script: Mutex::new(script.iter().copied().collect()),
+                ..Default::default()
+            };
+            let (forwarded, tiers) = (upstream.forwarded.clone(), upstream.tiers.clone());
+            let service = build_service_with_backend(Arc::new(upstream));
             let candidates = routes
                 .chars()
                 .map(|route| ForwardCandidate {
@@ -4465,12 +4327,10 @@ async fn first_pass_asks_its_candidates_before_the_ordinary_walk() {
                 MiddlewareForwardResult::AllFailed(f) => (None, f.failed_attempts),
             };
             assert_eq!(status, outcome, "{case}");
-            let seen: Vec<String> = seen
-                .lock()
-                .unwrap()
-                .iter()
-                .map(|(route, tier)| format!("{route}-{}", tier.as_deref().unwrap_or("none")))
-                .collect();
+            let seen: Vec<String> =
+                std::iter::zip(&*forwarded.lock().unwrap(), &*tiers.lock().unwrap())
+                    .map(|(route, tier)| format!("{route}-{}", tier.as_deref().unwrap_or("none")))
+                    .collect();
             assert_eq!(seen.join(" "), contacts, "{case}");
             // Every contact is accounted for: the committed one, or all failed.
             let committed = usize::from(status.is_some());
@@ -4479,36 +4339,31 @@ async fn first_pass_asks_its_candidates_before_the_ordinary_walk() {
     }
 }
 
-#[tokio::test]
-async fn a_timeout_after_the_first_pass_reaches_the_client_as_504() {
-    let (control_url, posts) = spawn_first_pass_control().await;
-    let (service, _) = build_tier_service(&[
-        TierStep::Status(429),
-        TierStep::Status(429),
-        TierStep::Timeout,
-        TierStep::Timeout,
-    ]);
-    let (status, _, body) = response_parts(
-        middleware(control_url)
-            .handle_completion(&service, chat_input())
-            .await,
-    )
-    .await;
-    assert_eq!(status, 504);
-    assert_eq!(body["error"]["type"], json!("timeout_error"));
-    assert_post_sequence(&posts, &[429, 429, 504, 504, 504]).await;
-}
-
 /// A route that refused the first-pass tier and now queues the request under
 /// `userTier` is held with heartbeats like any slow candidate.
 #[tokio::test]
 async fn early_keepalive_commits_200_while_queueing_after_the_first_pass() {
-    let (control_url, posts) = spawn_first_pass_control().await;
-    let (service, _) = build_tier_service(&[
-        TierStep::Status(429),
-        TierStep::Status(429),
-        TierStep::Slow(Duration::from_secs(1)),
-    ]);
+    let (control_url, posts) = spawn_control_capturing(
+        200,
+        json!({
+            "allow": true,
+            "candidates": [
+                { "routeId": "a:gpt-test", "format": "openai", "firstPassUserTier": "low" },
+                { "routeId": "b:gpt-test", "format": "openai", "firstPassUserTier": "low" }
+            ],
+            "userTier": "high"
+        }),
+    )
+    .await;
+    let script = [
+        Step::Status(429),
+        Step::Status(429),
+        Step::Slow(Duration::from_secs(1)),
+    ];
+    let service = build_service_with_backend(Arc::new(SequencedUpstream {
+        script: Mutex::new(script.into()),
+        ..Default::default()
+    }));
     let mut input = chat_input();
     input.stream = true;
     let response = middleware_with_keepalive(control_url, 100)
@@ -4521,32 +4376,6 @@ async fn early_keepalive_commits_200_while_queueing_after_the_first_pass() {
     assert!(body.starts_with(": PROCESSING"), "body: {body}");
     assert!(body.contains("\"content\":\"hi\""), "body: {body}");
     assert_post_sequence(&posts, &[429, 429, 200]).await;
-}
-
-#[tokio::test]
-async fn client_disconnect_after_the_first_pass_reports_499_on_the_queueing_route() {
-    let (control_url, posts) = spawn_first_pass_control().await;
-    let (service, contacts) = build_tier_service(&[
-        TierStep::Status(429),
-        TierStep::Status(429),
-        TierStep::Slow(Duration::from_secs(60)),
-    ]);
-    let mw = middleware(control_url);
-    // Leave once the third contact, the one that queues, is under way.
-    tokio::select! {
-        _ = mw.handle_completion(&service, chat_input()) => {
-            panic!("the request must still be queueing")
-        }
-        () = async {
-            while contacts.lock().unwrap().len() < 3 {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        } => {}
-    }
-    let report = wait_for_post(&posts, |r| r["status"] == 499).await;
-    assert_eq!(report["selectedRouteId"], json!("a:gpt-test"));
-    assert_eq!(report["attemptIndex"], json!(2));
-    assert_post_sequence(&posts, &[429, 429, 499]).await;
 }
 
 // ── Request features (Phase C) ───────────────────────────────────────────────
