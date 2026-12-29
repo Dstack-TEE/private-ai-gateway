@@ -4340,12 +4340,28 @@ async fn first_pass_asks_its_candidates_before_the_ordinary_walk() {
                     .map(|(route, tier)| format!("{route}-{}", tier.as_deref().unwrap_or("none")))
                     .collect();
             assert_eq!(seen.join(" "), contacts, "{case}");
-            // Every contact is accounted for: the committed one, or all failed.
-            let committed = usize::from(status.is_some());
-            assert_eq!(failed.len() + committed, seen.len(), "{case}");
-            // Indices run on across passes: a disconnect is reported with this one.
-            let last = journal.in_flight().unwrap().attempt_index as usize;
-            assert_eq!(last + 1, seen.len(), "{case}");
+            // Every contact is reported with its status, the committed one apart.
+            let mut expected: Vec<(String, u16)> =
+                std::iter::zip(forwarded.lock().unwrap().iter().cloned(), &script)
+                    .map(|(route, step)| match step {
+                        Status(status) | Step::Slow(_, status) => (route, *status),
+                        Timeout => (route, 504),
+                    })
+                    .collect();
+            // A disconnect during the last contact would be reported from these.
+            let (last, earlier) = expected.split_last().unwrap();
+            let in_flight = journal.in_flight().unwrap();
+            assert_eq!(in_flight.route_id, last.0, "{case}");
+            assert_eq!(in_flight.attempt_index as usize, earlier.len(), "{case}");
+            assert!(
+                attempts(&journal.abandoned_attempts()).starts_with(earlier),
+                "{case}"
+            );
+            if let Some(status) = status {
+                let committed = expected.iter().rposition(|a| a.1 == status).unwrap();
+                expected.remove(committed);
+            }
+            assert_eq!(attempts(&failed), expected, "{case}");
         }
     }
 }

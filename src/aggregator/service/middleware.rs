@@ -494,7 +494,7 @@ impl AciService {
             let last_index = current.len() - 1;
             for (index, candidate) in current.iter().enumerate() {
                 let route_id = candidate.route_id.clone();
-                // The first pass is always followed by the ordinary walk.
+                // Whether another pass follows the first one is decided at its end.
                 let is_last = !first_pass && index == last_index;
                 // Optional x-user-tier passed through to the upstream.
                 let user_tier = if first_pass {
