@@ -150,7 +150,8 @@ resolves to the latest Node 24 release. All rows check the CLI version, that
 the enabled login service starts the upgraded backend, and that a saved
 Private AI Proxy preference survives. Live runs connect OpenCode and make a
 request before the upgrade, then check the connection and make a request after
-relogin.
+relogin. Where the upgrade itself restarts the backend, they also make one
+before anything else restarts it.
 The installed CLI supplies the RedPill preset during profile setup, so the
 upgrade exercises the previous release's saved profile.
 Keyless runs compare the user's OpenCode configuration. Afterward the
