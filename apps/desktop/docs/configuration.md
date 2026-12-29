@@ -73,8 +73,10 @@ Usage history, agent connection records, agent tokens, caches, locks and logs
 are state, not settings; they stay in the app data directory. So does
 `local-state.json` (owner-only), which holds secrets that describe this device
 rather than the user: the values a connected agent's credential fields held
-before the connection took them over (put back on disconnect) and replaced
-account keys this device still has to revoke. Like `agent-connections.json`
+before the connection took them over (put back on disconnect), replaced
+account keys this device still has to revoke, and verifiers of the browser
+sessions signed in to the [web UI](cli.md#web-ui), never their tokens or the
+password. Like `agent-connections.json`
 beside it, it must not be copied to another device.
 
 ## Locations

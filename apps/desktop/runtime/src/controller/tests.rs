@@ -166,6 +166,7 @@ fn test_runtime_with(
         executor.handle().clone(),
         AppState::default(),
     ));
+    let local_state = Arc::new(LocalState::open(directory));
     Arc::new(DesktopRuntime {
         usage_writer: UsageWriter::start(executor.handle(), &manager, receiver),
         manager,
@@ -173,7 +174,7 @@ fn test_runtime_with(
         usage,
         settings: Arc::new(Settings::open(directory.join("settings")).0),
         settings_watcher: Mutex::new(None),
-        local_state: Arc::new(LocalState::open(directory)),
+        local_state: local_state.clone(),
         data_dir: directory.to_path_buf(),
         credentials: ClientCredentials::from_files(TokenFiles::new(directory)),
         account_login: tokio::sync::Mutex::new(None),
@@ -194,7 +195,7 @@ fn test_runtime_with(
         agent_home: Some(directory.to_path_buf()),
         recovery: crate::recovery::Recovery::default(),
         instance: None,
-        web_ui: crate::web_ui::WebUi::new(executor.handle().clone()),
+        web_ui: crate::web_ui::WebUi::new(executor.handle().clone(), local_state),
         admission: Arc::default(),
     })
 }
@@ -2320,6 +2321,50 @@ fn web_settings_apply_even_if_rebinding_or_restarting_protection_fails() {
     let state = runtime.state();
     assert!(state.error.unwrap().contains("Add a credential"));
     assert!(!state.web_ui.enabled && state.web_ui.url.is_none());
+}
+
+#[test]
+fn web_sessions_outlast_a_shutdown_but_not_a_moved_or_closed_listener() {
+    use crate::web_ui::password::Secret;
+    const PASSWORD: &str = "correct horse battery";
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let port = available_port();
+    let config = format!("[web-ui]\nenabled = true\nport = {port}\n");
+    for change in [
+        config.replace("true", "false"),
+        config.replace(&port.to_string(), &available_port().to_string()),
+        format!("{config}client-host = \"studio.lan\"\n"),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let settings = directory.path().join("settings");
+        let runtime = test_runtime(&executor, directory.path());
+        std::fs::write(settings.join("config.toml"), &config).unwrap();
+        std::fs::write(
+            settings.join("credentials.toml"),
+            format!("[web-ui]\npassword = \"{PASSWORD}\"\n"),
+        )
+        .unwrap();
+        executor.block_on(runtime.apply_settings_files());
+        let token = runtime.web_ui.auth().sign_in_now(PASSWORD).unwrap();
+        executor
+            .block_on(runtime.shutdown(
+                desktop_core::protocol::ShutdownMode::UpdateRestart,
+                true,
+                Instant::now() + crate::server::LOCAL_API_DRAIN_BUDGET,
+            ))
+            .unwrap();
+
+        let runtime = test_runtime(&executor, directory.path());
+        runtime
+            .web_ui
+            .restore(Some(Secret::Password(PASSWORD.into())));
+        assert!(runtime.web_ui.auth().authorize(&token));
+        std::fs::write(settings.join("config.toml"), &change).unwrap();
+        executor.block_on(runtime.apply_settings_files());
+        assert!(!runtime.web_ui.auth().authorize(&token), "{change}");
+        let saved = LocalState::open(directory.path()).read().unwrap();
+        assert!(saved.web_ui_sessions.is_empty(), "{change}");
+    }
 }
 
 #[test]

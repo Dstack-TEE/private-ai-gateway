@@ -41,8 +41,14 @@ impl DesktopRuntime {
         let password_changed = previous.credentials.web_ui != current.credentials.web_ui;
         let reopen_web = password_changed || previous.config.web_ui != current.config.web_ui;
         if password_changed {
-            self.web_ui
-                .set_password(current.credentials.web_ui.secret());
+            let runtime = self.clone();
+            let password = current.credentials.web_ui.secret();
+            // Saving that the sessions ended writes a file.
+            let applied =
+                tokio::task::spawn_blocking(move || runtime.web_ui.set_password(password)).await;
+            if let Err(error) = applied {
+                tracing::warn!("Cannot apply the web UI password: {error}");
+            }
         }
         if reopen_web {
             self.web_ui.stop().await;

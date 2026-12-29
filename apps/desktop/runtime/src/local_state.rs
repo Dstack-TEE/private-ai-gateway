@@ -1,9 +1,10 @@
 //! Secrets that describe this device rather than the user: the values a
 //! connected agent's credential fields held before the connection took them
-//! over (put back on disconnect), and replaced account keys this device still
-//! has to revoke. They belong with the rest of this machine's state, beside
-//! `agent-connections.json` in the app data directory, as an owner-only JSON
-//! file, so the settings directory stays safe to sync between devices.
+//! over (put back on disconnect), replaced account keys this device still has
+//! to revoke, and verifiers of the web UI's browser sessions. They belong with
+//! the rest of this machine's state, beside `agent-connections.json` in the app
+//! data directory, as an owner-only JSON file, so the settings directory stays
+//! safe to sync between devices.
 
 use std::{
     collections::BTreeMap,
@@ -26,6 +27,10 @@ pub struct LocalSecrets {
     pub agent_restore: BTreeMap<String, String>,
     /// Replaced account keys still to revoke or activate, by record ID.
     pub account_cleanup: IndexMap<String, RetiredCredential>,
+    /// Hex verifiers of the open web UI sessions, least recently used first;
+    /// see `crate::web_ui::Auth`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub web_ui_sessions: Vec<String>,
     /// Fields introduced by a newer build. Keep them when this build rewrites
     /// the file so a downgrade does not discard newer local state.
     #[serde(flatten)]

@@ -54,6 +54,8 @@ static VERIFICATIONS: Semaphore = Semaphore::const_new(CONCURRENT_VERIFICATIONS)
 /// How the web UI listener admits browsers.
 pub(crate) struct Gate {
     auth: Arc<Auth>,
+    /// [`Auth::revocations`] when the listener started.
+    revocations: u64,
     throttle: Arc<Throttle>,
     /// Accepted `Host` values; see [`allowed_hosts`].
     hosts: Vec<String>,
@@ -84,6 +86,7 @@ pub(super) fn start(
         states: runtime.subscribe(),
         shutdown: shutdown.clone(),
         listener: api::Listener::Web(Arc::new(Gate {
+            revocations: auth.revocations(),
             auth,
             throttle,
             hosts: allowed_hosts(listen),
@@ -355,8 +358,9 @@ fn expire_session(jar: CookieJar, name: &str) -> CookieJar {
     jar.remove(session_cookie(name, ""))
 }
 
-/// Checks a password on the blocking pool once a verification slot is free.
-/// The slot stays taken until the check ends, even if the client disconnects.
+/// Checks a password, and saves the session it opens, on the blocking pool once
+/// a verification slot is free. The slot stays taken until the check ends, even
+/// if the client disconnects.
 async fn verify<T: Send + 'static>(check: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let permit = VERIFICATIONS.acquire().await.ok()?;
     tokio::task::spawn_blocking(move || {
@@ -386,17 +390,16 @@ async fn session(
     let Ok(request) = serde_json::from_slice::<SessionRequest>(&body) else {
         return api::error(protocol::Error::invalid_request());
     };
-    let auth = gate.auth.clone();
-    let Some(token) = verify(move || auth.sign_in(&request.password))
-        .await
-        .flatten()
+    let (auth, revocations) = (gate.auth.clone(), gate.revocations);
+    // A browser signing in again replaces its previous session.
+    let previous = session_token(&jar, &gate.cookie).map(str::to_string);
+    let Some(token) =
+        verify(move || auth.sign_in(&request.password, previous.as_deref(), revocations))
+            .await
+            .flatten()
     else {
         return status(ErrorCode::Unauthorized, SIGN_IN_FAILED);
     };
-    // A browser signing in again replaces its previous session.
-    if let Some(previous) = session_token(&jar, &gate.cookie) {
-        gate.auth.revoke(previous);
-    }
     (
         jar.add(session_cookie(&gate.cookie, &token)),
         StatusCode::NO_CONTENT,
@@ -406,8 +409,11 @@ async fn session(
 
 /// Signs this browser out; other browser sessions stay open.
 async fn sign_out(Extension(gate): Extension<Arc<Gate>>, jar: CookieJar) -> Response {
-    if let Some(token) = session_token(&jar, &gate.cookie) {
-        gate.auth.revoke(token);
+    if let Some(token) = session_token(&jar, &gate.cookie).map(str::to_string) {
+        let auth = gate.auth.clone();
+        if let Err(error) = tokio::task::spawn_blocking(move || auth.revoke(&token)).await {
+            tracing::warn!("Cannot end the web UI session: {error}");
+        }
     }
     (expire_session(jar, &gate.cookie), StatusCode::NO_CONTENT).into_response()
 }
@@ -472,6 +478,7 @@ fn status(code: ErrorCode, message: &'static str) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{local_state::LocalState, web_ui::password::Secret};
     use axum::extract::connect_info::MockConnectInfo;
     use desktop_core::{client::CallError, contracts::AppState, protocol::Command};
     use serde_json::{json, Value};
@@ -523,6 +530,13 @@ mod tests {
         auth: Arc<Auth>,
         shutdown: CancellationToken,
         _states: watch::Sender<AppState>,
+        directory: tempfile::TempDir,
+    }
+
+    impl Fixture {
+        fn open_session(&self) -> String {
+            self.auth.sign_in_now(PASSWORD).unwrap()
+        }
     }
 
     fn fixture() -> Fixture {
@@ -537,7 +551,9 @@ mod tests {
             client_host: client_host.map(Into::into),
         })
         .unwrap();
-        let auth = Arc::new(Auth::default());
+        let directory = tempfile::tempdir().unwrap();
+        let auth = Arc::new(Auth::new(Arc::new(LocalState::open(directory.path()))));
+        auth.set_password(Some(Secret::Password(PASSWORD.into())));
         let shutdown = CancellationToken::new();
         let (states, receiver) = watch::channel(AppState::default());
         let router = api::router(Api {
@@ -547,6 +563,7 @@ mod tests {
             shutdown: shutdown.clone(),
             listener: api::Listener::Web(Arc::new(Gate {
                 auth: auth.clone(),
+                revocations: auth.revocations(),
                 throttle: Arc::default(),
                 hosts: allowed_hosts(&listen),
                 cookie: cookie_name(3210),
@@ -561,6 +578,7 @@ mod tests {
             auth,
             shutdown,
             _states: states,
+            directory,
         }
     }
 
@@ -604,12 +622,6 @@ mod tests {
         session_set_cookie(response).map(|cookie| cookie.value().to_string())
     }
 
-    fn set_password(auth: &Auth, password: &str) {
-        auth.set_password(Some(super::super::password::Secret::Password(
-            password.into(),
-        )));
-    }
-
     async fn json_body(response: Response) -> Value {
         serde_json::from_slice(
             &axum::body::to_bytes(response.into_body(), usize::MAX)
@@ -634,7 +646,7 @@ mod tests {
     #[tokio::test]
     async fn api_requests_need_a_live_session() {
         let fixture = fixture();
-        let token = fixture.auth.open_session().unwrap();
+        let token = fixture.open_session();
         assert_eq!(stop(&fixture.router, &token).await.status(), StatusCode::OK);
         assert_eq!(
             stop(&fixture.router, "wrong").await.status(),
@@ -664,7 +676,7 @@ mod tests {
     #[tokio::test]
     async fn mutations_need_the_exact_origin_even_with_a_valid_cookie() {
         let fixture = fixture();
-        let token = fixture.auth.open_session().unwrap();
+        let token = fixture.open_session();
         let mutate = |origin: Option<&str>, site: Option<&str>| {
             let mut request = Request::builder()
                 .method(HttpMethod::POST)
@@ -699,7 +711,6 @@ mod tests {
     #[tokio::test]
     async fn the_page_loads_without_a_session_but_every_api_route_needs_one() {
         let fixture = fixture();
-        set_password(&fixture.auth, PASSWORD);
         for path in ["/", "/settings", "/assets/missing.js"] {
             let page = send(
                 &fixture.router,
@@ -739,10 +750,13 @@ mod tests {
     #[tokio::test]
     async fn the_password_opens_a_session_and_failures_look_alike() {
         let fixture = fixture();
+        fixture.auth.set_password(None);
         let unset = sign_in(&fixture.router, json!({ "password": PASSWORD })).await;
         assert_eq!(unset.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(json_body(unset).await["error"]["message"], SIGN_IN_FAILED);
-        set_password(&fixture.auth, PASSWORD);
+        fixture
+            .auth
+            .set_password(Some(Secret::Password(PASSWORD.into())));
         let wrong = sign_in(
             &fixture.router,
             json!({ "password": "wrong horse battery" }),
@@ -779,10 +793,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_sign_in_still_draining_when_sessions_are_revoked_opens_none() {
+        let fixture = fixture();
+        let (admitted, reading) = tokio::sync::oneshot::channel();
+        let (finish, finished) = tokio::sync::oneshot::channel::<()>();
+        let body = Body::from_stream(async_stream::stream! {
+            // The request has passed the gate and its body is being read.
+            admitted.send(()).unwrap();
+            finished.await.unwrap();
+            yield Ok::<_, std::convert::Infallible>(json!({ "password": PASSWORD }).to_string());
+        });
+        let pending = tokio::spawn(
+            fixture.router.clone().oneshot(
+                request(HttpMethod::POST, "/api/session")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(body)
+                    .unwrap(),
+            ),
+        );
+        reading.await.unwrap();
+        fixture.auth.revoke_all();
+        finish.send(()).unwrap();
+        let response = pending.await.unwrap().unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(set_cookie(&response), None);
+        let saved = LocalState::open(fixture.directory.path()).read().unwrap();
+        assert!(saved.web_ui_sessions.is_empty());
+    }
+
+    #[tokio::test]
     async fn browsers_cannot_read_or_change_the_password_by_any_spelling() {
         let fixture = fixture();
-        set_password(&fixture.auth, PASSWORD);
-        let token = fixture.auth.sign_in(PASSWORD).unwrap();
+        let token = fixture.open_session();
         for path in [
             "/api/rpc/get_web_ui_password",
             "/api/rpc/rotate_web_ui_password",
@@ -814,7 +856,7 @@ mod tests {
     #[tokio::test]
     async fn rejects_foreign_hosts_origins_and_non_json_mutations() {
         let fixture = fixture();
-        let token = fixture.auth.open_session().unwrap();
+        let token = fixture.open_session();
         let bearer = cookie(&token);
         for (host, origin, expected) in [
             ("localhost:3210", ORIGIN, StatusCode::FORBIDDEN),
@@ -950,7 +992,7 @@ mod tests {
             assert_eq!(get(uri).await.status(), StatusCode::NOT_FOUND, "{uri}");
         }
         for uri in ["/api", "/api/unknown"] {
-            let token = fixture.auth.open_session().unwrap();
+            let token = fixture.open_session();
             let response = send(
                 &fixture.router,
                 request(HttpMethod::GET, uri)
@@ -990,7 +1032,7 @@ mod tests {
         refused: &[&str],
     ) {
         let fixture = fixture_on(address, client_host);
-        let token = fixture.auth.open_session().unwrap();
+        let token = fixture.open_session();
         for host in allowed {
             let origin = format!("http://{host}");
             assert_eq!(
@@ -1062,7 +1104,7 @@ mod tests {
         .await;
         // The origin must be the page on the requested host, not another allowed one.
         let fixture = fixture_on("0.0.0.0", Some("gateway.lan"));
-        let token = fixture.auth.open_session().unwrap();
+        let token = fixture.open_session();
         assert_eq!(
             bootstrap_from(
                 &fixture.router,
@@ -1078,7 +1120,7 @@ mod tests {
     #[tokio::test]
     async fn requests_without_origin_signals_may_only_read() {
         let fixture = fixture_on("192.168.1.20", None);
-        let token = fixture.auth.open_session().unwrap();
+        let token = fixture.open_session();
         let send_with = |method: HttpMethod, uri: &str, headers: &[(&str, &str)]| {
             let mut request = Request::builder()
                 .method(method)
@@ -1119,7 +1161,7 @@ mod tests {
     #[tokio::test]
     async fn unauthenticated_requests_are_throttled_per_client_but_sessions_are_not() {
         let fixture = fixture_on("192.168.1.20", None);
-        let token = fixture.auth.open_session().unwrap();
+        let token = fixture.open_session();
         let sign_in = |client: Option<[u8; 4]>, password: &str| {
             let mut request = Request::builder()
                 .method(HttpMethod::POST)
@@ -1170,7 +1212,6 @@ mod tests {
         );
         // Even the right password waits, but the throttled client cannot lock
         // another client out of signing in.
-        set_password(&fixture.auth, PASSWORD);
         assert_eq!(
             sign_in(None, PASSWORD).await.status(),
             StatusCode::TOO_MANY_REQUESTS
@@ -1182,8 +1223,8 @@ mod tests {
     #[tokio::test]
     async fn signing_out_ends_only_that_session() {
         let fixture = fixture();
-        let token = fixture.auth.open_session().unwrap();
-        let other = fixture.auth.open_session().unwrap();
+        let token = fixture.open_session();
+        let other = fixture.open_session();
         let sign_out = |token: &str| {
             send(
                 &fixture.router,
@@ -1207,7 +1248,7 @@ mod tests {
     #[tokio::test]
     async fn browsers_get_typed_errors_and_only_renderer_methods() {
         let fixture = fixture();
-        let token = fixture.auth.open_session().unwrap();
+        let token = fixture.open_session();
         let call = |name: &str, body: Value| {
             send(
                 &fixture.router,
@@ -1271,7 +1312,7 @@ mod tests {
     async fn event_streams_end_on_shutdown_and_revocation() {
         for revoke in [false, true] {
             let fixture = fixture();
-            let token = fixture.auth.open_session().unwrap();
+            let token = fixture.open_session();
             let response = send(
                 &fixture.router,
                 request(HttpMethod::GET, "/api/events")

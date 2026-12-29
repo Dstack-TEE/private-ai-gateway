@@ -1,4 +1,4 @@
-import { Clipboard } from "nsh";
+import { appInfo, Clipboard } from "nsh";
 import { openAllowed } from "./web-links";
 import {
   ABOUT_LINKS,
@@ -18,6 +18,7 @@ import {
   type WebBootstrap,
 } from "../shared/contracts";
 import { createDesktopApi, type Backend, type UiParams, type UiPlatform, type UiTransport, type WebSession } from "../shared/backends/create-api";
+import { shouldReload } from "../shared/lib/build-version";
 import { AuthoredError, SessionEndedError } from "../shared/lib/error-message";
 
 const sessionEnded = "Your web UI session ended. Sign in again.";
@@ -137,10 +138,19 @@ async function check(): Promise<boolean> {
   const response = await send("/api/bootstrap");
   // Signed-in requests are never throttled, so 429 also means there is no session.
   if (response.status === 401 || response.status === 429) return false;
-  await read<WebBootstrap>(response, started);
+  // Nothing may run on another build's backend while the page reloads.
+  if (reloadIfUpgraded(await read<WebBootstrap>(response, started))) return new Promise(() => undefined);
   sessionId++;
   signedIn = true;
   events ??= readEvents();
+  return true;
+}
+
+/** Sessions outlast an upgrade of the service, so a page open since before it reloads to match. */
+function reloadIfUpgraded({ version }: WebBootstrap): boolean {
+  if (!shouldReload(version, appInfo().version)) return false;
+  // NSH runs the app in a hidden frame of the page.
+  window.parent.location.reload();
   return true;
 }
 
@@ -226,6 +236,16 @@ function subscribe<E extends UiEvent>(event: E, listener: (payload: UiEventPaylo
 function readEvents(): EventSource {
   const source = new EventSource("/api/events");
   let revision = 0;
+  let drops = 0;
+  // After an upgrade the page must not stay on the new backend because one read failed.
+  const checkBuild = async (drop: number): Promise<void> => {
+    if (events !== source || drop !== drops) return;
+    try {
+      reloadIfUpgraded(await request<WebBootstrap>("/api/bootstrap"));
+    } catch {
+      window.setTimeout(() => void checkBuild(drop), 5_000);
+    }
+  };
   source.addEventListener("message", (message) => {
     if (events !== source) return;
     let decoded: unknown;
@@ -243,6 +263,7 @@ function readEvents(): EventSource {
   // again, so a backend that stopped doesn't keep showing its last state.
   source.addEventListener("error", () => {
     if (events !== source) return;
+    drops++;
     const started = ++revision;
     const publish = (state: AppState) => {
       if (events === source && started === revision) publishState(state);
@@ -250,19 +271,23 @@ function readEvents(): EventSource {
     rpc("get_state").then(publish, () => publish(UNAVAILABLE_STATE));
     if (source.readyState === EventSource.CLOSED) window.setTimeout(() => void resumeEvents(source), 1_000);
   });
+  source.addEventListener("open", () => {
+    if (drops) void checkBuild(drops);
+  });
   return source;
 }
 
 /** Reopens the stream while the session lives; an ended session returns to sign-in. */
 async function resumeEvents(closed: EventSource): Promise<void> {
   if (events !== closed) return;
+  let bootstrap: WebBootstrap;
   try {
-    await request("/api/bootstrap");
+    bootstrap = await request<WebBootstrap>("/api/bootstrap");
   } catch {
     if (events === closed) window.setTimeout(() => void resumeEvents(closed), 5_000);
     return;
   }
-  if (events === closed) events = readEvents();
+  if (events === closed && !reloadIfUpgraded(bootstrap)) events = readEvents();
 }
 
 function publishState(state: AppState): void {
