@@ -112,7 +112,7 @@ wait_for_upgraded_backend() {
 # agent retries a refused request; the limit is the live agent harness's.
 live_request() {
   if [[ "$skip_request" == true ]]; then return; fi
-  as_tester timeout 240 opencode run 'Reply with exactly: PAP-OK' | grep -Fq PAP-OK || {
+  as_tester timeout 240 opencode run 'Reply with exactly: PAP-OK' | grep -F PAP-OK >/dev/null || {
     echo "OpenCode got no reply through the Local API" >&2
     return 1
   }
