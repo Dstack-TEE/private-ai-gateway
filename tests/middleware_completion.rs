@@ -4478,18 +4478,23 @@ async fn early_keepalive_commits_200_while_queueing_after_the_first_pass() {
 #[tokio::test]
 async fn client_disconnect_after_the_first_pass_reports_499_on_the_queueing_route() {
     let (control_url, posts) = spawn_first_pass_control().await;
-    let (service, _) = build_tier_service(&[
+    let (service, contacts) = build_tier_service(&[
         TierStep::Status(429),
         TierStep::Status(429),
         TierStep::Slow(Duration::from_secs(60)),
     ]);
     let mw = middleware(control_url);
-    let result = tokio::time::timeout(
-        Duration::from_millis(500),
-        mw.handle_completion(&service, chat_input()),
-    )
-    .await;
-    assert!(result.is_err(), "the request must still be queueing");
+    // Leave once the third contact, the one that queues, is under way.
+    tokio::select! {
+        _ = mw.handle_completion(&service, chat_input()) => {
+            panic!("the request must still be queueing")
+        }
+        () = async {
+            while contacts.lock().unwrap().len() < 3 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        } => {}
+    }
     let report = wait_for_post(&posts, |r| r["status"] == 499).await;
     assert_eq!(report["selectedRouteId"], json!("a:gpt-test"));
     assert_eq!(report["attemptIndex"], json!(2));
