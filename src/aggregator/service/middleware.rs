@@ -430,12 +430,6 @@ impl AciService {
         let candidate_route_ids: Vec<String> =
             candidates.iter().map(|c| c.route_id.clone()).collect();
 
-        // Optional x-user-tier passed through to every upstream attempt.
-        let mut upstream_headers: HashMap<String, String> = HashMap::new();
-        if let Some(tier) = req.context.user_tier.as_deref() {
-            upstream_headers.insert("x-user-tier".to_string(), tier.to_string());
-        }
-
         // Highest-priority error across exhausted candidates, returned if
         // no candidate succeeds.
         //
@@ -464,13 +458,23 @@ impl AciService {
         // nothing better follows. See [`RetainedResponse`].
         let mut retained: Option<RetainedResponse> = None;
 
+        // Candidates with a first-pass tier are walked on their own first; the
+        // others wait in `held_back` until that pass is over.
+        let mut first_pass = candidates
+            .iter()
+            .any(|candidate| candidate.first_pass_user_tier.is_some());
+        let (mut current, mut held_back): (Vec<ForwardCandidate>, Vec<ForwardCandidate>) =
+            candidates
+                .into_iter()
+                .partition(|candidate| !first_pass || candidate.first_pass_user_tier.is_some());
+
         // Capacity-retry pass state (see CAPACITY_RETRY_DELAY_MS). The walk
-        // below runs at most twice; `failed_attempts`, `retained` and
-        // `aggregated_err` deliberately carry across passes so every attempt
-        // stays observable and attempt indices never collide.
+        // below runs once, preceded by the first pass when there is one and
+        // followed by at most one delayed pass; `failed_attempts`, `retained`
+        // and `aggregated_err` deliberately carry across passes so every
+        // attempt stays observable and attempt indices never collide.
         let forward_started = Instant::now();
         let mut capacity_retry_done = false;
-        let mut current: Vec<ForwardCandidate> = candidates;
 
         // Candidate indices (into `current`) whose attempt this pass came back
         // as a capacity signal — the exact set a retry pass replays. Tracked by
@@ -487,7 +491,13 @@ impl AciService {
             let last_index = current.len() - 1;
             for (index, candidate) in current.iter().enumerate() {
                 let route_id = candidate.route_id.clone();
-                let is_last = index == last_index;
+                let is_last = index == last_index && held_back.is_empty();
+                // Optional x-user-tier passed through to the upstream.
+                let user_tier = if first_pass {
+                    &candidate.first_pass_user_tier
+                } else {
+                    &req.context.user_tier
+                };
                 let attempt_started = Instant::now();
                 // Mirrored into the journal as well as the local list: the
                 // local list reaches the caller only through the forward
@@ -517,7 +527,10 @@ impl AciService {
                         body: candidate.body.clone().into(),
                         form: req.form.clone(),
                         content_type: None,
-                        headers: upstream_headers.clone(),
+                        headers: user_tier
+                            .iter()
+                            .map(|tier| ("x-user-tier".to_string(), tier.clone()))
+                            .collect(),
                         path: Some(candidate.endpoint.path().to_string()),
                         target_route_id: Some(route_id.clone()),
                     })
@@ -737,14 +750,15 @@ impl AciService {
                             Err(_) => Vec::new(),
                         };
                         // A last-candidate answer is retained rather than returned while
-                        // a capacity-retry pass is still available and this pass produced
+                        // another pass is still available and this pass produced
                         // any capacity signal: the walk exit decides whether to replay the
                         // capacity rejections or commit the retained answer.
                         let is_capacity = is_upstream_capacity_signal(status, &upstream_body);
                         // Read before the body moves into `retained`.
                         let attempt_status = recorded_attempt_status(status, &upstream_body);
                         let last_may_retry = (is_capacity || !capacity_indices.is_empty())
-                            && capacity_retry_eligible(capacity_retry_done, forward_started);
+                            && (first_pass
+                                || capacity_retry_eligible(capacity_retry_done, forward_started));
                         if (!is_last || last_may_retry)
                             && should_fail_over(status, received_body, &upstream_body)
                         {
@@ -753,6 +767,12 @@ impl AciService {
                                 capacity_wait = capacity_wait.max(retry_after(&upstream_headers));
                             }
                             let upstream_request_id = request_id_from_headers(&upstream_headers);
+                            // The candidate refused the first-pass tier, not
+                            // the request, and is asked again: nothing to relay.
+                            if first_pass && is_capacity {
+                                abandon(&mut failed_attempts, attempt_status, upstream_request_id);
+                                continue;
+                            }
                             retained = Some(RetainedResponse::Streaming {
                                 error: StreamingUpstreamError {
                                     upstream_status: status,
@@ -925,14 +945,15 @@ impl AciService {
                     response_model.as_deref(),
                 );
                 // A last-candidate answer is retained rather than returned while
-                // a capacity-retry pass is still available and this pass produced
+                // another pass is still available and this pass produced
                 // any capacity signal: the walk exit decides whether to replay the
                 // capacity rejections or commit the retained answer.
                 let is_capacity = is_upstream_capacity_signal(status, &upstream_response.body);
                 // Read before `upstream_response` moves into `retained`.
                 let attempt_status = recorded_attempt_status(status, &upstream_response.body);
                 let last_may_retry = (is_capacity || !capacity_indices.is_empty())
-                    && capacity_retry_eligible(capacity_retry_done, forward_started);
+                    && (first_pass
+                        || capacity_retry_eligible(capacity_retry_done, forward_started));
                 if (!is_last || last_may_retry)
                     && should_fail_over(status, received_body, &upstream_response.body)
                 {
@@ -941,6 +962,12 @@ impl AciService {
                         capacity_wait = capacity_wait.max(retry_after(&upstream_response.headers));
                     }
                     let upstream_request_id = request_id_from_headers(&upstream_response.headers);
+                    // The candidate refused the first-pass tier, not the
+                    // request, and is asked again: nothing to relay.
+                    if first_pass && is_capacity {
+                        abandon(&mut failed_attempts, attempt_status, upstream_request_id);
+                        continue;
+                    }
                     retained = Some(RetainedResponse::Buffered {
                         inputs: Box::new(BufferedCommit {
                             response: upstream_response,
@@ -977,7 +1004,25 @@ impl AciService {
                 );
             }
 
-            // Chain exhausted without a 2xx. One delayed second pass over the
+            // First pass exhausted. Go on at once with `user_tier`: its capacity
+            // rejections refused only the first-pass tier, so they come first,
+            // then the candidates held back. Hard failures stay abandoned.
+            if first_pass {
+                first_pass = false;
+                let mut next: Vec<ForwardCandidate> = capacity_indices
+                    .iter()
+                    .map(|&i| current[i].clone())
+                    .collect();
+                next.append(&mut held_back);
+                if next.is_empty() {
+                    break;
+                }
+                receipt_journal.end_first_pass();
+                current = next;
+                continue;
+            }
+
+            // Chain exhausted without a 2xx. One delayed further pass over the
             // candidates that answered 429 — a capacity wall is a second-scale
             // transient, unlike the hard failures which stay abandoned.
             if !capacity_indices.is_empty()

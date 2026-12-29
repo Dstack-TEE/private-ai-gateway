@@ -235,6 +235,9 @@ struct MiddlewareReceiptJournalState {
     /// them. Never read on a completed request (the forward result carries
     /// the authoritative list).
     abandoned: Vec<FailedAttempt>,
+    /// How many of `abandoned` were sent the first-pass tier, set when the
+    /// walk moves on to `user_tier`.
+    abandoned_in_first_pass: usize,
     source_finished: bool,
     source_hash_finished: bool,
     /// Only matching trusted backend evidence permits publication before EOF.
@@ -310,6 +313,25 @@ impl MiddlewareReceiptJournal {
             .expect("middleware receipt journal poisoned")
             .abandoned
             .clone()
+    }
+
+    /// The first pass is over; later attempts carry `user_tier`.
+    pub(super) fn end_first_pass(&self) {
+        let mut inner = self
+            .inner
+            .lock()
+            .expect("middleware receipt journal poisoned");
+        inner.abandoned_in_first_pass = inner.abandoned.len();
+    }
+
+    /// [`Self::abandoned_attempts`] without those that were sent a first-pass
+    /// tier the walk has since moved on from.
+    pub(crate) fn abandoned_under_current_tier(&self) -> Vec<FailedAttempt> {
+        let inner = self
+            .inner
+            .lock()
+            .expect("middleware receipt journal poisoned");
+        inner.abandoned[inner.abandoned_in_first_pass..].to_vec()
     }
 
     pub fn reserve_receipt_id(&self, receipt_id: String) {
@@ -537,6 +559,10 @@ pub struct ForwardCandidate {
     pub body: Vec<u8>,
     pub endpoint: crate::endpoint::Endpoint,
     pub wire_endpoint: crate::endpoint::Endpoint,
+    /// Candidates with a value are asked first, in a pass of their own, with it
+    /// as `x-user-tier`. The ordinary walk with the request's tier follows over
+    /// those that refused it on capacity, then the candidates without a value.
+    pub first_pass_user_tier: Option<String>,
 }
 
 /// Provider HTTP statuses that trigger failover to the next candidate when

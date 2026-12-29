@@ -230,6 +230,7 @@ pub struct ShapedCandidate {
     /// Operation the shaped request sends to the backend.
     pub wire_endpoint: Endpoint,
     pub format: ProviderFormat,
+    pub first_pass_user_tier: Option<String>,
 }
 
 /// Shape one body per candidate, preserving failover order. The endpoint sent
@@ -305,6 +306,7 @@ pub fn build_candidates(
                 endpoint: upstream_endpoint,
                 wire_endpoint,
                 format: candidate.format,
+                first_pass_user_tier: candidate.first_pass_user_tier.clone(),
             }),
             Err(err) => skipped.push((&candidate.route_id, err)),
         }
@@ -3030,6 +3032,7 @@ mod tests {
             reasoning_format: None,
             reasoning_policy: None,
             hoist_system_messages: false,
+            first_pass_user_tier: None,
         }
     }
 
@@ -3723,6 +3726,7 @@ mod tests {
                 route_id: "openai:a".into(),
                 supported_endpoints: Vec::new(),
                 hoist_system_messages: false,
+                first_pass_user_tier: None,
                 format: ProviderFormat::Openai,
                 engine: None,
                 reasoning_format: Some(ReasoningFormat::Reasoning),
@@ -3735,6 +3739,7 @@ mod tests {
                 route_id: "openai:b".into(),
                 supported_endpoints: Vec::new(),
                 hoist_system_messages: false,
+                first_pass_user_tier: None,
                 format: ProviderFormat::Openai,
                 engine: Some(Engine::Sglang),
                 reasoning_format: None,
@@ -3747,6 +3752,7 @@ mod tests {
                 route_id: "openai:c".into(),
                 supported_endpoints: Vec::new(),
                 hoist_system_messages: false,
+                first_pass_user_tier: None,
                 format: ProviderFormat::Openai,
                 engine: None,
                 reasoning_format: None,
@@ -4123,6 +4129,7 @@ mod tests {
                 route_id: "self-hosted:m".into(),
                 supported_endpoints: Vec::new(),
                 hoist_system_messages: false,
+                first_pass_user_tier: None,
                 format: ProviderFormat::Openai,
                 engine: Some(engine),
                 reasoning_format: None,
@@ -4614,6 +4621,7 @@ mod tests {
                 route_id: "openai:m".into(),
                 supported_endpoints: Vec::new(),
                 hoist_system_messages: false,
+                first_pass_user_tier: None,
                 format: ProviderFormat::Openai,
                 engine: None,
                 reasoning_format: None,
@@ -4623,6 +4631,7 @@ mod tests {
                 route_id: "anthropic:m".into(),
                 supported_endpoints: Vec::new(),
                 hoist_system_messages: false,
+                first_pass_user_tier: None,
                 format: ProviderFormat::Anthropic,
                 engine: None,
                 reasoning_format: None,

@@ -380,6 +380,7 @@ async fn middleware_single_candidate_caller_supplied_always_mismatch_flushes() {
     let service = build_service(backend, verifier.clone());
 
     let candidates = vec![ForwardCandidate {
+        first_pass_user_tier: None,
         format: private_ai_gateway::middleware::types::ProviderFormat::Openai,
         route_id: "route-a".to_string(),
         endpoint: private_ai_gateway::middleware::request_transform::Endpoint::ChatComplete,

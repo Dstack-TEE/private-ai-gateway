@@ -123,11 +123,26 @@ An allow response:
 | `candidates[].reasoningPolicy` | No | Deployment reasoning policy applied by the gateway. See [Reasoning policy](#reasoning-policy). |
 | `candidates[].supportedEndpoints` | No | Paths the upstream serves natively. See [Endpoint eligibility](#endpoint-eligibility). |
 | `candidates[].hoistSystemMessages` | No | When `true` on an `openai` candidate, the gateway rewrites a chat completion body, including a `/v1/responses` request converted to chat, so that it has at most one `system` message and that message is first. See [System message hoisting](#system-message-hoisting). Omitted means `false`. |
+| `candidates[].firstPassUserTier` | No | Asks this candidate in a pass before the others, with this value as `x-user-tier`. See [First pass](#first-pass). |
 | `userId`, `organizationId`, `workspaceId` | No for anonymous traffic; otherwise all three required | Positive integer tenant identity and resource scope, copied to post-consult reports. `userId` also keys the middleware prompt-cache partition on supported providers; organization/workspace IDs do not change that partition. Partial groups, zero, and negative values make the consult response invalid. |
 | `virtualKeyId` | No | Opaque integer copied to post-consult reports. |
 | `spendMode` | No | `regular`, `subscription`, or `subscription_overflow`. |
-| `userTier` | No | Sent to every upstream attempt as the `x-user-tier` header. |
+| `userTier` | No | Sent to every upstream attempt as the `x-user-tier` header outside the [first pass](#first-pass). |
 | `rateLimit` | No | Used on a denied `429`; object fields are `limit` and Unix-seconds `resetAt`. |
+
+### First pass
+
+`candidates[].firstPassUserTier` lets a control plane look for a candidate that
+accepts the request under one tier before it settles for another. When any
+candidate has it:
+
+1. The gateway asks the candidates that have the field, in order, each with its
+   own value as `x-user-tier`. The others are not asked yet.
+2. If none succeeds, it goes on immediately with `userTier`: first the
+   candidates that answered `429` or the capacity marker, then the candidates
+   without the field. A candidate that failed another way is not asked again.
+
+Without the field, all candidates are asked in order with `userTier`.
 
 ### Endpoint eligibility
 

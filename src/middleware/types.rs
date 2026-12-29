@@ -148,6 +148,10 @@ pub struct RouteCandidate {
     /// message, for chat templates that reject a system message elsewhere.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hoist_system_messages: bool,
+    /// Asks this candidate in a pass of its own, ahead of the ordinary walk,
+    /// with this value as `x-user-tier`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_pass_user_tier: Option<String>,
 }
 
 impl RouteCandidate {
