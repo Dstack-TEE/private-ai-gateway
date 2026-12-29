@@ -248,6 +248,14 @@ Both adapters use the same hostname/SPKI check and the same quote, policy,
 receipt, session, rotation, and lifecycle implementation. Use `/node` or
 `/bun` only when a bundler cannot select runtime export conditions correctly.
 
+On Node, `undici` defaults both `headersTimeout` and `bodyTimeout` to
+300 seconds (5 minutes). Pass `headersTimeoutMs` and/or `bodyTimeoutMs` to
+`connectAci()` (non-negative safe integers in milliseconds; `0` disables the
+timeout) to accommodate slow reasoning or large-context requests. These two
+options have no effect on the Bun transport. Caller-initiated `AbortSignal`
+aborts are rethrown directly rather than wrapped in
+`AciConnectionError('channel_binding')`.
+
 `aci.receipts()` lists the bounded in-memory exchange history. A receipt can
 only receive a complete transport audit while its exchange is retained; an
 unknown id fails instead of returning a misleading verdict with skipped body

@@ -1,11 +1,15 @@
 import { AciConnectionError } from '../runtime/types.js';
 import { createPinnedServerIdentityCheck, requestUrl } from '../runtime/tls-pin.js';
-import type {
-  PinnedTransport,
-  PinnedTransportOptions,
+import {
+  isRequestAbortError,
+  validateTransportTimeout,
+  type PinnedTransport,
+  type PinnedTransportOptions,
 } from '../runtime/transport.js';
 
 export function createPinnedTransport(options: PinnedTransportOptions): PinnedTransport {
+  validateTransportTimeout('headersTimeoutMs', options.headersTimeoutMs);
+  validateTransportTimeout('bodyTimeoutMs', options.bodyTimeoutMs);
   let observedSpkiSha256: string | undefined;
   const checkServerIdentity = createPinnedServerIdentityCheck(
     options.hostname,
@@ -30,6 +34,7 @@ export function createPinnedTransport(options: PinnedTransportOptions): PinnedTr
           ),
         );
       }
+      const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
       return globalThis
         .fetch(input, {
           ...init,
@@ -41,6 +46,7 @@ export function createPinnedTransport(options: PinnedTransportOptions): PinnedTr
           },
         })
         .catch((error: unknown) => {
+          if (isRequestAbortError(error, signal)) throw error;
           const cause =
             error instanceof Error && error.cause instanceof Error ? error.cause : error;
           throw new AciConnectionError(

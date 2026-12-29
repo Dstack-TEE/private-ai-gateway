@@ -730,3 +730,41 @@ test('receiptHistorySize 0 disables receipt recording and its response clone', a
     await on.close();
   }
 });
+
+test('connectAciWithTransport forwards headersTimeoutMs and bodyTimeoutMs to the transport factory', async () => {
+  const received: Array<{ headersTimeoutMs?: number; bodyTimeoutMs?: number }> = [];
+  const factory: PinnedTransportFactory = (options) => {
+    received.push({
+      ...(options.headersTimeoutMs === undefined ? {} : { headersTimeoutMs: options.headersTimeoutMs }),
+      ...(options.bodyTimeoutMs === undefined ? {} : { bodyTimeoutMs: options.bodyTimeoutMs }),
+    });
+    return {
+      observedSpkiSha256: () => 'c0'.repeat(32),
+      close: async () => {},
+      fetch: async () => Response.json({}),
+    };
+  };
+
+  const disabled = await connectAciWithTransport(
+    {
+      baseURL: 'https://api.example.com/v1',
+      headersTimeoutMs: 0,
+      bodyTimeoutMs: 600_000,
+    },
+    factory,
+    async () => identity(fx.REPORT, fx.KEYSET, fx.KEYSET_DIGEST),
+  );
+  await disabled.close();
+
+  const defaults = await connectAciWithTransport(
+    { baseURL: 'https://api.example.com/v1' },
+    factory,
+    async () => identity(fx.REPORT, fx.KEYSET, fx.KEYSET_DIGEST),
+  );
+  await defaults.close();
+
+  assert.deepEqual(received, [
+    { headersTimeoutMs: 0, bodyTimeoutMs: 600_000 },
+    {},
+  ]);
+});

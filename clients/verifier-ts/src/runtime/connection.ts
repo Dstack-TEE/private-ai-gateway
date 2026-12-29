@@ -16,9 +16,10 @@ import {
   reportTranscript,
 } from '../transcript.js';
 import type { AttestationReport, ReceiptEnvelope, SessionRecord, SourceProvenance, WorkloadKeyset } from '../types.js';
-import type {
-  PinnedTransport,
-  PinnedTransportFactory,
+import {
+  validateTransportTimeout,
+  type PinnedTransport,
+  type PinnedTransportFactory,
 } from './transport.js';
 import {
   AciConnectionError,
@@ -232,6 +233,12 @@ class RuntimeAciConnection implements AciConnection {
       spkiPins: identity.tlsSpkiPins,
       ...(this.options.proxy === undefined ? {} : { proxy: this.options.proxy }),
       ...(this.options.ca === undefined ? {} : { ca: this.options.ca }),
+      ...(this.options.headersTimeoutMs === undefined
+        ? {}
+        : { headersTimeoutMs: this.options.headersTimeoutMs }),
+      ...(this.options.bodyTimeoutMs === undefined
+        ? {}
+        : { bodyTimeoutMs: this.options.bodyTimeoutMs }),
     });
     let multipartEndpoints: string[];
     try {
@@ -591,6 +598,8 @@ function validateOptions(options: ConnectAciOptions): void {
       'receiptHistorySize must be an integer between 0 and 1000',
     );
   }
+  validateTransportTimeout('headersTimeoutMs', options.headersTimeoutMs);
+  validateTransportTimeout('bodyTimeoutMs', options.bodyTimeoutMs);
   for (const [name, value] of [
     ['requireVerified', options.serving?.requireVerified],
     ['requireReceipt', options.serving?.requireReceipt],

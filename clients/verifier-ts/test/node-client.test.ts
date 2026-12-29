@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import http from 'node:http';
+import net from 'node:net';
+import type { Duplex } from 'node:stream';
 import { after, test } from 'node:test';
 
 import { install } from 'undici';
@@ -11,6 +14,9 @@ import type { AttestationReport, WorkloadKeyset } from '../src/types.js';
 import {
   assertPinnedTransport,
   cleanupPinnedTransportFixture,
+  pinnedTestCa,
+  pinnedTestSpki,
+  startPinnedTestServer,
 } from './pinned-transport-fixture.js';
 
 install();
@@ -141,3 +147,198 @@ after(cleanupPinnedTransportFixture);
 
 test('Node fetch enforces the shared pinned transport contract', () =>
   assertPinnedTransport(createPinnedTransport));
+
+test('connectAci and createPinnedTransport validate headersTimeoutMs and bodyTimeoutMs', async () => {
+  for (const bad of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, '100' as unknown as number]) {
+    for (const extra of [{ headersTimeoutMs: bad }, { bodyTimeoutMs: bad }]) {
+      await assert.rejects(
+        connectAci({ baseURL: 'https://gateway.example/v1', ...extra }),
+        (error: unknown) =>
+          error instanceof AciConnectionError && error.code === 'invalid_policy',
+      );
+      assert.throws(
+        () =>
+          createPinnedTransport({
+            origin: 'https://gateway.example',
+            hostname: 'gateway.example',
+            spkiPins: [pinnedTestSpki],
+            ...extra,
+          }),
+        (error: unknown) =>
+          error instanceof AciConnectionError && error.code === 'invalid_policy',
+      );
+    }
+  }
+});
+
+function errorCauseCode(error: unknown): string | undefined {
+  let current: unknown = error;
+  while (current && typeof current === 'object') {
+    if ('code' in current && typeof current.code === 'string' && current.code.startsWith('UND_ERR_')) {
+      return current.code;
+    }
+    current = 'cause' in current ? current.cause : undefined;
+  }
+  return undefined;
+}
+
+test('Node transport enforces and disables headersTimeoutMs and bodyTimeoutMs', { timeout: 15_000 }, async () => {
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  const server = await startPinnedTestServer((request, response) => {
+    const path = new URL(request.url ?? '/', 'https://127.0.0.1').pathname;
+    const schedule = (fn: () => void, ms: number) => {
+      const timer = setTimeout(() => {
+        timers.delete(timer);
+        if (!response.writableEnded && !response.destroyed) fn();
+      }, ms);
+      timers.add(timer);
+      response.on('close', () => {
+        clearTimeout(timer);
+        timers.delete(timer);
+      });
+    };
+    if (path === '/slow-headers') {
+      schedule(() => {
+        response.writeHead(200, { 'content-type': 'text/plain' });
+        response.end('headers-ok');
+      }, 2_200);
+      return;
+    }
+    if (path === '/slow-body') {
+      response.writeHead(200, { 'content-type': 'text/plain' });
+      response.write('part1-');
+      schedule(() => response.end('part2'), 2_200);
+      return;
+    }
+    response.writeHead(200, { 'content-type': 'text/plain' });
+    response.end('fast');
+  });
+
+  const strict = createPinnedTransport({
+    origin: server.origin,
+    hostname: '127.0.0.1',
+    spkiPins: [pinnedTestSpki],
+    ca: pinnedTestCa,
+    headersTimeoutMs: 100,
+    bodyTimeoutMs: 100,
+  });
+  const disabled = createPinnedTransport({
+    origin: server.origin,
+    hostname: '127.0.0.1',
+    spkiPins: [pinnedTestSpki],
+    ca: pinnedTestCa,
+    headersTimeoutMs: 0,
+    bodyTimeoutMs: 0,
+  });
+  try {
+    await assert.rejects(
+      strict.fetch(`${server.origin}/slow-headers`),
+      (error: unknown) =>
+        error instanceof AciConnectionError &&
+        errorCauseCode(error) === 'UND_ERR_HEADERS_TIMEOUT',
+    );
+    await assert.rejects(
+      strict.fetch(`${server.origin}/slow-body`).then((response) => response.text()),
+      (error: unknown) => errorCauseCode(error) === 'UND_ERR_BODY_TIMEOUT',
+    );
+
+    assert.equal(
+      await disabled.fetch(`${server.origin}/slow-headers`).then((response) => response.text()),
+      'headers-ok',
+    );
+    assert.equal(
+      await disabled.fetch(`${server.origin}/slow-body`).then((response) => response.text()),
+      'part1-part2',
+    );
+  } finally {
+    for (const timer of timers) clearTimeout(timer);
+    await strict.close();
+    await disabled.close();
+    await server.close();
+  }
+});
+
+test('Node transport forwards headersTimeoutMs and bodyTimeoutMs through ProxyAgent', { timeout: 15_000 }, async () => {
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  const server = await startPinnedTestServer((_request, response) => {
+    const timer = setTimeout(() => {
+      timers.delete(timer);
+      if (!response.writableEnded && !response.destroyed) {
+        response.writeHead(200, { 'content-type': 'text/plain' });
+        response.end('proxied-ok');
+      }
+    }, 2_200);
+    timers.add(timer);
+    response.on('close', () => {
+      clearTimeout(timer);
+      timers.delete(timer);
+    });
+  });
+
+  const proxySockets = new Set<Duplex>();
+  const proxy = http.createServer();
+  proxy.on('connect', (req, clientSocket, head) => {
+    const [host, portStr] = (req.url ?? '').split(':');
+    const upstream = net.connect(Number(portStr), host, () => {
+      clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      if (head.length > 0) upstream.write(head);
+      upstream.pipe(clientSocket);
+      clientSocket.pipe(upstream);
+    });
+    proxySockets.add(clientSocket);
+    proxySockets.add(upstream);
+    const cleanup = () => {
+      proxySockets.delete(clientSocket);
+      proxySockets.delete(upstream);
+      clientSocket.destroy();
+      upstream.destroy();
+    };
+    clientSocket.on('error', cleanup);
+    upstream.on('error', cleanup);
+    clientSocket.on('close', () => proxySockets.delete(clientSocket));
+    upstream.on('close', () => proxySockets.delete(upstream));
+  });
+  proxy.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve) => proxy.once('listening', resolve));
+  const proxyAddr = proxy.address();
+  assert.ok(proxyAddr && typeof proxyAddr === 'object');
+  const proxyUrl = `http://127.0.0.1:${proxyAddr.port}`;
+
+  const strict = createPinnedTransport({
+    origin: server.origin,
+    hostname: '127.0.0.1',
+    spkiPins: [pinnedTestSpki],
+    ca: pinnedTestCa,
+    proxy: proxyUrl,
+    headersTimeoutMs: 100,
+    bodyTimeoutMs: 100,
+  });
+  const disabled = createPinnedTransport({
+    origin: server.origin,
+    hostname: '127.0.0.1',
+    spkiPins: [pinnedTestSpki],
+    ca: pinnedTestCa,
+    proxy: proxyUrl,
+    headersTimeoutMs: 0,
+    bodyTimeoutMs: 0,
+  });
+  try {
+    await assert.rejects(
+      strict.fetch(`${server.origin}/slow-headers`),
+      (error: unknown) =>
+        error instanceof AciConnectionError &&
+        errorCauseCode(error) === 'UND_ERR_HEADERS_TIMEOUT',
+    );
+    assert.equal(
+      await disabled.fetch(`${server.origin}/slow-headers`).then((response) => response.text()),
+      'proxied-ok',
+    );
+  } finally {
+    for (const timer of timers) clearTimeout(timer);
+    await strict.close();
+    await disabled.close();
+    for (const socket of proxySockets) socket.destroy();
+    await new Promise<void>((resolve) => proxy.close(() => resolve()));
+    await server.close();
+  }
+});
