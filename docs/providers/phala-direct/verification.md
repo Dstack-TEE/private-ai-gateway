@@ -97,7 +97,7 @@ dstack OS writes the event only when every GPU's measurements match NVIDIA's ref
 
 `cc_mode` `ppcie` is an HGX Hopper fabric in Protected PCIe mode: per-GPU CC is off, and dstack records the event (version 4) only after every GPU signs mode `ppcie`, every NVSwitch signs a locked status, and the devices form one full 8-GPU, 4-NVSwitch fabric. In this mode NVIDIA trusts NVLink, so GPU-to-GPU traffic is not encrypted; `gpu_boot_attestation.cc_mode` tells the two modes apart.
 
-The quote also binds `num_nvswitches` and `hotplug_off` from `vm_config`. The released boot-time attestation covers GPUs only; NVSwitch attestation in Protected PCIe mode is [dstack#1643](https://github.com/Dstack-TEE/dstack/pull/1643), still open. A CVM with NVSwitches passed in, or with hotplug on, verifies but leaves `no_unattested_accelerators` unknown.
+The quote also binds `num_nvswitches` and `hotplug_off` from `vm_config`. dstack OS attests NVSwitches only in Protected PCIe mode, from [0.6.9](https://github.com/Dstack-TEE/dstack/pull/1643); earlier releases stop the boot in that mode and never record `cc_mode` `ppcie`. A CVM with hotplug on, or with an NVSwitch the boot-time attestation does not cover, verifies but leaves `no_unattested_accelerators` unknown.
 
 A CVM without GPUs (`num_gpus` 0) needs no GPU attestation. Its report must carry no `nvidia_payload`, because any GPU evidence would come from another machine. dstack-vllm-proxy's `CPU_ONLY=1` produces such a report.
 
@@ -160,7 +160,7 @@ The attested-session layer reads these `provider_claims` keys, so their names an
 | `tee_attested` | Asserted as hardware-proven from the verified TDX quote and bound TLS channel. |
 | `tcb_up_to_date` | Hardware-proven from the dstack verifier's TCB status: asserted for `UpToDate`, refuted for a stale status admitted by `allow_stale_tcb`. |
 | `os_known_good` | Asserted as verifier-derived: the attested image resolved to a production dstack release. |
-| `no_unattested_accelerators` | Hardware-proven when the attested `vm_config` has `num_nvswitches` 0 and `hotplug_off` true: asserted from the boot-time attestation of every GPU in per-GPU CC mode (`cc_mode` `on`), or for a CPU-only CVM from `num_gpus` 0. Unknown otherwise: the boot-time attestation covers GPUs only, Protected PCIe mode leaves NVLink unencrypted, and with hotplug on the device set can change after boot. It does not show which GPU served a request. |
+| `no_unattested_accelerators` | Hardware-proven when the attested `vm_config` has `hotplug_off` true and the boot-time attestation covers every accelerator in it: every GPU in per-GPU CC mode (`cc_mode` `on`) with `num_nvswitches` 0, or 8 GPUs and 4 NVSwitches in Protected PCIe mode (`cc_mode` `ppcie`). Also asserted for a CPU-only CVM with `num_gpus` 0 and `num_nvswitches` 0. Unknown otherwise: outside Protected PCIe mode the boot-time attestation covers GPUs only, and with hotplug on the device set can change after boot. It does not show which GPU served a request. |
 | `serving_software_known_good` | Unknown. Compose pins identify the measured compose bytes. A pinned compose can still refer to mutable image tags. |
 | `model_weights_provenance` | Unknown. |
 
