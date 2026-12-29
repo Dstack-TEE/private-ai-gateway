@@ -297,6 +297,7 @@ async fn watch(host: Native) {
 fn authorize(name: &str) -> Result<(), String> {
     let allowed = match name {
         "get_update_notice"
+        | "install_update"
         | "get_top_up_url"
         | "get_organization_url"
         | "export_profiles_content"
@@ -668,6 +669,7 @@ mod tests {
             "get_organization_url",
             "get_top_up_url",
             "get_update_notice",
+            "install_update",
             "export_profiles_content",
             "export_diagnostics_content",
         ] {

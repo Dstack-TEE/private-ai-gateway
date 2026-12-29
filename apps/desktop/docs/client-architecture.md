@@ -271,6 +271,12 @@ changes apply live and bind failures are reported in state. Requests that pass
 the web UI's sign-in, `Host` and `Origin` checks run through the same router,
 admission and dispatch as the local endpoint, and its state stream is fed from
 the controller's state channel. Mac App Store builds omit it.
+Browsers may also start an update where the notice allows it
+(`core/src/updates/install.rs`). As Tailscale's daemon does, the service runs
+its own CLI's `pap update` in a transient systemd user unit, or in its own session
+without systemd, so the updater survives the service it stops. The request
+carries no parameters, and it is answered only while the service keeps running;
+otherwise the page compares the version and instance that come back.
 [Web UI](cli.md#web-ui) describes its password, sessions and security model.
 
 Agent changes retain preview/revision/apply validation. CSV exports are streamed

@@ -11,6 +11,8 @@ import { Code, confirm, failure, Link, List, Notice, operation, Row, SectionTitl
 
 const PRODUCT_NAME = "Private AI Proxy";
 const confirmingRestart = signal(false);
+/** The app restarts into a release it already downloaded; the web UI has the service install one. */
+const UPDATE_LABEL = isWeb ? "Install Update" : "Restart to Update";
 
 export function RestartButton(props: { sidebar?: boolean; compact?: boolean }): JSX.Element {
   async function restart() {
@@ -19,9 +21,9 @@ export function RestartButton(props: { sidebar?: boolean; compact?: boolean }): 
     confirmingRestart.set(true);
     try {
       if (await confirm({
-        title: "Restart to update?",
-        message: `Version ${version} is ready. Protection will pause during the restart and resume only after fresh verification. In-flight requests may be interrupted.`,
-        confirmLabel: "Restart to Update",
+        title: isWeb ? "Install update?" : "Restart to update?",
+        message: `Version ${version} is ${isWeb ? "available" : "ready"}. Protection will pause during the restart and resume only after fresh verification. In-flight requests may be interrupted.`,
+        confirmLabel: UPDATE_LABEL,
       })) await restartToUpdate(version);
     } finally {
       confirmingRestart.set(false);
@@ -30,19 +32,20 @@ export function RestartButton(props: { sidebar?: boolean; compact?: boolean }): 
   const onPress = () => void restart().catch(report);
   return <If when={restartable()}>
     <If when={props.compact} else={
-      <Button label="Restart to Update" variant={props.sidebar ? "outline" : "primary"} icon={props.sidebar ? icons.rotateCw : undefined} disabled={confirmingRestart()} onPress={onPress} />
+      <Button label={UPDATE_LABEL} variant={props.sidebar ? "outline" : "primary"} icon={props.sidebar ? icons.rotateCw : undefined} disabled={confirmingRestart()} onPress={onPress} />
     }>
-      <IconButton label="Restart to Update" icon={icons.rotateCw} disabled={confirmingRestart()} onPress={onPress} />
+      <IconButton label={UPDATE_LABEL} icon={icons.rotateCw} disabled={confirmingRestart()} onPress={onPress} />
     </If>
   </If>;
 }
 
-/** About: the installed version with Check for Updates or Restart to Update, and the project links. */
+/** About: the installed version with Check for Updates or the update button, and the project links. */
 export function About(): JSX.Element {
   const ops = operation();
   const manual = () => {
     const info = updates.info();
-    return !updates.activity() && !ready() && info?.version ? info : undefined;
+    // The web UI keeps the command beside its button.
+    return !updates.activity() && (isWeb || !ready()) && info?.version ? info : undefined;
   };
   const instructions = () => {
     const info = manual();
@@ -55,7 +58,7 @@ export function About(): JSX.Element {
     <List>
       <Row title={PRODUCT_NAME}>
         <Text class="text-sm font-medium tabular-nums text-card-foreground">{updates.installedVersion() ?? updates.info()?.currentVersion ? `v${updates.installedVersion() ?? updates.info()?.currentVersion}` : "Version unavailable"}</Text>
-        <If when={!restartable() || Boolean(updates.activity())}>
+        <If when={isWeb || !restartable() || Boolean(updates.activity())}>
           <Text class="max-w-full select-text text-sm text-muted-foreground" role="status">{statusLabel()}</Text>
         </If>
         <RestartButton />
@@ -70,7 +73,7 @@ export function About(): JSX.Element {
         {(url) => <Row title="Update with your AUR helper" description={url()} />}
       </If>
       <If when={instructions()}>
-        {(text) => <Row title={manual()?.upgradeCommands.length ? (isWeb ? "Run:" : `Quit ${PRODUCT_NAME}, then run:`) : "Extract this archive into a new directory:"}>
+        {(text) => <Row title={manual()?.upgradeCommands.length ? (isWeb ? ready() ? "Or run:" : "Run:" : `Quit ${PRODUCT_NAME}, then run:`) : "Extract this archive into a new directory:"}>
           <Code text={text()} />
           <Button label="Copy" onPress={() => void api.copyText(text()).then(() => notify("Copied"), (error: unknown) => ops.error.set(failure("Could not copy.", error)))} />
         </Row>}

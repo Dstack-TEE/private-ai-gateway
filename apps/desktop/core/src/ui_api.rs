@@ -141,6 +141,9 @@ pub mod requests {
         GetNotificationSettings -> NotificationConfiguration;
         SaveNotificationSettings { config: NotificationPreferences } -> ();
         GetUpdateNotice -> UpdateNotice;
+        /// Installs the release the notice offers. It takes nothing, so a
+        /// browser cannot choose what is installed.
+        InstallUpdate {} -> ();
     }
 }
 
@@ -430,6 +433,10 @@ pub async fn invoke(
         }
         Method::GetUpdateNotice => {
             answer::<requests::GetUpdateNotice>(crate::updates::check_installation().await?)
+        }
+        Method::InstallUpdate => {
+            let requests::InstallUpdate {} = params(input)?;
+            answer::<requests::InstallUpdate>(crate::updates::install().await?)
         }
         Method::SetLaunchPreference => {
             let requests::SetLaunchPreference { name, enabled } = params(input)?;

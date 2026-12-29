@@ -20,8 +20,10 @@ use crate::{
     distribution,
 };
 
+mod install;
 mod node;
 mod release;
+pub use install::install;
 use node::NodeInstallation;
 
 const LINUX_REPOSITORY_URL: &str =
@@ -169,6 +171,7 @@ impl Installation {
             current_version: crate::protocol::BUILD_VERSION.into(),
             version: None,
             commands: vec![winget_upgrade()],
+            can_install: false,
             package_url: None,
             download_url: None,
         })
@@ -179,6 +182,12 @@ impl Installation {
             Self::Homebrew | Self::Npm | Self::Pnpm | Self::Bun | Self::Yarn
         )
     }
+    /// Whether `pap update` installs releases here without root, another
+    /// package manager or replacing files in use.
+    fn updates_unattended(self) -> bool {
+        self == Self::InstallScript
+    }
+
     pub fn uses_verified_release(self) -> bool {
         matches!(
             self,
@@ -588,6 +597,7 @@ pub fn linux_repo_update(installation: Installation) -> Option<UpdateNotice> {
         current_version: crate::protocol::BUILD_VERSION.into(),
         version: None,
         commands: vec![manager.upgrade(installation)],
+        can_install: false,
         package_url: None,
         download_url: None,
     })
@@ -751,6 +761,8 @@ pub struct UpdateNotice {
     pub version: Option<String>,
     /// Shell steps that install `version`, when the installation has them.
     pub commands: Vec<String>,
+    /// Whether the background service can run those steps for the web UI.
+    pub can_install: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub package_url: Option<String>,
@@ -851,6 +863,7 @@ pub async fn check(
         channel,
         current_version: current_version.into(),
         version: latest.map(|version| version.to_string()),
+        can_install: installation.updates_unattended() && !commands.is_empty(),
         commands,
         package_url: installation.aur_package_url(),
         download_url,
@@ -1569,6 +1582,11 @@ mod tests {
             Installation::Rpm,
         ] {
             assert!(installation.uses_verified_release());
+            // Only this one needs neither root nor its files unlocked.
+            assert_eq!(
+                installation.updates_unattended(),
+                installation == Installation::InstallScript
+            );
             assert_eq!(
                 steps(installation, "0.1.8-beta.2").0,
                 ["private-ai-proxy update"]

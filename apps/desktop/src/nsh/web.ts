@@ -63,11 +63,11 @@ const unavailable = async (): Promise<never> => {
 const platform: UiPlatform = {
   getAppVersion: async () => (await request<WebBootstrap>("/api/bootstrap")).version,
   setUpdateChannel: async (channel) => channel,
-  // The backend's own installation owns updates; the browser only announces them.
+  // The backend's own installation owns updates; the browser announces them and may start one.
   prepareUpdate: async (): Promise<UpdateInfo> => {
     const notice = await rpc("get_update_notice");
     return {
-      enabled: false,
+      enabled: notice.canInstall,
       systemManaged: true,
       packageManagerChannel: notice.installation === "linuxRepo" || notice.installation === "desktopLinuxRepo",
       packageUrl: notice.packageUrl,
@@ -78,7 +78,7 @@ const platform: UiPlatform = {
       downloadUrl: notice.downloadUrl,
     };
   },
-  restartToUpdate: async () => undefined,
+  restartToUpdate: installUpdate,
   getCliRegistration: unavailable,
   takeSupervisionNotice: async () => null,
   setCliRegistration: unavailable,
@@ -152,6 +152,43 @@ function reloadIfUpgraded({ version }: WebBootstrap): boolean {
   // NSH runs the app in a hidden frame of the page.
   window.parent.location.reload();
   return true;
+}
+
+/** How long an update may keep the service away: the installer's download is retried within this. */
+const UPDATE_DEADLINE = 10 * 60_000;
+
+/**
+ * Has the service install the offered release. It answers only when it keeps
+ * running, with the reason. Otherwise the updater stopped it, and the version
+ * that comes back tells whether the update was installed.
+ */
+async function installUpdate(): Promise<void> {
+  const { backendInstance } = await rpc("get_state");
+  try {
+    await rpc("install_update");
+    return;
+  } catch (error) {
+    // `fetch` rejects with a TypeError when the connection is lost.
+    if (!(error instanceof TypeError)) throw error;
+  }
+  const deadline = Date.now() + UPDATE_DEADLINE;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => window.setTimeout(resolve, 2_000));
+    try {
+      const bootstrap = await request<WebBootstrap>("/api/bootstrap");
+      if (bootstrap.version !== appInfo().version) {
+        if (reloadIfUpgraded(bootstrap)) return;
+        throw new AuthoredError(`Version ${bootstrap.version} is installed. Reload this page to use it.`);
+      }
+      // The same instance means only this page's connection was lost.
+      if ((await rpc("get_state")).backendInstance !== backendInstance) {
+        throw new AuthoredError("The update was not installed; the previous version is running again. Run `pap update` on the host to see why.");
+      }
+    } catch (error) {
+      if (error instanceof AuthoredError) throw error;
+    }
+  }
+  throw new AuthoredError("The update did not finish. Run `pap status` and `pap update` on the host.");
 }
 
 async function signIn(password: string): Promise<void> {

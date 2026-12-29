@@ -53,6 +53,7 @@ macro_rules! renderer_methods {
                 save_notification_settings => SaveNotificationSettings,
                 reset_settings => ResetSettings,
                 get_update_notice => GetUpdateNotice,
+                install_update => InstallUpdate,
             }
         }
     };

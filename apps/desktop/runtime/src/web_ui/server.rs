@@ -1303,6 +1303,11 @@ mod tests {
         .await;
         assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
         assert_eq!(json_body(invalid).await["error"]["code"], "invalid_request");
+        // The page starts an update but never chooses what is installed.
+        for choice in ["version", "url", "channel", "path"] {
+            let invalid = call("install_update", json!({ choice: "0.1.0" })).await;
+            assert_eq!(invalid.status(), StatusCode::BAD_REQUEST, "{choice}");
+        }
         let invalid = call("activate_profile", json!({ "profile_id": "p" })).await;
         assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
         assert_eq!(json_body(invalid).await["error"]["code"], "invalid_request");
