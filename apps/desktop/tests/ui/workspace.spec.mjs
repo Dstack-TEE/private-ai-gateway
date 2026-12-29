@@ -1010,9 +1010,10 @@ test("the web UI installs only an update its service offers to install", async (
   const install = page.getByRole("button", { name: "Install Update", exact: true }).last();
   const confirm = page.getByRole("alertdialog").getByRole("button", { name: "Install Update", exact: true });
   const progress = page.getByText("Restarting to update…", { exact: true });
+  // A double click sends one request; `requests` counts them below.
   const start = async () => {
     await install.click();
-    await confirm.click();
+    await confirm.dblclick();
   };
 
   await page.goto("https://pap.test/settings");
