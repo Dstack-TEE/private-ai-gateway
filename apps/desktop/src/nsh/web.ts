@@ -236,7 +236,16 @@ function subscribe<E extends UiEvent>(event: E, listener: (payload: UiEventPaylo
 function readEvents(): EventSource {
   const source = new EventSource("/api/events");
   let revision = 0;
-  let dropped = false;
+  let drops = 0;
+  // After an upgrade the page must not stay on the new backend because one read failed.
+  const checkBuild = async (drop: number): Promise<void> => {
+    if (events !== source || drop !== drops) return;
+    try {
+      reloadIfUpgraded(await request<WebBootstrap>("/api/bootstrap"));
+    } catch {
+      window.setTimeout(() => void checkBuild(drop), 5_000);
+    }
+  };
   source.addEventListener("message", (message) => {
     if (events !== source) return;
     let decoded: unknown;
@@ -254,7 +263,7 @@ function readEvents(): EventSource {
   // again, so a backend that stopped doesn't keep showing its last state.
   source.addEventListener("error", () => {
     if (events !== source) return;
-    dropped = true;
+    drops++;
     const started = ++revision;
     const publish = (state: AppState) => {
       if (events === source && started === revision) publishState(state);
@@ -263,10 +272,7 @@ function readEvents(): EventSource {
     if (source.readyState === EventSource.CLOSED) window.setTimeout(() => void resumeEvents(source), 1_000);
   });
   source.addEventListener("open", () => {
-    if (events !== source || !dropped) return;
-    dropped = false;
-    // A failed read drops the stream too, or ends the session.
-    request<WebBootstrap>("/api/bootstrap").then(reloadIfUpgraded, () => undefined);
+    if (drops) void checkBuild(drops);
   });
   return source;
 }

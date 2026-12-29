@@ -2273,7 +2273,7 @@ fn web_sessions_outlast_a_shutdown_but_not_a_moved_or_closed_listener() {
         )
         .unwrap();
         executor.block_on(runtime.apply_settings_files());
-        let token = runtime.web_ui.auth().sign_in(PASSWORD, None).unwrap();
+        let token = runtime.web_ui.auth().sign_in_now(PASSWORD).unwrap();
         executor
             .block_on(runtime.shutdown(
                 desktop_core::protocol::ShutdownMode::UpdateRestart,

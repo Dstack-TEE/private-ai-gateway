@@ -39,6 +39,8 @@ struct State {
     password: Option<Secret>,
     /// Least recently used first.
     sessions: Vec<Verifier>,
+    /// How often [`Auth::revoke_all`] ran.
+    revocations: u64,
 }
 
 impl Auth {
@@ -54,18 +56,37 @@ impl Auth {
     pub fn restore(&self, secret: Option<Secret>) {
         // A damaged file is reported at startup and leaves no sessions.
         let saved = self.saved.read().unwrap_or_default().web_ui_sessions;
-        let sessions: Vec<_> = saved.iter().filter_map(|saved| decode(saved)).collect();
-        let excess = sessions.len().saturating_sub(MAX_SESSIONS);
+        // Once each, by last use: signing out removes a single entry.
+        let mut sessions = Vec::new();
+        for session in saved.iter().rev().filter_map(|saved| decode(saved)) {
+            if sessions.len() < MAX_SESSIONS && !sessions.contains(&session) {
+                sessions.push(session);
+            }
+        }
+        sessions.reverse();
         if let Ok(mut state) = self.state.lock() {
             state.password = secret;
-            state.sessions = sessions[excess..].to_vec();
+            state.sessions = sessions;
         }
     }
 
+    /// How often every session was revoked; a listener passes the count it
+    /// started with to [`Auth::sign_in`].
+    pub fn revocations(&self) -> u64 {
+        self.state.lock().map_or(0, |state| state.revocations)
+    }
+
     /// Checks the password and opens a session in place of `previous`, the
-    /// browser's earlier one. Checking a hash from an earlier version is slow
-    /// by design and the session is saved; run it off the async runtime.
-    pub fn sign_in(&self, password: &str, previous: Option<&str>) -> Option<String> {
+    /// browser's earlier one. Requests to a closed listener finish in the
+    /// background: with `revocations` out of date, no session opens. Checking a
+    /// hash from an earlier version is slow by design and the session is saved;
+    /// run it off the async runtime.
+    pub fn sign_in(
+        &self,
+        password: &str,
+        previous: Option<&str>,
+        revocations: u64,
+    ) -> Option<String> {
         let secret = self.state.lock().ok()?.password.clone()?;
         if !secret.verify(password) {
             return None;
@@ -74,7 +95,7 @@ impl Auth {
         {
             let mut state = self.state.lock().ok()?;
             // A password changed during verification must not open a session.
-            if state.password.as_ref() != Some(&secret) {
+            if state.revocations != revocations || state.password.as_ref() != Some(&secret) {
                 return None;
             }
             if let Some(index) = previous.and_then(|token| state.position(token)) {
@@ -87,6 +108,11 @@ impl Auth {
         }
         self.save();
         Some(token)
+    }
+
+    #[cfg(test)]
+    pub fn sign_in_now(&self, password: &str) -> Option<String> {
+        self.sign_in(password, None, self.revocations())
     }
 
     pub fn has_password(&self) -> bool {
@@ -129,9 +155,11 @@ impl Auth {
         self.save();
     }
 
-    /// Ends every session, also in the saved state; run it off the async runtime.
+    /// Ends every session, also in the saved state, and refuses sign-ins to
+    /// listeners started before; run it off the async runtime.
     pub fn revoke_all(&self) {
         if let Ok(mut state) = self.state.lock() {
+            state.revocations += 1;
             state.sessions.clear();
         }
         self.save();
@@ -221,11 +249,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let auth = Auth::new(Arc::new(LocalState::open(dir.path())));
         assert!(!auth.has_password());
-        assert_eq!(auth.sign_in(PASSWORD, None), None);
+        assert_eq!(auth.sign_in_now(PASSWORD), None);
         auth.set_password(chosen(PASSWORD));
         assert!(auth.has_password());
-        assert_eq!(auth.sign_in("wrong horse battery", None), None);
-        let token = auth.sign_in(PASSWORD, None).expect("password");
+        assert_eq!(auth.sign_in_now("wrong horse battery"), None);
+        let token = auth.sign_in_now(PASSWORD).expect("password");
         assert!(auth.authorize(&token));
         assert!(!auth.authorize("guess"));
     }
@@ -236,8 +264,8 @@ mod tests {
         let hash = || Some(Secret::Hash(super::super::password::LEGACY_HASH.into()));
         let auth = Auth::new(Arc::new(LocalState::open(dir.path())));
         auth.set_password(hash());
-        assert_eq!(auth.sign_in("wrong horse battery", None), None);
-        let token = auth.sign_in(PASSWORD, None).unwrap();
+        assert_eq!(auth.sign_in_now("wrong horse battery"), None);
+        let token = auth.sign_in_now(PASSWORD).unwrap();
         let restarted = Auth::new(Arc::new(LocalState::open(dir.path())));
         restarted.restore(hash());
         assert!(restarted.authorize(&token));
@@ -246,9 +274,7 @@ mod tests {
     #[test]
     fn sessions_survive_a_restart_without_saving_the_token_or_password() {
         let dir = tempfile::tempdir().unwrap();
-        let token = started(dir.path(), PASSWORD)
-            .sign_in(PASSWORD, None)
-            .unwrap();
+        let token = started(dir.path(), PASSWORD).sign_in_now(PASSWORD).unwrap();
         let saved = std::fs::read_to_string(dir.path().join(LOCAL_STATE_FILE)).unwrap();
         assert!(!saved.contains(&token) && !saved.contains(PASSWORD));
         let restarted = started(dir.path(), PASSWORD);
@@ -262,9 +288,7 @@ mod tests {
     #[test]
     fn a_password_changed_while_stopped_ends_saved_sessions() {
         let dir = tempfile::tempdir().unwrap();
-        let token = started(dir.path(), PASSWORD)
-            .sign_in(PASSWORD, None)
-            .unwrap();
+        let token = started(dir.path(), PASSWORD).sign_in_now(PASSWORD).unwrap();
         assert!(!started(dir.path(), "another long passphrase").authorize(&token));
     }
 
@@ -272,14 +296,14 @@ mod tests {
     fn changing_or_clearing_the_password_ends_every_session() {
         let dir = tempfile::tempdir().unwrap();
         let auth = started(dir.path(), PASSWORD);
-        let first = auth.sign_in(PASSWORD, None).unwrap();
+        let first = auth.sign_in_now(PASSWORD).unwrap();
         auth.set_password(chosen("another long passphrase"));
         assert!(!auth.authorize(&first));
-        assert_eq!(auth.sign_in(PASSWORD, None), None);
-        let second = auth.sign_in("another long passphrase", None).unwrap();
+        assert_eq!(auth.sign_in_now(PASSWORD), None);
+        let second = auth.sign_in_now("another long passphrase").unwrap();
         auth.set_password(None);
         assert!(!auth.authorize(&second));
-        assert_eq!(auth.sign_in("another long passphrase", None), None);
+        assert_eq!(auth.sign_in_now("another long passphrase"), None);
         // Not even the earlier password brings them back.
         assert!(!started(dir.path(), PASSWORD).authorize(&first));
         assert!(!started(dir.path(), "another long passphrase").authorize(&second));
@@ -289,7 +313,7 @@ mod tests {
     fn the_least_recently_used_session_makes_room_also_after_a_restart() {
         let dir = tempfile::tempdir().unwrap();
         let auth = started(dir.path(), PASSWORD);
-        let open = |auth: &Auth| auth.sign_in(PASSWORD, None).unwrap();
+        let open = |auth: &Auth| auth.sign_in_now(PASSWORD).unwrap();
         let kept = open(&auth);
         let dropped = open(&auth);
         let next = open(&auth);
@@ -331,8 +355,8 @@ mod tests {
     fn signing_out_and_revoking_outlast_a_restart() {
         let dir = tempfile::tempdir().unwrap();
         let auth = started(dir.path(), PASSWORD);
-        let first = auth.sign_in(PASSWORD, None).unwrap();
-        let second = auth.sign_in(PASSWORD, None).unwrap();
+        let first = auth.sign_in_now(PASSWORD).unwrap();
+        let second = auth.sign_in_now(PASSWORD).unwrap();
         auth.revoke(&first);
         auth.revoke("unknown");
         for auth in [&auth, &started(dir.path(), PASSWORD)] {
@@ -346,12 +370,32 @@ mod tests {
     }
 
     #[test]
+    fn signing_out_ends_a_session_saved_more_than_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = started(dir.path(), PASSWORD);
+        let older = auth.sign_in_now(PASSWORD).unwrap();
+        let newer = auth.sign_in_now(PASSWORD).unwrap();
+        LocalState::open(dir.path())
+            .update(|saved| {
+                saved.web_ui_sessions.push(saved.web_ui_sessions[0].clone());
+                Ok::<_, String>(())
+            })
+            .unwrap();
+        let auth = started(dir.path(), PASSWORD);
+        auth.revoke(&older);
+        for auth in [&auth, &started(dir.path(), PASSWORD)] {
+            assert!(!auth.authorize(&older));
+            assert!(auth.authorize(&newer));
+        }
+    }
+
+    #[test]
     fn a_damaged_file_is_left_alone_and_sign_in_still_works() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(LOCAL_STATE_FILE);
         std::fs::write(&path, "{ damaged").unwrap();
         let auth = started(dir.path(), PASSWORD);
-        let token = auth.sign_in(PASSWORD, None).unwrap();
+        let token = auth.sign_in_now(PASSWORD).unwrap();
         assert!(auth.authorize(&token));
         auth.revoke(&token);
         assert!(!auth.authorize(&token));

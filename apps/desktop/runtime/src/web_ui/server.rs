@@ -54,6 +54,8 @@ static VERIFICATIONS: Semaphore = Semaphore::const_new(CONCURRENT_VERIFICATIONS)
 /// How the web UI listener admits browsers.
 pub(crate) struct Gate {
     auth: Arc<Auth>,
+    /// [`Auth::revocations`] when the listener started.
+    revocations: u64,
     throttle: Arc<Throttle>,
     /// Accepted `Host` values; see [`allowed_hosts`].
     hosts: Vec<String>,
@@ -84,6 +86,7 @@ pub(super) fn start(
         states: runtime.subscribe(),
         shutdown: shutdown.clone(),
         listener: api::Listener::Web(Arc::new(Gate {
+            revocations: auth.revocations(),
             auth,
             throttle,
             hosts: allowed_hosts(listen),
@@ -387,12 +390,13 @@ async fn session(
     let Ok(request) = serde_json::from_slice::<SessionRequest>(&body) else {
         return api::error(protocol::Error::invalid_request());
     };
-    let auth = gate.auth.clone();
+    let (auth, revocations) = (gate.auth.clone(), gate.revocations);
     // A browser signing in again replaces its previous session.
     let previous = session_token(&jar, &gate.cookie).map(str::to_string);
-    let Some(token) = verify(move || auth.sign_in(&request.password, previous.as_deref()))
-        .await
-        .flatten()
+    let Some(token) =
+        verify(move || auth.sign_in(&request.password, previous.as_deref(), revocations))
+            .await
+            .flatten()
     else {
         return status(ErrorCode::Unauthorized, SIGN_IN_FAILED);
     };
@@ -526,12 +530,12 @@ mod tests {
         auth: Arc<Auth>,
         shutdown: CancellationToken,
         _states: watch::Sender<AppState>,
-        _directory: tempfile::TempDir,
+        directory: tempfile::TempDir,
     }
 
     impl Fixture {
         fn open_session(&self) -> String {
-            self.auth.sign_in(PASSWORD, None).unwrap()
+            self.auth.sign_in_now(PASSWORD).unwrap()
         }
     }
 
@@ -559,6 +563,7 @@ mod tests {
             shutdown: shutdown.clone(),
             listener: api::Listener::Web(Arc::new(Gate {
                 auth: auth.clone(),
+                revocations: auth.revocations(),
                 throttle: Arc::default(),
                 hosts: allowed_hosts(&listen),
                 cookie: cookie_name(3210),
@@ -573,7 +578,7 @@ mod tests {
             auth,
             shutdown,
             _states: states,
-            _directory: directory,
+            directory,
         }
     }
 
@@ -785,6 +790,35 @@ mod tests {
         assert_eq!(again.status(), StatusCode::NO_CONTENT);
         assert!(!fixture.auth.authorize(&token));
         assert!(fixture.auth.authorize(&set_cookie(&again).unwrap()));
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_still_draining_when_sessions_are_revoked_opens_none() {
+        let fixture = fixture();
+        let (admitted, reading) = tokio::sync::oneshot::channel();
+        let (finish, finished) = tokio::sync::oneshot::channel::<()>();
+        let body = Body::from_stream(async_stream::stream! {
+            // The request has passed the gate and its body is being read.
+            admitted.send(()).unwrap();
+            finished.await.unwrap();
+            yield Ok::<_, std::convert::Infallible>(json!({ "password": PASSWORD }).to_string());
+        });
+        let pending = tokio::spawn(
+            fixture.router.clone().oneshot(
+                request(HttpMethod::POST, "/api/session")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(body)
+                    .unwrap(),
+            ),
+        );
+        reading.await.unwrap();
+        fixture.auth.revoke_all();
+        finish.send(()).unwrap();
+        let response = pending.await.unwrap().unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(set_cookie(&response), None);
+        let saved = LocalState::open(fixture.directory.path()).read().unwrap();
+        assert!(saved.web_ui_sessions.is_empty());
     }
 
     #[tokio::test]

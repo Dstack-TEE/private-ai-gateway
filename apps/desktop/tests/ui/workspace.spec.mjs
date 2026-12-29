@@ -1,9 +1,10 @@
+import { createServer } from "node:http";
 import { resolve, sep } from "node:path";
 import { expect, test } from "@playwright/test";
 import { LOADING_STATE, STATE_EVENT, UNAVAILABLE_STATE } from "../../src/shared/contracts.generated.ts";
 import app from "../../nsh.json" with { type: "json" };
 
-async function serveApp(page, overrides = {}) {
+async function serveApp(page, overrides = {}, origin = "https://pap.test") {
   const site = resolve(import.meta.dirname, "../../runtime/web-dist");
   const state = {
     ...LOADING_STATE, backendConnected: true,
@@ -11,7 +12,7 @@ async function serveApp(page, overrides = {}) {
       action: { ...LOADING_STATE.protection.action, enabled: true } },
     ...overrides,
   };
-  await page.route("https://pap.test/**", async (route) => {
+  await page.route(origin + "/**", async (route) => {
     const { pathname } = new URL(route.request().url());
     if (pathname === "/api/bootstrap") return route.fulfill({ json: { version: app.version } });
     if (pathname === "/api/events") return route.fulfill({ contentType: "text/event-stream", body: "retry: 60000\n\n" });
@@ -232,6 +233,40 @@ test("a page open across an upgrade reloads once, and not after a restart of the
   expect(documents).toBe(2);
   await expect(page).toHaveURL("https://pap.test/settings");
   await expect(page).toHaveTitle("Settings · Private AI Proxy");
+});
+
+test("a failed version check is retried while the reconnected stream stays open", async ({ page }) => {
+  const streams = [];
+  // A routed answer always ends, so the open streams come from a real server.
+  const server = createServer((_, response) => {
+    response.writeHead(200, { "Content-Type": "text/event-stream" });
+    response.write("retry: 50\n\n");
+    streams.push(response);
+  });
+  await new Promise((listening) => server.listen(0, "127.0.0.1", listening));
+  try {
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    await serveApp(page, {}, origin);
+    let documents = 0;
+    page.on("request", (request) => {
+      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents++;
+    });
+    await page.route("**/api/events", (route) => route.continue());
+    await page.goto(origin + "/");
+    await expect(page.getByRole("region", { name: "Protection status" })).toBeVisible();
+    await expect.poll(() => streams.length).toBe(1);
+    let checks = 0;
+    await page.route("**/api/bootstrap", (route) =>
+      ++checks === 1 ? route.abort() : route.fulfill({ json: { version: "999.0.0" } }));
+    streams[0].end();
+    await expect.poll(() => checks).toBe(1);
+    expect(streams.length).toBe(2);
+    expect(documents).toBe(1);
+    await expect.poll(() => documents, { timeout: 10_000 }).toBe(2);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
 });
 
 test("signing in on a page left open across an upgrade reloads it", async ({ page }) => {
