@@ -100,14 +100,15 @@ export interface TranscriptOptions {
   /**
    * `measurements.json` objects of the reviewed releases this verifier accepts.
    * The compose hash, boot measurements, OS image, VM shape, app ID, KMS CA key,
-   * and TLS keys must all match one release. When set with `acceptedComposeHashes`, both must accept the report.
+   * and TLS keys must all match one release. When set with `acceptedComposeHashes`,
+   * both must accept the report.
    */
   acceptedReleases?: readonly GatewayMeasurements[];
   /**
    * Reviewed RTMR3-bound compose hashes accepted by this verifier (§1.3).
    * An empty or omitted list verifies and reports the measurement without
-   * claiming that the release was reviewed. This does not check boot
-   * measurements; prefer `acceptedReleases`.
+   * claiming that the release was reviewed. This does not prove which OS image
+   * runs, so use `acceptedReleases` to rely on the result.
    */
   acceptedComposeHashes?: readonly string[];
 }
@@ -187,7 +188,7 @@ function warnComposeOnly(): void {
   if (warnedComposeOnly) return;
   warnedComposeOnly = true;
   console.warn(
-    '@phala/aci-verifier: acceptedComposeHashes does not check boot measurements; pass acceptedReleases with the release measurements.json to also check them.',
+    '@phala/aci-verifier: acceptedComposeHashes alone does not prove which OS image runs. To rely on the result, pass acceptedReleases with the measurements.json of the releases you reviewed.',
   );
 }
 
@@ -320,8 +321,10 @@ export async function reportTranscript(
   if (!declared) {
     lines.push(line(ID_TITLES, 'id-4', 'fail', 'the report declares no source provenance (§4.1)'));
   } else if (!publishesCompose) {
+    // A release policy cannot be met without the evidence it is checked against.
+    const pinned = options.acceptedReleases !== undefined || !!options.acceptedComposeHashes?.length;
     lines.push(
-      options.online
+      options.online || pinned
         ? line(
             ID_TITLES,
             'id-4',
@@ -383,7 +386,7 @@ export async function reportTranscript(
             section: '9.1(4)',
             title: 'boot measurements match an accepted release',
             status: 'skip',
-            detail: 'MRTD, RTMR0-2, OS image, VM shape, app ID, KMS CA, and TLS keys were not compared; pass acceptedReleases to check them',
+            detail: 'MRTD, RTMR0-2, OS image, VM shape, app ID, KMS CA, and TLS keys were not compared, so this does not prove which OS image runs; use acceptedReleases to rely on the result',
             reason: 'boot measurements not checked',
           },
         );

@@ -165,6 +165,22 @@ test('release: a compose-only pin still passes and says what it did not check', 
   assert.equal(warn.mock.callCount(), 1);
 });
 
+test('release: a policy without the evidence it needs fails offline too', async (t) => {
+  const report = structuredClone(recorded.report);
+  delete (report.attestation.evidence as Record<string, unknown>).app_compose;
+  for (const policy of [
+    { acceptedReleases: [published] },
+    { acceptedComposeHashes: [published.app.compose_hash] },
+  ]) {
+    const { transcript, id4 } = await verify(t, policy, report);
+    assert.equal(id4?.status, 'fail');
+    assert.equal(transcript.verdict.verified, false);
+    t.mock.restoreAll();
+  }
+  // Without a policy, an offline audit keeps the skip.
+  assert.equal((await verify(t, {}, report)).id4?.status, 'skip');
+});
+
 test('release: a compose pin and a release must both accept the report', async (t) => {
   const { id4 } = await verify(t, { acceptedReleases: [published], acceptedComposeHashes: ['11'.repeat(32)] });
   assert.equal(id4?.status, 'fail');

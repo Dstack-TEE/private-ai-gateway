@@ -111,7 +111,8 @@ export function validateAcceptedReleases(releases: readonly GatewayMeasurements[
  * image hash from the RTMR3-bound `os-image-hash` event, so they are authentic
  * once the quote is verified and the event log replays to its RTMR3. The image
  * name, vCPU count, and memory size come from `vm_config`, which the host states:
- * they are consistency checks, and the image hash and RTMR0 are the proof.
+ * they are consistency checks. MRTD and RTMR0-2 matching the release prove which
+ * image runs, and RTMR0 covers the VM shape.
  */
 function osMeasurements(quoteHex: string, vmConfig: unknown, events: DstackEvent[]): GatewayOsMeasurements {
   const quote = fromHex(quoteHex);

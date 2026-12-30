@@ -32,9 +32,10 @@ evidence) exactly as observed.
   `verifyComposeMeasurement` are the individual checks.
 - **Reviewed releases (§1.3):** pass `acceptedReleases` to accept only gateways
   whose compose hash, boot measurements, OS image, VM shape, app ID, KMS CA key,
-  and TLS keys all match one reviewed release. `acceptedComposeHashes` pins the compose hash alone. Without
-  either, the measurement is verified and reported, but the verifier does not
-  claim that the release was reviewed. See [Pin a release](#pin-a-release).
+  and TLS keys all match one reviewed release. `acceptedComposeHashes` pins the
+  compose hash alone and does not prove which OS image runs. Without either, the
+  measurement is verified and reported, but the verifier does not claim that the
+  release was reviewed. See [Pin a release](#pin-a-release).
 - **Report binding (§9.1 checks 2–3):** `verifyReportBinding(report, nonce)`
   recomputes the keyset digest over the served `workload_keyset` object's
   JCS form, rebuilds the attestation statement for the nonce you
@@ -106,10 +107,12 @@ Verification failures return `{ ok: false, checks }`; malformed input throws.
 > Types Wrong, and publishes it with npm provenance from a `clients-v<version>`
 > GitHub Release.
 
-Without `acceptedReleases`, this package does not check which dstack OS image the
-gateway runs, including whether it is a production or development image. The
-deprecated `requireProductionOs` option remains accepted for compatibility and is
-ignored.
+Without `acceptedReleases`, this package does not check whether the gateway runs a
+production or development dstack OS image. A development image permits operator
+access to the gateway. Users who need assurance about the OS image should pass
+[`acceptedReleases`](#pin-a-release), or verify the quote, event log, and VM
+configuration with an independent dstack verifier. The deprecated
+`requireProductionOs` option remains accepted for compatibility and is ignored.
 
 ## Usage
 
@@ -147,10 +150,14 @@ Check id-4 then passes only if one listed release matches on all of these:
 | `app.compose_hash` | `sha256(app_compose)` and the `compose-hash` event in RTMR3 |
 | `os.mrtd`, `os.rtmr0`, `os.rtmr1`, `os.rtmr2` | The registers in the hardware quote |
 | `os.image_hash` | The `os-image-hash` event in RTMR3 and `vm_config` |
-| `os.image`, `os.vcpus`, `os.memory_bytes` | `vm_config`, as a consistency check: the image hash and RTMR0 are the proof |
+| `os.image`, `os.vcpus`, `os.memory_bytes` | `vm_config`, as a consistency check |
 | `app.app_id` | The `app-id` event in RTMR3 |
 | `kms.ca_public_key` (`kms.root_key` in v1) | `id` in the `key-provider` event in RTMR3, whose `name` must be `kms` |
 | `tls` | The attested keyset: every listed hostname must have exactly the listed key |
+
+MRTD and RTMR0-2 matching the release prove which OS image runs, not the
+`os.image` name. RTMR0 also covers the vCPU count and memory size. Hostnames the
+release does not list rely on the attested keyset alone.
 
 `kms.k256_public_key` is not compared. No measured event carries it, and the
 signature chain it is recovered from is not bound to the quote. The other `app`
@@ -166,8 +173,9 @@ releases are published at rollout without notice, so a client that pins Rapid
 releases fails until you add the new one.
 
 **Migrate from `acceptedComposeHashes`.** Compose-only pins keep working, but do
-not check boot measurements. The transcript reports this as a skipped `id-4-note`
-line, the verdict line names it, and the package logs one warning per process.
+not prove which OS image runs, so use `acceptedReleases` to rely on the result.
+The transcript reports this as a skipped `id-4-note` line, the verdict line names
+it, and the package logs one warning per process.
 Replace the hashes with the matching releases. If you set both, both must accept
 the report.
 

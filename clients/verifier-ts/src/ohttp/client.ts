@@ -56,13 +56,14 @@ export interface OhttpFetchOptions {
   /**
    * `measurements.json` objects of the reviewed releases this client accepts.
    * The compose hash, boot measurements, OS image, VM shape, app ID, KMS CA key,
-   * and TLS keys must all match one release. When set with `acceptedComposeHashes`, both must accept the report.
+   * and TLS keys must all match one release. When set with `acceptedComposeHashes`,
+   * both must accept the report.
    */
   acceptedReleases?: readonly GatewayMeasurements[];
   /**
    * Reviewed RTMR3-bound compose hashes of the gateway releases you accept.
-   * This does not check boot measurements; prefer `acceptedReleases`. One of
-   * the two is required to confirm a key.
+   * This does not prove which OS image runs, so use `acceptedReleases` to rely
+   * on the result. One of the two is required to confirm a key.
    */
   acceptedComposeHashes?: readonly string[];
   relay?: OhttpRelayOptions;
