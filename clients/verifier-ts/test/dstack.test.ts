@@ -1,15 +1,10 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
-import { createServer } from 'node:http';
 import { test } from 'node:test';
-import {
-  reportTranscript,
-  verifyComposeMeasurement,
-  type AttestationReport,
-} from '../src/index.js';
+import { reportTranscript, verifyComposeMeasurement } from '../src/index.js';
 import { REPORT } from './fixtures.js';
+import { replayCollateral, type RecordedAttestation } from './recorded-attestation.js';
 
 interface Evidence {
   quote: string;
@@ -20,17 +15,6 @@ interface Event {
   imr: number;
   event: string;
   event_payload: string;
-}
-interface RecordedAttestation {
-  nonce: string;
-  captured_at: string;
-  report: AttestationReport;
-  pccs_responses: {
-    url: string;
-    status: number;
-    headers: Record<string, string>;
-    body_base64: string;
-  }[];
 }
 const fixture = JSON.parse(
   readFileSync(new URL('../../test/fixtures/dstack_event_vectors.json', import.meta.url), 'utf8'),
@@ -69,38 +53,7 @@ test('vendor-valid recorded quote rejects forged compose payload without changin
     return;
   }
   const recorded = JSON.parse(readFileSync(path, 'utf8')) as RecordedAttestation;
-  // Verify real quote signatures, vendor roots and report_data offline using
-  // the recorded collateral and its capture time.
-  const now = Math.floor(Date.parse(recorded.captured_at) / 1000);
-  t.mock.method(Date, 'now', () => now * 1000);
-  const responses = new Map(
-    recorded.pccs_responses.map((response) => {
-      const url = new URL(response.url);
-      return [url.pathname + url.search, response];
-    }),
-  );
-  const server = createServer((request, response) => {
-    const saved = responses.get(request.url ?? '');
-    if (!saved) {
-      response.writeHead(404).end();
-      return;
-    }
-    response.writeHead(saved.status, saved.headers);
-    response.end(Buffer.from(saved.body_base64, 'base64'));
-  });
-  t.after(
-    () =>
-      new Promise<void>((resolve, reject) => {
-        server.close((error) => (error ? reject(error) : resolve()));
-        server.closeAllConnections();
-      }),
-  );
-  const listening = once(server, 'listening');
-  server.listen(0, '127.0.0.1');
-  await listening;
-  const address = server.address();
-  assert.ok(address && typeof address === 'object');
-  const options = { now, pccsUrl: `http://127.0.0.1:${address.port}` };
+  const options = await replayCollateral(t, recorded);
   const original = await reportTranscript(recorded.report, recorded.nonce, options);
   for (const id of ['id-1', 'id-2', 'id-3', 'id-4']) {
     assert.equal(

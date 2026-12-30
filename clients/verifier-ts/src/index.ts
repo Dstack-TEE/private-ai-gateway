@@ -44,6 +44,9 @@ export {
 export { verifyReportBinding, verifyComposeMeasurement, verifyQuote } from './report.js';
 export type { ReportBindingOptions } from './report.js';
 
+// Release measurements accepted by policy (check 4)
+export type { GatewayMeasurements, GatewayOsMeasurements } from './release.js';
+
 // High-level transcript + one-call service verification
 export {
   verifyService,

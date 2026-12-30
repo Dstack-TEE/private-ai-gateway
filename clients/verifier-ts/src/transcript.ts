@@ -20,6 +20,7 @@ import { AciError } from './errors.js';
 import { E2EE_V2_1_X25519 } from './e2ee.js';
 import { OHTTP_KEY_ALGO } from './ohttp/algo.js';
 import { DEFAULT_ARTIFACT_TIMEOUT_MS, readAciJson, timedFetch } from './attestation-http.js';
+import { matchRelease, validateAcceptedReleases, type GatewayMeasurements } from './release.js';
 import type {
   AttestationReport,
   ReceiptEnvelope,
@@ -93,13 +94,20 @@ export interface TranscriptOptions {
    * that cannot observe TLS, such as one behind a relay: v2.1
    * (`{ e2ee: E2EE_V2_1_X25519 }`, holds only for requests sent through
    * `createE2eeFetch`) or OHTTP (`{ e2ee: OHTTP_KEY_ALGO, publicKey }`). An
-   * E2EE binding needs `acceptedComposeHashes`.
+   * E2EE binding needs `acceptedReleases` or `acceptedComposeHashes`.
    */
   channel?: ChannelBinding;
   /**
+   * `measurements.json` objects of the reviewed releases this verifier accepts.
+   * The compose hash, MRTD, RTMR0-2, OS image, and VM shape must all match one
+   * release. When set with `acceptedComposeHashes`, both must accept the report.
+   */
+  acceptedReleases?: readonly GatewayMeasurements[];
+  /**
    * Reviewed RTMR3-bound compose hashes accepted by this verifier (§1.3).
    * An empty or omitted list verifies and reports the measurement without
-   * claiming that the release was reviewed.
+   * claiming that the release was reviewed. This does not check boot
+   * measurements; prefer `acceptedReleases`.
    */
   acceptedComposeHashes?: readonly string[];
 }
@@ -172,6 +180,17 @@ function randomNonceHex(): string {
   return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
 }
 
+let warnedComposeOnly = false;
+
+/** Tell existing compose-hash users, once per process, that the check is partial. */
+function warnComposeOnly(): void {
+  if (warnedComposeOnly) return;
+  warnedComposeOnly = true;
+  console.warn(
+    '@phala/aci-verifier: acceptedComposeHashes does not check boot measurements; pass acceptedReleases with the release measurements.json to also check them.',
+  );
+}
+
 export interface VerifyServiceOptions extends TranscriptOptions {
   /** Nonce to send; a fresh 32-byte random hex value by default. */
   nonce?: string;
@@ -186,6 +205,7 @@ export interface VerifyServiceOptions extends TranscriptOptions {
  * transcript — one call for any web or node project. Verifies the quote (id-1,
  * via @phala/dcap-qvl and the default Phala PCCS), the binding chain (id-2/id-3),
  * and the compose measurement (id-4) when the service publishes `app_compose`.
+ * With `acceptedReleases`, id-4 also checks the boot measurements.
  * Custody (id-5) is skipped. Set `channel` to check the TLS or E2EE binding (id-6).
  */
 export async function verifyService(
@@ -211,6 +231,9 @@ export async function verifyService(
     ...(options.now !== undefined ? { now: options.now } : {}),
     ...(options.pccsUrl !== undefined ? { pccsUrl: options.pccsUrl } : {}),
     ...(options.channel !== undefined ? { channel: options.channel } : {}),
+    ...(options.acceptedReleases !== undefined
+      ? { acceptedReleases: options.acceptedReleases }
+      : {}),
     ...(options.acceptedComposeHashes !== undefined
       ? { acceptedComposeHashes: options.acceptedComposeHashes }
       : {}),
@@ -220,13 +243,16 @@ export async function verifyService(
 
 /**
  * Run the §9.1 checks against a fetched report and render the transcript.
- * `nonce` must be the value this client sent with the request.
+ * `nonce` must be the value this client sent with the request. Throws
+ * {@link AciFormatError} when `acceptedReleases` is empty or malformed.
  */
 export async function reportTranscript(
   report: AttestationReport,
   nonce: string | null,
   options: TranscriptOptions = {},
 ): Promise<ReportTranscript> {
+  if (options.acceptedReleases !== undefined) validateAcceptedReleases(options.acceptedReleases);
+  else if (options.acceptedComposeHashes?.length) warnComposeOnly();
   const verification = await verifyReportBinding(report, nonce, {
     ...(options.now !== undefined ? { now: options.now } : {}),
   });
@@ -329,6 +355,18 @@ export async function reportTranscript(
             `measured compose-hash=${composeHash} is not in the accepted list`,
           ),
         );
+      } else if (options.acceptedReleases !== undefined && composeHash !== undefined) {
+        const match = matchRelease(report, composeHash, options.acceptedReleases);
+        lines.push(
+          'release' in match
+            ? line(
+                ID_TITLES,
+                'id-4',
+                'pass',
+                `compose-hash=${composeHash} and boot measurements match ${match.release}`,
+              )
+            : line(ID_TITLES, 'id-4', 'fail', match.mismatch),
+        );
       } else {
         lines.push(
           line(
@@ -339,6 +377,14 @@ export async function reportTranscript(
               ? `compose-hash=${composeHash} measured into RTMR3 and accepted by policy`
               : `compose-hash=${composeHash} measured into RTMR3 (not pinned by policy)`,
           ),
+          {
+            id: 'id-4-note',
+            section: '9.1(4)',
+            title: 'boot measurements match an accepted release',
+            status: 'skip',
+            detail: 'MRTD, RTMR0-2, OS image, and VM shape were not compared; pass acceptedReleases to check them',
+            reason: 'boot measurements not checked',
+          },
         );
       }
     } catch (e) {
@@ -405,12 +451,12 @@ function channelLine(
       if (channel.e2ee !== E2EE_V2_1_X25519 && channel.e2ee !== OHTTP_KEY_ALGO) {
         return line(ID_TITLES, 'id-6', 'fail', `channel.e2ee must be ${E2EE_V2_1_X25519} or ${OHTTP_KEY_ALGO} (§1.1)`);
       }
-      if ((options.acceptedComposeHashes ?? []).length === 0) {
+      if (!options.acceptedReleases?.length && !options.acceptedComposeHashes?.length) {
         return line(
           ID_TITLES,
           'id-6',
           'fail',
-          'an E2EE binding needs acceptedComposeHashes: without a pinned release any dstack workload can present a key (§1.1)',
+          'an E2EE binding needs acceptedReleases or acceptedComposeHashes: without a pinned release any dstack workload can present a key (§1.1)',
         );
       }
       const entries = Array.isArray(keyset.e2ee_public_keys) ? keyset.e2ee_public_keys : [];

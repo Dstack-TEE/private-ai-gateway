@@ -3,8 +3,9 @@
 // and their relay token as the API key. The relay sees each inference
 // request's model, endpoint, and usage, never its content.
 //
-//   GATEWAY_URL=https://api.example.com COMPOSE_HASHES=<reviewed sha256(app_compose)>,... \
+//   GATEWAY_URL=https://api.example.com MEASUREMENTS=<reviewed measurements.json>,... \
 //   RELAY_API_KEY=... RELAY_USERS=<token>,... node ohttp-relay.mjs
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 
@@ -62,13 +63,13 @@ async function pipe(res, response, bill) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { connectAci } = await import('@phala/aci-verifier/node');
-  const { GATEWAY_URL, COMPOSE_HASHES, RELAY_API_KEY, RELAY_USERS, PORT = '8080' } = process.env;
+  const { GATEWAY_URL, MEASUREMENTS, RELAY_API_KEY, RELAY_USERS, PORT = '8080' } = process.env;
   // The status and usage the relay bills from arrive outside the seal, so it
   // verifies the gateway and pins its TLS key (§5.2). Serving constraints and
   // receipts travel inside the seal.
   const aci = await connectAci({
     baseURL: GATEWAY_URL,
-    policy: { acceptedComposeHashes: COMPOSE_HASHES.split(',') },
+    policy: { acceptedReleases: MEASUREMENTS.split(',').map((path) => JSON.parse(readFileSync(path, 'utf8'))) },
     serving: { requireVerified: false, requireReceipt: false },
   });
   const users = new Map(RELAY_USERS.split(',').map((token, i) => [token, `user-${i + 1}`]));

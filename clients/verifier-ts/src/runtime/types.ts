@@ -1,4 +1,5 @@
 import { AciError } from '../errors.js';
+import type { GatewayMeasurements } from '../release.js';
 import type { AttestationReport, ReceiptEnvelope, WorkloadKeyset } from '../types.js';
 import type { ReceiptTranscript, ReportTranscript } from '../transcript.js';
 
@@ -39,8 +40,15 @@ export interface AciPolicy {
    */
   requireProductionOs?: boolean;
   /**
-   * Reviewed RTMR3-bound compose hashes accepted by this client. Empty or
-   * omitted means hardware-bound measurement without release pinning.
+   * `measurements.json` objects of the reviewed releases this client accepts.
+   * The compose hash, MRTD, RTMR0-2, OS image, and VM shape must all match one
+   * release. When set with `acceptedComposeHashes`, both must accept the report.
+   */
+  acceptedReleases?: readonly GatewayMeasurements[];
+  /**
+   * Reviewed RTMR3-bound compose hashes accepted by this client. This does not
+   * check boot measurements; prefer `acceptedReleases`. Omitting both means
+   * hardware-bound measurement without release pinning.
    */
   acceptedComposeHashes?: readonly string[];
 }

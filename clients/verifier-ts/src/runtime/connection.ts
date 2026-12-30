@@ -6,6 +6,7 @@ import {
   timedFetch,
 } from '../attestation-http.js';
 import { AciError } from '../errors.js';
+import { validateAcceptedReleases } from '../release.js';
 
 import { jcsEqual } from '../crypto.js';
 
@@ -599,6 +600,17 @@ function validateOptions(options: ConnectAciOptions): void {
       throw new AciConnectionError('invalid_policy', `${name} must be a boolean`);
     }
   }
+  if (options.policy?.acceptedReleases !== undefined) {
+    try {
+      validateAcceptedReleases(options.policy.acceptedReleases);
+    } catch (error) {
+      throw new AciConnectionError(
+        'invalid_policy',
+        error instanceof Error ? error.message : String(error),
+        { cause: error },
+      );
+    }
+  }
   const composeHashes = options.policy?.acceptedComposeHashes;
   if (composeHashes !== undefined && (!Array.isArray(composeHashes) || composeHashes.length === 0)) {
     throw new AciConnectionError(
@@ -650,6 +662,9 @@ async function establishIdentity(
     transcript = await reportTranscript(report, nonce, {
       online: true,
       ...(options.pccsUrl === undefined ? {} : { pccsUrl: options.pccsUrl }),
+      ...(options.policy?.acceptedReleases === undefined
+        ? {}
+        : { acceptedReleases: options.policy.acceptedReleases }),
       ...(options.policy?.acceptedComposeHashes === undefined
         ? {}
         : { acceptedComposeHashes: options.policy.acceptedComposeHashes }),
