@@ -30,11 +30,12 @@ evidence) exactly as observed.
   compose measurement (check 4) when the service publishes `app_compose`.
   Returns `{ verdict, lines, verification, composeHash }`. `verifyQuote` and
   `verifyComposeMeasurement` are the individual checks.
-- **Reviewed release allowlist (§1.3):** pass `acceptedComposeHashes` to accept
-  only reviewed `sha256(app_compose)` values measured into RTMR3. Without an
-  allowlist the measurement is verified and reported, but the verifier does
-  not claim that the release was reviewed. See
-  [Release acceptance](../architecture.md#release-acceptance).
+- **Reviewed releases (§1.3):** pass `acceptedReleases` to accept only gateways
+  whose compose hash, boot measurements, OS image, VM shape, app ID, KMS CA key,
+  and TLS keys all match one reviewed release. `acceptedComposeHashes` pins the
+  compose hash alone and does not prove which OS image runs. Without either, the
+  measurement is verified and reported, but the verifier does not claim that the
+  release was reviewed. See [Pin a release](#pin-a-release).
 - **Report binding (§9.1 checks 2–3):** `verifyReportBinding(report, nonce)`
   recomputes the keyset digest over the served `workload_keyset` object's
   JCS form, rebuilds the attestation statement for the nonce you
@@ -60,7 +61,7 @@ evidence) exactly as observed.
   encrypts chat completions, completions, and embeddings under
   [E2EE v2.1](../../spec/e2ee-v2.md#10-version-21) (X25519, Web Crypto only)
   and decrypts their responses, buffered or streamed. Give it a VERIFIED
-  `verifyService` transcript with `acceptedComposeHashes` and
+  `verifyService` transcript with `acceptedReleases` and
   `channel: { e2ee: E2EE_V2_1_X25519 }` (id-2, id-4, and id-6 must pass), and
   pass it as the `fetch` of an OpenAI-compatible SDK. It refuses other POST
   endpoints and never falls back to v2, the legacy scheme, or plaintext. The
@@ -82,8 +83,9 @@ A session contains an establishing-evidence snapshot. A reused session does not 
   multi-megabyte evidence over slower links, while receipt fetches retain a
   10-second default. Set `timeoutMs` in `verifyService` or `connectAci` to
   override the per-fetch deadline when auditing large sessions.
-- **No dstack boot-measurement reconstruction.** Quote verification
-  authenticates the quote's RTMR fields, and this package replays RTMR3 only.
+- **No dstack boot-measurement reconstruction.** `acceptedReleases` compares
+  MRTD and RTMR0-2 in the quote with published values. This package does not
+  recompute those values from the OS image, and it replays RTMR3 only.
 - **No custody check.** §9.1 check 5 (the dstack KMS chain) is not
   implemented in this package; it reports a skip.
 - **No TLS observation in a browser.** A browser cannot see the server
@@ -105,9 +107,10 @@ Verification failures return `{ ok: false, checks }`; malformed input throws.
 > Types Wrong, and publishes it with npm provenance from a `clients-v<version>`
 > GitHub Release.
 
-Clients do not check whether the gateway runs a production or development dstack
-OS image. A development image permits operator access to the gateway. Users who
-need assurance about the OS image should verify the quote, event log, and VM
+Without `acceptedReleases`, this package does not check whether the gateway runs a
+production or development dstack OS image. A development image permits operator
+access to the gateway. Users who need assurance about the OS image should pass
+[`acceptedReleases`](#pin-a-release), or verify the quote, event log, and VM
 configuration with an independent dstack verifier. The deprecated
 `requireProductionOs` option remains accepted for compatibility and is ignored.
 
@@ -116,10 +119,13 @@ configuration with an independent dstack verifier. The deprecated
 For an E2EE v2.1 gateway, verify the attestation before encrypting to its keyset.
 
 ```ts
+import { readFile } from 'node:fs/promises';
 import { E2EE_V2_1_X25519, verifyService } from '@phala/aci-verifier';
 
+// A reviewed release's measurements.json; see "Pin a release".
+const release = JSON.parse(await readFile('measurements.json', 'utf8'));
 const { verdict, lines } = await verifyService('https://gateway.example', {
-  acceptedComposeHashes: ['<reviewed sha256(app_compose)>'],
+  acceptedReleases: [release],
   channel: { e2ee: E2EE_V2_1_X25519 },
 });
 console.log(verdict.line); // VERIFIED / PARTIAL / NOT VERIFIED
@@ -127,6 +133,51 @@ for (const l of lines) console.log(l.status, l.id, l.title);
 ```
 
 See [Migrate to E2EE v2.1](../../docs/e2ee-v2.1-migration.md) for the encrypted transport.
+
+### Pin a release
+
+Each gateway release publishes a `measurements.json` asset
+([Gateway release measurements](../../docs/gateway-measurements.md)). Download and
+verify the assets of the releases you reviewed, then pass the parsed objects
+unchanged as `acceptedReleases`. `verifyService`, `reportTranscript`, and
+`createOhttpFetch` take it as an option, and `connectAci` takes it under `policy`.
+Take the file from the release, never from the endpoint you are verifying.
+
+Check id-4 then passes only if one listed release matches on all of these:
+
+| `measurements.json` | Compared with |
+| --- | --- |
+| `app.compose_hash` | `sha256(app_compose)` and the `compose-hash` event in RTMR3 |
+| `os.mrtd`, `os.rtmr0`, `os.rtmr1`, `os.rtmr2` | The registers in the hardware quote |
+| `os.image_hash` | The `os-image-hash` event in RTMR3 and `vm_config` |
+| `os.image`, `os.vcpus`, `os.memory_bytes` | `vm_config`, as a consistency check |
+| `app.app_id` | The `app-id` event in RTMR3 |
+| `kms.ca_public_key` (`kms.root_key` in v1) | `id` in the `key-provider` event in RTMR3, whose `name` must be `kms` |
+| `tls` | The attested keyset: every listed hostname must have exactly the listed key |
+
+MRTD and RTMR0-2 matching the release prove which OS image runs, not the
+`os.image` name. RTMR0 also covers the vCPU count and memory size. Hostnames the
+release does not list rely on the attested keyset alone.
+
+`kms.k256_public_key` is not compared. No measured event carries it, and the
+signature chain it is recovered from is not bound to the quote. The other `app`
+fields are part of the measured compose. Missing evidence, an
+empty list, or a malformed entry is an error or a failed check, never a pass.
+
+**Rollouts.** A release that is not in your list is refused: `connectAci` and
+`aci.refresh()` fail with `attestation_verification`, and `createOhttpFetch` fails
+with `attestation`. During a rollout a hostname can serve the old or the new
+release, so list both, and remove the old one after the rollout. Stable releases
+are announced as prereleases before rollout, normally three days ahead. Rapid
+releases are published at rollout without notice, so a client that pins Rapid
+releases fails until you add the new one.
+
+**Migrate from `acceptedComposeHashes`.** Compose-only pins keep working, but do
+not prove which OS image runs, so use `acceptedReleases` to rely on the result.
+The transcript reports this as a skipped `id-4-note` line, the verdict line names
+it, and the package logs one warning per process.
+Replace the hashes with the matching releases. If you set both, both must accept
+the report.
 
 ### OHTTP E2EE
 
@@ -141,9 +192,10 @@ to E2EE v2, v1, or plaintext.
 import OpenAI from 'openai';
 import { createOhttpFetch } from '@phala/aci-verifier/ohttp';
 
+// `release` is a reviewed measurements.json; see "Pin a release".
 const ohttp = createOhttpFetch({
   gateway: 'https://api.example.com',
-  acceptedComposeHashes: ['<reviewed sha256(app_compose)>'],
+  acceptedReleases: [release],
 });
 const client = new OpenAI({ baseURL: 'https://api.example.com/v1', apiKey, fetch: ohttp.fetch, maxRetries: 0 });
 ```
@@ -236,10 +288,8 @@ missing or different content type are now refused. In particular, passing
 `curl -d` defaults to `application/x-www-form-urlencoded`. Set the JSON content
 type explicitly when calling `aci.fetch` or the local proxy.
 
-For release-level pinning, add the reviewed deployment's compose hash under
-`policy.acceptedComposeHashes`. Take the hash from authenticated release
-metadata, never from the endpoint you are verifying: a hash copied from the
-service only trusts it on first use.
+For release-level pinning, set `policy.acceptedReleases` as described in
+[Pin a release](#pin-a-release).
 
 The public API is identical in Node and Bun. Internally, Node passes a scoped
 `undici` dispatcher to `fetch`, while Bun passes its documented

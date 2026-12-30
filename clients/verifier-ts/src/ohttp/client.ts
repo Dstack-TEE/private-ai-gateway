@@ -6,6 +6,7 @@
 import { DEFAULT_ARTIFACT_TIMEOUT_MS, readAciJson } from '../attestation-http.js';
 import { toHex } from '../crypto.js';
 import { reportTranscript, type ReportTranscript } from '../transcript.js';
+import { validateAcceptedReleases, type GatewayMeasurements } from '../release.js';
 import type { AttestationReport, WorkloadKeyset } from '../types.js';
 import { OHTTP_KEY_ALGO } from './algo.js';
 import { OhttpError } from './errors.js';
@@ -52,8 +53,19 @@ export interface OhttpRelayOptions {
 export interface OhttpFetchOptions {
   /** The attested service's origin, e.g. `https://api.example.com`. */
   gateway: string;
-  /** Reviewed RTMR3-bound compose hashes of the gateway releases you accept. */
-  acceptedComposeHashes: readonly string[];
+  /**
+   * `measurements.json` objects of the reviewed releases this client accepts.
+   * The compose hash, boot measurements, OS image, VM shape, app ID, KMS CA key,
+   * and TLS keys must all match one release. When set with `acceptedComposeHashes`,
+   * both must accept the report.
+   */
+  acceptedReleases?: readonly GatewayMeasurements[];
+  /**
+   * Reviewed RTMR3-bound compose hashes of the gateway releases you accept.
+   * This does not prove which OS image runs, so use `acceptedReleases` to rely
+   * on the result. One of the two is required to confirm a key.
+   */
+  acceptedComposeHashes?: readonly string[];
   relay?: OhttpRelayOptions;
   /** The underlying `fetch`. Defaults to `globalThis.fetch`. */
   fetch?: FetchLike;
@@ -93,6 +105,7 @@ export function createOhttpFetch(options: OhttpFetchOptions): OhttpClient {
 
 /** {@link createOhttpFetch} with its own rule for which transcripts confirm a key. */
 export function ohttpClient(options: OhttpFetchOptions, accept: Accept): OhttpClient {
+  if (options.acceptedReleases !== undefined) validateAcceptedReleases(options.acceptedReleases);
   const baseFetch: FetchLike = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
   const gateway = new URL(options.gateway);
   const relay = options.relay;
@@ -132,7 +145,10 @@ export function ohttpClient(options: OhttpFetchOptions, accept: Accept): OhttpCl
     if (response === 'ohttp-key') throw new OhttpError('ohttp-key', 'the gateway refused the key it lists');
     if (response.status !== 200) throw new OhttpError('attestation', `the attestation request failed: HTTP ${response.status}`);
     const transcript = await reportTranscript((await readAciJson(response)) as AttestationReport, nonce, {
-      acceptedComposeHashes: options.acceptedComposeHashes,
+      ...(options.acceptedReleases === undefined ? {} : { acceptedReleases: options.acceptedReleases }),
+      ...(options.acceptedComposeHashes === undefined
+        ? {}
+        : { acceptedComposeHashes: options.acceptedComposeHashes }),
       channel: { e2ee: OHTTP_KEY_ALGO, publicKey: key.hex },
       online: true,
     });

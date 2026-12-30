@@ -369,8 +369,10 @@ The unpublished Rust `aci-verify` API now follows upstream `TdxEvent`:
 `hex::encode` for display), with upstream-compatible `version` and `preimage` fields.
 The JSON wire format remains hex strings.
 
-Clients do not check whether the gateway runs a production or development dstack
-OS image. A development image permits operator access to the gateway. Users who
+`pap` does not check whether the gateway runs a production or development dstack
+OS image. The TypeScript verifier checks boot measurements and the OS image only
+against releases passed as
+[`acceptedReleases`](../clients/verifier-ts/README.md#pin-a-release). A development image permits operator access to the gateway. Users who
 need assurance about the OS image should verify the quote, event log, and VM
 configuration with an independent dstack verifier.
 
