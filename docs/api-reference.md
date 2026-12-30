@@ -337,6 +337,12 @@ In middleware mode, an unconstrained, non-E2EE stream can be committed as HTTP
 `200` before the upstream answers, and that response omits `X-Receipt-Id`; see
 [Streaming keepalives and early commit](configuration-reference.md#streaming-keepalives-and-early-commit).
 
+In middleware mode, priced responses carry `usage.cost` unless the control plane
+sets [`omitUsageCost`](control-plane-contract.md#post-consultpre). When set,
+the gateway removes `usage.cost` and `usage.cost_details` from the client
+response before `response.returned` is hashed, while billing and usage reports
+remain unchanged.
+
 ### Event-stream framing
 
 SSE fields use WHATWG parsing with LF, CRLF or bare CR line endings and an optional
@@ -638,7 +644,7 @@ The response is the event stream of
 | Member | Meaning |
 | --- | --- |
 | `request_id` | The sealed response's [request id](#error-handling), the id the gateway logs and bills the request under. |
-| `usage` | The cumulative usage the client has received so far, read from the stream's events or, once complete, the JSON body. A Messages stream's usage combines its `message_start` and latest `message_delta`. In middleware mode token usage includes `cost` when the route is priced, and it is what the control plane bills. Audio speech reports the characters the service counts in the input, `{"type": "characters", "characters": 5}`, once the response succeeds. |
+| `usage` | The cumulative usage the client has received so far, read from the stream's events or, once complete, the JSON body. A Messages stream's usage combines its `message_start` and latest `message_delta`. In middleware mode token usage is what the control plane bills, and includes `cost` when the route is priced unless the control plane sets [`omitUsageCost`](control-plane-contract.md#post-consultpre). Audio speech reports the characters the service counts in the input, `{"type": "characters", "characters": 5}`, once the response succeeds. |
 | `error` | An error response gives its own error's `type` and `code`, and the `date` error gives its problem type. In middleware mode, a failure inside a `200` response, such as a broken stream, gives the error type of the recorded status and the failure class as `code`, for example `{"type": "upstream_error", "code": "upstream_transport"}`. |
 
 ## Legacy compatibility endpoints

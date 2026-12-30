@@ -2267,6 +2267,308 @@ async fn cost_uses_the_price_of_the_route_that_served() {
     }
 }
 
+/// A chat upstream answer that reports a cost of its own.
+fn chat_wire_with_cost(stream: bool) -> (Vec<u8>, &'static str) {
+    let usage = json!({
+        "prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5,
+        "cost": 99, "cost_details": { "upstream_inference_cost": 98 }
+    });
+    if !stream {
+        let body = json!({
+            "id": "chatcmpl-1", "object": "chat.completion", "created": 1700000000,
+            "model": "internal",
+            "choices": [{
+                "index": 0, "finish_reason": "stop",
+                "message": { "role": "assistant", "content": "hi" }
+            }],
+            "usage": usage
+        });
+        return (serde_json::to_vec(&body).unwrap(), "application/json");
+    }
+    let first = json!({
+        "id": "chatcmpl-1", "created": 1700000000, "model": "internal",
+        "choices": [{
+            "index": 0, "finish_reason": null,
+            "delta": { "role": "assistant", "content": "hi" }
+        }]
+    });
+    let last = json!({
+        "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }],
+        "usage": usage
+    });
+    (
+        format!("data: {first}\n\ndata: {last}\n\ndata: [DONE]\n\n").into_bytes(),
+        "text/event-stream",
+    )
+}
+
+/// Every usage object in a response, in order.
+fn client_usages(body: &str, stream: bool) -> Vec<Value> {
+    let payloads = if stream {
+        sse_events(body)
+    } else {
+        vec![serde_json::from_str(body).unwrap()]
+    };
+    payloads
+        .iter()
+        .flat_map(|payload| {
+            [
+                &payload["usage"],
+                &payload["message"]["usage"],
+                &payload["response"]["usage"],
+            ]
+        })
+        .filter(|usage| usage.is_object())
+        .cloned()
+        .collect()
+}
+
+#[tokio::test]
+async fn omitted_cost_changes_only_the_usage_the_client_receives() {
+    use private_ai_gateway::aci::digest::sha256_hex;
+    let chat = |stream: bool| {
+        let mut input = chat_input();
+        input.stream = stream;
+        input.params["stream"] = json!(stream);
+        input
+    };
+    let inputs: [&dyn Fn(bool) -> CompletionInput; 3] = [&chat, &messages_input, &responses_input];
+    let pricing = json!({ "inputCostPerToken": "1", "outputCostPerToken": "2" });
+    for input in inputs {
+        for stream in [false, true] {
+            let mut runs = Vec::new();
+            for omit in [false, true] {
+                let mut consult = json!({
+                    "allow": true, "pricing": pricing,
+                    "candidates": [{ "routeId": "compatible:gpt-test", "format": "openai" }]
+                });
+                if omit {
+                    consult["omitUsageCost"] = json!(true);
+                }
+                let (control_url, posts) = spawn_control_capturing(200, consult).await;
+                let (wire, content_type) = chat_wire_with_cost(stream);
+                let (service, _) = build_recording_service(200, wire, content_type);
+                let input = input(stream);
+                let path = input.endpoint_path;
+                let response = middleware(control_url)
+                    .handle_completion(&service, input)
+                    .await;
+                assert_eq!(response.status(), 200);
+                let (headers, body) = raw_body(response).await;
+                let context = format!("{path} stream={stream} omit={omit} {body}");
+                assert_eq!(body.contains("\"cost"), !omit, "{context}");
+
+                let receipt = service
+                    .get_receipt_by_receipt_id(headers["x-receipt-id"].to_str().unwrap())
+                    .unwrap()
+                    .document_json()
+                    .unwrap();
+                let returned = receipt["event_log"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|event| event["type"] == "response.returned")
+                    .unwrap();
+                assert_eq!(
+                    returned["body_hash"],
+                    sha256_hex(body.as_bytes()),
+                    "{context}"
+                );
+
+                let report = wait_for_post(&posts, |r| r["status"] == 200).await;
+                assert!(report.get("omitUsageCost").is_none(), "{report}");
+                runs.push((
+                    client_usages(&body, stream),
+                    report["usage"].clone(),
+                    report["pricing"].clone(),
+                ));
+            }
+            let (omitted, shown) = (runs.pop().unwrap(), runs.pop().unwrap());
+            assert!(!shown.0.is_empty());
+            let without_cost: Vec<Value> = shown
+                .0
+                .iter()
+                .map(|usage| {
+                    let mut usage = usage.clone();
+                    let members = usage.as_object_mut().unwrap();
+                    members.remove("cost");
+                    members.remove("cost_details");
+                    usage
+                })
+                .collect();
+            assert_eq!(omitted.0, without_cost);
+            assert_eq!((omitted.1, omitted.2), (shown.1, shown.2));
+        }
+    }
+}
+
+#[tokio::test]
+async fn omitted_cost_covers_native_streams_and_failure_terminals() {
+    let pricing = json!({ "inputCostPerToken": "1", "outputCostPerToken": "2" });
+
+    // Native Anthropic Messages stream: `message_start` with upstream cost, a
+    // non-start event carrying only `message.usage`, and a `message_delta`
+    // carrying usage in two slots.
+    let messages_wire = concat!(
+        "event: message_start\n",
+        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"internal\",\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":3,\"output_tokens\":0,\"cost\":99,\"cost_details\":{\"upstream\":1}}}}\n\n",
+        "event: ping\n",
+        "data: {\"type\":\"ping\",\"message\":{\"usage\":{\"input_tokens\":3,\"cost\":55}}}\n\n",
+        "event: message_delta\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2,\"cost\":77,\"cost_details\":{\"upstream\":2}},\"message\":{\"usage\":{\"input_tokens\":3,\"cost\":88,\"cost_details\":{\"upstream\":3}}}}\n\n",
+        "event: message_stop\n",
+        "data: {\"type\":\"message_stop\"}\n\n",
+    );
+    for omit in [false, true] {
+        let control_url = spawn_control(
+            200,
+            json!({
+                "allow": true, "pricing": pricing, "omitUsageCost": omit,
+                "candidates": [{ "routeId": "compatible:gpt-test", "format": "anthropic" }]
+            }),
+        )
+        .await;
+        let (service, _) = build_recording_service_with_format(
+            200,
+            messages_wire.as_bytes().to_vec(),
+            "text/event-stream",
+            ProviderFormat::Anthropic,
+        );
+        let response = middleware(control_url)
+            .handle_completion(&service, messages_input(true))
+            .await;
+        let (_, body) = raw_body(response).await;
+        assert_eq!(
+            body.contains("\"cost"),
+            !omit,
+            "messages omit={omit} {body}"
+        );
+        assert!(body.contains("\"output_tokens\":2"), "{body}");
+    }
+
+    // Native OpenAI Responses stream: an event carrying usage in both `usage`
+    // and `response.usage`.
+    let responses_wire = concat!(
+        "event: response.completed\n",
+        "data: {\"type\":\"response.completed\",\"sequence_number\":0,\"usage\":{\"input_tokens\":3,\"output_tokens\":2,\"total_tokens\":5,\"cost\":44,\"cost_details\":{\"upstream\":1}},\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1700000000,\"model\":\"internal\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":3,\"output_tokens\":2,\"total_tokens\":5,\"cost\":99,\"cost_details\":{\"upstream\":2}}}}\n\n",
+    );
+    for omit in [false, true] {
+        let control_url = spawn_control(
+            200,
+            json!({
+                "allow": true, "pricing": pricing, "omitUsageCost": omit,
+                "candidates": [{
+                    "routeId": "compatible:gpt-test",
+                    "format": "openai",
+                    "supportedEndpoints": ["/v1/responses"]
+                }]
+            }),
+        )
+        .await;
+        let (service, _) =
+            build_recording_service(200, responses_wire.as_bytes().to_vec(), "text/event-stream");
+        let response = middleware(control_url)
+            .handle_completion(&service, responses_input(true))
+            .await;
+        let (_, body) = raw_body(response).await;
+        assert_eq!(
+            body.contains("\"cost"),
+            !omit,
+            "responses omit={omit} {body}"
+        );
+        assert!(body.contains("\"total_tokens\":5"), "{body}");
+    }
+
+    // Gateway-generated failure terminal (`response.failed`) on a bridged
+    // Responses stream: the error chunk has no usage, so the terminal's usage
+    // is built from observed source usage and pricing.
+    let failed_wire = concat!(
+        "data: {\"id\":\"chatcmpl-1\",\"created\":1700000000,\"model\":\"internal\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hi\"},\"finish_reason\":null}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2,\"total_tokens\":5,\"cost\":99}}\n\n",
+        "data: {\"error\":{\"type\":\"invalid_prompt\",\"message\":\"bad\"}}\n\n",
+    );
+    for omit in [false, true] {
+        let control_url = spawn_control(
+            200,
+            json!({
+                "allow": true, "pricing": pricing, "omitUsageCost": omit,
+                "candidates": [{ "routeId": "compatible:gpt-test", "format": "openai" }]
+            }),
+        )
+        .await;
+        let (service, _) =
+            build_recording_service(200, failed_wire.as_bytes().to_vec(), "text/event-stream");
+        let response = middleware(control_url)
+            .handle_completion(&service, responses_input(true))
+            .await;
+        let (_, body) = raw_body(response).await;
+        assert!(body.contains("response.failed"), "{body}");
+        assert!(body.contains("\"total_tokens\":5"), "{body}");
+        assert_eq!(
+            body.contains("\"cost"),
+            !omit,
+            "failed terminal omit={omit} {body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn omitted_cost_covers_a_json_body_that_answers_a_stream_request() {
+    for omit in [false, true] {
+        let control_url = spawn_control(
+            200,
+            json!({
+                "allow": true,
+                "omitUsageCost": omit,
+                "candidates": [{ "routeId": "compatible:gpt-test", "format": "openai" }],
+                "pricing": { "inputCostPerToken": "1", "outputCostPerToken": "2" }
+            }),
+        )
+        .await;
+        let (wire, content_type) = chat_wire_with_cost(false);
+        let (service, _) = build_recording_service(200, wire, content_type);
+        let mut input = chat_input();
+        input.stream = true;
+        input.params["stream"] = json!(true);
+        let response = middleware(control_url)
+            .handle_completion(&service, input)
+            .await;
+        let (_, body) = raw_body(response).await;
+        assert_eq!(body.contains("\"cost"), !omit, "omit={omit} {body}");
+        assert!(body.contains("\"total_tokens\":5"), "omit={omit} {body}");
+    }
+}
+
+#[tokio::test]
+async fn omitted_cost_covers_an_early_committed_stream() {
+    for omit in [false, true] {
+        let control_url = spawn_control(
+            200,
+            json!({
+                "allow": true,
+                "omitUsageCost": omit,
+                "pricing": { "inputCostPerToken": "1", "outputCostPerToken": "2" },
+                "candidates": [{ "routeId": "a:gpt-test", "format": "openai" }]
+            }),
+        )
+        .await;
+        let service = build_service_with_backend(Arc::new(SequencedUpstream {
+            script: Mutex::new([Step::Slow(Duration::from_millis(200), 200)].into()),
+            stream_body: Some(chat_wire_with_cost(true).0),
+            ..Default::default()
+        }));
+        let mut input = chat_input();
+        input.stream = true;
+        let response = middleware_with_keepalive(control_url, 50)
+            .handle_completion(&service, input)
+            .await;
+        assert_eq!(response.status(), 200);
+        let (_, body) = raw_body(response).await;
+        assert!(body.starts_with(": PROCESSING"), "body: {body}");
+        assert!(body.contains("\"total_tokens\":5"), "body: {body}");
+        assert_eq!(body.contains("\"cost"), !omit, "omit={omit} {body}");
+    }
+}
+
 #[tokio::test]
 async fn responses_tool_arguments_are_delivered_or_marked_incomplete() {
     // A malformed call from a model that finished reaches the client as the
@@ -3664,6 +3966,7 @@ struct SequencedUpstream {
     bodies: Arc<Mutex<Vec<Vec<u8>>>>,
     script: Mutex<std::collections::VecDeque<Step>>,
     withhold: bool,
+    stream_body: Option<Vec<u8>>,
 }
 
 #[async_trait]
@@ -3752,9 +4055,10 @@ impl UpstreamBackend for SequencedUpstream {
         if response.status_code == 200 {
             response.headers =
                 [("content-type".to_string(), "text/event-stream".to_string())].into();
-            response.body =
+            response.body = self.stream_body.clone().unwrap_or_else(|| {
                 b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n"
-                    .to_vec();
+                    .to_vec()
+            });
         }
         let body = Bytes::from(response.body);
         Ok(UpstreamStreamResponse {

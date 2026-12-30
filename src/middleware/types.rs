@@ -211,6 +211,8 @@ pub struct PreConsult {
     #[serde(default)]
     pub pricing: Option<PricingConfig>,
     #[serde(default)]
+    pub omit_usage_cost: bool,
+    #[serde(default)]
     pub candidates: Option<Vec<RouteCandidate>>,
     #[serde(flatten)]
     pub tenant: TenantIdentity,
@@ -234,6 +236,8 @@ struct PreConsultWire {
     message: Option<String>,
     #[serde(default)]
     pricing: Option<PricingConfig>,
+    #[serde(default)]
+    omit_usage_cost: bool,
     #[serde(default)]
     candidates: Option<Vec<RouteCandidate>>,
     #[serde(default)]
@@ -284,6 +288,7 @@ impl TryFrom<PreConsultWire> for PreConsult {
             status: wire.status,
             message: wire.message,
             pricing: wire.pricing,
+            omit_usage_cost: wire.omit_usage_cost,
             candidates: wire.candidates,
             tenant: TenantIdentity {
                 user_id,

@@ -61,6 +61,7 @@ impl Control {
             endpoint: "/v1/chat/completions".into(),
             request_model: "fixture".into(),
             pricing: Some(json!({"inputCostPerToken":"1", "outputCostPerToken":"2"})),
+            omit_usage_cost: false,
             spend_mode: None,
             tenant: TenantIdentity {
                 user_id: Some(9),
