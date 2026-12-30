@@ -149,6 +149,7 @@ test('release: a sealed service and a gateway never match each other', () => {
   assert.match(JSON.stringify(matchRelease(service, hash, [otherBoot])), /\(os\.rtmr1\)/);
   assert.match(JSON.stringify(matchRelease(service, hash, [published])), /tls\.tee\.redpill\.ai/);
 
+  assert.match(JSON.stringify(matchRelease(recorded.report, hash, [noTls as GatewayMeasurements])), /\(tls\)/);
   for (const report of [
     recorded.report,
     withKeyset({ e2ee_public_keys: ohttp }),

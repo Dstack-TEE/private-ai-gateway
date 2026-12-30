@@ -242,7 +242,7 @@ export function matchRelease(
     if (entry.app.app_id.toLowerCase() !== appId) differing.push('app.app_id');
     const caField = KMS_CA_FIELD[entry.schema]!;
     if ((entry.kms[caField] as string).toLowerCase() !== caPublicKey) differing.push(`kms.${caField}`);
-    if (entry.schema === SEALED_SERVICE && !isSealedService(report)) differing.push('tls');
+    if (entry.schema === SEALED_SERVICE ? !isSealedService(report) : !entry.tls) differing.push('tls');
     for (const [hostname, spki] of Object.entries(entry.tls ?? {})) {
       if (!tlsKeyMatches(report, hostname, spki)) differing.push(`tls.${hostname}`);
     }
