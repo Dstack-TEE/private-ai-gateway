@@ -199,7 +199,8 @@ Intel TDX, implement [ACI §9.1](../spec/aci.md#91-verify-the-workload-identity)
    measured `compose-hash` event, and that this hash is on your list of
    reviewed releases. Compare the quote's MRTD and RTMR0-2, the measured
    `os-image-hash` event, and `evidence.vm_config` with the `os` object of the
-   same release's `measurements.json`. The replay follows dstack's `cc-eventlog`; our port is in
+   same release's `measurements.json`, and the measured `app-id` and
+   `key-provider` events with its `app.app_id` and `kms.ca_public_key`. The replay follows dstack's `cc-eventlog`; our port is in
    [`clients/verifier-ts/src/dstack-event-log.ts`](../clients/verifier-ts/src/dstack-event-log.ts).
 6. **Key.** Take the `x25519-aes-256-gcm-hkdf-sha256-v2.1` entry from this
    keyset. It is the only key the client encrypts to.

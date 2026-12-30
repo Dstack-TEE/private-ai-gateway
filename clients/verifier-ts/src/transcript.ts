@@ -99,8 +99,8 @@ export interface TranscriptOptions {
   channel?: ChannelBinding;
   /**
    * `measurements.json` objects of the reviewed releases this verifier accepts.
-   * The compose hash, MRTD, RTMR0-2, OS image, and VM shape must all match one
-   * release. When set with `acceptedComposeHashes`, both must accept the report.
+   * The compose hash, boot measurements, OS image, VM shape, app ID, KMS CA key,
+   * and TLS keys must all match one release. When set with `acceptedComposeHashes`, both must accept the report.
    */
   acceptedReleases?: readonly GatewayMeasurements[];
   /**
@@ -205,7 +205,8 @@ export interface VerifyServiceOptions extends TranscriptOptions {
  * transcript — one call for any web or node project. Verifies the quote (id-1,
  * via @phala/dcap-qvl and the default Phala PCCS), the binding chain (id-2/id-3),
  * and the compose measurement (id-4) when the service publishes `app_compose`.
- * With `acceptedReleases`, id-4 also checks the boot measurements.
+ * With `acceptedReleases`, id-4 also checks the boot measurements, app, KMS CA,
+ * and TLS keys.
  * Custody (id-5) is skipped. Set `channel` to check the TLS or E2EE binding (id-6).
  */
 export async function verifyService(
@@ -363,7 +364,7 @@ export async function reportTranscript(
                 ID_TITLES,
                 'id-4',
                 'pass',
-                `compose-hash=${composeHash} and boot measurements match ${match.release}`,
+                `compose-hash=${composeHash}, boot measurements, app, KMS CA, and TLS keys match ${match.release}`,
               )
             : line(ID_TITLES, 'id-4', 'fail', match.mismatch),
         );
@@ -382,7 +383,7 @@ export async function reportTranscript(
             section: '9.1(4)',
             title: 'boot measurements match an accepted release',
             status: 'skip',
-            detail: 'MRTD, RTMR0-2, OS image, and VM shape were not compared; pass acceptedReleases to check them',
+            detail: 'MRTD, RTMR0-2, OS image, VM shape, app ID, KMS CA, and TLS keys were not compared; pass acceptedReleases to check them',
             reason: 'boot measurements not checked',
           },
         );

@@ -8,6 +8,7 @@ import { test, type TestContext } from 'node:test';
 import { AciFormatError, reportTranscript, type GatewayMeasurements, type TranscriptOptions } from '../src/index.js';
 import { connectAci } from '../src/node/index.js';
 import { createOhttpFetch } from '../src/ohttp.js';
+import { matchRelease } from '../src/release.js';
 import { replayCollateral, type RecordedAttestation } from './recorded-attestation.js';
 
 const load = (name: string): unknown =>
@@ -40,7 +41,7 @@ async function verify(t: TestContext, options: TranscriptOptions, report = recor
 test('release: a genuine report matches its published release as a whole', async (t) => {
   const { transcript, id4, note } = await verify(t, { acceptedReleases: [published] });
   assert.equal(id4?.status, 'pass', id4?.detail);
-  assert.match(id4?.detail ?? '', /boot measurements match gateway-stable-2026-12-24/);
+  assert.match(id4?.detail ?? '', /TLS keys match gateway-stable-2026-12-24/);
   assert.equal(note, undefined);
   assert.equal(transcript.verdict.verified, true);
 });
@@ -51,17 +52,25 @@ test('release: during a rollout the old and the new release are both accepted', 
 });
 
 const flip = (hex: string) => (hex.startsWith('0') ? '1' : '0') + hex.slice(1);
+const ca = published.kms.ca_public_key!;
+const host = 'tee.redpill.ai';
+const v1: GatewayMeasurements = { ...published, schema: 'gateway-measurements/v1', kms: { root_key: ca } };
 const wrong: [string, GatewayMeasurements, RegExp][] = [
   ['compose hash', release('r', {}, '11'.repeat(32)), /is not in an accepted release/],
   ...(['image_hash', 'mrtd', 'rtmr0', 'rtmr1', 'rtmr2'] as const).map(
     (field): [string, GatewayMeasurements, RegExp] => [
       field,
       release('r', { [field]: flip(published.os[field]) }),
-      new RegExp(`differ from r \\(os\\.${field}\\)`),
+      new RegExp(`differs from r \\(os\\.${field}\\)`),
     ],
   ),
   ['vCPU count', release('r', { vcpus: published.os.vcpus * 2 }), /os\.vcpus/],
   ['memory size', release('r', { memory_bytes: published.os.memory_bytes * 2 }), /os\.memory_bytes/],
+  ['app ID', { ...published, app: { ...published.app, app_id: flip(published.app.app_id) } }, /\(app\.app_id\)/],
+  ['KMS CA key', { ...published, kms: { ...published.kms, ca_public_key: flip(ca) } }, /\(kms\.ca_public_key\)/],
+  ['v1 KMS CA key', { ...v1, kms: { root_key: flip(ca) } }, /\(kms\.root_key\)/],
+  ['TLS key', { ...published, tls: { ...published.tls, [host]: flip(published.tls[host]!) } }, /\(tls\.tee\.redpill\.ai\)/],
+  ['TLS hostname', { ...published, tls: { ...published.tls, 'other.example': '11'.repeat(32) } }, /\(tls\.other\.example\)/],
 ];
 for (const [name, accepted, detail] of wrong) {
   test(`release: a different ${name} is rejected`, async (t) => {
@@ -71,6 +80,52 @@ for (const [name, accepted, detail] of wrong) {
     assert.equal(transcript.verdict.verified, false);
   });
 }
+
+test('release: a v1 file names the KMS CA key root_key', async (t) => {
+  assert.equal((await verify(t, { acceptedReleases: [v1] })).id4?.status, 'pass');
+});
+
+test('release: editing the app or key provider event breaks the RTMR3 replay', async (t) => {
+  for (const name of ['app-id', 'key-provider']) {
+    const report = structuredClone(recorded.report);
+    const evidence = report.attestation.evidence as { event_log: string };
+    const events = JSON.parse(evidence.event_log) as { event: string; event_payload: string }[];
+    const event = events.find((entry) => entry.event === name)!;
+    event.event_payload = flip(event.event_payload);
+    evidence.event_log = JSON.stringify(events);
+    const { id4 } = await verify(t, { acceptedReleases: [published] }, report);
+    assert.equal(id4?.status, 'fail');
+    assert.match(id4?.detail ?? '', /digest does not match/);
+    t.mock.restoreAll();
+  }
+});
+
+test('release: a key provider other than a KMS, or none, is an error', () => {
+  const hash = published.app.compose_hash;
+  const edit = (payload: string | undefined) => {
+    const report = structuredClone(recorded.report);
+    const evidence = report.attestation.evidence as { event_log: string };
+    const events = (JSON.parse(evidence.event_log) as { event: string; event_payload: string }[]).flatMap((entry) =>
+      entry.event !== 'key-provider' ? [entry] : payload === undefined ? [] : [{ ...entry, event_payload: payload }],
+    );
+    evidence.event_log = JSON.stringify(events);
+    return report;
+  };
+  const hex = (value: string) => Buffer.from(value).toString('hex');
+  assert.deepEqual(matchRelease(edit(hex(JSON.stringify({ name: 'kms', id: ca }))), hash, [published]), {
+    release: published.release,
+  });
+  for (const payload of [undefined, '', hex('{'), hex(JSON.stringify({ name: 'local-sgx', id: ca })), hex('{"name":"kms"}')]) {
+    assert.throws(() => matchRelease(edit(payload), hash, [published]), AciFormatError);
+  }
+});
+
+test('release: a TLS key without a domain applies to every hostname', () => {
+  const report = structuredClone(recorded.report);
+  const keyset = report.attestation.workload_keyset as { tls_public_keys: object[] };
+  keyset.tls_public_keys.push({ spki_sha256: '11'.repeat(32) });
+  assert.ok('mismatch' in matchRelease(report, published.app.compose_hash, [published]));
+});
 
 test('release: values from two releases do not combine', async (t) => {
   const { id4 } = await verify(t, {
@@ -118,7 +173,8 @@ test('release: a compose pin and a release must both accept the report', async (
 test('release: an empty or malformed list is refused by every entry point', async () => {
   const noRtmr0 = structuredClone(published) as { os: Partial<GatewayMeasurements['os']> };
   delete noRtmr0.os.rtmr0;
-  for (const acceptedReleases of [[], [noRtmr0], [release('r', { mrtd: 'ab' })], [{ ...published, schema: 'x' }]] as GatewayMeasurements[][]) {
+  const { kms: _kms, ...noKms } = published;
+  for (const acceptedReleases of [[], [noRtmr0], [noKms], [{ ...published, tls: {} }], [{ ...published, app: { compose_hash: published.app.compose_hash } }], [release('r', { mrtd: 'ab' })], [{ ...published, schema: 'x' }]] as GatewayMeasurements[][]) {
     await assert.rejects(reportTranscript(recorded.report, recorded.nonce, { acceptedReleases }), AciFormatError);
     await assert.rejects(connectAci({ baseURL: 'https://gateway.example/v1', policy: { acceptedReleases } }), {
       code: 'invalid_policy',

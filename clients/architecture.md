@@ -109,7 +109,7 @@ TypeScript calls the same policy `acceptedComposeHashes`, and conformance tests
 keep the two aligned. TypeScript also accepts whole releases:
 `connectAci({ policy: { acceptedReleases: [...] } })` takes reviewed
 `measurements.json` objects and requires the compose hash, boot measurements, OS
-image, and VM shape to match one of them. Prefer it to a compose hash alone. With
+image, VM shape, app ID, KMS CA key, and TLS keys to match one of them. Prefer it to a compose hash alone. With
 neither option, the TypeScript runtime uses hardware-bound mode.
 
 The report's `source_provenance` repository and commit are the gateway's own

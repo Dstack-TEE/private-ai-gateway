@@ -55,8 +55,8 @@ export interface OhttpFetchOptions {
   gateway: string;
   /**
    * `measurements.json` objects of the reviewed releases this client accepts.
-   * The compose hash, MRTD, RTMR0-2, OS image, and VM shape must all match one
-   * release. When set with `acceptedComposeHashes`, both must accept the report.
+   * The compose hash, boot measurements, OS image, VM shape, app ID, KMS CA key,
+   * and TLS keys must all match one release. When set with `acceptedComposeHashes`, both must accept the report.
    */
   acceptedReleases?: readonly GatewayMeasurements[];
   /**

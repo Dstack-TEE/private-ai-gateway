@@ -31,8 +31,8 @@ evidence) exactly as observed.
   Returns `{ verdict, lines, verification, composeHash }`. `verifyQuote` and
   `verifyComposeMeasurement` are the individual checks.
 - **Reviewed releases (§1.3):** pass `acceptedReleases` to accept only gateways
-  whose compose hash, boot measurements, OS image, and VM shape all match one
-  reviewed release. `acceptedComposeHashes` pins the compose hash alone. Without
+  whose compose hash, boot measurements, OS image, VM shape, app ID, KMS CA key,
+  and TLS keys all match one reviewed release. `acceptedComposeHashes` pins the compose hash alone. Without
   either, the measurement is verified and reported, but the verifier does not
   claim that the release was reviewed. See [Pin a release](#pin-a-release).
 - **Report binding (§9.1 checks 2–3):** `verifyReportBinding(report, nonce)`
@@ -147,9 +147,14 @@ Check id-4 then passes only if one listed release matches on all of these:
 | `app.compose_hash` | `sha256(app_compose)` and the `compose-hash` event in RTMR3 |
 | `os.mrtd`, `os.rtmr0`, `os.rtmr1`, `os.rtmr2` | The registers in the hardware quote |
 | `os.image_hash` | The `os-image-hash` event in RTMR3 and `vm_config` |
-| `os.image`, `os.vcpus`, `os.memory_bytes` | `vm_config`; RTMR0 also covers the vCPU count and memory size |
+| `os.image`, `os.vcpus`, `os.memory_bytes` | `vm_config`, as a consistency check: the image hash and RTMR0 are the proof |
+| `app.app_id` | The `app-id` event in RTMR3 |
+| `kms.ca_public_key` (`kms.root_key` in v1) | `id` in the `key-provider` event in RTMR3, whose `name` must be `kms` |
+| `tls` | The attested keyset: every listed hostname must have exactly the listed key |
 
-The `kms`, `tls`, and other `app` fields are not compared. Missing evidence, an
+`kms.k256_public_key` is not compared. No measured event carries it, and the
+signature chain it is recovered from is not bound to the quote. The other `app`
+fields are part of the measured compose. Missing evidence, an
 empty list, or a malformed entry is an error or a failed check, never a pass.
 
 **Rollouts.** A release that is not in your list is refused: `connectAci` and
