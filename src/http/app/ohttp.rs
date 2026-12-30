@@ -3,34 +3,35 @@
 //! through the API router in-process, and seals the response back. A relay
 //! that holds the API key gets the sealed response as an event stream (§5).
 
-use std::future::Future;
-use std::io::{self, Cursor};
-use std::pin::Pin;
-use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll};
+use std::io;
+use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
 use axum::{
     body::{Body, Bytes},
     extract::State,
-    http::{header, HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode, Version},
+    http::{header, HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
     Router,
 };
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use futures_util::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use futures_util::{FutureExt, Stream, StreamExt, TryStreamExt};
+use futures_util::{FutureExt, Stream, StreamExt};
 use http_body_util::{BodyExt, LengthLimitError, Limited};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use tower::ServiceExt as _;
+
+use aci_ohttp::{
+    inner_request, open_chunked, replay_id, sealed_chunks, sealed_pieces, sealed_whole,
+    single_value, OpenError, Piece, CHUNKED_REQUEST, CHUNKED_RESPONSE, KEYS, OHTTP_GATEWAY_PATH,
+    REQUEST, RESPONSE,
+};
 
 use super::backend::generate_request_id;
 use super::rejected_body::discard_before_reply;
-use super::util::{has_e2ee_headers, normalize_host_domain, request_host_domain};
+use super::util::request_host_domain;
 use super::{is_inference_route, stamp_aci_headers, AppState, RequestId, MAX_REQUEST_BODY_BYTES};
-use crate::aci::ohttp::{OhttpGatewayKey, OHTTP_ENC_LEN, OHTTP_REQUEST_HEADER_LEN};
+use crate::aci::ohttp::{OhttpGatewayKey, OHTTP_REQUEST_HEADER_LEN};
 use crate::aggregator::service::{AciService, OhttpDateOutsideWindow};
 use crate::endpoint::Endpoint;
 use crate::middleware::errors::{error_response, error_type, replay_detected, Surface};
@@ -41,14 +42,6 @@ use crate::middleware::{
 use crate::sse::DecodedStream;
 use crate::sse_protocol::SseProtocol;
 
-/// Where the gateway serves requests and its key configurations (RFC 9540).
-pub const OHTTP_GATEWAY_PATH: &str = "/.well-known/ohttp-gateway";
-
-const CHUNKED_REQUEST: &str = "message/ohttp-chunked-req";
-const CHUNKED_RESPONSE: &str = "message/ohttp-chunked-res";
-const REQUEST: &str = "message/ohttp-req";
-const RESPONSE: &str = "message/ohttp-res";
-const KEYS: &str = "application/ohttp-keys";
 const PROBLEM_JSON: &str = "application/problem+json";
 const EVENT_STREAM: &str = "text/event-stream";
 
@@ -86,16 +79,6 @@ const _: () = assert!(
         && MAX_REQUEST_BODY_BYTES >= audio::MAX_BODY_BYTES
 );
 
-/// Fields that describe one connection, not the message (RFC 9110 §7.6.1).
-const CONNECTION_FIELDS: [&str; 6] = [
-    "connection",
-    "keep-alive",
-    "proxy-connection",
-    "te",
-    "transfer-encoding",
-    "upgrade",
-];
-
 /// What the gateway leaves on a decrypted request for its endpoint.
 #[derive(Clone, Default)]
 pub(super) struct SealedRequest {
@@ -119,18 +102,13 @@ struct OhttpGateway {
 
 /// The gateway route for `key`, serving decrypted requests through `api`.
 pub(super) fn router(key: &OhttpGatewayKey, state: &AppState, api: Router) -> Router<AppState> {
-    // RFC 9458 §3.2: each configuration behind a 2-byte length.
-    let config = key.encoded_config();
-    let length = u16::try_from(config.len()).expect("an OHTTP key configuration fits u16");
-    let mut key_list = length.to_be_bytes().to_vec();
-    key_list.extend_from_slice(config);
     let shared = OhttpGateway {
         service: state.service.clone(),
         middleware: state.middleware.clone(),
         api,
         server: key.server(),
         request_header: key.request_header(),
-        key_list: key_list.into(),
+        key_list: key.key_list().into(),
     };
     Router::new()
         .route(OHTTP_GATEWAY_PATH, get(key_configs).post(gateway))
@@ -234,15 +212,6 @@ fn request_form(headers: &HeaderMap) -> Option<Form> {
     }
 }
 
-/// The value of a field that appears exactly once.
-fn single_value(headers: &HeaderMap, name: HeaderName) -> Option<&HeaderValue> {
-    let mut values = headers.get_all(name).iter();
-    match (values.next(), values.next()) {
-        (Some(value), None) => Some(value),
-        _ => None,
-    }
-}
-
 /// An RFC 9458 problem of `problem_type`, an IANA HTTP problem type name.
 fn problem(problem_type: &str, title: &str) -> Response {
     let body = json!({
@@ -262,31 +231,16 @@ fn ohttp_key_problem() -> Response {
     problem("ohttp-key", "key not accepted")
 }
 
-/// Replay id: SHA-256 of the key identifier and the request's HPKE `enc`.
-fn replay_id(sealed: &[u8]) -> [u8; 32] {
-    let enc = &sealed[OHTTP_REQUEST_HEADER_LEN..OHTTP_REQUEST_HEADER_LEN + OHTTP_ENC_LEN];
-    let mut hash = Sha256::new();
-    hash.update([sealed[0]]);
-    hash.update(enc);
-    hash.finalize().into()
-}
-
 async fn serve_chunked(
     gateway: Arc<OhttpGateway>,
     host: Option<String>,
     sealed: Bytes,
     relayed: Option<Relayed>,
 ) -> Response {
-    let mut request = gateway.server.clone().decapsulate_stream(&sealed[..]);
-    let mut plain = Vec::new();
-    // Returns only after the final chunk, which runs to the end of the body,
-    // authenticates.
-    if request.read_to_end(&mut plain).await.is_err() {
-        return ohttp_key_problem();
-    }
-    let sink = SharedBuf::default();
-    let Ok(writer) = request.response(sink.clone()) else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    let (plain, sealer) = match open_chunked(gateway.server.clone(), &sealed).await {
+        Ok(opened) => opened,
+        Err(OpenError::Key) => return ohttp_key_problem(),
+        Err(OpenError::Response) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
     let replay_id = replay_id(&sealed);
     if let Some(relayed) = relayed {
@@ -309,7 +263,7 @@ async fn serve_chunked(
                 (HeaderName::from_static("x-accel-buffering"), "no"),
             ],
             Body::from_stream(relay_events(
-                sealed_pieces(ChunkSealer { writer, sink }, response),
+                sealed_pieces(sealer, response),
                 request_id,
                 relay,
                 protocol,
@@ -325,7 +279,7 @@ async fn serve_chunked(
             // Like the gateway's other streams: tells buffering reverse proxies not to.
             (HeaderName::from_static("x-accel-buffering"), "no"),
         ],
-        Body::from_stream(sealed_chunks(ChunkSealer { writer, sink }, response)),
+        Body::from_stream(sealed_chunks(sealer, response)),
     )
         .into_response()
 }
@@ -341,84 +295,6 @@ fn serve_whole(gateway: Arc<OhttpGateway>, host: Option<String>, sealed: Bytes) 
         Body::from_stream(sealed_whole(sealer, response)),
     )
         .into_response()
-}
-
-/// One step of sealing a chunked response.
-enum Piece {
-    /// The response nonce, sent before the inner response exists.
-    Nonce(Bytes),
-    /// The inner response's status and headers, sealed by the chunks that follow.
-    Head(StatusCode, HeaderMap),
-    /// Inner body content, sealed by the chunks that follow.
-    Content(Bytes),
-    /// The inner body is complete; the chunks that follow seal its end.
-    End,
-    /// One sealed chunk with its length prefix.
-    Chunk(Bytes),
-    /// The final chunk.
-    Final(Bytes),
-}
-
-/// Seal the inner response as an indeterminate-length Binary HTTP message, as
-/// it is produced. A failing inner body ends the pieces without the final
-/// chunk, so the client rejects the response.
-fn sealed_pieces(
-    mut sealer: ChunkSealer,
-    response: impl Future<Output = Response> + Send + 'static,
-) -> impl Stream<Item = io::Result<Piece>> + Send + 'static {
-    async_stream::try_stream! {
-        yield Piece::Nonce(sealer.nonce().await?);
-        let (parts, mut body) = response.await.into_parts();
-        let head = response_head(parts.status, &parts.headers);
-        yield Piece::Head(parts.status, parts.headers);
-        for chunk in sealer.seal(&head).await? {
-            yield Piece::Chunk(chunk);
-        }
-        let mut trailers = HeaderMap::new();
-        while let Some(frame) = body.frame().await {
-            let frame = frame.map_err(io::Error::other)?;
-            match frame.into_data() {
-                Ok(data) if data.is_empty() => {}
-                Ok(data) => {
-                    let mut content = Vec::with_capacity(data.len() + 8);
-                    put_varint(&mut content, data.len() as u64);
-                    content.extend_from_slice(&data);
-                    yield Piece::Content(data);
-                    for chunk in sealer.seal(&content).await? {
-                        yield Piece::Chunk(chunk);
-                    }
-                }
-                Err(frame) => {
-                    if let Ok(fields) = frame.into_trailers() {
-                        trailers.extend(fields);
-                    }
-                }
-            }
-        }
-        yield Piece::End;
-        // Content terminator, then the trailer section.
-        let mut tail = vec![0];
-        put_fields(&mut tail, &trailers);
-        put_varint(&mut tail, 0);
-        for chunk in sealer.seal(&tail).await? {
-            yield Piece::Chunk(chunk);
-        }
-        yield Piece::Final(sealer.finish().await?);
-    }
-}
-
-/// The chunked response body (§4): the nonce at once, then each chunk as it
-/// is sealed.
-fn sealed_chunks(
-    sealer: ChunkSealer,
-    response: impl Future<Output = Response> + Send + 'static,
-) -> impl Stream<Item = io::Result<Bytes>> + Send + 'static {
-    sealed_pieces(sealer, response).try_filter_map(|piece| {
-        std::future::ready(Ok(match piece {
-            Piece::Nonce(bytes) | Piece::Chunk(bytes) | Piece::Final(bytes) => Some(bytes),
-            Piece::Head(..) | Piece::Content(_) | Piece::End => None,
-        }))
-    })
 }
 
 /// The event stream of a relay that holds the API key (§5.2): one event per
@@ -626,35 +502,6 @@ fn error_class(body: impl io::Read, problem: bool) -> Option<Value> {
         .then(|| json!({ "type": error_type, "code": code }))
 }
 
-/// The non-chunked response body: the whole inner response as one
-/// known-length Binary HTTP message, sealed once complete. A failing inner
-/// body ends the stream before anything is sent.
-fn sealed_whole(
-    sealer: ohttp::ServerResponse,
-    response: impl Future<Output = Response> + Send + 'static,
-) -> impl Stream<Item = io::Result<Bytes>> + Send + 'static {
-    async_stream::try_stream! {
-        let (parts, body) = response.await.into_parts();
-        let collected = body.collect().await.map_err(io::Error::other)?;
-        let trailers = collected.trailers().cloned().unwrap_or_default();
-        let status =
-            bhttp::StatusCode::try_from(parts.status.as_u16()).map_err(io::Error::other)?;
-        let mut message = bhttp::Message::response(status);
-        for (name, value) in message_fields(&parts.headers) {
-            message.put_header(name.as_str(), value.as_bytes());
-        }
-        message.write_content(collected.to_bytes());
-        for (name, value) in message_fields(&trailers) {
-            message.put_trailer(name.as_str(), value.as_bytes());
-        }
-        let mut encoded = Vec::new();
-        message
-            .write_bhttp(bhttp::Mode::KnownLength, &mut encoded)
-            .map_err(io::Error::other)?;
-        yield Bytes::from(sealer.encapsulate(&encoded).map_err(io::Error::other)?);
-    }
-}
-
 impl OhttpGateway {
     /// Check the decrypted request, claim it once, and serve it through the
     /// API. Every refusal here is a sealed response. With the middleware, an
@@ -674,7 +521,7 @@ impl OhttpGateway {
         // The request owns a copy of the body; free the plaintext before serving it.
         drop(plain);
         let (mut request, date) = match parsed {
-            Ok(parsed) => parsed,
+            Ok((request, date)) => (request.map(Body::from), date),
             Err(message) => {
                 return self.sealed_error(&request_id, 400, "e2ee_invalid_request", message)
             }
@@ -828,292 +675,9 @@ impl OhttpGateway {
     }
 }
 
-/// The API request a sealed Binary HTTP message carries (spec §3.2), and its
-/// `Date` in Unix seconds when present and readable.
-fn inner_request(
-    plain: &[u8],
-    host: Option<&str>,
-) -> Result<(Request<Body>, Option<u64>), &'static str> {
-    const NOT_BHTTP: &str = "the sealed message is not a valid Binary HTTP request";
-    let mut cursor = Cursor::new(plain);
-    let message = bhttp::Message::read_bhttp(&mut cursor).map_err(|_| NOT_BHTTP)?;
-    // Only zero padding may follow the message (RFC 9292 §3.8).
-    if plain[cursor.position() as usize..].iter().any(|&b| b != 0) {
-        return Err(NOT_BHTTP);
-    }
-    let control = message.control();
-    let (Some(method), Some(scheme), Some(path)) =
-        (control.method(), control.scheme(), control.path())
-    else {
-        return Err(NOT_BHTTP);
-    };
-    if scheme != b"https" {
-        return Err("the sealed request's scheme is not https");
-    }
-    let authority = control
-        .authority()
-        .ok_or("the sealed request has no authority")?;
-    let sealed_host = std::str::from_utf8(authority)
-        .ok()
-        .and_then(normalize_host_domain);
-    if sealed_host.is_none() || sealed_host.as_deref() != host {
-        return Err("the sealed request's authority is not the host it was sent to");
-    }
-    let method = Method::from_bytes(method).map_err(|_| NOT_BHTTP)?;
-    let target = axum::http::uri::PathAndQuery::try_from(path).map_err(|_| NOT_BHTTP)?;
-    if !target.as_str().starts_with('/') {
-        return Err(NOT_BHTTP);
-    }
-    if target.path() == OHTTP_GATEWAY_PATH {
-        return Err("a sealed request cannot target the gateway itself");
-    }
-
-    let mut fields = HeaderMap::new();
-    for field in message.header().fields() {
-        let name = HeaderName::from_bytes(field.name()).map_err(|_| NOT_BHTTP)?;
-        let value = HeaderValue::from_bytes(field.value()).map_err(|_| NOT_BHTTP)?;
-        fields.append(name, value);
-    }
-    if has_e2ee_headers(&fields)
-        || fields
-            .keys()
-            .any(|name| name.as_str().starts_with("x-e2ee-"))
-    {
-        return Err("a sealed request cannot carry earlier E2EE headers \
-             (X-E2EE-*, X-Client-Pub-Key, X-Model-Pub-Key, X-Signing-Algo)");
-    }
-    let date = single_value(&fields, header::DATE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| httpdate::parse_http_date(value).ok())
-        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .map(|since| since.as_secs());
-    // Connection-specific fields, framing and `Host` come from the gateway.
-    let nominated: Vec<HeaderName> = fields
-        .get_all(header::CONNECTION)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(','))
-        .filter_map(|token| HeaderName::from_bytes(token.trim().as_bytes()).ok())
-        .collect();
-    for name in CONNECTION_FIELDS
-        .into_iter()
-        .map(HeaderName::from_static)
-        .chain([header::CONTENT_LENGTH, header::HOST])
-        .chain(nominated)
-    {
-        fields.remove(name);
-    }
-    fields.insert(
-        header::HOST,
-        HeaderValue::from_bytes(authority).map_err(|_| NOT_BHTTP)?,
-    );
-
-    let mut request = Request::builder()
-        .method(method)
-        .uri(target.as_str())
-        .version(Version::HTTP_11)
-        .body(Body::from(Bytes::copy_from_slice(message.content())))
-        .map_err(|_| NOT_BHTTP)?;
-    *request.headers_mut() = fields;
-    Ok((request, date))
-}
-
-/// Start of an indeterminate-length Binary HTTP response (RFC 9292 §3.2):
-/// framing indicator, status and header section.
-fn response_head(status: StatusCode, headers: &HeaderMap) -> Vec<u8> {
-    let mut head = Vec::new();
-    put_varint(&mut head, 3);
-    put_varint(&mut head, status.as_u16().into());
-    put_fields(&mut head, headers);
-    put_varint(&mut head, 0);
-    head
-}
-
-/// Field lines of an indeterminate-length section, without its terminator.
-fn put_fields(out: &mut Vec<u8>, fields: &HeaderMap) {
-    for (name, value) in message_fields(fields) {
-        put_varint(out, name.as_str().len() as u64);
-        out.extend_from_slice(name.as_str().as_bytes());
-        put_varint(out, value.len() as u64);
-        out.extend_from_slice(value.as_bytes());
-    }
-}
-
-/// Response fields that belong in the message: all but connection-specific ones.
-fn message_fields(fields: &HeaderMap) -> impl Iterator<Item = (&HeaderName, &HeaderValue)> {
-    fields
-        .iter()
-        .filter(|(name, _)| !CONNECTION_FIELDS.contains(&name.as_str()))
-}
-
-/// QUIC variable-length integer (RFC 9000 §16), as Binary HTTP uses.
-fn put_varint(out: &mut Vec<u8>, value: u64) {
-    match value {
-        0..=0x3f => out.push(value as u8),
-        0x40..=0x3fff => out.extend_from_slice(&(value as u16 | 0x4000).to_be_bytes()),
-        0x4000..=0x3fff_ffff => out.extend_from_slice(&(value as u32 | 0x8000_0000).to_be_bytes()),
-        _ => out.extend_from_slice(&(value | 0xc000_0000_0000_0000).to_be_bytes()),
-    }
-}
-
-/// Seals response bytes into chunks (at most 16 KiB of plaintext each) and
-/// hands back the wire bytes each step produced.
-struct ChunkSealer {
-    writer: ohttp::stream::ServerResponse<SharedBuf>,
-    sink: SharedBuf,
-}
-
-impl ChunkSealer {
-    async fn nonce(&mut self) -> io::Result<Bytes> {
-        self.writer.flush().await?;
-        Ok(self.sink.take())
-    }
-
-    /// Seal `plain`: each item is one chunk with its length prefix.
-    async fn seal(&mut self, mut plain: &[u8]) -> io::Result<Vec<Bytes>> {
-        let mut chunks = Vec::new();
-        while !plain.is_empty() {
-            // Each write seals one chunk of up to 16 KiB.
-            let written = self.writer.write(plain).await?;
-            if written == 0 {
-                return Err(io::ErrorKind::WriteZero.into());
-            }
-            plain = &plain[written..];
-            self.writer.flush().await?;
-            chunks.push(self.sink.take());
-        }
-        Ok(chunks)
-    }
-
-    /// The final chunk.
-    async fn finish(&mut self) -> io::Result<Bytes> {
-        self.writer.close().await?;
-        Ok(self.sink.take())
-    }
-}
-
-/// An in-memory writer the caller drains: the ohttp stream types own their
-/// destination, so this is how each sealed chunk is taken out.
-#[derive(Clone, Default)]
-struct SharedBuf(Arc<Mutex<Vec<u8>>>);
-
-impl SharedBuf {
-    fn take(&self) -> Bytes {
-        std::mem::take(&mut *self.0.lock().expect("sealed buffer poisoned")).into()
-    }
-}
-
-impl AsyncWrite for SharedBuf {
-    fn poll_write(
-        self: Pin<&mut Self>,
-        _: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        self.0
-            .lock()
-            .expect("sealed buffer poisoned")
-            .extend_from_slice(buf);
-        Poll::Ready(Ok(buf.len()))
-    }
-
-    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(Ok(()))
-    }
-
-    fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(Ok(()))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use futures_util::StreamExt;
-
-    /// A request sealed to `key`, the gateway's response sealer, and the
-    /// client-side request that opens the response.
-    async fn exchange(
-        key: &OhttpGatewayKey,
-    ) -> (ChunkSealer, ohttp::stream::ClientRequest<SharedBuf>) {
-        let sent = SharedBuf::default();
-        let mut client = ohttp::ClientRequest::from_encoded_config(key.encoded_config())
-            .unwrap()
-            .encapsulate_stream(sent.clone())
-            .unwrap();
-        client.write_all(b"request").await.unwrap();
-        client.close().await.unwrap();
-        let sealed = sent.take();
-        let mut request = key.server().decapsulate_stream(&sealed[..]);
-        let mut plain = Vec::new();
-        request.read_to_end(&mut plain).await.unwrap();
-        let sink = SharedBuf::default();
-        let writer = request.response(sink.clone()).unwrap();
-        (ChunkSealer { writer, sink }, client)
-    }
-
-    async fn open(
-        client: &ohttp::stream::ClientRequest<SharedBuf>,
-        items: &[io::Result<Bytes>],
-    ) -> io::Result<Vec<u8>> {
-        let wire: Vec<u8> = items
-            .iter()
-            .filter_map(|item| item.as_ref().ok())
-            .flat_map(|bytes| bytes.iter().copied())
-            .collect();
-        let mut plain = Vec::new();
-        client
-            .response(&wire[..])
-            .unwrap()
-            .read_to_end(&mut plain)
-            .await?;
-        Ok(plain)
-    }
-
-    #[tokio::test]
-    async fn chunked_response_opens_as_binary_http() {
-        let key = OhttpGatewayKey::derive("k", &[9; 32]).unwrap();
-        let (sealer, client) = exchange(&key).await;
-        // Larger than one chunk, so it is split at 16 KiB.
-        let large = vec![b'a'; 40 * 1024];
-        let body = Body::from_stream(futures_util::stream::iter([
-            Ok::<_, io::Error>(Bytes::from_static(b"data: 1\n\n")),
-            Ok(Bytes::new()),
-            Ok(Bytes::from(large.clone())),
-        ]));
-        let response = Response::builder()
-            .status(201)
-            .header("content-type", "text/event-stream")
-            .body(body)
-            .unwrap();
-        let items: Vec<_> = sealed_chunks(sealer, async move { response })
-            .collect()
-            .await;
-        assert!(items.iter().all(Result::is_ok));
-        let plain = open(&client, &items).await.unwrap();
-        let message = bhttp::Message::read_bhttp(&mut Cursor::new(&plain[..])).unwrap();
-        assert_eq!(message.control().status().unwrap().code(), 201);
-        assert_eq!(
-            message.header().get(b"content-type"),
-            Some(&b"text/event-stream"[..])
-        );
-        assert_eq!(message.content(), [&b"data: 1\n\n"[..], &large].concat());
-    }
-
-    #[tokio::test]
-    async fn a_failing_inner_body_leaves_out_the_final_chunk() {
-        let key = OhttpGatewayKey::derive("k", &[9; 32]).unwrap();
-        let (sealer, client) = exchange(&key).await;
-        let body = Body::from_stream(futures_util::stream::iter([
-            Ok(Bytes::from_static(b"data: 1\n\n")),
-            Err(io::Error::other("upstream went away")),
-        ]));
-        let response = Response::new(body);
-        let items: Vec<_> = sealed_chunks(sealer, async move { response })
-            .collect()
-            .await;
-        assert!(items.last().unwrap().is_err());
-        assert!(open(&client, &items).await.is_err());
-    }
 
     #[test]
     fn a_messages_stream_reports_its_cumulative_usage() {

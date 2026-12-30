@@ -91,7 +91,7 @@ pub struct AciService {
     metrics: Arc<ServiceMetrics>,
     e2ee_replay: RwLock<std::collections::HashMap<E2eeReplayKey, u64>>,
     /// Accepted OHTTP replay ids, kept until their sealed `Date` leaves the window.
-    ohttp_replay: std::sync::Mutex<ohttp::OhttpReplayRecord>,
+    ohttp_replay: std::sync::Mutex<aci_ohttp::OhttpReplayRecord>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -205,7 +205,7 @@ impl AciService {
                 ServiceMetrics::new().map_err(|e| ServiceError::Metrics(e.to_string()))?,
             ),
             e2ee_replay: RwLock::new(std::collections::HashMap::new()),
-            ohttp_replay: std::sync::Mutex::new(ohttp::OhttpReplayRecord::default()),
+            ohttp_replay: std::sync::Mutex::new(aci_ohttp::OhttpReplayRecord::default()),
         })
     }
 

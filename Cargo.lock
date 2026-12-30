@@ -3,6 +3,26 @@
 version = 4
 
 [[package]]
+name = "aci-ohttp"
+version = "0.1.0"
+dependencies = [
+ "aci-protocol",
+ "async-stream",
+ "bhttp",
+ "bytes",
+ "futures-util",
+ "hex",
+ "http",
+ "http-body",
+ "http-body-util",
+ "httpdate",
+ "ohttp",
+ "sha2 0.10.9",
+ "thiserror 1.0.69",
+ "tokio",
+]
+
+[[package]]
 name = "aci-protocol"
 version = "0.1.0"
 dependencies = [
@@ -4242,6 +4262,7 @@ dependencies = [
 name = "private-ai-gateway"
 version = "0.1.0"
 dependencies = [
+ "aci-ohttp",
  "aci-protocol",
  "aci-verify",
  "aes-gcm 0.10.3",

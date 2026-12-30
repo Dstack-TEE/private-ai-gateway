@@ -1,8 +1,5 @@
 //! OHTTP E2EE (v3) checks that need the service clock and its replay record.
 
-use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashSet};
-
 use super::AciService;
 use crate::aci::ohttp::{OhttpGatewayKey, E2EE_VERSION_V3};
 
@@ -49,45 +46,5 @@ impl AciService {
             .lock()
             .expect("OHTTP replay record poisoned")
             .claim(replay_id, expires_at, now)
-    }
-}
-
-/// Replay ids with their expiry. Each claim drops only the records that have
-/// expired, oldest first, so a claim costs the same however many are held.
-#[derive(Default)]
-pub(super) struct OhttpReplayRecord {
-    ids: HashSet<[u8; 32]>,
-    expiries: BinaryHeap<Reverse<(u64, [u8; 32])>>,
-}
-
-impl OhttpReplayRecord {
-    fn claim(&mut self, replay_id: [u8; 32], expires_at: u64, now: u64) -> bool {
-        while let Some(Reverse((expiry, id))) = self.expiries.peek().copied() {
-            if expiry >= now {
-                break;
-            }
-            self.expiries.pop();
-            self.ids.remove(&id);
-        }
-        if !self.ids.insert(replay_id) {
-            return false;
-        }
-        self.expiries.push(Reverse((expires_at, replay_id)));
-        true
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::OhttpReplayRecord;
-
-    #[test]
-    fn a_replay_id_is_refused_until_it_expires() {
-        let mut record = OhttpReplayRecord::default();
-        assert!(record.claim([1; 32], 100, 0));
-        assert!(!record.claim([1; 32], 100, 50));
-        assert!(!record.claim([1; 32], 100, 100));
-        assert!(record.claim([2; 32], 400, 101));
-        assert!(record.claim([1; 32], 500, 101));
     }
 }
