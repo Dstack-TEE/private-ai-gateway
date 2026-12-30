@@ -361,13 +361,15 @@ export async function reportTranscript(
         );
       } else if (options.acceptedReleases !== undefined && composeHash !== undefined) {
         const match = matchRelease(report, composeHash, options.acceptedReleases);
+        // A sealed service has no TLS keys (docs/gateway-measurements.md).
+        const compared = verification.keyset?.tls_public_keys?.length ? 'app, KMS CA, and TLS keys' : 'app, and KMS CA';
         lines.push(
           'release' in match
             ? line(
                 ID_TITLES,
                 'id-4',
                 'pass',
-                `compose-hash=${composeHash}, boot measurements, app, KMS CA, and TLS keys match ${match.release}`,
+                `compose-hash=${composeHash}, boot measurements, ${compared} match ${match.release}`,
               )
             : line(ID_TITLES, 'id-4', 'fail', match.mismatch),
         );

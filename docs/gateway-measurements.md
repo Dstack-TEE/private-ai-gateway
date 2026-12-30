@@ -293,6 +293,23 @@ Releases published before the v2 schema carry `gateway-measurements/v1`, whose
 `--accept-dstack-kms-root-public-key`. The tools read both versions, and the
 drift check compares a v1 snapshot on the fields it records.
 
+### Services that requests are sealed to
+
+A service can be reached only through requests that are sealed to the instance
+itself ([OHTTP E2EE](../spec/ohttp-e2ee.md)). Its attested keyset lists the
+sealing key and no TLS key. The measurements of such a release use the schema
+`sealed-service-measurements/v1`: the fields of `gateway-measurements/v2`
+without `tls`.
+
+The schema decides the rule, so the two kinds never match each other:
+
+| Schema | `tls` in the file | Attested keyset |
+| --- | --- | --- |
+| `gateway-measurements/v1`, `v2` | At least one hostname | Holds the listed key for each hostname |
+| `sealed-service-measurements/v1` | Must be absent | Holds an OHTTP key and no TLS key |
+
+The workflow and scripts on this page produce gateway releases only.
+
 ## Verify the receipt-key custody
 
 `k256_public_key` is the root that `pap verify --accept-dstack-kms-root-public-key`

@@ -5,12 +5,14 @@
  * compared for equality as dstack's own verifier does (`assert_tdx_mrs_eq`).
  * RTMR0 covers the vCPU count and memory size, so it backs the VM shape. The app
  * ID and the KMS CA public key come from the RTMR3 `app-id` and `key-provider`
- * events, and the TLS keys from the attested keyset.
+ * events, and the TLS keys from the attested keyset. A service that requests are
+ * sealed to has its sealing key there instead, and no TLS key.
  */
 
 import { fromHex, toHex } from './crypto.js';
 import { findDstackEvent, parseDstackEventLog, type DstackEvent } from './dstack-event-log.js';
 import { AciFormatError } from './errors.js';
+import { OHTTP_KEY_ALGO } from './ohttp/algo.js';
 import type { AttestationReport, WorkloadKeyset } from './types.js';
 
 /** The `os` object of `measurements.json`. */
@@ -44,16 +46,25 @@ export interface GatewayMeasurements {
     root_key?: string;
     [key: string]: unknown;
   };
-  /** Hostname to the SHA-256 of its TLS key's SPKI. */
-  tls: Record<string, string>;
+  /**
+   * Hostname to the SHA-256 of its TLS key's SPKI. A gateway release must list
+   * at least one. A `sealed-service-measurements/v1` release has no `tls`.
+   */
+  tls?: Record<string, string>;
   os: GatewayOsMeasurements;
   [key: string]: unknown;
 }
 
+/**
+ * A service that is reached only through requests sealed to the instance itself
+ * (spec/ohttp-e2ee.md). Its keyset holds the sealing key and no TLS key.
+ */
+const SEALED_SERVICE = 'sealed-service-measurements/v1';
 /** The field that holds the KMS CA public key, by schema. */
 const KMS_CA_FIELD: Record<string, 'root_key' | 'ca_public_key'> = {
   'gateway-measurements/v1': 'root_key',
   'gateway-measurements/v2': 'ca_public_key',
+  [SEALED_SERVICE]: 'ca_public_key',
 };
 /** Hex fields of `os` and their size in bytes. */
 const OS_HEX = { image_hash: 32, mrtd: 48, rtmr0: 48, rtmr1: 48, rtmr2: 48 } as const;
@@ -90,8 +101,12 @@ export function validateAcceptedReleases(releases: readonly GatewayMeasurements[
     if (!isHex(entry.app.app_id, 20)) throw invalid('app.app_id');
     const caPublicKey = isObject(entry.kms) ? entry.kms[caField] : undefined;
     if (typeof caPublicKey !== 'string' || !/^(?:[0-9a-f]{2})+$/i.test(caPublicKey)) throw invalid(`kms.${caField}`);
-    if (!isObject(entry.tls) || Object.keys(entry.tls).length === 0) throw invalid('tls');
-    for (const [hostname, spki] of Object.entries(entry.tls)) {
+    if (entry.schema === SEALED_SERVICE) {
+      if (entry.tls !== undefined) throw invalid('tls');
+    } else if (!isObject(entry.tls) || Object.keys(entry.tls).length === 0) {
+      throw invalid('tls');
+    }
+    for (const [hostname, spki] of Object.entries(entry.tls ?? {})) {
       if (!isHex(spki, 32)) throw invalid(`tls.${hostname}`);
     }
     const os = entry.os;
@@ -184,6 +199,14 @@ function tlsKeyMatches(report: AttestationReport, hostname: string, spki: string
   return keys.length > 0 && keys.every((entry) => entry.spki_sha256.toLowerCase() === spki.toLowerCase());
 }
 
+/** Whether the attested keyset is one of a sealed service: an OHTTP key, and no TLS key. */
+function isSealedService(report: AttestationReport): boolean {
+  const keyset = report.attestation.workload_keyset as Partial<WorkloadKeyset> | null | undefined;
+  const tls = keyset?.tls_public_keys ?? [];
+  const sealing = Array.isArray(keyset?.e2ee_public_keys) ? keyset.e2ee_public_keys : [];
+  return Array.isArray(tls) && tls.length === 0 && sealing.some((entry) => entry.algo === OHTTP_KEY_ALGO);
+}
+
 /**
  * Find the accepted release that the report matches as a whole. Values from
  * different releases never combine. `composeHash` must be the value
@@ -219,7 +242,8 @@ export function matchRelease(
     if (entry.app.app_id.toLowerCase() !== appId) differing.push('app.app_id');
     const caField = KMS_CA_FIELD[entry.schema]!;
     if ((entry.kms[caField] as string).toLowerCase() !== caPublicKey) differing.push(`kms.${caField}`);
-    for (const [hostname, spki] of Object.entries(entry.tls)) {
+    if (entry.schema === SEALED_SERVICE && !isSealedService(report)) differing.push('tls');
+    for (const [hostname, spki] of Object.entries(entry.tls ?? {})) {
       if (!tlsKeyMatches(report, hostname, spki)) differing.push(`tls.${hostname}`);
     }
     if (differing.length === 0) return { release: entry.release };
