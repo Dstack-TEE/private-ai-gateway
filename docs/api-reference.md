@@ -341,7 +341,8 @@ In middleware mode, priced responses carry `usage.cost` unless the control plane
 sets [`omitUsageCost`](control-plane-contract.md#post-consultpre). When set,
 the gateway removes `usage.cost` and `usage.cost_details` from the client
 response before `response.returned` is hashed, while billing and usage reports
-remain unchanged.
+remain unchanged. It changes only the usage fields of JSON objects the gateway
+can parse.
 
 ### Event-stream framing
 
