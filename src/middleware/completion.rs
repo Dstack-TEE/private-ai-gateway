@@ -309,6 +309,7 @@ async fn run_inner(
         endpoint_path,
         request_model: model.unwrap_or("").to_string(),
         pricing: consult.pricing.clone(),
+        omit_usage_cost: consult.omit_usage_cost,
         spend_mode: consult.spend_mode,
         tenant: consult.tenant,
         virtual_key_id: consult.virtual_key_id,
@@ -749,7 +750,9 @@ async fn run_inner(
                 // Priced from the usage that is reported, so the cost shown is the
                 // cost billed: the bridge's Responses usage cannot carry
                 // cache-creation tokens.
-                if let Some(pricing_config) =
+                if consult.omit_usage_cost {
+                    response_transform::omit_usage_cost(&mut transformed);
+                } else if let Some(pricing_config) =
                     pricing::for_route(consult.pricing.as_ref(), Some(&forward.selected_route))
                 {
                     if meter.audio.is_some() || meter.images.is_some() {
@@ -1143,6 +1146,7 @@ pub(super) struct Meter {
     endpoint_path: &'static str,
     request_model: String,
     pricing: Option<Value>,
+    omit_usage_cost: bool,
     spend_mode: Option<SpendMode>,
     tenant: TenantIdentity,
     virtual_key_id: Option<i64>,
@@ -1503,6 +1507,9 @@ fn json_stream(
                     inputs.endpoint,
                     Some(&inputs.identity.request_id),
                 );
+                if accounting.omit_usage_cost() {
+                    response_transform::omit_usage_cost(&mut value);
+                }
                 bytes = serde_json::to_vec(&value)
                     .map_err(|_| {
                         ServiceError::AdmissionInvariant("JSON response encoding failed")
@@ -1567,6 +1574,7 @@ impl Meter {
             endpoint: self.endpoint_path.to_string(),
             request_model: self.request_model.clone(),
             pricing: self.pricing.clone(),
+            omit_usage_cost: self.omit_usage_cost,
             spend_mode: self.spend_mode,
             tenant: self.tenant,
             virtual_key_id: self.virtual_key_id,

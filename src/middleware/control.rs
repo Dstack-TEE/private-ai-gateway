@@ -350,6 +350,7 @@ fn fail_closed() -> PreConsult {
         status: Some(503),
         message: Some("control plane unavailable".to_string()),
         pricing: None,
+        omit_usage_cost: false,
         candidates: None,
         tenant: TenantIdentity::default(),
         virtual_key_id: None,

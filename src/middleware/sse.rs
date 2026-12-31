@@ -83,6 +83,7 @@ pub(crate) struct StreamReport {
     pub endpoint: String,
     pub request_model: String,
     pub pricing: Option<Value>,
+    pub omit_usage_cost: bool,
     pub spend_mode: Option<SpendMode>,
     pub tenant: TenantIdentity,
     pub virtual_key_id: Option<i64>,
@@ -239,6 +240,9 @@ impl AccountingState {
             .settle(status, self.last_usage.take(), self.ttft_ms, failure);
     }
     fn price(&self) -> Option<Value> {
+        if self.report.omit_usage_cost {
+            return None;
+        }
         let prices = pricing::for_route(
             self.report.pricing.as_ref(),
             self.report.selected_route_id.as_deref(),
@@ -354,6 +358,13 @@ impl AccountingHandle {
         state.settled = true;
         Ok(meter.account_forward_failure(surface, received, result))
     }
+    pub(crate) fn omit_usage_cost(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .report
+            .omit_usage_cost
+    }
     /// Client usage is a projection only; it never feeds accounting.
     pub(crate) fn decorate(&self, record: &mut Record, failure: bool) -> Option<Value> {
         record.event()?;
@@ -362,6 +373,8 @@ impl AccountingHandle {
         let destination = state.destination;
         let mut wire_usage = None;
         record.edit_json(|body| {
+            let mut changed =
+                state.report.omit_usage_cost && response_transform::omit_usage_cost(body);
             let start = message_start_usage(body).is_some();
             let usage = if body.get("usage").is_some_and(|u| !u.is_null()) {
                 body.get_mut("usage")
@@ -371,9 +384,8 @@ impl AccountingHandle {
                 body.get_mut("response").and_then(|r| r.get_mut("usage"))
             };
             let Some(usage) = usage.filter(|u| !u.is_null()) else {
-                return false;
+                return changed;
             };
-            let mut changed = false;
             if failure && state.source != Some(destination) {
                 if let Some(projected) = state.projected_usage(destination) {
                     changed |= *usage != projected;

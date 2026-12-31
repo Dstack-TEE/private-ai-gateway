@@ -379,9 +379,9 @@ first event's chunk begins with the response nonce.
 `usage` is the endpoint's own cumulative `usage` object, in Chat Completions,
 Responses, or Messages format, as the response last reported it. Its token
 counts are the ones the service bills. It carries `cost` when the request is
-priced. When an endpoint's response carries no usage, `usage` gives the usage
-the service counts for the request. For speech, that is the input's
-characters.
+priced and the response includes it. When an endpoint's response carries no
+usage, `usage` gives the usage the service counts for the request. For speech,
+that is the input's characters.
 
 The error message stays sealed. An error
 response (status 400 or above) always gives an `error`. A failure inside a
