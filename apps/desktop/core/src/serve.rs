@@ -5,8 +5,8 @@
 //! `serve-with-hyper` example and hyper-util's `server_graceful` example.
 
 use std::{
-    future::Future,
-    pin::{pin, Pin},
+    future::{pending, Future},
+    pin::pin,
     time::Duration,
 };
 
@@ -32,7 +32,7 @@ const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// that stopped its own listener must not wait for the drain.
 /// Dropping the drain aborts any connections that are still open.
 pub async fn serve<L>(
-    mut listener: L,
+    listener: L,
     router: Router,
     max_connections: usize,
     signal: impl Future<Output = ()>,
@@ -41,39 +41,15 @@ where
     L: Listener,
     L::Addr: Clone + Sync,
 {
-    let mut builder = http1::Builder::new();
-    builder
-        .timer(TokioTimer::new())
-        .header_read_timeout(HEADER_READ_TIMEOUT);
-    let mut connections = JoinSet::new();
-    let graceful = GracefulShutdown::new();
-    let mut signal = pin!(signal);
-    loop {
-        let (io, address) = tokio::select! {
-            biased;
-            () = &mut signal => break,
-            Some(_) = connections.join_next() => continue,
-            accepted = listener.accept(), if connections.len() < max_connections => accepted,
-        };
-        let router = router.clone();
-        let service = hyper::service::service_fn(move |mut request: Request<Incoming>| {
-            request
-                .extensions_mut()
-                .insert(ConnectInfo(address.clone()));
-            router.clone().call(request)
-        });
-        let connection = graceful.watch(builder.serve_connection(TokioIo::new(io), service));
-        connections.spawn(async move {
-            if let Err(error) = connection.await {
-                tracing::trace!("Connection closed: {error}");
-            }
-        });
-    }
-    drop(listener);
-    async move {
-        graceful.shutdown().await;
-        drop(connections);
-    }
+    serve_with_drain(
+        listener,
+        router.clone(),
+        router,
+        max_connections,
+        pending(),
+        signal,
+    )
+    .await
 }
 
 /// Serves a listener that enters a draining mode when `drain_signal` completes.
@@ -93,55 +69,78 @@ where
     L: Listener,
     L::Addr: Clone + Sync,
 {
+    let mut connections = JoinSet::new();
+    let graceful = GracefulShutdown::new();
+    let mut close_signal = pin!(close_signal);
+    let draining = accept_until(
+        &mut listener,
+        router,
+        max_connections,
+        &mut connections,
+        Some(&graceful),
+        async {
+            tokio::select! {
+                biased;
+                () = drain_signal => true,
+                () = &mut close_signal => false,
+            }
+        },
+    )
+    .await;
+
+    // Only connections accepted before the drain keep the listener alive.
+    // A rebind can interrupt this wait and finish it after releasing the port.
+    let mut shutdown = Box::pin(graceful.shutdown());
+    let finished = draining
+        && accept_until(
+            &mut listener,
+            draining_router,
+            max_connections,
+            &mut connections,
+            None,
+            async {
+                tokio::select! {
+                    biased;
+                    () = &mut close_signal => false,
+                    () = &mut shutdown => true,
+                }
+            },
+        )
+        .await;
+    drop(listener);
+    async move {
+        if !finished {
+            shutdown.await;
+        }
+        drop(connections);
+    }
+}
+
+async fn accept_until<L, T>(
+    listener: &mut L,
+    router: Router,
+    max_connections: usize,
+    connections: &mut JoinSet<()>,
+    graceful: Option<&GracefulShutdown>,
+    stop: impl Future<Output = T>,
+) -> T
+where
+    L: Listener,
+    L::Addr: Clone + Sync,
+{
     let mut builder = http1::Builder::new();
     builder
         .timer(TokioTimer::new())
         .header_read_timeout(HEADER_READ_TIMEOUT);
-    let mut connections = JoinSet::new();
-    let mut graceful = Some(GracefulShutdown::new());
-    let mut drain_signal = pin!(drain_signal);
-    let mut close_signal = pin!(close_signal);
-    let mut draining = false;
-    let mut graceful_shutdown = None;
-    let mut graceful_finished = false;
+    let mut stop = pin!(stop);
     loop {
-        let (io, address) = if draining {
-            let shutdown = graceful_shutdown
-                .as_mut()
-                .expect("draining starts graceful shutdown");
-            tokio::select! {
-                biased;
-                () = &mut close_signal => break,
-                _ = shutdown => {
-                    graceful_finished = true;
-                    break;
-                }
-                Some(_) = connections.join_next() => continue,
-                accepted = listener.accept(), if connections.len() < max_connections => accepted,
-            }
-        } else {
-            tokio::select! {
-                biased;
-                () = &mut drain_signal => {
-                    draining = true;
-                    graceful_shutdown = Some(tokio::spawn(
-                        graceful
-                            .take()
-                            .expect("graceful shutdown is only started once")
-                            .shutdown(),
-                    ));
-                    continue;
-                }
-                () = &mut close_signal => break,
-                Some(_) = connections.join_next() => continue,
-                accepted = listener.accept(), if connections.len() < max_connections => accepted,
-            }
+        let (io, address) = tokio::select! {
+            biased;
+            result = &mut stop => return result,
+            Some(_) = connections.join_next() => continue,
+            accepted = listener.accept(), if connections.len() < max_connections => accepted,
         };
-        let router = if draining {
-            draining_router.clone()
-        } else {
-            router.clone()
-        };
+        let router = router.clone();
         let service = hyper::service::service_fn(move |mut request: Request<Incoming>| {
             request
                 .extensions_mut()
@@ -149,36 +148,17 @@ where
             router.clone().call(request)
         });
         let connection = builder.serve_connection(TokioIo::new(io), service);
-        let connection: Pin<Box<dyn Future<Output = Result<(), hyper::Error>> + Send>> = if draining
-        {
-            Box::pin(connection)
-        } else {
-            Box::pin(
-                graceful
-                    .as_ref()
-                    .expect("graceful shutdown is not started")
-                    .watch(connection),
-            )
-        };
+        // Register before spawning so a concurrent shutdown sees this connection.
+        let watcher = graceful.map(GracefulShutdown::watcher);
         connections.spawn(async move {
-            if let Err(error) = connection.await {
+            let result = match watcher {
+                Some(watcher) => watcher.watch(connection).await,
+                None => connection.await,
+            };
+            if let Err(error) = result {
                 tracing::trace!("Connection closed: {error}");
             }
         });
-    }
-    drop(listener);
-    async move {
-        if let Some(shutdown) = graceful_shutdown {
-            if !graceful_finished {
-                let _ = shutdown.await;
-            }
-        } else {
-            graceful
-                .expect("graceful shutdown is not started")
-                .shutdown()
-                .await;
-        }
-        drop(connections);
     }
 }
 

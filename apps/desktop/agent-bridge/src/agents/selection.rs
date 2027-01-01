@@ -173,6 +173,24 @@ fn read(path: &Path) -> Result<Option<String>, String> {
     }
 }
 
+/// The Private AI Proxy model a connected Pi or Oh My Pi has selected, which
+/// people change in the agent.
+pub(super) fn selected_model(agent: Agent, record: &Connection) -> Option<String> {
+    let journal = record.selection.as_ref()?;
+    let (file, path) = location(agent, record.restore_path().ok()?, Some(journal)).ok()??;
+    let doc = ConfigDoc::parse(file.format(), &read(&path).ok()??).ok()?;
+    match file {
+        File::Pi => (doc.get_str(&["defaultProvider"]).as_deref() == Some("private-ai-proxy"))
+            .then(|| doc.get_str(&["defaultModel"]))
+            .flatten(),
+        File::OmpYml | File::OmpYaml => doc
+            .get_str(&["modelRoles", "default"])?
+            .strip_prefix("private-ai-proxy/")
+            .map(str::to_owned),
+        File::DshCredentials => None,
+    }
+}
+
 pub(super) fn omp_settings(config: &Path) -> Result<Option<ConfigDoc>, String> {
     let Some((file, path)) = location(Agent::OhMyPi, config, None)? else {
         return Err("Missing Oh My Pi settings path".into());

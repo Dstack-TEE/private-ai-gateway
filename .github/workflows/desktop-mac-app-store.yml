@@ -1,14 +1,16 @@
 name: Desktop Mac App Store
 
 on:
-  # Stable release tags call this through desktop-native.yml to package and
-  # upload. A manual run also packages, signs and validates by default, but
-  # never uploads; every other trigger only verifies.
+  # Stable tags and the separate TestFlight workflow supply upload numbers.
+  # Direct dispatches of this workflow only verify or validate.
   workflow_call:
     inputs:
       build_number:
         description: Increasing CFBundleVersion
         required: true
+        type: string
+      testflight_tag:
+        description: Latest desktop beta tag for a pre-release TestFlight upload
         type: string
     outputs:
       version:
@@ -71,11 +73,11 @@ jobs:
             ${{ env.CARGO_TARGET_DIR }}/*/.fingerprint
             ${{ env.CARGO_TARGET_DIR }}/*/deps
             ${{ env.CARGO_TARGET_DIR }}/*/build
-          key: pap-mas-verify-v3-${{ runner.os }}-${{ hashFiles('apps/desktop/package-lock.json', 'apps/desktop/Cargo.lock', 'apps/desktop/Cargo.toml', 'apps/desktop/src-tauri/Cargo.toml', 'apps/desktop/cli/Cargo.toml', 'apps/desktop/core/Cargo.toml', 'apps/desktop/agent-bridge/Cargo.toml', 'apps/desktop/runtime/Cargo.toml', 'crates/aci-protocol/Cargo.toml', 'crates/aci-verify/Cargo.toml') }}
+          key: pap-mas-verify-v3-${{ runner.os }}-${{ hashFiles('apps/desktop/package-lock.json', 'apps/desktop/Cargo.lock', 'apps/desktop/Cargo.toml', 'apps/desktop/src-tauri/Cargo.toml', 'apps/desktop/ext/pap-host/Cargo.toml', 'apps/desktop/ext/pap-host/Cargo.lock', 'apps/desktop/cli/Cargo.toml', 'apps/desktop/core/Cargo.toml', 'apps/desktop/agent-bridge/Cargo.toml', 'apps/desktop/runtime/Cargo.toml', 'crates/aci-protocol/Cargo.toml', 'crates/aci-verify/Cargo.toml') }}
           restore-keys: pap-mas-verify-v3-${{ runner.os }}-
       - run: xcodebuild -version
       - uses: ./.github/actions/desktop-node # zizmor: ignore[ self-repository ]
-      # Desktop Tauri (desktop-native.yml) runs `npm run check`, the release
+      # Desktop verification (desktop-native.yml) runs `npm run check`, the release
       # script tests and cargo fmt for the same changes; this job covers what
       # only compiles on macOS.
       - name: Check the App Store smoke script
@@ -85,10 +87,10 @@ jobs:
         working-directory: apps/desktop
         run: |
           npm run build:sidecars:debug
-          cargo clippy --locked --all-targets --package private-ai-proxy-desktop -- -D warnings
-          cargo test --locked --package private-ai-proxy-desktop
+          cargo clippy --locked --all-targets --manifest-path ext/pap-host/Cargo.toml -- -D warnings
+          cargo test --locked --manifest-path ext/pap-host/Cargo.toml
           cargo test --locked --package private-ai-proxy-core --lib -- --ignored launchd_round_trip
-      - name: Stage Tauri sidecars
+      - name: Stage App Store sidecars
         working-directory: apps/desktop
         env:
           PAP_DISTRIBUTION: mac-app-store
@@ -101,10 +103,8 @@ jobs:
           cargo clippy --locked --all-targets --package private-ai-proxy-runtime --features mac-app-store -- -D warnings
           cargo test --locked --package private-ai-proxy-core --features mac-app-store
           cargo test --locked --package private-ai-proxy-runtime --features mac-app-store
-          TAURI_CONFIG="$(cat src-tauri/tauri.appstore.conf.json)"
-          export TAURI_CONFIG
-          cargo clippy --locked --all-targets --package private-ai-proxy-desktop --features mac-app-store -- -D warnings
-          cargo test --locked --package private-ai-proxy-desktop --features mac-app-store
+          cargo clippy --locked --all-targets --manifest-path ext/pap-host/Cargo.toml --features mac-app-store -- -D warnings
+          cargo test --locked --manifest-path ext/pap-host/Cargo.toml --features mac-app-store
 
   # A manual run's build number, 99999.<run number>, is above every release
   # build (100 + <Desktop release run number>), since ASC may compare a new
@@ -188,17 +188,18 @@ jobs:
             ${{ env.CARGO_TARGET_DIR }}/*/*/.fingerprint
             ${{ env.CARGO_TARGET_DIR }}/*/*/deps
             ${{ env.CARGO_TARGET_DIR }}/*/*/build
-          key: pap-mas-package-v3-${{ runner.os }}-${{ hashFiles('apps/desktop/package-lock.json', 'apps/desktop/Cargo.lock', 'apps/desktop/Cargo.toml', 'apps/desktop/src-tauri/Cargo.toml', 'apps/desktop/cli/Cargo.toml', 'apps/desktop/core/Cargo.toml', 'apps/desktop/agent-bridge/Cargo.toml', 'apps/desktop/runtime/Cargo.toml', 'crates/aci-protocol/Cargo.toml', 'crates/aci-verify/Cargo.toml') }}
+          key: pap-mas-package-v3-${{ runner.os }}-${{ hashFiles('apps/desktop/package-lock.json', 'apps/desktop/Cargo.lock', 'apps/desktop/Cargo.toml', 'apps/desktop/src-tauri/Cargo.toml', 'apps/desktop/ext/pap-host/Cargo.toml', 'apps/desktop/ext/pap-host/Cargo.lock', 'apps/desktop/cli/Cargo.toml', 'apps/desktop/core/Cargo.toml', 'apps/desktop/agent-bridge/Cargo.toml', 'apps/desktop/runtime/Cargo.toml', 'crates/aci-protocol/Cargo.toml', 'crates/aci-verify/Cargo.toml') }}
           restore-keys: pap-mas-package-v3-${{ runner.os }}-
       - name: Install build targets
         run: |
           xcodebuild -version
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          rustup target add aarch64-apple-darwin
       - uses: ./.github/actions/desktop-node # zizmor: ignore[ self-repository ]
       - name: Validate release request
         working-directory: apps/desktop
         env:
           UPLOAD: ${{ inputs.build_number != '' }}
+          TESTFLIGHT_TAG: ${{ inputs.testflight_tag }}
         run: node scripts/release-request.mjs app-store
       - name: Import App Store signing material
         shell: bash
@@ -231,14 +232,14 @@ jobs:
             echo "APPLE_APP_STORE_KEYCHAIN=$keychain"
             echo "APPLE_APP_STORE_PROFILE=$profile"
           } >> "$GITHUB_ENV"
-      - name: Build unsigned Universal app
+      - name: Build unsigned app
         working-directory: apps/desktop
         shell: bash
         run: |
           set -euo pipefail
           npm run dist:app-store -- --bundles app
-          app_bundle="$(find target/universal-apple-darwin/release/bundle/macos -maxdepth 1 -type d -name '*.app' -print -quit)"
-          test -n "$app_bundle"
+          app_bundle="$(find target/nsh/mac-app-store/aarch64-apple-darwin/release/bundle/macos -maxdepth 1 -type d -name '*.app' -print -quit)"
+          test -s "$app_bundle/Contents/Resources/nsh/bundle.nshc"
           echo "APPLE_APP_STORE_APP=$PWD/$app_bundle" >> "$GITHUB_ENV"
       - name: Smoke test App Store runtime
         working-directory: apps/desktop
@@ -313,6 +314,18 @@ jobs:
           set -euo pipefail
           cd "$APPLE_API_KEY_ROOT"
           xcrun altool --validate-app --type macos --file "$APPLE_APP_STORE_PACKAGE" --apiKey "$APPLE_API_KEY" --apiIssuer "$APPLE_API_ISSUER"
+      - name: Check TestFlight source before delivery
+        if: inputs.testflight_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ||
+                "$GITHUB_WORKFLOW_REF" != "$GITHUB_REPOSITORY/.github/workflows/desktop-testflight.yml@refs/heads/main" ||
+                "$GITHUB_SHA" != "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" ]]; then
+            echo 'TestFlight delivery requires a current main dispatch from Desktop TestFlight.' >&2
+            exit 1
+          fi
       - name: Upload to App Store Connect
         id: upload
         if: inputs.build_number != ''

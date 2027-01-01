@@ -44,6 +44,9 @@ export {
 export { verifyReportBinding, verifyComposeMeasurement, verifyQuote } from './report.js';
 export type { ReportBindingOptions } from './report.js';
 
+// Release measurements accepted by policy (check 4)
+export type { GatewayMeasurements, GatewayOsMeasurements } from './release.js';
+
 // High-level transcript + one-call service verification
 export {
   verifyService,
@@ -67,6 +70,9 @@ export type {
 // E2EE v2.1 client (E2EE spec §10)
 export { createE2eeFetch, E2eeError, E2EE_V2_1_X25519 } from './e2ee.js';
 export type { E2eeFetch, E2eeFetchOptions } from './e2ee.js';
+
+// OHTTP E2EE (E2EE v3) key algo, for the id-6 binding; the client is `@phala/aci-verifier/ohttp`
+export { OHTTP_KEY_ALGO } from './ohttp/algo.js';
 
 // Errors
 export { AciError, AciFormatError } from './errors.js';

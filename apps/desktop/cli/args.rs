@@ -432,11 +432,7 @@ fn kms_root_public_key(value: &str) -> Result<String, String> {
 
 /// A bare 64-character lowercase-hex session id (spec 5.3, spec 8).
 fn session_id(value: &str) -> Result<String, String> {
-    let is_valid = value.len() == 64
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-    if is_valid {
+    if crate::checks::valid_session_id(value) {
         Ok(value.to_string())
     } else {
         Err(format!("{value:?} is not a 64-hex session id (spec 5.3)"))

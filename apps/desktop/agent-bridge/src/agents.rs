@@ -439,6 +439,24 @@ impl Projector {
         Ok((statuses, tokens))
     }
 
+    /// Refresh proxy access without inspecting unconnected agents for the UI.
+    /// Re-read the journal and validate active connections after reconciliation,
+    /// since both the transaction and external edits can change authorization.
+    pub fn authorized_tokens(&self, catalog: Option<&Catalog>) -> Result<TokenSet, String> {
+        let store = self.load_store()?;
+        let authorized: Vec<_> = Agent::ALL
+            .into_iter()
+            .filter(|agent| {
+                store.get(agent.id()).is_some_and(|record| {
+                    !record.disabled && !record.suspended && !record.cleanup_pending
+                })
+            })
+            .filter(|agent| self.status(*agent, &store, catalog).authorized)
+            .map(Agent::id)
+            .collect();
+        self.tokens.load(&authorized)
+    }
+
     pub fn connection_installed(
         &self,
         agent: Agent,
@@ -464,7 +482,8 @@ impl Projector {
                     .filter(|record| !record.disconnected());
                 let requested = environments.get(agent.id()).filter(|_| record.is_none());
                 self.for_connection(requested, record)
-                    .status_in_environment(agent, &store, catalog)
+                    .validate_in_environment(agent, &store, catalog)
+                    .0
             })
             .collect())
     }
@@ -578,7 +597,7 @@ impl Projector {
             |reason| format!("Access will be revoked before restoration is attempted. {reason}"),
         );
         Ok(AgentPreview {
-            agent: projector.status_in_environment(agent, &store, catalog),
+            agent: projector.validate_in_environment(agent, &store, catalog).0,
             connect,
             changes: edit.changes,
             note,

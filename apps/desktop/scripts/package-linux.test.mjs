@@ -6,9 +6,10 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { packageLinux } from "./nsh-linux.mjs";
 import { linuxContents } from "./package-cli.mjs";
 import { binaries } from "./distribution.mjs";
-import { buildLinuxPackages, maintainer, packageDesktop, releaseVersionParts } from "./package-linux.mjs";
+import { buildLinuxPackages, maintainer, releaseVersionParts } from "./package-linux.mjs";
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 // A fixed package time (2026-01-01) instead of the commit time.
@@ -59,55 +60,38 @@ const member = (file, name) => execFileSync("bsdtar", ["-xOf", file, name], { en
 const pkginfo = (file) => member(file, ".PKGINFO");
 const debListing = (file) => output("dpkg-deb", ["-c", file]);
 
-test("the Tauri payload and dependencies ship with signed updater packages", { skip: !nfpmAvailable || !available("rpm") }, async () => {
+test("the Native Shell payload and dependencies ship with signed updater packages", { skip: !nfpmAvailable || !available("rpm") }, async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "pap-package-linux-"));
   try {
     const payload = path.join(root, "payload");
-    await mkdir(path.join(payload, "DEBIAN"), { recursive: true });
-    await mkdir(path.join(payload, "usr/bin"), { recursive: true });
-    await mkdir(path.join(payload, "usr/share/applications"), { recursive: true });
-    await writeFile(path.join(payload, "usr/bin/private-ai-proxy"), "binary", { mode: 0o755 });
-    await writeFile(path.join(payload, "usr/bin/private-ai-proxy-desktop"), "__TAURI_BUNDLE_TYPE_VAR_DEB", { mode: 0o755 });
-    await writeFile(path.join(payload, "usr/share/applications/Private AI Proxy.desktop"), "entry", { mode: 0o644 });
-    const debDepends = "test-first (>= 1.0), test-second | test-fallback";
-    await writeFile(path.join(payload, "DEBIAN/control"), `Package: private-ai-proxy\nVersion: 1.2.3-beta.4\nArchitecture: amd64\nMaintainer: Test\nDescription: Test\nDepends: ${debDepends}\n`);
-    const bundle = path.join(root, "bundle");
-    await mkdir(path.join(bundle, "deb"), { recursive: true });
-    const tauriDeb = path.join(bundle, "deb/Private AI Proxy_1.2.3-beta.4_amd64.deb");
-    execFileSync("dpkg-deb", ["--build", "--root-owner-group", payload, tauriDeb], { stdio: "ignore" });
-    await writeFile(`${tauriDeb}.sig`, "stale");
-    await mkdir(path.join(bundle, "rpm"), { recursive: true });
-    const rpmBinary = path.join(root, "rpm-desktop");
-    const rpmConfig = path.join(root, "tauri-rpm.json");
-    const desktopExecutable = "/usr/bin/private-ai-proxy-desktop";
-    await writeFile(rpmBinary, "__TAURI_BUNDLE_TYPE_VAR_RPM", { mode: 0o755 });
-    await writeFile(rpmConfig, JSON.stringify({
-      name: "private-ai-proxy",
-      arch: "amd64",
-      platform: "linux",
-      version: "1.2.3-beta.4",
-      depends: ["libwebkit2gtk-4.1.so.0()(64bit)", "test-package >= 1.0"],
-      contents: [{ src: rpmBinary, dst: desktopExecutable }],
-    }));
-    execFileSync("nfpm", ["package", "--config", rpmConfig, "--packager", "rpm", "--target", path.join(bundle, "rpm/tauri.rpm")], { stdio: "ignore" });
+    const identifier = "org.dstack.private-ai-proxy";
+    const sidecars = path.join(root, "sidecars");
+    const triple = process.arch === "arm64" ? "aarch64-unknown-linux-gnu" : "x86_64-unknown-linux-gnu";
+    await mkdir(sidecars);
+    for (const name of binaries) await writeFile(path.join(sidecars, name + "-" + triple), "binary", { mode: 0o755 });
+    await mkdir(path.join(payload, "nsh/assets"), { recursive: true });
+    await writeFile(path.join(payload, "PrivateAIProxy"), "runner", { mode: 0o755 });
+    await writeFile(path.join(payload, "nsh/bundle.nshc"), "bytecode");
+    await writeFile(path.join(payload, "nsh/assets/tray.png"), "asset");
+    await writeFile(path.join(payload, identifier + ".desktop"), "[Desktop Entry]\nExec=PrivateAIProxy %u\n");
+    await writeFile(path.join(payload, identifier + ".png"), "icon");
     execFileSync(process.execPath, [path.join(appRoot, "node_modules/@tauri-apps/cli/tauri.js"), "signer", "generate", "--ci", "-p", "", "-w", path.join(root, "key")], { stdio: "ignore" });
 
-    const environment = { ...process.env };
     const release = path.join(root, "release");
-    let packages;
-    try {
-      process.env.TAURI_SIGNING_PRIVATE_KEY = await readFile(path.join(root, "key"), "utf8");
-      process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD = "";
-      packages = await packageDesktop({ bundleDir: bundle, version: "1.2.3-beta.4", arch: "x64", output: release });
-    } finally {
-      process.env = environment;
-    }
+    const packages = await packageLinux({
+      directory: payload, executable: "PrivateAIProxy", identifier, sidecars, version: "1.2.3-beta.4",
+      output: release, updater: true, env: {
+        ...process.env,
+        TAURI_SIGNING_PRIVATE_KEY: await readFile(path.join(root, "key"), "utf8"),
+        TAURI_SIGNING_PRIVATE_KEY_PASSWORD: "",
+      },
+    });
 
-    const [deb, rpm, arch] = [".deb", ".rpm", ".pkg.tar.zst"].map((suffix) => path.join(release, `private-ai-proxy-1.2.3-beta.4-linux-x64${suffix}`));
+    const [deb, rpm, arch] = [".deb", ".rpm", ".pkg.tar.zst"].map((suffix) => path.join(release, `private-ai-proxy-1.2.3-beta.4-linux-${process.arch}${suffix}`));
     assert.deepEqual(packages, [deb, rpm, arch]);
     assert.deepEqual((await readdir(release)).sort(), [deb, `${deb}.sig`, arch, rpm, `${rpm}.sig`].map((file) => path.basename(file)).sort());
     assert.equal(output("dpkg-deb", ["-f", deb, "Version"]), "1.2.3~beta.4");
-    assert.equal(output("dpkg-deb", ["-f", deb, "Depends"]), `${debDepends}, debconf (>= 0.5) | debconf-2.0`);
+    assert.equal(output("dpkg-deb", ["-f", deb, "Depends"]), `libgtk-4-1 (>= 4.14), libwebkitgtk-6.0-4, debconf (>= 0.5) | debconf-2.0`);
     assert.equal(output("dpkg-deb", ["-f", deb, "Provides"]), "private-ai-proxy-cli (= 1.2.3~beta.4)");
     assert.equal(output("dpkg-deb", ["-f", deb, "Conflicts"]), "private-ai-proxy-cli");
     const unit = "usr/lib/systemd/user/private-ai-proxy.service";
@@ -115,17 +99,21 @@ test("the Tauri payload and dependencies ship with signed updater packages", { s
     assert.match(debListing(deb), /-rwxr-xr-x root\/root .* \.\/usr\/libexec\/private-ai-proxy\/restart-user-service$/m);
     const expectedStart = /^ExecStart=\/usr\/bin\/private-ai-proxy-service --supervised$/m;
     const payloadTar = execFileSync("dpkg-deb", ["--fsys-tarfile", deb]);
-    assert.equal(execFileSync("bsdtar", ["-xOf", "-", `.${desktopExecutable}`], { input: payloadTar, encoding: "utf8" }), "__TAURI_BUNDLE_TYPE_VAR_DEB");
-    assert.equal(member(rpm, `.${desktopExecutable}`), "__TAURI_BUNDLE_TYPE_VAR_RPM");
-    assert.equal(member(arch, desktopExecutable.slice(1)), "__TAURI_BUNDLE_TYPE_VAR_DEB");
+    const prefix = "usr/lib/" + identifier;
+    for (const [name, value] of [["private-ai-proxy-desktop", "runner"], ["nsh/bundle.nshc", "bytecode"], ["nsh/assets/tray.png", "asset"]]) {
+      const file = path.join(prefix, name);
+      assert.equal(execFileSync("bsdtar", ["-xOf", "-", "./" + file], { input: payloadTar, encoding: "utf8" }), value);
+      assert.equal(member(rpm, "./" + file), value);
+      assert.equal(member(arch, file), value);
+    }
     assert.match(execFileSync("bsdtar", ["-xOf", "-", `./${unit}`], { input: payloadTar, encoding: "utf8" }), expectedStart);
     assert.match(member(rpm, `./${unit}`), expectedStart);
     assert.match(member(arch, unit), expectedStart);
     assert.equal(output("dpkg-deb", ["-f", deb, "Replaces"]), "private-ai-proxy-cli");
-    assert.match(debListing(deb), /-rwxr-xr-x root\/root +6 .* \.\/usr\/bin\/private-ai-proxy$/m);
+    assert.match(debListing(deb), /\.\/usr\/bin\/private-ai-proxy -> \.\.\/lib\/org\.dstack\.private-ai-proxy\/private-ai-proxy$/m);
     assert.match(debListing(deb), /\.\/usr\/bin\/pap -> private-ai-proxy$/m);
     assert.match(debListing(deb), /\.\/usr\/bin\/aci -> private-ai-proxy$/m);
-    assert.match(debListing(deb), /\.\/usr\/share\/applications\/Private AI Proxy\.desktop$/m);
+    assert.match(debListing(deb), /\.\/usr\/share\/applications\/org\.dstack\.private-ai-proxy\.desktop$/m);
     const tauri = JSON.parse(await readFile(path.join(appRoot, "src-tauri/tauri.conf.json"), "utf8"));
     // Debian Policy 5.6.2: a name and an email address, in every format.
     assert.equal(output("dpkg-deb", ["-f", deb, "Maintainer"]), maintainer);
@@ -144,12 +132,9 @@ test("the Tauri payload and dependencies ship with signed updater packages", { s
       const query = (format) => output("rpm", ["-qp", "--qf", format, rpm]);
       assert.equal(query("%{NAME} %{EPOCH}:%{VERSION}-%{RELEASE}"), "private-ai-proxy (none):1.2.3~beta.4-1");
       assert.equal(query("%{PACKAGER}"), maintainer);
-      assert.equal(
-        query("[%{FILENAMES}|%{FILEMODES:perms}|%{FILELINKTOS}\n]").replace(/\|l[-rwx]{9}\|/g, "|link|"),
-        "/usr/bin/aci|link|private-ai-proxy\n/usr/bin/pap|link|private-ai-proxy\n/usr/bin/private-ai-proxy|-rwxr-xr-x|\n/usr/bin/private-ai-proxy-desktop|-rwxr-xr-x|\n/usr/lib/systemd/user/private-ai-proxy.service|-rw-r--r--|\n/usr/libexec/private-ai-proxy/restart-user-service|-rwxr-xr-x|\n/usr/share/applications/Private AI Proxy.desktop|-rw-r--r--|\n/usr/share/keyrings/private-ai-proxy-archive-keyring.asc|-rw-r--r--|",
-      );
-      assert.match(output("rpm", ["-qp", "--requires", rpm]), /^libwebkit2gtk-4\.1\.so\.0\(\)\(64bit\)$/m);
-      assert.match(output("rpm", ["-qp", "--requires", rpm]), /^test-package >= 1\.0$/m);
+      assert.match(query("[%{FILENAMES}|%{FILELINKTOS}\\n]"), /^\/usr\/bin\/private-ai-proxy-desktop\|\.\.\/lib\/org\.dstack\.private-ai-proxy\/private-ai-proxy-desktop$/m);
+      assert.match(output("rpm", ["-qp", "--requires", rpm]), /^gtk4 >= 4\.14$/m);
+      assert.match(output("rpm", ["-qp", "--requires", rpm]), /^webkitgtk6\.0$/m);
       assert.match(output("rpm", ["-qp", "--provides", rpm]), /^private-ai-proxy-cli = 1\.2\.3~beta\.4-1$/m);
       assert.equal(output("rpm", ["-qp", "--conflicts", rpm]), "private-ai-proxy-cli");
       assert.equal(output("rpm", ["-qp", "--obsoletes", rpm]), "");
@@ -162,7 +147,8 @@ test("the Tauri payload and dependencies ship with signed updater packages", { s
     assert.match(info, /^pkgver = 1\.2\.3beta\.4-1$/m);
     assert.match(info, /^provides = private-ai-proxy-cli=1\.2\.3beta\.4$/m);
     assert.match(info, /^conflict = private-ai-proxy-cli$/m);
-    assert.match(info, /^depend = webkit2gtk-4\.1$/m);
+    assert.match(info, /^depend = gtk4>=4\.14$/m);
+    assert.match(info, /^depend = webkitgtk-6\.0$/m);
     assert.doesNotMatch(info, /^replaces/m);
     const archHooks = member(arch, ".INSTALL");
     assert.match(archHooks, /function pre_remove\(\)/);

@@ -24,19 +24,4 @@ ignore = [
     # https://github.com/Phala-Network/dcap-qvl/pull/267
     # https://github.com/ramosbugs/oauth2-rs/issues/351
     "RUSTSEC-2026-0543",
-
-    # Tauri notification, opener, and single-instance plugins -> zbus 5 and
-    # zbus_macros -> zvariant. Desktop's direct zbus dependencies use 6, where
-    # the wire types are maintained. https://github.com/tauri-apps/plugins-workspace/issues/3716
-    "RUSTSEC-2026-0370",
-
-    # Tauri notification, opener, and single-instance plugins -> zbus 5 and
-    # zbus_macros -> zbus_names. D-Bus name types moved into zbus 6.
-    # https://github.com/tauri-apps/plugins-workspace/issues/3716
-    "RUSTSEC-2026-0371",
-
-    # Tauri notification, opener, and single-instance plugins -> zbus 5 ->
-    # zvariant -> zvariant_derive. The derive macros moved into zbus 6.
-    # https://github.com/tauri-apps/plugins-workspace/issues/3716
-    "RUSTSEC-2026-0372",
 ]

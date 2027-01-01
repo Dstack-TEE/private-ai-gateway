@@ -9,11 +9,9 @@ const { GITHUB_OUTPUT, GITHUB_REPOSITORY, ROW, TAG, EXPLICIT_TAG, PACKAGE_SOURCE
 assert.ok(PACKAGE_SOURCE === "artifacts" || PACKAGE_SOURCE === "published", "Expected a native package source");
 const rows = [
   ["macos-arm64", "macos-26", "dmg"],
-  ["macos-x64", "macos-26-intel", "dmg"],
   ["windows-x64", "windows-2025", "nsis"],
   ["windows-arm64", "windows-11-arm", "nsis"],
   ["macos-arm64", "macos-26", "homebrew"],
-  ["macos-x64", "macos-26-intel", "homebrew"],
   ["windows-x64", "windows-2025", "script"],
   ["windows-arm64", "windows-11-arm", "script"],
   ["windows-x64", "windows-2025", "winget", "windows-winget"],

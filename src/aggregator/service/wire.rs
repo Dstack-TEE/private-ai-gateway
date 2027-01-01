@@ -211,6 +211,8 @@ pub struct MiddlewareReceiptDraft {
 pub struct InFlightAttempt {
     pub route_id: String,
     pub attempt_index: u32,
+    /// The route already failed in this request under the tier now sent.
+    pub already_failed: bool,
 }
 
 /// Per-request channel between the forwarder and the completion handler:
@@ -269,13 +271,14 @@ impl MiddlewareReceiptJournal {
             .clone()
     }
 
-    pub fn set_in_flight(&self, route_id: &str, attempt_index: u32) {
+    pub fn set_in_flight(&self, route_id: &str, attempt_index: u32, already_failed: bool) {
         self.inner
             .lock()
             .expect("middleware receipt journal poisoned")
             .in_flight = Some(InFlightAttempt {
             route_id: route_id.to_string(),
             attempt_index,
+            already_failed,
         });
     }
 
@@ -537,6 +540,10 @@ pub struct ForwardCandidate {
     pub body: Vec<u8>,
     pub endpoint: crate::endpoint::Endpoint,
     pub wire_endpoint: crate::endpoint::Endpoint,
+    /// Candidates with a value are asked first, in a pass of their own, with it
+    /// as `x-user-tier`. The ordinary walk with the request's tier follows over
+    /// those that refused it on capacity, then the candidates without a value.
+    pub first_pass_user_tier: Option<String>,
 }
 
 /// Provider HTTP statuses that trigger failover to the next candidate when

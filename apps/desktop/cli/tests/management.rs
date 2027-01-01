@@ -26,26 +26,11 @@ fn start_reports_skipped_or_failed_supervision_without_failing_protection() {
         (true, false, false),
         (true, true, true),
     ] {
-        let sandbox = support::Sandbox::new();
-        let root = sandbox.path();
-        let home = root.join("home");
-        let bin = root.join("bin");
-        let data = home
-            .join(".local/share")
-            .join(desktop_core::brand::APP_IDENTIFIER);
-        let runtime = root.join("runtime");
-        fs::create_dir_all(&data).unwrap();
-        fs::create_dir_all(&runtime).unwrap();
-        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
-        let socket_path = desktop_core::transport::endpoint_path_for(&data, &runtime).unwrap();
-        let socket_dir = socket_path.parent().unwrap();
-        fs::create_dir_all(socket_dir).unwrap();
-        fs::set_permissions(socket_dir, fs::Permissions::from_mode(0o700)).unwrap();
-        fs::create_dir_all(&bin).unwrap();
-        let cli = root.join("private-ai-proxy");
-        support::install(env!("CARGO_BIN_EXE_private-ai-proxy"), &cli);
-        std::os::unix::fs::symlink(&cli, bin.join("pap")).unwrap();
-        std::os::unix::fs::symlink(&cli, bin.join("private-ai-proxy")).unwrap();
+        let install = LinuxInstall::new();
+        let home = &install.home;
+        let bin = &install.bin;
+        std::os::unix::fs::symlink(&install.cli, bin.join("pap")).unwrap();
+        std::os::unix::fs::symlink(&install.cli, bin.join("private-ai-proxy")).unwrap();
         fs::write(
             bin.join("systemctl"),
             "#!/bin/sh\n[ \"$1\" = --user ] && [ \"$2\" = show-environment ]\n",
@@ -85,8 +70,8 @@ fn start_reports_skipped_or_failed_supervision_without_failing_protection() {
         .to_string();
         let applied = applied.to_string();
         let server = verified_backend_fixture(
-            socket_path,
-            &cli,
+            install.socket_path(),
+            &install.cli,
             expected_requests,
             version_metadata,
             &[
@@ -97,13 +82,7 @@ fn start_reports_skipped_or_failed_supervision_without_failing_protection() {
 
         let custom = home.join("custom");
         let run = |args: &[&str]| {
-            let mut command = std::process::Command::new(&cli);
-            command
-                .args(args)
-                .env_clear()
-                .env("HOME", &home)
-                .env("XDG_RUNTIME_DIR", &runtime)
-                .env("PATH", &bin);
+            let mut command = install.command(args);
             if environment_override {
                 command
                     .env("CODEX_HOME", &custom)
@@ -226,94 +205,23 @@ fn start_reports_skipped_or_failed_supervision_without_failing_protection() {
 #[cfg(target_os = "linux")]
 #[test]
 fn package_uninstall_preserves_the_login_preference_and_allows_enrollment_again() {
-    use std::{os::unix::fs::PermissionsExt, process::Command};
-
-    let sandbox = support::Sandbox::new();
-    let root = sandbox.path();
-    let home = root.join("home");
-    let bin = root.join("bin");
-    let runtime = root.join("runtime");
-    let cli = root.join("private-ai-proxy");
-    let backend = root.join("private-ai-proxy-service");
-    let data = home
-        .join(".local/share")
-        .join(desktop_core::brand::APP_IDENTIFIER);
-    let marker = data.join("login-service-off");
+    let install = LinuxInstall::new();
+    let home = &install.home;
+    let marker = install.data.join("login-service-off");
     let unit = home.join(".config/systemd/user/private-ai-proxy.service");
-    for directory in [&bin, &runtime, &data] {
-        fs::create_dir_all(directory).unwrap();
-    }
     let config = home.join(".config/private-ai-proxy");
     fs::create_dir_all(&config).unwrap();
     fs::write(config.join("config.toml"), "[local-api]\nport = 0\n").unwrap();
-    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
-    support::install(env!("CARGO_BIN_EXE_private-ai-proxy"), &cli);
-    support::install(env!("CARGO_BIN_EXE_private-ai-proxy-service"), &backend);
-    std::os::unix::fs::symlink(&cli, bin.join("private-ai-proxy")).unwrap();
-    let systemctl = r#"#!/bin/sh
-set -eu
-[ "$1" = --user ]
-unit="$HOME/.config/systemd/user/private-ai-proxy.service"
-case "$2" in
-  show-environment|daemon-reload) ;;
-  show)
-    if [ -f "$unit" ]; then
-      state=disabled
-      [ ! -f "$HOME/enabled" ] || state=enabled
-      pid=0
-      active=inactive
-      if [ -f "$HOME/managed-pid" ]; then
-        read -r pid <"$HOME/managed-pid"
-        active=active
-      fi
-      printf 'LoadState=loaded\nFragmentPath=%s\nDropInPaths=\nNeedDaemonReload=no\nUnitFileState=%s\nActiveState=%s\nMainPID=%s\n' "$unit" "$state" "$active" "$pid"
-    else
-      printf 'LoadState=not-found\nDropInPaths=\n'
-    fi ;;
-  enable) : > "$HOME/enabled" ;;
-  start)
-    "$PAP_FIXTURE_BACKEND" --supervised </dev/null >"$HOME/backend.log" 2>&1 &
-    printf '%s\n' "$!" >"$HOME/managed-pid" ;;
-  disable)
-    [ "${PAP_FAIL_DISABLE:-}" = 1 ] && exit 7
-    /bin/rm -f "$HOME/enabled" "$HOME/managed-pid" ;;
-  *) exit 2 ;;
-esac
-"#;
-    let busctl = r#"#!/bin/sh
-printf '%s\n' '{"data":"on-failure"}' '{"data":[[75],[]]}' '{"data":[[],[]]}' '{"data":[[],[]]}'
-"#;
-    for (name, script) in [("systemctl", systemctl), ("busctl", busctl)] {
-        let path = bin.join(name);
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
-    }
-    let run = |args: &[&str]| {
-        let output = Command::new(&cli)
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", &bin)
-            .env("XDG_RUNTIME_DIR", &runtime)
+    let backend = install.install_service();
+    std::os::unix::fs::symlink(&install.cli, install.bin.join("private-ai-proxy")).unwrap();
+    let launch = |args: &[&str]| {
+        install
+            .command(args)
             .env("PAP_FIXTURE_BACKEND", &backend)
-            .args(args)
             .output()
-            .unwrap();
-        assert_success(&output);
+            .unwrap()
     };
-    let run_with_unavailable_supervisor = |args: &[&str]| {
-        let output = Command::new(&cli)
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", &bin)
-            .env("XDG_RUNTIME_DIR", &runtime)
-            .env("PAP_FIXTURE_BACKEND", &backend)
-            .env("PAP_FAIL_DISABLE", "1")
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(!output.status.success(), "{output:?}");
-        output
-    };
+    let run = |args: &[&str]| assert_success(&launch(args));
     let uninstall = ["--yes", "service", "disable", "--for-uninstall"];
     run(&["service", "enable"]);
     run(&["--yes", "service", "disable"]);
@@ -324,23 +232,23 @@ printf '%s\n' '{"data":"on-failure"}' '{"data":[[75],[]]}' '{"data":[[],[]]}' '{
     run(&["service", "enable"]);
     assert!(unit.is_file());
     assert!(!marker.exists());
-    run_with_unavailable_supervisor(&["--yes", "service", "disable", "--for-uninstall"]);
+    let reject = home.join("reject-disable");
+    fs::write(&reject, "").unwrap();
+    let failed = launch(&uninstall);
+    fs::remove_file(reject).unwrap();
+    assert!(!failed.status.success(), "{failed:?}");
     run(&uninstall);
     assert!(!unit.exists());
     assert!(!home.join("enabled").exists());
     assert!(!marker.exists());
 
-    let socket_path = desktop_core::transport::endpoint_path_for(&data, &runtime).unwrap();
-    let socket_dir = socket_path.parent().unwrap();
-    fs::create_dir_all(socket_dir).unwrap();
-    fs::set_permissions(socket_dir, fs::Permissions::from_mode(0o700)).unwrap();
     // Exercise re-enrollment with a verified backend and no live provider.
     fs::write(
         home.join("managed-pid"),
         format!("{}\n", std::process::id()),
     )
     .unwrap();
-    let server = verified_backend_fixture(socket_path, &backend, 5, json!({}), &[]);
+    let server = verified_backend_fixture(install.socket_path(), &backend, 5, json!({}), &[]);
     run(&["start"]);
     assert!(unit.is_file());
     assert!(home.join("enabled").exists());
@@ -350,24 +258,7 @@ printf '%s\n' '{"data":"on-failure"}' '{"data":[[75],[]]}' '{"data":[[],[]]}' '{
 #[cfg(target_os = "linux")]
 #[test]
 fn models_show_prints_one_catalog_model_or_fails_for_an_unknown_id() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let sandbox = support::Sandbox::new();
-    let root = sandbox.path();
-    let home = root.join("home");
-    let data = home
-        .join(".local/share")
-        .join(desktop_core::brand::APP_IDENTIFIER);
-    let runtime = root.join("runtime");
-    fs::create_dir_all(&data).unwrap();
-    fs::create_dir_all(&runtime).unwrap();
-    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
-    let socket_path = desktop_core::transport::endpoint_path_for(&data, &runtime).unwrap();
-    let socket_dir = socket_path.parent().unwrap();
-    fs::create_dir_all(socket_dir).unwrap();
-    fs::set_permissions(socket_dir, fs::Permissions::from_mode(0o700)).unwrap();
-    let cli = root.join("private-ai-proxy");
-    support::install(env!("CARGO_BIN_EXE_private-ai-proxy"), &cli);
+    let install = LinuxInstall::new();
 
     let model = json!({
         "id": "test/model", "name": "Test Model", "kind": "chat",
@@ -386,21 +277,13 @@ fn models_show_prints_one_catalog_model_or_fails_for_an_unknown_id() {
     };
     let state = json!({"result": desktop_core::contracts::AppStateWire::from(state)}).to_string();
     let server = verified_backend_fixture(
-        socket_path,
-        &cli,
+        install.socket_path(),
+        &install.cli,
         6,
         json!({}),
         &[("/api/rpc/get_state", state)],
     );
-    let run = |args: &[&str]| {
-        std::process::Command::new(&cli)
-            .args(args)
-            .env_clear()
-            .env("HOME", &home)
-            .env("XDG_RUNTIME_DIR", &runtime)
-            .output()
-            .unwrap()
-    };
+    let run = |args: &[&str]| install.command(args).output().unwrap();
 
     let missing = run(&["models", "show", "missing/model"]);
     assert_eq!(missing.status.code(), Some(1), "{missing:?}");
@@ -412,6 +295,117 @@ fn models_show_prints_one_catalog_model_or_fails_for_an_unknown_id() {
         model
     );
     server.join().unwrap();
+}
+
+#[cfg(target_os = "linux")]
+struct LinuxInstall {
+    sandbox: support::Sandbox,
+    cli: std::path::PathBuf,
+    home: std::path::PathBuf,
+    bin: std::path::PathBuf,
+    data: std::path::PathBuf,
+    runtime: std::path::PathBuf,
+}
+
+#[cfg(target_os = "linux")]
+impl LinuxInstall {
+    fn new() -> Self {
+        let sandbox = support::Sandbox::new();
+        let root = sandbox.path();
+        let home = root.join("home");
+        let bin = root.join("bin");
+        let data = home
+            .join(".local/share")
+            .join(desktop_core::brand::APP_IDENTIFIER);
+        let runtime = root.join("runtime");
+        fs::create_dir_all(&data).unwrap();
+        desktop_core::private_fs::create_private_dir(&runtime).unwrap();
+        fs::create_dir_all(&bin).unwrap();
+        let cli = root.join("private-ai-proxy");
+        support::install(env!("CARGO_BIN_EXE_private-ai-proxy"), &cli);
+        Self {
+            sandbox,
+            cli,
+            home,
+            bin,
+            data,
+            runtime,
+        }
+    }
+
+    fn socket_path(&self) -> std::path::PathBuf {
+        let path = desktop_core::transport::endpoint_path_for(&self.data, &self.runtime).unwrap();
+        desktop_core::private_fs::create_or_repair_private_dir(path.parent().unwrap()).unwrap();
+        path
+    }
+
+    fn command(&self, args: &[&str]) -> std::process::Command {
+        let mut command = std::process::Command::new(&self.cli);
+        command
+            .args(args)
+            .env_clear()
+            .env("HOME", &self.home)
+            .env("PATH", &self.bin)
+            .env("XDG_RUNTIME_DIR", &self.runtime);
+        command
+    }
+
+    fn install_service(&self) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let backend = self.sandbox.path().join("private-ai-proxy-service");
+        support::install(env!("CARGO_BIN_EXE_private-ai-proxy-service"), &backend);
+
+        // PATH contains only these sandbox commands, even when the user's real
+        // user manager is running under the same UID as the test.
+        let systemctl = r#"#!/bin/sh
+set -eu
+[ "$1" = --user ]
+[ ! -e "$HOME/no-bus" ] || exit 1
+unit="$HOME/.config/systemd/user/private-ai-proxy.service"
+shift
+case "$1" in
+  show-environment) ;;
+  show)
+    if [ -f "$unit" ]; then
+      unit_state=disabled
+      [ ! -e "$HOME/enabled" ] || unit_state=enabled
+      pid=0
+      active_state=inactive
+      if [ -f "$HOME/managed-pid" ]; then
+        read -r pid <"$HOME/managed-pid"
+        active_state=active
+      fi
+      printf 'LoadState=loaded\nFragmentPath=%s\nDropInPaths=\nNeedDaemonReload=no\nUnitFileState=%s\nActiveState=%s\nMainPID=%s\n' "$unit" "$unit_state" "$active_state" "$pid"
+    else
+      printf 'LoadState=not-found\nDropInPaths=\n'
+    fi ;;
+  daemon-reload) ;;
+  enable) : > "$HOME/enabled" ;;
+  start)
+    [ ! -e "$HOME/reject-start" ] || exit 1
+    [ ! -e "$HOME/no-replacement" ] || exit 0
+    "$PAP_FIXTURE_BACKEND" --supervised </dev/null >"$HOME/backend.log" 2>&1 &
+    printf '%s\n' "$!" >"$HOME/managed-pid" ;;
+  disable)
+    [ ! -e "$HOME/reject-disable" ] || exit 7
+    /bin/rm -f "$HOME/enabled" "$HOME/managed-pid" ;;
+  *) exit 2 ;;
+esac
+"#;
+        let busctl = r#"#!/bin/sh
+set -eu
+[ "$1" = --user ]
+restart=on-failure
+[ ! -e "$HOME/unsafe-restart" ] || restart=always
+printf '{"data":"%s"}\n{"data":[[75],[]]}\n{"data":[[],[]]}\n{"data":[[],[]]}\n' "$restart"
+"#;
+        for (name, script) in [("systemctl", systemctl), ("busctl", busctl)] {
+            let path = self.bin.join(name);
+            fs::write(&path, script).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        backend
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -639,13 +633,13 @@ fn agents_connect_rejects_shell_only_inline_config() {
 #[cfg(unix)]
 #[test]
 fn supervised_sigterm_preserves_the_session_and_service_stop_restores_agents() {
-    assert_supervised_stop(false);
+    assert_signal_shutdown(true, false);
 }
 
 #[cfg(unix)]
 #[test]
 fn service_stop_after_supervised_sigterm_restores_agents_offline() {
-    assert_supervised_stop(true);
+    assert_signal_shutdown(true, true);
 }
 
 #[cfg(unix)]
@@ -703,15 +697,12 @@ fn replacement_after_disabling_login_stays_unprotected_despite_protect_on_launch
             .env(desktop_core::paths::HOME_OVERRIDE_ENV, &home)
             .spawn()
             .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        if backend.run(&["status"])["backend"].is_object() {
-            break;
-        }
+    wait_until("the replacement backend", 5, || {
         assert!(replacement.try_wait().unwrap().is_none());
-        assert!(Instant::now() < deadline);
-        std::thread::sleep(Duration::from_millis(50));
-    }
+        backend.run(&["status"])["backend"]
+            .is_object()
+            .then_some(())
+    });
     std::thread::sleep(Duration::from_millis(250));
     assert_eq!(backend.run(&["status"])["gateway"]["sessionActive"], false);
     assert_eq!(
@@ -792,7 +783,6 @@ fn assert_desktop_follower(scenario: FollowerScenario) {
         (scenario == FollowerScenario::FullStreams).then(|| saturate_backend_events(&backend));
     let sandbox = backend.directory.path();
     let ready = sandbox.join("follower.ready");
-    let fixture = sandbox.join("desktop-follower");
     let home = sandbox.join("home");
     let shell = sandbox.join("shell");
     let shell_started = sandbox.join("shell-started");
@@ -803,134 +793,109 @@ fn assert_desktop_follower(scenario: FollowerScenario) {
     .unwrap();
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(&shell, fs::Permissions::from_mode(0o700)).unwrap();
-    support::install(std::env::current_exe().unwrap().to_str().unwrap(), &fixture);
-    let mut follower = std::process::Command::new(fixture)
-        .args([
-            "--exact",
-            "desktop_follow_fixture",
-            "--ignored",
-            "--nocapture",
-        ])
-        .env("PAP_TEST_FOLLOW_READY", &ready)
-        .env("SHELL", &shell)
-        .env("PAP_TEST_SHELL_STARTED", &shell_started)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .env(desktop_core::paths::HOME_OVERRIDE_ENV, &home)
-        .spawn()
-        .unwrap();
-    let check = std::panic::catch_unwind(|| {
-        let wait = |previous: &str| {
-            let started = Instant::now();
-            loop {
-                if let Ok(instance) = fs::read_to_string(&ready) {
-                    if !instance.is_empty() && instance != previous {
-                        assert!(
-                            !shell_started.exists(),
-                            "Backend attachment ran the login shell"
-                        );
-                        return instance;
+    let _follower = KillOnDrop::spawn(
+        desktop_command(&backend, "desktop_follow_fixture", &ready)
+            .env("SHELL", &shell)
+            .env("PAP_TEST_SHELL_STARTED", &shell_started)
+            .stdin(Stdio::null()),
+    );
+    let wait = |previous: &str| {
+        let instance = wait_until("a new desktop attachment", 8, || {
+            fs::read_to_string(&ready)
+                .ok()
+                .filter(|id| !id.is_empty() && id != previous)
+        });
+        assert!(
+            !shell_started.exists(),
+            "Backend attachment ran the login shell"
+        );
+        instance
+    };
+    let kill = || {
+        let version = backend.run(&["status"]);
+        let id = version["backend"]["processId"].as_u64().unwrap();
+        let pid = rustix::process::Pid::from_raw(i32::try_from(id).unwrap()).unwrap();
+        rustix::process::kill_process(pid, rustix::process::Signal::KILL).unwrap();
+        desktop_core::launch::wait_for_exit(u32::try_from(id).unwrap(), Duration::from_secs(5))
+            .unwrap();
+    };
+    let assert_down = || {
+        std::thread::sleep(Duration::from_millis(1250));
+        assert_eq!(backend.run(&["service", "status"])["status"], "not_running");
+    };
+    if scenario == FollowerScenario::FullStreams {
+        wait("");
+        backend.run(&["service", "stop", "--yes"]);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            assert_eq!(backend.run(&["service", "status"])["status"], "not_running");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        return;
+    }
+    let data = home.join(".private-ai-proxy");
+    if matches!(
+        scenario,
+        FollowerScenario::EarlyCrashes | FollowerScenario::EarlyStop
+    ) {
+        let original = wait("");
+        let mut previous = original.clone();
+        kill();
+        for _ in 0..4 {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let gate = loop {
+                let state = backend.run(&["service", "status"]);
+                if let Some(instance) = state["backend"]["instanceId"].as_str() {
+                    if instance != previous {
+                        // Recovery holds this gate until its own version
+                        // handshake succeeds. Keep it held through the exit.
+                        if let Some(gate) = desktop_core::lock::startup(&data).unwrap() {
+                            previous = instance.to_owned();
+                            break gate;
+                        }
                     }
                 }
                 assert!(
-                    started.elapsed() < Duration::from_secs(8),
-                    "The desktop never attached to a new backend"
+                    Instant::now() < deadline,
+                    "The follower did not start another replacement"
                 );
-                std::thread::sleep(Duration::from_millis(50));
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            if scenario == FollowerScenario::EarlyStop {
+                backend.run(&["service", "stop", "--yes"]);
+            } else {
+                kill();
             }
-        };
-        let kill = || {
-            let version = backend.run(&["status"]);
-            let id = version["backend"]["processId"].as_u64().unwrap();
-            let pid = rustix::process::Pid::from_raw(i32::try_from(id).unwrap()).unwrap();
-            rustix::process::kill_process(pid, rustix::process::Signal::KILL).unwrap();
-            desktop_core::launch::wait_for_exit(u32::try_from(id).unwrap(), Duration::from_secs(5))
-                .unwrap();
-        };
-        let assert_down = || {
-            std::thread::sleep(Duration::from_millis(1250));
-            assert_eq!(backend.run(&["service", "status"])["status"], "not_running");
-        };
-        if scenario == FollowerScenario::FullStreams {
-            wait("");
-            backend.run(&["service", "stop", "--yes"]);
-            let deadline = Instant::now() + Duration::from_secs(3);
-            while Instant::now() < deadline {
-                assert_eq!(backend.run(&["service", "status"])["status"], "not_running");
-                std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(
+                fs::read_to_string(&ready).unwrap(),
+                original,
+                "The follower received a replacement's state before it exited"
+            );
+            drop(gate);
+            if scenario == FollowerScenario::EarlyStop {
+                break;
             }
-            return;
         }
-        let data = home.join(".private-ai-proxy");
-        if matches!(
-            scenario,
-            FollowerScenario::EarlyCrashes | FollowerScenario::EarlyStop
-        ) {
-            let original = wait("");
-            let mut previous = original.clone();
-            kill();
-            for _ in 0..4 {
-                let deadline = Instant::now() + Duration::from_secs(5);
-                let gate = loop {
-                    let state = backend.run(&["service", "status"]);
-                    if let Some(instance) = state["backend"]["instanceId"].as_str() {
-                        if instance != previous {
-                            // Recovery holds this gate until its own version
-                            // handshake succeeds. Keep it held through the exit.
-                            if let Some(gate) = desktop_core::lock::startup(&data).unwrap() {
-                                previous = instance.to_owned();
-                                break gate;
-                            }
-                        }
-                    }
-                    assert!(
-                        Instant::now() < deadline,
-                        "The follower did not start another replacement"
-                    );
-                    std::thread::sleep(Duration::from_millis(20));
-                };
-                if scenario == FollowerScenario::EarlyStop {
-                    backend.run(&["service", "stop", "--yes"]);
-                } else {
-                    kill();
-                }
-                assert_eq!(
-                    fs::read_to_string(&ready).unwrap(),
-                    original,
-                    "The follower received a replacement's state before it exited"
-                );
-                drop(gate);
-                if scenario == FollowerScenario::EarlyStop {
-                    break;
-                }
-            }
-            assert_down();
-            return;
-        }
-        let gate = desktop_core::lock::startup(&data).unwrap().unwrap();
-        let original = wait("");
-        kill();
         assert_down();
-        drop(gate);
-        let restarted = wait(&original);
-        std::thread::sleep(Duration::from_millis(200));
-        backend.run(&["service", "stop", "--yes"]);
-        assert_down();
-        backend.run(&["service", "start"]);
-        let mut last = wait(&restarted);
-        for _ in 0..3 {
-            kill();
-            last = wait(&last);
-        }
-        kill();
-        assert_down();
-    });
-    let _ = follower.kill();
-    follower.wait().unwrap();
-    if let Err(error) = check {
-        std::panic::resume_unwind(error);
+        return;
     }
+    let gate = desktop_core::lock::startup(&data).unwrap().unwrap();
+    let original = wait("");
+    kill();
+    assert_down();
+    drop(gate);
+    let restarted = wait(&original);
+    std::thread::sleep(Duration::from_millis(200));
+    backend.run(&["service", "stop", "--yes"]);
+    assert_down();
+    backend.run(&["service", "start"]);
+    let mut last = wait(&restarted);
+    for _ in 0..3 {
+        kill();
+        last = wait(&last);
+    }
+    kill();
+    assert_down();
 }
 
 #[cfg(unix)]
@@ -974,9 +939,13 @@ fn an_app_left_open_across_an_update_keeps_the_newer_backend() {
     let backend = Backend::start();
     let endpoint = management_endpoint(&backend);
     let ready = backend.directory.path().join("app.ready");
-    let mut app = spawn_desktop(&backend, "outdated_app_fixture", &ready);
+    let mut app = KillOnDrop::spawn(&mut desktop_command(
+        &backend,
+        "outdated_app_fixture",
+        &ready,
+    ));
     let wait = |found: &str| {
-        wait_until(found, || {
+        wait_until(found, 15, || {
             fs::read_to_string(&ready)
                 .ok()
                 .filter(|text| text.contains(found))
@@ -1015,8 +984,12 @@ fn a_launched_app_or_command_replaces_the_newer_backend_a_downgrade_left() {
     backend.run(&["service", "stop", "--yes"]);
     let newer = NewerBackend::start(&backend, &endpoint);
     let ready = backend.directory.path().join("app.ready");
-    let _app = spawn_desktop(&backend, "desktop_follow_fixture", &ready);
-    wait_until("the app's backend", || fs::read_to_string(&ready).ok());
+    let _app = KillOnDrop::spawn(&mut desktop_command(
+        &backend,
+        "desktop_follow_fixture",
+        &ready,
+    ));
+    wait_until("the app's backend", 15, || fs::read_to_string(&ready).ok());
     assert!(newer.stopped());
     assert_eq!(
         backend.run(&["service", "status"])["backend"]["version"],
@@ -1024,9 +997,8 @@ fn a_launched_app_or_command_replaces_the_newer_backend_a_downgrade_left() {
     );
 }
 
-#[cfg(unix)]
-fn wait_until<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
-    let deadline = Instant::now() + Duration::from_secs(15);
+fn wait_until<T>(what: &str, timeout_secs: u64, mut check: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
     loop {
         if let Some(value) = check() {
             return value;
@@ -1040,6 +1012,13 @@ fn wait_until<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
 struct KillOnDrop(std::process::Child);
 
 #[cfg(unix)]
+impl KillOnDrop {
+    fn spawn(command: &mut std::process::Command) -> Self {
+        Self(command.spawn().unwrap())
+    }
+}
+
+#[cfg(unix)]
 impl Drop for KillOnDrop {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -1047,26 +1026,28 @@ impl Drop for KillOnDrop {
     }
 }
 
-/// Runs a desktop client fixture from the sandbox's installation.
+/// Prepares a desktop client fixture from the sandbox's installation.
 #[cfg(unix)]
-fn spawn_desktop(backend: &Backend, fixture: &str, ready: &std::path::Path) -> KillOnDrop {
+fn desktop_command(
+    backend: &Backend,
+    fixture: &str,
+    ready: &std::path::Path,
+) -> std::process::Command {
     let sandbox = backend.directory.path();
     let executable = sandbox.join("desktop-app");
     support::install(
         std::env::current_exe().unwrap().to_str().unwrap(),
         &executable,
     );
-    KillOnDrop(
-        std::process::Command::new(executable)
-            .args(["--exact", fixture, "--ignored", "--nocapture"])
-            .env("PAP_TEST_FOLLOW_READY", ready)
-            .env(desktop_core::paths::HOME_OVERRIDE_ENV, sandbox.join("home"))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    )
+    let mut command = std::process::Command::new(executable);
+    command
+        .args(["--exact", fixture, "--ignored", "--nocapture"])
+        .env("PAP_TEST_FOLLOW_READY", ready)
+        .env(desktop_core::paths::HOME_OVERRIDE_ENV, sandbox.join("home"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    command
 }
 
 /// The management endpoint of a newer build of the sandbox's installation,
@@ -1087,12 +1068,7 @@ impl NewerBackend {
         fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
         let listener = UnixListener::bind(endpoint).unwrap();
         fs::set_permissions(endpoint, fs::Permissions::from_mode(0o600)).unwrap();
-        let mut process = KillOnDrop(
-            std::process::Command::new("sleep")
-                .arg("60")
-                .spawn()
-                .unwrap(),
-        );
+        let process = KillOnDrop::spawn(std::process::Command::new("sleep").arg("60"));
         let version = json!({
             "apiVersion": desktop_core::protocol::API_VERSION,
             "product": desktop_core::brand::APP_IDENTIFIER,
@@ -1134,8 +1110,7 @@ impl NewerBackend {
                         body.len()
                     );
                     if stop {
-                        let _ = process.0.kill();
-                        let _ = process.0.wait();
+                        drop(process);
                         return;
                     }
                 }
@@ -1151,40 +1126,45 @@ impl NewerBackend {
 
 #[cfg(unix)]
 fn management_endpoint(backend: &Backend) -> std::path::PathBuf {
-    let doctor = backend.command(&["doctor", "--json"]).output().unwrap();
-    let diagnostic: Value = serde_json::from_slice(&doctor.stdout).unwrap();
-    diagnostic["endpoint"].as_str().unwrap().into()
+    backend.doctor()["endpoint"].as_str().unwrap().into()
 }
 
 #[cfg(unix)]
-fn saturate_backend_events(
-    backend: &Backend,
-) -> Vec<std::io::BufReader<std::os::unix::net::UnixStream>> {
-    use std::{io::BufRead, os::unix::net::UnixStream};
+type EventStream = std::io::BufReader<std::os::unix::net::UnixStream>;
 
+#[cfg(unix)]
+fn event_stream(endpoint: &std::path::Path, timeout_secs: u64, status: &str) -> EventStream {
+    use std::io::BufRead;
+    let mut stream = std::os::unix::net::UnixStream::connect(endpoint).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(timeout_secs)))
+        .unwrap();
+    stream
+        .write_all(b"GET /api/events HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .unwrap();
+    let mut reader = EventStream::new(stream);
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    assert!(line.starts_with(status), "{line}");
+    reader
+}
+
+#[cfg(unix)]
+fn saturate_backend_events(backend: &Backend) -> Vec<EventStream> {
     let endpoint = management_endpoint(backend);
-    let open = |status: &str| {
-        let mut stream = UnixStream::connect(&endpoint).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        stream
-            .write_all(b"GET /api/events HTTP/1.1\r\nHost: localhost\r\n\r\n")
-            .unwrap();
-        let mut reader = std::io::BufReader::new(stream);
-        let mut line = String::new();
-        reader.read_line(&mut line).unwrap();
-        assert!(line.starts_with(status), "{line}");
-        reader
-    };
+    let open = |status: &str| event_stream(&endpoint, 5, status);
     let streams = (0..32).map(|_| open("HTTP/1.1 200 ")).collect();
     drop(open("HTTP/1.1 503 "));
     streams
 }
 
 #[cfg(unix)]
-fn assert_supervised_stop(offline_stop: bool) {
-    assert_signal_shutdown(true, offline_stop);
+fn pending_verification(gateway: &TcpListener) -> Option<TcpStream> {
+    match gateway.accept() {
+        Ok((stream, _)) => Some(stream),
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => None,
+        Err(error) => panic!("Cannot observe verification: {error}"),
+    }
 }
 
 #[cfg(unix)]
@@ -1257,7 +1237,7 @@ fn assert_session_shutdown(
 
     let start = || {
         // Discard any retry queued by the previous backend before it exited.
-        while gateway.accept().is_ok() {}
+        while pending_verification(&gateway).is_some() {}
         let mut command = if supervised {
             backend.command(&["service", "run"])
         } else {
@@ -1272,22 +1252,14 @@ fn assert_session_shutdown(
             .stdin(Stdio::null())
             .spawn()
             .unwrap();
-        let expires = Instant::now() + Duration::from_secs(15);
-        loop {
-            if let Ok((connection, _)) = gateway.accept() {
-                let state = backend.run(&["status"]);
-                assert_eq!(state["gateway"]["sessionId"], "saved-session");
-                assert_eq!(state["gateway"]["sessionActive"], true);
-                drop(connection);
-                return child;
-            }
+        let _connection = wait_until("the backend to resume verification", 15, || {
             assert!(child.try_wait().unwrap().is_none());
-            assert!(
-                Instant::now() < expires,
-                "The backend did not resume verification"
-            );
-            std::thread::sleep(Duration::from_millis(50));
-        }
+            pending_verification(&gateway)
+        });
+        let state = backend.run(&["status"]);
+        assert_eq!(state["gateway"]["sessionId"], "saved-session");
+        assert_eq!(state["gateway"]["sessionActive"], true);
+        child
     };
     shutdown(&backend, &mut start());
     if !supervised {
@@ -1348,23 +1320,11 @@ fn a_timed_out_handoff_restores_the_detached_backend_and_session() {
 #[cfg(target_os = "linux")]
 fn assert_user_unit_handoff(failure: Option<(&str, &str)>) {
     use desktop_runtime::usage::UsageStore;
-    use std::{os::unix::fs::PermissionsExt, process::Command};
 
-    let sandbox = support::Sandbox::new();
-    let root = sandbox.path();
-    let home = root.join("home");
-    let bin = root.join("bin");
-    let runtime = root.join("runtime");
-    let cli = root.join("private-ai-proxy");
-    let backend = root.join("private-ai-proxy-service");
+    let install = LinuxInstall::new();
+    let home = &install.home;
     let config = home.join(".config/private-ai-proxy");
-    let data = home
-        .join(".local/share")
-        .join(desktop_core::brand::APP_IDENTIFIER);
-    for directory in [&bin, &runtime, &config, &data] {
-        fs::create_dir_all(directory).unwrap();
-    }
-    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::create_dir_all(&config).unwrap();
     let gateway = TcpListener::bind("127.0.0.1:0").unwrap();
     gateway.set_nonblocking(true).unwrap();
     let gateway_addr = gateway.local_addr().unwrap();
@@ -1378,67 +1338,15 @@ fn assert_user_unit_handoff(failure: Option<(&str, &str)>) {
         "[profiles.test]\napi-key = \"test-key\"\n",
     )
     .unwrap();
-    let usage = UsageStore::open(data.join("usage.sqlite3")).unwrap();
+    let usage = UsageStore::open(install.data.join("usage.sqlite3")).unwrap();
     usage.save_active_session("handoff-session", 1).unwrap();
-    support::install(env!("CARGO_BIN_EXE_private-ai-proxy"), &cli);
-    support::install(env!("CARGO_BIN_EXE_private-ai-proxy-service"), &backend);
-
-    // PATH contains only these sandbox commands, even when the user's real
-    // user manager is running under the same UID as the test.
-    let systemctl = r#"#!/bin/sh
-set -eu
-[ "$1" = --user ]
-[ ! -e "$HOME/no-bus" ] || exit 1
-unit="$HOME/.config/systemd/user/private-ai-proxy.service"
-shift
-case "$1" in
-  show-environment) ;;
-  show)
-    if [ -f "$unit" ]; then
-      unit_state=disabled
-      [ ! -e "$HOME/enabled" ] || unit_state=enabled
-      pid=0
-      active_state=inactive
-      if [ -f "$HOME/managed-pid" ]; then
-        read -r pid <"$HOME/managed-pid"
-        active_state=active
-      fi
-      printf 'LoadState=loaded\nFragmentPath=%s\nDropInPaths=\nNeedDaemonReload=no\nUnitFileState=%s\nActiveState=%s\nMainPID=%s\n' "$unit" "$unit_state" "$active_state" "$pid"
-    else
-      printf 'LoadState=not-found\nDropInPaths=\n'
-    fi ;;
-  daemon-reload) ;;
-  enable) : > "$HOME/enabled" ;;
-  start)
-    [ ! -e "$HOME/reject-start" ] || exit 1
-    [ ! -e "$HOME/no-replacement" ] || exit 0
-    "$PAP_FIXTURE_BACKEND" --supervised </dev/null >"$HOME/backend.log" 2>&1 &
-    printf '%s\n' "$!" >"$HOME/managed-pid" ;;
-  *) exit 2 ;;
-esac
-"#;
-    let busctl = r#"#!/bin/sh
-set -eu
-[ "$1" = --user ]
-restart=on-failure
-[ ! -e "$HOME/unsafe-restart" ] || restart=always
-printf '{"data":"%s"}\n{"data":[[75],[]]}\n{"data":[[],[]]}\n{"data":[[],[]]}\n' "$restart"
-"#;
-    for (name, script) in [("systemctl", systemctl), ("busctl", busctl)] {
-        let path = bin.join(name);
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    let backend = install.install_service();
     let launch = |args: &[&str]| {
-        Command::new(&cli)
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", &bin)
-            .env("XDG_RUNTIME_DIR", &runtime)
+        install
+            .command(args)
             .env("PAP_FIXTURE_BACKEND", &backend)
             .env("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/dev/null")
             .env("NO_PROXY", "*")
-            .args(args)
             .arg("--json")
             .output()
             .unwrap()
@@ -1449,19 +1357,9 @@ printf '{"data":"%s"}\n{"data":[[75],[]]}\n{"data":[[],[]]}\n{"data":[[],[]]}\n'
         serde_json::from_slice::<Value>(&output.stdout).unwrap()
     };
     let wait_for_verification = || {
-        let deadline = Instant::now() + Duration::from_secs(15);
-        loop {
-            match gateway.accept() {
-                Ok((stream, _)) => return stream,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
-                Err(error) => panic!("Cannot observe verification: {error}"),
-            }
-            assert!(
-                Instant::now() < deadline,
-                "The backend did not resume verification"
-            );
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        wait_until("the backend to resume verification", 15, || {
+            pending_verification(&gateway)
+        })
     };
 
     // Enabling starts the backend under the service manager, which resumes the
@@ -1665,6 +1563,10 @@ fn web_ui_opens_with_a_generated_password_only_local_clients_read() {
         .output()
         .unwrap();
     assert!(!refused.status.success());
+    if !cfg!(feature = "web-ui") {
+        backend.assert_no_generated_password();
+        backend.run(&["web-ui", "password", "rotate", "--yes"]);
+    }
     let password = backend.web_ui_password();
     assert_eq!(password.len(), 32, "{password}");
     // Passwords never travel in arguments.
@@ -1732,8 +1634,7 @@ fn web_ui_opens_with_a_generated_password_only_local_clients_read() {
     let status = &backend.run(&["settings", "show"])["webUi"];
     assert_eq!(status["enabled"], true);
     let error = status["error"].as_str().unwrap();
-    if error.contains("assets are not built") {
-        // Development builds without `npm run build:web` report this instead of serving.
+    if web_ui_unavailable(status) {
         return;
     }
     assert_eq!(error, format!("Port {port} is already in use on 127.0.0.1"));
@@ -1752,11 +1653,8 @@ fn web_ui_opens_with_a_generated_password_only_local_clients_read() {
     );
     let token = web_session(&authority, &password);
     let other = web_session(&authority, &password);
-    assert_eq!(
-        http(&authority, "GET", "/api/bootstrap", Some(&token), "").0,
-        200
-    );
-    assert_eq!(http(&authority, "GET", "/api/bootstrap", None, "").0, 401);
+    assert_eq!(bootstrap_status(&authority, Some(&token)), 200);
+    assert_eq!(bootstrap_status(&authority, None), 401);
     // A signed-in browser can neither read nor change the password.
     for method in [
         "get_web_ui_password",
@@ -1779,10 +1677,7 @@ fn web_ui_opens_with_a_generated_password_only_local_clients_read() {
     let rotated = backend.web_ui_password();
     assert_ne!(rotated, password);
     for token in [&token, &other] {
-        assert_eq!(
-            http(&authority, "GET", "/api/bootstrap", Some(token), "").0,
-            401
-        );
+        assert_eq!(bootstrap_status(&authority, Some(token)), 401);
     }
     let old = json!({ "password": password }).to_string();
     assert_eq!(http(&authority, "POST", "/api/session", None, &old).0, 401);
@@ -1791,30 +1686,18 @@ fn web_ui_opens_with_a_generated_password_only_local_clients_read() {
     // A chosen password replaces it the same way.
     assert_success(&backend.set_web_ui_password(WEB_PASSWORD));
     assert_eq!(backend.web_ui_password(), WEB_PASSWORD);
-    assert_eq!(
-        http(&authority, "GET", "/api/bootstrap", Some(&token), "").0,
-        401
-    );
+    assert_eq!(bootstrap_status(&authority, Some(&token)), 401);
     web_session(&authority, WEB_PASSWORD);
 
     backend.run(&["settings", "set", "web-ui.enabled", "false", "--yes"]);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while TcpStream::connect(&authority).is_ok() {
-        assert!(Instant::now() < deadline, "the web UI listener stayed open");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    assert_listener_closed(&authority);
 }
 
 #[test]
 fn an_unreadable_password_reports_its_cause() {
     // Not TOML, so no password can be read or generated until the file is fixed.
     let backend = Backend::start_with_credentials("[web-ui\n");
-    let failed = backend
-        .command(&["web-ui", "password", "show", "--yes", "--json"])
-        .output()
-        .unwrap();
-    assert!(!failed.status.success());
-    let error = String::from_utf8_lossy(&failed.stderr);
+    let error = backend.password_error("invalid_state");
     assert!(error.contains("credentials.toml:"), "{error}");
     assert!(!error.contains("earlier version"), "{error}");
 }
@@ -1828,12 +1711,9 @@ fn a_password_hash_from_an_earlier_version_signs_in_until_replaced() {
     let backend =
         Backend::start_with_credentials(&format!("[web-ui]\npassword-hash = \"{LEGACY_HASH}\"\n"));
     // Only the hash is known, so there is nothing to show.
-    let hidden = backend
-        .command(&["web-ui", "password", "show", "--yes", "--json"])
-        .output()
-        .unwrap();
-    assert!(!hidden.status.success());
-    assert!(String::from_utf8_lossy(&hidden.stderr).contains("pap web-ui password rotate"));
+    assert!(backend
+        .password_error("command_failed")
+        .contains("pap web-ui password rotate"));
     let Some(authority) = backend.enable_web_ui() else {
         return;
     };
@@ -1849,10 +1729,7 @@ fn a_password_hash_from_an_earlier_version_signs_in_until_replaced() {
     )
     .unwrap();
     assert!(!saved.contains("password-hash"), "{saved}");
-    assert_eq!(
-        http(&authority, "GET", "/api/bootstrap", Some(&token), "").0,
-        401
-    );
+    assert_eq!(bootstrap_status(&authority, Some(&token)), 401);
     let old = json!({ "password": WEB_PASSWORD }).to_string();
     assert_eq!(http(&authority, "POST", "/api/session", None, &old).0, 401);
     web_session(&authority, &password);
@@ -1938,6 +1815,7 @@ fn web_ui_listener_fails_closed_and_rebinds_with_fresh_sessions() {
     assert!(String::from_utf8_lossy(&refused.stderr).contains("explicit confirmation"));
     assert_success(&set("web-ui.allow-network-access", "true"));
     let refused = set("web-ui.listen-address", "0.0.0.0");
+    assert!(!refused.status.success());
     assert!(String::from_utf8_lossy(&refused.stderr).contains("Client host is required"));
     assert_success(&set("web-ui.allow-network-access", "false"));
 
@@ -1946,10 +1824,7 @@ fn web_ui_listener_fails_closed_and_rebinds_with_fresh_sessions() {
         return;
     };
     let token = web_session(&first, WEB_PASSWORD);
-    assert_eq!(
-        http(&first, "GET", "/api/bootstrap", Some(&token), "").0,
-        200
-    );
+    assert_eq!(bootstrap_status(&first, Some(&token)), 200);
 
     let state = backend.run(&[
         "settings",
@@ -1959,24 +1834,11 @@ fn web_ui_listener_fails_closed_and_rebinds_with_fresh_sessions() {
         "--yes",
     ]);
     let second = web_ui_authority(&state["webUi"], "127.0.0.2");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while TcpStream::connect(&first).is_ok() {
-        assert!(
-            Instant::now() < deadline,
-            "the old web UI listener stayed open"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    assert_listener_closed(&first);
     // Moving the listener revokes every session; the password signs in on the new address.
-    assert_eq!(
-        http(&second, "GET", "/api/bootstrap", Some(&token), "").0,
-        401
-    );
+    assert_eq!(bootstrap_status(&second, Some(&token)), 401);
     let token = web_session(&second, WEB_PASSWORD);
-    assert_eq!(
-        http(&second, "GET", "/api/bootstrap", Some(&token), "").0,
-        200
-    );
+    assert_eq!(bootstrap_status(&second, Some(&token)), 200);
 }
 
 /// Saving the web UI settings restarts its listener, which must not wait for
@@ -2010,12 +1872,33 @@ fn a_browser_saves_the_web_ui_settings_without_waiting_on_itself() {
     web_session(&rebound, WEB_PASSWORD);
 }
 
+fn assert_listener_closed(authority: &str) {
+    wait_until("the web UI listener to close", 5, || {
+        TcpStream::connect(authority).err()
+    });
+}
+
+fn web_ui_unavailable(status: &Value) -> bool {
+    if cfg!(feature = "web-ui") {
+        return status["error"]
+            .as_str()
+            .is_some_and(|error| error.starts_with("Web UI assets are not built."));
+    }
+    assert_eq!(status["error"], "The web UI is not included in this build");
+    assert!(status["url"].is_null(), "{status}");
+    true
+}
+
 fn web_ui_authority(status: &Value, host: &str) -> String {
     let port = status["port"].as_u64().unwrap();
     assert!(port > 0, "{status}");
     let authority = format!("{host}:{port}");
     assert_eq!(status["url"], format!("http://{authority}"), "{status}");
     authority
+}
+
+fn bootstrap_status(authority: &str, token: Option<&str>) -> u16 {
+    http(authority, "GET", "/api/bootstrap", token, "").0
 }
 
 /// Signs in to the web UI at `authority` and returns its session cookie.
@@ -2035,15 +1918,18 @@ fn web_session(authority: &str, password: &str) -> String {
 }
 
 impl Backend {
+    // Doctor also prints its report when a diagnostic fails.
+    fn doctor(&self) -> Value {
+        let output = self.command(&["doctor", "--json"]).output().unwrap();
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
     /// Enables the listener and returns its authority when the assets are built.
     fn enable_web_ui(&self) -> Option<String> {
         self.run(&["settings", "set", "web-ui.port", "0", "--yes"]);
         let state = self.run(&["settings", "set", "web-ui.enabled", "true", "--yes"]);
         let web_ui = &state["webUi"];
-        if web_ui["error"]
-            .as_str()
-            .is_some_and(|error| error.contains("assets are not built"))
-        {
+        if web_ui_unavailable(web_ui) {
             return None;
         }
         Some(web_ui_authority(web_ui, "127.0.0.1"))
@@ -2056,6 +1942,22 @@ impl Backend {
             .stdin(Stdio::null())
             .output()
             .unwrap()
+    }
+
+    fn assert_no_generated_password(&self) {
+        let error = self.password_error("invalid_state");
+        assert!(error.contains("No web UI password is saved"), "{error}");
+    }
+
+    fn password_error(&self, expected_code: &str) -> String {
+        let output = self
+            .command(&["web-ui", "password", "show", "--yes", "--json"])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let body: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(body["error"]["code"], expected_code);
+        body["error"]["message"].as_str().unwrap().to_owned()
     }
 
     /// Reads the web UI password the way scripts do.
@@ -2177,8 +2079,11 @@ fn reset_settings_preserves_user_data_and_requires_explicit_consent() {
     assert_eq!(settings["settings"]["appearance"], "system");
     assert_eq!(settings["settings"]["connect-on-launch"], false);
     assert_eq!(settings["settings"]["notifications"]["enabled"], true);
-    // A fresh password replaces the chosen one.
-    assert_ne!(backend.web_ui_password(), WEB_PASSWORD);
+    if cfg!(feature = "web-ui") {
+        assert_ne!(backend.web_ui_password(), WEB_PASSWORD);
+    } else {
+        backend.assert_no_generated_password();
+    }
 }
 
 /// Coordinates tests that need to bind the product's default Local API port.
@@ -2250,7 +2155,6 @@ fn settings_files_are_edited_in_place_and_hand_edits_apply_live() {
         text.starts_with("# Kept by every write.\n\nappearance = \"dark\"\n"),
         "{text}"
     );
-    assert!(text.contains("appearance = \"dark\""), "{text}");
 
     let wait = |check: &dyn Fn(&Value) -> bool| {
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -2295,8 +2199,7 @@ fn settings_files_are_edited_in_place_and_hand_edits_apply_live() {
         .as_str()
         .unwrap()
         .contains("future-option: unknown key, ignored"));
-    let doctor = backend.command(&["doctor", "--json"]).output().unwrap();
-    let doctor: Value = serde_json::from_slice(&doctor.stdout).unwrap();
+    let doctor = backend.doctor();
     assert_eq!(
         doctor["warnings"]["settingsFiles"],
         show["files"]["warnings"]
@@ -2309,8 +2212,7 @@ fn settings_files_are_edited_in_place_and_hand_edits_apply_live() {
     let error = show["files"]["error"].as_str().unwrap();
     assert!(error.starts_with("config.toml:"), "{error}");
     assert_eq!(show["settings"]["connect-on-launch"], true);
-    let doctor = backend.command(&["doctor", "--json"]).output().unwrap();
-    let doctor: Value = serde_json::from_slice(&doctor.stdout).unwrap();
+    let doctor = backend.doctor();
     assert_eq!(doctor["errors"]["settings"], error);
     let refused = backend
         .command(&["settings", "set", "appearance", "light", "--yes", "--json"])
@@ -2329,8 +2231,7 @@ fn settings_files_are_edited_in_place_and_hand_edits_apply_live() {
         assert_success(&backend.set_web_ui_password(WEB_PASSWORD));
         let credentials = data.join("credentials.toml");
         fs::set_permissions(&credentials, fs::Permissions::from_mode(0o644)).unwrap();
-        let doctor = backend.command(&["doctor", "--json"]).output().unwrap();
-        let doctor: Value = serde_json::from_slice(&doctor.stdout).unwrap();
+        let doctor = backend.doctor();
         assert!(doctor["warnings"]["credentials"]
             .as_str()
             .unwrap()
@@ -2401,33 +2302,22 @@ fn malformed_requests_and_event_streams_do_not_stop_backend() {
     assert_eq!(diagnostic["backendRunning"], true);
     assert!(diagnostic["errors"]["cli"].is_string());
     assert!(diagnostic["endpoint"].is_string());
-    let endpoint = backend.run(&["doctor"])["endpoint"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let diagnostic = backend.run(&["doctor"]);
+    let endpoint = std::path::Path::new(diagnostic["endpoint"].as_str().unwrap());
     use std::{io::BufRead, os::unix::net::UnixStream};
     // Each malformed request closes only its own connection.
     for garbage in [
         &b"malformed request\r\n\r\n"[..],
         b"POST /api/rpc/stop HTTP/1.1\r\nHost: localhost\r\nContent-Length: 99\r\n\r\n{",
     ] {
-        let mut stream = UnixStream::connect(&endpoint).unwrap();
+        let mut stream = UnixStream::connect(endpoint).unwrap();
         stream.write_all(garbage).unwrap();
         drop(stream);
     }
     // Event streams start with the state; a subscriber may leave at any time.
     let mut subscribers = Vec::new();
     for _ in 0..8 {
-        let mut stream = UnixStream::connect(&endpoint).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
-        write!(
-            stream,
-            "GET /api/events HTTP/1.1\r\nHost: localhost\r\n\r\n"
-        )
-        .unwrap();
-        let mut reader = std::io::BufReader::new(stream);
+        let mut reader = event_stream(endpoint, 10, "HTTP/1.1 200 ");
         let snapshot = (0..64)
             .map_while(|_| {
                 let mut line = String::new();
@@ -2489,16 +2379,16 @@ async fn an_old_backend_falls_back_during_uninstall_cleanup() {
 
     let endpoint = runtime.join("api.sock");
     let listener = tokio::net::UnixListener::bind(&endpoint).unwrap();
-    let process = Command::new("sleep").arg("60").spawn().unwrap();
+    let process = KillOnDrop::spawn(Command::new("sleep").arg("60"));
     let version = json!({
         "apiVersion": protocol::API_VERSION,
         "product": desktop_core::brand::APP_IDENTIFIER,
         "version": "0.10.0",
         "instanceId": "old-backend",
-        "processId": process.id(),
+        "processId": process.0.id(),
         "executable": backend,
     });
-    let process = Arc::new(Mutex::new(process));
+    let process = Arc::new(Mutex::new(Some(process)));
     let (requests, mut observed) = tokio::sync::mpsc::unbounded_channel();
     let app = Router::new()
         .route(
@@ -2524,7 +2414,7 @@ async fn an_old_backend_falls_back_during_uninstall_cleanup() {
                         );
                     }
                     fs::remove_file(endpoint).unwrap();
-                    process.lock().unwrap().kill().unwrap();
+                    drop(process.lock().unwrap().take().unwrap());
                     (StatusCode::OK, Json(json!({ "result": null })))
                 }
             }),
@@ -2538,11 +2428,7 @@ async fn an_old_backend_falls_back_during_uninstall_cleanup() {
         .output()
         .unwrap();
     server.abort();
-    let mut process = process.lock().unwrap();
-    if process.try_wait().unwrap().is_none() {
-        let _ = process.kill();
-        process.wait().unwrap();
-    }
+    drop(process.lock().unwrap().take());
     assert!(
         !output.status.success(),
         "supervisor failure should be reported"

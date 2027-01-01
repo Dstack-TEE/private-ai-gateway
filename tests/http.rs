@@ -19,7 +19,7 @@ use axum::{
 };
 use private_ai_gateway::aci::keys::{verify_receipt_signature, KeyProvider};
 use private_ai_gateway::aci::receipt::{
-    receipt_signing_input, ChannelBinding, SignedReceipt, UpstreamVerifiedEvent,
+    receipt_signing_input, ChannelBinding, SignedReceipt, UpstreamVerifiedEvent, VerificationResult,
 };
 use private_ai_gateway::aci::types::{ServiceCapabilities, TlsSpki};
 use private_ai_gateway::aci::upstream::{
@@ -27,7 +27,8 @@ use private_ai_gateway::aci::upstream::{
     UpstreamStreamResponse,
 };
 use private_ai_gateway::aggregator::service::{
-    AciService, AciServiceConfig, FixedClock, InMemoryReceiptStore, TEST_NON_TEE_HOST,
+    AciService, AciServiceConfig, FixedClock, InMemoryReceiptStore, UpstreamVerificationRequest,
+    UpstreamVerifier, TEST_NON_TEE_HOST,
 };
 use private_ai_gateway::aggregator::upstream_config::{
     UpstreamConfigManager, UpstreamRuntimeOptions, UpstreamVerifierMode,
@@ -39,7 +40,7 @@ use private_ai_gateway::middleware::{CacheSaltKey, Middleware, MiddlewareConfig,
 use serde_json::Value;
 use tower::ServiceExt;
 
-use common::{verified_event, StaticKeyProvider, StubQuoter};
+use common::{event_from_request, verified_event, StaticKeyProvider, StubQuoter};
 
 const RESPONSE_BODY: &[u8] = br#"{"id":"chat-xyz","object":"chat.completion"}"#;
 
@@ -611,26 +612,52 @@ async fn direct_messages_image_fetch_5xx_returns_anthropic_400() {
 #[tokio::test]
 async fn responses_carry_the_gateway_request_id_per_surface() {
     let h = make_harness();
-    for (path, header) in [
-        ("/v1/chat/completions", "x-request-id"),
-        ("/v1/messages", "request-id"),
-    ] {
+    let routed = r#"{"model":"verified-only","max_tokens":1,"messages":[]}"#;
+    let e2ee = ("x-e2ee-version", "2");
+    let auth = ("authorization", "Bearer k");
+    let provider = ("x-aci-provider", "{}");
+    let oversize = ("content-length", "104857601");
+    let openai = "x-request-id";
+    // (path, request headers, body, status, request-id header)
+    type Case<'a> = (
+        &'static str,
+        &'a [(&'static str, &'static str)],
+        &'static str,
+        u16,
+        &'static str,
+    );
+    let cases: &[Case] = &[
+        ("/v1/chat/completions", &[], routed, 503, openai),
+        ("/v1/completions", &[provider], "{}", 400, openai),
+        ("/v1/embeddings", &[oversize], "", 413, openai),
+        ("/v1/messages", &[], routed, 503, "request-id"),
+        ("/v1/responses", &[e2ee], "{}", 400, openai),
+        ("/v1/systemone", &[e2ee], "{}", 400, "x-typesafe-request-id"),
+        ("/v1/images/generations", &[], "{}", 401, openai),
+        ("/v1/audio/transcriptions", &[], "", 401, openai),
+        ("/v1/rerank", &[auth, provider], "{}", 400, openai),
+    ];
+    for (path, headers, body, status, header) in cases {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri(*path)
+            .header("content-type", "application/json");
+        for (name, value) in *headers {
+            request = request.header(*name, *value);
+        }
         let resp = build_router(h.service.clone())
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(path)
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        r#"{"model":"verified-only","max_tokens":1,"messages":[]}"#,
-                    ))
-                    .unwrap(),
-            )
+            .oneshot(request.body(Body::from(*body)).unwrap())
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE, "{path}");
-        let id = resp.headers()[header].to_str().unwrap();
+        assert_eq!(resp.status().as_u16(), *status, "{path} {headers:?}");
+        let id = resp.headers()[*header].to_str().unwrap().to_string();
         assert!(id.starts_with("req_"), "{path}: {id}");
+        // An error envelope that carries the id carries the same one.
+        let json: Value =
+            serde_json::from_slice(&body_bytes(resp.into_body()).await).unwrap_or(Value::Null);
+        if let Some(in_body) = json["request_id"].as_str() {
+            assert_eq!(in_body, id, "{path}");
+        }
     }
 }
 
@@ -1045,9 +1072,8 @@ fn upstream_runtime_options() -> UpstreamRuntimeOptions {
 
 const TEE_HOST: &str = "tee.example.com";
 
-/// A router in middleware mode, backed by a stub control plane whose TEE
-/// catalog lists the test models.
-async fn setup_with_config(config_json: &str) -> (tempfile::TempDir, Arc<AciService>, Router) {
+/// A stub control plane whose TEE catalog lists the test models and one alias.
+async fn serve_stub_catalog() -> String {
     let catalog = Router::new().route(
         "/models",
         get(|RawQuery(query): RawQuery| async move {
@@ -1055,22 +1081,65 @@ async fn setup_with_config(config_json: &str) -> (tempfile::TempDir, Arc<AciServ
                 Some("tee=true") => &["near/glm", "phala/gemma", "aci/model", "chutes/m"],
                 _ => &[],
             };
-            let data: Vec<Value> = ids
+            let mut data: Vec<Value> = ids
                 .iter()
                 .map(|id| serde_json::json!({ "id": id }))
                 .collect();
+            if !data.is_empty() {
+                data.push(serde_json::json!({
+                    "id": "phala/gemma-latest",
+                    "alias_target": { "slug": "phala/gemma", "name": "Gemma" },
+                }));
+            }
             Json(serde_json::json!({ "object": "list", "data": data }))
         }),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, catalog).await.unwrap() });
-    setup_with_control(config_json, format!("http://{addr}"))
+    format!("http://{addr}")
+}
+
+/// A router in middleware mode, backed by [`serve_stub_catalog`].
+async fn setup_with_config(config_json: &str) -> (tempfile::TempDir, Arc<AciService>, Router) {
+    setup_with_control(config_json, serve_stub_catalog().await)
+}
+
+/// Holds a verified session with every configured upstream.
+struct AlwaysCachedVerifier;
+
+#[async_trait]
+impl UpstreamVerifier for AlwaysCachedVerifier {
+    async fn verify(&self, request: UpstreamVerificationRequest) -> UpstreamVerifiedEvent {
+        self.cached(&request).unwrap()
+    }
+
+    fn cached(&self, request: &UpstreamVerificationRequest) -> Option<UpstreamVerifiedEvent> {
+        Some(UpstreamVerifiedEvent {
+            channel_bindings: vec![ChannelBinding::TlsSpkiSha256 {
+                origin: request.url_origin.clone().unwrap(),
+                spki_sha256: "11".repeat(32),
+            }],
+            ..event_from_request(request, VerificationResult::Verified)
+        })
+    }
 }
 
 /// A service routing by `config_json`, and the upstream manager behind it.
 fn service_with_config(
     config_json: &str,
+) -> (
+    tempfile::TempDir,
+    Arc<UpstreamConfigManager>,
+    Arc<AciService>,
+) {
+    service_with_verifier(config_json, None)
+}
+
+/// [`service_with_config`], with `verifier` in place of the configured one.
+fn service_with_verifier(
+    config_json: &str,
+    verifier: Option<Arc<dyn UpstreamVerifier>>,
 ) -> (
     tempfile::TempDir,
     Arc<UpstreamConfigManager>,
@@ -1085,7 +1154,7 @@ fn service_with_config(
             Arc::new(StaticKeyProvider::default()),
             Arc::new(StubQuoter::default()),
             manager.backend(),
-            manager.verifier(),
+            verifier.unwrap_or_else(|| manager.verifier()),
             Arc::new(InMemoryReceiptStore::default()),
             AciServiceConfig::for_test(),
             Arc::new(FixedClock(1_700_000_000)),
@@ -1100,6 +1169,15 @@ fn setup_with_control(
     control_url: String,
 ) -> (tempfile::TempDir, Arc<AciService>, Router) {
     let (directory, manager, service) = service_with_config(config_json);
+    let app = middleware_router(service.clone(), manager, control_url);
+    (directory, service, app)
+}
+
+fn middleware_router(
+    service: Arc<AciService>,
+    manager: Arc<UpstreamConfigManager>,
+    control_url: String,
+) -> Router {
     let middleware = Middleware::new(
         PrefixHashKey::new([7; 32]),
         CacheSaltKey::new([8; 32]),
@@ -1110,16 +1188,11 @@ fn setup_with_control(
             control_post_timeout_ms: Some(2_000),
             sse_keepalive_ms: None,
             send_request_features: None,
+            provider_names: Default::default(),
         },
     )
     .unwrap();
-    let app = build_router_with_admin_and_middleware(
-        service.clone(),
-        manager,
-        None,
-        Arc::new(middleware),
-    );
-    (directory, service, app)
+    build_router_with_admin_and_middleware(service, manager, None, Arc::new(middleware))
 }
 
 /// Records the query string and `Authorization` header the stub received.
@@ -1304,6 +1377,88 @@ async fn attestation_report_merges_upstream_nvidia_payload() {
     assert_eq!(auth.as_deref(), Some("Bearer tok"));
 }
 
+// Upstreams are configured under canonical ids only, so an alias the control
+// plane lists must reach the same upstream evidence as the model it points to.
+#[tokio::test]
+async fn attestation_report_under_an_alias_carries_the_target_models_gpu_evidence() {
+    let nvidia_payload = r#"{"nonce":"x","evidence_list":[{"certificate":"c"}],"arch":"HOPPER"}"#;
+    let (base, captured) = serve_phala_stub(Some(nvidia_payload.to_string())).await;
+    let config = format!(
+        r#"[{{"name":"phala-a","provider":"phala-direct","base_url":"{base}","models":{{"phala/gemma":"gemma-up"}}}}]"#
+    );
+    let (_directory, _svc, app) = setup_with_config(&config).await;
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .header("host", TEE_HOST)
+                .uri(format!(
+                    "/v1/attestation/report?model=phala/gemma-latest&nonce={TEST_NONCE}"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: Value = serde_json::from_slice(&body_bytes(resp.into_body()).await).unwrap();
+    assert_eq!(body["nvidia_payload"], nvidia_payload);
+    let (query, _) = captured.lock().unwrap().clone().unwrap();
+    assert!(query.contains(TEST_NONCE), "{query}");
+}
+
+#[tokio::test]
+async fn session_list_resolves_an_alias_to_the_target_models_upstreams() {
+    let config = r#"[
+        {"name":"gemma-up","provider":"tinfoil","base_url":"https://gemma.example","models":{"phala/gemma":"gemma"}},
+        {"name":"other-up","provider":"tinfoil","base_url":"https://other.example","models":{"phala/other":"other"}}
+    ]"#;
+    let list = |app: Router, host: &'static str, model: &'static str| async move {
+        let request = Request::builder()
+            .header("host", host)
+            .uri(format!("/v1/aci/sessions?model={model}"))
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(request).await.unwrap();
+        let status = resp.status();
+        let body: Value = serde_json::from_slice(&body_bytes(resp.into_body()).await).unwrap();
+        let names: Vec<String> = body["sessions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|session| session["upstream_name"].as_str().unwrap().to_string())
+            .collect();
+        (status, names)
+    };
+    let gemma = (StatusCode::OK, vec!["gemma-up".to_string()]);
+
+    let (_directory, manager, service) =
+        service_with_verifier(config, Some(Arc::new(AlwaysCachedVerifier)));
+    let app = middleware_router(service.clone(), manager.clone(), serve_stub_catalog().await);
+    assert_eq!(list(app.clone(), TEE_HOST, "phala/gemma").await, gemma);
+    assert_eq!(
+        list(app.clone(), TEE_HOST, "phala/gemma-latest").await,
+        gemma
+    );
+    // Not configured and not listed by this host's catalog.
+    for (host, model) in [
+        (TEE_HOST, "does/not-exist"),
+        (TEST_NON_TEE_HOST, "phala/gemma-latest"),
+    ] {
+        assert_eq!(
+            list(app.clone(), host, model).await,
+            (StatusCode::OK, vec![]),
+            "{host} {model}"
+        );
+    }
+
+    // Control plane unreachable: a configured id needs no catalog; a name that
+    // does is an error, not an empty list.
+    let app = middleware_router(service, manager, "http://127.0.0.1:1".into());
+    assert_eq!(list(app.clone(), TEE_HOST, "phala/gemma").await, gemma);
+    let (status, _) = list(app, TEE_HOST, "phala/gemma-latest").await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+}
+
 #[tokio::test]
 async fn attestation_report_plumbs_nvidia_payload_through_aci_service_upstream() {
     // The upstream is another ACI service; this gateway must pass its GPU evidence
@@ -1453,9 +1608,21 @@ async fn attestation_report_degrades_to_empty_nvidia_on_upstream_error() {
 
 async fn chutes_instances_handler() -> Json<Value> {
     Json(serde_json::json!({
-        "instances": [{"instance_id": "inst-1", "e2e_pubkey": "pk-1", "nonces": ["n1"]}],
+        "instances": [
+            {"instance_id": "inst-1", "e2e_pubkey": "pk-1", "nonces": ["n1"], "config_id": "cfg-1"},
+            {"instance_id": "inst-2", "e2e_pubkey": "pk-2", "nonces": ["n2"], "config_id": "cfg-2"},
+        ],
         "nonce_expires_in": 60,
     }))
+}
+
+// Its config_id differs from the listed one, so the report must take each from its own source.
+fn chutes_workload() -> Value {
+    serde_json::json!({
+        "image_digest": format!("sha256:{}", "ab".repeat(32)),
+        "chute_id": "00000000-0000-0000-0000-0000000c1234",
+        "config_id": "cfg-other",
+    })
 }
 
 async fn chutes_evidence_handler() -> Json<Value> {
@@ -1464,6 +1631,13 @@ async fn chutes_evidence_handler() -> Json<Value> {
             "instance_id": "inst-1",
             "quote": "cXVvdGUtYjY0",
             "gpu_evidence": [{"arch": "HOPPER"}],
+        }, {
+            "instance_id": "inst-2",
+            "quote": "cXVvdGUtYjY0",
+            "gpu_evidence": [{"arch": "BLACKWELL"}],
+            "workload": chutes_workload(),
+            "gpu_evidence_raw": "[{\"arch\": \"BLACKWELL\"}]",
+            "nvswitch_evidence_raw": "[]",
         }]
     }))
 }
@@ -1504,12 +1678,20 @@ async fn attestation_report_chutes_multi_instance_shape() {
     assert_eq!(body["attestation_type"], "chutes");
     let nonce = body["nonce"].as_str().unwrap();
     let entries = body["all_attestations"].as_array().unwrap();
-    assert_eq!(entries.len(), 1);
+    assert_eq!(entries.len(), 2);
     assert_eq!(entries[0]["instance_id"], "inst-1");
     assert_eq!(entries[0]["e2e_pubkey"], "pk-1");
     assert_eq!(entries[0]["nonce"].as_str().unwrap(), nonce);
     assert_eq!(entries[0]["intel_quote"], "cXVvdGUtYjY0");
     assert!(entries[0]["gpu_evidence"].is_array());
+    // Before VM image 1.6.0 the entry keeps its original shape.
+    assert_eq!(entries[0].as_object().unwrap().len(), 5);
+
+    // From 1.6.0 it carries every other input of the quote's report_data, byte for byte.
+    assert_eq!(entries[1]["workload"], chutes_workload());
+    assert_eq!(entries[1]["config_id"], "cfg-2");
+    assert_eq!(entries[1]["gpu_evidence_raw"], r#"[{"arch": "BLACKWELL"}]"#);
+    assert_eq!(entries[1]["nvswitch_evidence_raw"], "[]");
 }
 
 // A model-scoped report claims the model runs in a TEE, so it answers only on a
@@ -1796,13 +1978,35 @@ async fn chat_unconstrained_forwards_and_signs_receipt_with_failed_event() {
 }
 
 #[tokio::test]
+async fn body_at_the_size_limit_is_forwarded() {
+    let h = make_harness();
+    let mut body = br#"{"model":"x","messages":[]}"#.to_vec();
+    body.resize(100 * 1024 * 1024, b' ');
+    let resp = build_router(h.service.clone())
+        .oneshot(
+            Request::builder()
+                .header("host", TEST_NON_TEE_HOST)
+                .method("POST")
+                .uri("/v1/chat/completions")
+                .header("content-type", "application/json")
+                .header("content-length", body.len().to_string())
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(h.received.lock().unwrap().is_some());
+}
+
+#[tokio::test]
 async fn oversized_body_is_a_json_413() {
-    // A body past the 32 MiB inference limit must be a proper JSON 413, not
+    // A body past the 100 MiB inference limit must be a proper JSON 413, not
     // the extractor's bare connection reset. (The OpenAI envelope shape carries
     // no request id by design; the /v1/messages test below covers the id.)
     let h = make_harness();
     let app = build_router(h.service.clone());
-    let oversize = vec![b'a'; 33 * 1024 * 1024];
+    let oversize = vec![b'a'; 101 * 1024 * 1024];
     let len = oversize.len();
     let resp = app
         .oneshot(
@@ -1823,7 +2027,7 @@ async fn oversized_body_is_a_json_413() {
     assert!(value["error"]["message"]
         .as_str()
         .unwrap_or("")
-        .contains("32 MiB"));
+        .contains("100 MiB"));
 }
 
 #[tokio::test]
@@ -1833,7 +2037,7 @@ async fn oversized_chunked_body_without_content_length_is_still_a_413() {
     // wherever it sits in the wrapper chain, not fall back to a 400.
     let h = make_harness();
     let app = build_router(h.service.clone());
-    let chunks: Vec<Result<Bytes, std::io::Error>> = (0..33)
+    let chunks: Vec<Result<Bytes, std::io::Error>> = (0..101)
         .map(|_| Ok(Bytes::from(vec![b'a'; 1024 * 1024])))
         .collect();
     let resp = app
@@ -2016,6 +2220,7 @@ async fn configured_backend_terminal_receipt(content_type: &'static str, early: 
                 control_post_timeout_ms: Some(2_000),
                 sse_keepalive_ms: Some(if early { 1 } else { 0 }),
                 send_request_features: Some(false),
+                provider_names: Default::default(),
             },
         )
         .unwrap(),

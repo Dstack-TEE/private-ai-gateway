@@ -108,6 +108,16 @@ wait_for_upgraded_backend() {
   return 1
 }
 
+# A backend can report protection while requests fail, so ask through it. The
+# agent retries a refused request; the limit is the live agent harness's.
+live_request() {
+  if [[ "$skip_request" == true ]]; then return; fi
+  as_tester timeout 240 opencode run 'Reply with exactly: PAP-OK' | grep -F PAP-OK >/dev/null || {
+    echo "OpenCode got no reply through the Local API" >&2
+    return 1
+  }
+}
+
 installer_restarts_backend() { check "$pap" service installer-restart --help >/dev/null 2>&1; }
 
 prepare_upgrade_user() {
@@ -295,6 +305,8 @@ if [[ "$phase" == prepare ]]; then
         DEBIAN_FRONTEND=noninteractive dpkg --configure -a
         test "$(userctl show "$unit" -p MainPID --value)" = "$upgraded_pid"
       fi
+      # Before the restarts below, which would load the credentials again.
+      live_request
       if [[ "$skip_request" == true ]]; then
         check "$pap" --yes stop
       fi
@@ -319,6 +331,7 @@ if [[ "$phase" == prepare ]]; then
           exit 1
         }
         echo "[$row] installer restarted the backend from PID $main_pid to $upgraded_pid before reboot"
+        live_request
       elif [[ -z "$PAP_E2E_PUBLISHED_TAG" ]]; then
         echo "The candidate CLI is missing the installer restart capability" >&2
         exit 1
@@ -410,9 +423,7 @@ for _ in $(seq 1 60); do
 done
 userctl is-active "$unit"
 wait_for_upgraded_backend resumed-status.json
-if [[ "$skip_request" != true ]]; then
-  as_tester opencode run 'Reply with exactly: PAP-OK' | grep -Fq PAP-OK
-fi
+live_request
 
 if [[ "$row" == ubuntu-deb-opencode && -z "$PAP_E2E_PUBLISHED_TAG" ]]; then
   desktop_package="/pkg/private-ai-proxy-$updated_version-linux-x64.deb"

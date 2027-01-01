@@ -1,4 +1,5 @@
 use super::*;
+use crate::settings::ProfileCredential;
 
 impl DesktopRuntime {
     /// Changes `config.toml` and publishes the file status.
@@ -21,17 +22,19 @@ impl DesktopRuntime {
         result
     }
 
-    /// Saves or removes a profile's API key.
-    pub(super) fn set_profile_key(&self, profile_id: &str, key: Option<&str>) -> Result<(), Error> {
-        self.update_credentials(|credentials| {
-            match key {
-                Some(key) => {
-                    credentials.profiles.insert(
-                        profile_id.to_string(),
-                        crate::settings::ProfileCredential {
-                            api_key: key.to_string(),
-                        },
-                    );
+    /// Publish file status with the config change, once both writes finish.
+    /// The intermediate pair can have a temporary target mismatch.
+    pub(super) fn set_profile_credential(
+        &self,
+        profile_id: &str,
+        credential: Option<ProfileCredential>,
+    ) -> Result<(), Error> {
+        self.settings.update_credentials(|credentials| {
+            match credential {
+                Some(credential) => {
+                    credentials
+                        .profiles
+                        .insert(profile_id.to_string(), credential);
                 }
                 None => {
                     credentials.profiles.shift_remove(profile_id);
@@ -102,17 +105,24 @@ impl DesktopRuntime {
             .account_cleanup
             .into_iter()
             .collect();
-        if records.is_empty() {
+        if records.is_empty() || !self.settings.up_to_date() {
             return Ok(());
         }
+        let Some(snapshot) = self.settings.cleanup_snapshot()? else {
+            return Ok(());
+        };
+        // An interrupted switch may still roll back to its queued old key.
+        // Skip the affected records before allocating this batch's four slots.
+        records.retain(|(_, record)| {
+            !snapshot.target_mismatch(&record.profile_id)
+                && !(record.action == "revoke" && snapshot.withheld_key(&record.key))
+        });
         records.sort_by_key(|(_, record)| record.action != "activate");
-        let snapshot = self.settings.snapshot()?;
         let selected: Vec<&str> = snapshot
             .config
             .profiles
             .keys()
-            .filter_map(|id| snapshot.credentials.profiles.get(id))
-            .map(|credential| credential.api_key.as_str())
+            .filter_map(|id| snapshot.profile_key(id))
             .collect();
         let mut finished = Vec::new();
         let mut waiting_activation = std::collections::HashSet::new();

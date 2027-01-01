@@ -230,6 +230,7 @@ pub fn request(ids: Vec<String>) -> ChatCompletionRequest<'static> {
 }
 pub fn candidate(id: &str) -> ForwardCandidate {
     ForwardCandidate {
+        first_pass_user_tier: None,
         format: private_ai_gateway::middleware::types::ProviderFormat::Openai,
         route_id: id.to_string(),
         endpoint: private_ai_gateway::middleware::request_transform::Endpoint::ChatComplete,

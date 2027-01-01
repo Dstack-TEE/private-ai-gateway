@@ -105,6 +105,23 @@ fn canonical_bindings(bindings: &[ChannelBinding]) -> Result<Vec<ChannelBinding>
     Ok(canonical.into_values().collect())
 }
 
+fn expired_evidence(event: &UpstreamVerifiedEvent, now: u64) -> Option<VerificationFailure> {
+    if event.result != VerificationResult::Verified {
+        return None;
+    }
+    if event
+        .aci_identity
+        .as_ref()
+        .is_some_and(|binding| now >= binding.keyset.not_after)
+    {
+        return Some(VerificationFailure::KeysetExpired);
+    }
+    event
+        .freshness_expires_at
+        .filter(|end| now >= *end)
+        .map(|_| VerificationFailure::EvidenceUnavailable)
+}
+
 /// Owned authorization for exactly one forwarding attempt.
 pub(super) struct AdmittedUpstream {
     pub(super) event: UpstreamVerifiedEvent,
@@ -331,12 +348,16 @@ impl AciService {
                 req.upstream_verification_event,
             )
             .await?;
-        let admission = self.admit_upstream(
-            recorded_event,
-            &req.aci_session_ids,
-            &prepared.model_id,
-            None,
-        )?;
+        let admission = self
+            .admit_upstream(
+                recorded_event,
+                &req.aci_session_ids,
+                &prepared,
+                user_model.as_deref(),
+                caller_supplied_upstream_event,
+                None,
+            )
+            .await?;
 
         let (upstream_response, admission) = match self
             .forward_with_binding_reverify(
@@ -568,12 +589,16 @@ impl AciService {
                 req.upstream_verification_event,
             )
             .await?;
-        let admission = self.admit_upstream(
-            recorded_event,
-            &req.aci_session_ids,
-            &prepared.model_id,
-            None,
-        )?;
+        let admission = self
+            .admit_upstream(
+                recorded_event,
+                &req.aci_session_ids,
+                &prepared,
+                user_model.as_deref(),
+                caller_supplied_upstream_event,
+                None,
+            )
+            .await?;
 
         let (upstream_response, admission) = match self
             .forward_with_binding_reverify(
@@ -908,12 +933,17 @@ impl AciService {
                         };
                     match refreshed {
                         Ok(event) => {
-                            admission = match self.admit_upstream(
-                                event,
-                                aci_session_ids,
-                                &prepared.model_id,
-                                receipt_journal,
-                            ) {
+                            admission = match self
+                                .admit_upstream(
+                                    event,
+                                    aci_session_ids,
+                                    prepared,
+                                    user_model,
+                                    caller_supplied_event,
+                                    receipt_journal,
+                                )
+                                .await
+                            {
                                 Ok(admission) => admission,
                                 Err(err) => return ReverifyOutcome::RefreshFailed(err),
                             };
@@ -982,7 +1012,10 @@ impl AciService {
         event: &UpstreamVerifiedEvent,
         now: u64,
     ) -> Result<Vec<SessionGroup>, ServiceError> {
-        if self.serves_directly() || event.result != VerificationResult::Verified {
+        if self.serves_directly()
+            || event.result != VerificationResult::Verified
+            || expired_evidence(event, now).is_some()
+        {
             return Ok(Vec::new());
         }
         let groups = if is_multi_instance(event.provider_type.as_deref()) {
@@ -1099,48 +1132,67 @@ impl AciService {
 
     /// Admit against the current verifier event, never against historical storage
     /// alone. Persist and acquire leases before any backend I/O, with or without pins.
-    pub(super) fn admit_upstream(
+    pub(super) async fn admit_upstream(
         &self,
         mut event: UpstreamVerifiedEvent,
         allowed_ids: &[String],
-        model_id: &str,
+        prepared: &PreparedUpstreamRequest,
+        user_model: Option<&str>,
+        caller_supplied_event: bool,
         receipt_journal: Option<&MiddlewareReceiptJournal>,
     ) -> Result<AdmittedUpstream, ServiceError> {
-        let sessions = self.record_attested_upstream_session(&event, self.clock.now_secs())?;
-        // Acquisition may wait behind a session established by another caller.
-        // The forwarding decision follows acquisition, never its lookup snapshot.
-        let admitted_at = self.clock.now_secs();
-        // Early SSE may have committed a keyset while verification was pending.
-        // A later initial, failover, or refreshed attempt must still be valid
-        // under that member. Refuse before any prompt reaches the backend.
-        if receipt_journal
-            .and_then(MiddlewareReceiptJournal::early_response_keyset)
-            .is_some_and(|keyset| admitted_at >= keyset.keyset().not_after)
-        {
-            return Err(ServiceError::EarlyResponseKeysetExpired);
-        }
         let allowed: HashSet<&str> = allowed_ids.iter().map(String::as_str).collect();
-        let mut bindings = Vec::new();
-        let mut admitted_sessions = Vec::new();
-        for session in sessions {
-            if allowed.is_empty() || allowed.contains(session.lease.session_id()) {
-                if !(session.lease.established_at() <= admitted_at
-                    && admitted_at < session.lease.expires_at())
-                {
-                    return Err(ServiceError::AdmissionInvariant(
-                        "store returned a session outside its validity window",
-                    ));
-                }
-                bindings.extend(session.bindings.iter().cloned());
-                admitted_sessions.push(session);
+        let mut can_retry = !caller_supplied_event;
+        let (sessions, admitted_at) = loop {
+            let lookup = self.clock.now_secs();
+            let mut sessions = self.record_attested_upstream_session(&event, lookup)?;
+            if !allowed.is_empty() {
+                sessions.retain(|session| allowed.contains(session.lease.session_id()));
             }
+            // Acquisition can wait behind another caller. Check both the upstream
+            // evidence and any keyset already committed by an early SSE response.
+            let admitted_at = self.clock.now_secs();
+            if receipt_journal
+                .and_then(MiddlewareReceiptJournal::early_response_keyset)
+                .is_some_and(|keyset| admitted_at >= keyset.keyset().not_after)
+            {
+                return Err(ServiceError::EarlyResponseKeysetExpired);
+            }
+            let expiry = expired_evidence(&event, lookup.max(admitted_at)).or_else(|| {
+                sessions
+                    .iter()
+                    .any(|s| admitted_at >= s.lease.expires_at())
+                    .then_some(VerificationFailure::EvidenceUnavailable)
+            });
+            let Some(failure) = expiry else {
+                break (sessions, admitted_at);
+            };
+            if !can_retry {
+                return Err(UpstreamVerificationError::VerifierFailed(failure).into());
+            }
+            drop(sessions);
+            can_retry = false;
+            // verify() rechecks the cache under the single-flight lock. Invalidation
+            // here could evict a fresh result another waiter just obtained.
+            event = self
+                .recorded_upstream_event(prepared, event.required, user_model, None)
+                .await?;
+        };
+        let mut bindings = Vec::new();
+        for session in &sessions {
+            if session.lease.established_at() > admitted_at {
+                return Err(ServiceError::AdmissionInvariant(
+                    "store returned a session established after admission",
+                ));
+            }
+            bindings.extend(session.bindings.iter().cloned());
         }
-        if !allowed.is_empty() && admitted_sessions.is_empty() {
+        if !allowed.is_empty() && sessions.is_empty() {
             return Err(ServiceError::UpstreamVerification(
-                UpstreamVerificationError::NoEligibleAttestedSession(model_id.to_string()),
+                UpstreamVerificationError::NoEligibleAttestedSession(prepared.model_id.clone()),
             ));
         }
-        if (!allowed.is_empty() || admitted_sessions.is_empty())
+        if (!allowed.is_empty() || sessions.is_empty())
             && event.provider_type.as_deref() == Some("near-ai")
         {
             // A pin uses only the router. With no admitted session there is no
@@ -1150,7 +1202,7 @@ impl AciService {
             }
         }
         // Preserve direct and failed/non-TEE events; they have no sessions.
-        if !admitted_sessions.is_empty() {
+        if !sessions.is_empty() {
             event.channel_bindings = bindings;
         }
         let requires_instance = !self.serves_directly()
@@ -1160,7 +1212,7 @@ impl AciService {
             requires_instance,
             event,
             admitted_at,
-            sessions: admitted_sessions,
+            sessions,
         })
     }
 
@@ -1224,10 +1276,8 @@ impl AciService {
         if let Some(binding) = event.aci_identity.as_ref() {
             expires_at = expires_at.min(binding.keyset.not_after);
         }
-        if expires_at <= now {
-            return Err(ServiceError::AdmissionInvariant(
-                "attested keyset expired before admission",
-            ));
+        if let Some(deadline) = event.freshness_expires_at {
+            expires_at = expires_at.min(deadline);
         }
 
         // Initial retention covers validity and at least one receipt TTL.

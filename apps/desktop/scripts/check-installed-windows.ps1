@@ -1,6 +1,6 @@
 $installers = @(Get-ChildItem "$env:PAP_BUNDLE_DIR/nsis/*.exe")
 if ($installers.Count -ne 1) { throw 'Expected one NSIS installer' }
-$installDir = Join-Path $env:RUNNER_TEMP 'Tauri Installed Check'
+$installDir = Join-Path $env:RUNNER_TEMP 'PAP Installed Check'
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $runName = 'Private AI Proxy'
 $runCommand = '"{0}" --autostart' -f "$installDir\private-ai-proxy-desktop.exe"
@@ -52,6 +52,7 @@ try {
     New-Item -ItemType Directory -Path $unbundledDir | Out-Null
     $unbundledExe = Join-Path $unbundledDir 'private-ai-proxy-desktop.exe'
     Copy-Item "$installDir/private-ai-proxy-desktop.exe" $unbundledExe
+    Copy-Item "$installDir/nsh" -Destination $unbundledDir -Recurse
     $app = Start-Process -FilePath $unbundledExe -PassThru
     try {
       for ($attempt = 0; $attempt -lt 40; $attempt++) {
@@ -68,7 +69,7 @@ try {
     } finally {
       Stop-Process -Id $app.Id -ErrorAction SilentlyContinue
       $app.WaitForExit()
-      Remove-Item -LiteralPath $unbundledExe
+      Remove-Item -LiteralPath $unbundledDir -Recurse
     }
     $app = Start-Process -FilePath "$installDir/private-ai-proxy-desktop.exe" -ArgumentList '--autostart' -PassThru
     try {
@@ -91,7 +92,7 @@ try {
     $stopped = (& "$installDir/private-ai-proxy.exe" --json service status | ConvertFrom-Json)
     if ($LASTEXITCODE -ne 0 -or $stopped.status -ne 'not_running') { throw 'The update installer left the previous backend running' }
     $restarted = Start-Backend
-    if (!$restarted.executable.EndsWith('Tauri Installed Check\private-ai-proxy-service.exe', [StringComparison]::OrdinalIgnoreCase)) {
+    if (!$restarted.executable.EndsWith('PAP Installed Check\private-ai-proxy-service.exe', [StringComparison]::OrdinalIgnoreCase)) {
       throw "The updated backend restarted from $($restarted.executable)"
     }
     $registration = (& "$installDir/private-ai-proxy.exe" --json cli status | ConvertFrom-Json)
@@ -107,7 +108,7 @@ try {
   if (Test-Path "$installDir/uninstall.exe") {
     Run-Installer "$installDir/uninstall.exe" "/S _?=$installDir"
   }
-  $binaries = @('private-ai-proxy-desktop.exe')
+  $binaries = @('private-ai-proxy-desktop.exe', 'nsh/bundle.nshc', 'nsh/app.json')
   $binaries += $env:PAP_BINARIES.Split(' ') | ForEach-Object { "$_.exe" }
   $binaries += $env:PAP_ALIASES.Split(' ') | ForEach-Object { "$_.cmd" }
   foreach ($binary in $binaries) {

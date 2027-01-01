@@ -39,7 +39,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 from cryptography.x509.oid import NameOID
-from provider_verifier.common import tdx_session_material
+from provider_verifier.common import tdx_session_material, verify_tdx_quote
 from provider_verifier import chutes
 import private_ai_provider_verifier as bridge
 import soundness_phala_direct as phala
@@ -140,10 +140,11 @@ def chutes_instance(*, nonce="nonce-a", changes=None):
     quote = quote_fixture(report_data=binding + bytes(32), changes=changes)
     material = tdx_session_material(quote)["tdx_report"]
     report = SimpleNamespace(advisory_ids=["SA-B", "SA-A", "SA-B"], to_json=lambda: json.dumps({"status": "UpToDate", "report": {"TD10": material}}))
-    profile = {"name": "profile", "mrtd": material["mr_td"], "runtime_rtmrs": {f"RTMR{i}": material[f"rt_mr{i}"] for i in range(4)}}
+    profile = {"name": "profile", "version": "1.5.0", "mrtd": material["mr_td"], "runtime_rtmrs": {f"RTMR{i}": material[f"rt_mr{i}"] for i in range(4)}}
     with patch.object(dcap_qvl, "get_collateral_and_verify", new=AsyncMock(return_value=report)) as verify:
         result, _, _ = asyncio.run(chutes.chutes_verify_instance(
             {"instance_id": "instance-a", "quote": base64.b64encode(quote).decode()}, nonce, key, [profile],
+            "chute-a", None,
         ))
         verify.assert_awaited_once_with(quote)
         return result
@@ -183,6 +184,7 @@ def chutes_output(instances, *, timeout_seconds=60):
     }))
     profile = {
         "name": "profile",
+        "version": "1.5.0",
         "mrtd": material["tdx_report"]["mr_td"],
         **{f"rtmr{i}": material["tdx_report"][f"rt_mr{i}"] for i in range(4)},
     }
@@ -276,6 +278,40 @@ def profile_fixtures():
 
 
 class SessionMaterialTests(unittest.TestCase):
+    def test_dcap_requires_embedded_pck_chain(self):
+        # Replace the inner certification type 5 with encrypted PPID type 3.
+        quote = quote_fixture()[:-6] + struct.pack("<HI", 3, 0)
+        with self.assertRaisesRegex(ValueError, "Failed to get FMSPC"):
+            asyncio.run(verify_tdx_quote(quote))
+
+    def test_dcap_rejects_each_tud_bit_before_collateral_fetch(self):
+        with patch.object(dcap_qvl, "get_collateral_and_verify", new_callable=AsyncMock) as verify:
+            for bit in range(8):
+                with self.subTest(bit=bit):
+                    attributes = ((1 << 28) | (1 << bit)).to_bytes(8, "little")
+                    quote = quote_fixture(changes={"td_attributes": attributes})
+                    with self.assertRaisesRegex(ValueError, "Debug mode is enabled"):
+                        asyncio.run(verify_tdx_quote(quote))
+            verify.assert_not_awaited()
+
+    def test_dcap_rejects_reserved_td_attributes(self):
+        for bit in (16, 18, 27, 39, 62, 63):
+            with self.subTest(bit=bit):
+                attributes = ((1 << 28) | (1 << bit)).to_bytes(8, "little")
+                quote = quote_fixture(changes={"td_attributes": attributes})
+                with self.assertRaisesRegex(ValueError, "Reserved bits"):
+                    asyncio.run(verify_tdx_quote(quote))
+
+    def test_dcap_rejects_unprojected_td15ex(self):
+        # Quote v5 body type 4 extends the 648-byte TD15 body to 885 bytes.
+        quote = quote_fixture(td15=True)
+        body_end = 48 + 6 + 648
+        extended = (quote[:48] + struct.pack("<HI", 4, 885) + quote[54:body_end]
+                    + bytes(885 - 648) + quote[body_end:])
+        self.assertIsInstance(dcap_qvl.Quote.parse(extended).report, dcap_qvl.TdReport15Ex)
+        with self.assertRaisesRegex(ValueError, "Unsupported TDX report type"):
+            asyncio.run(verify_tdx_quote(extended))
+
     def test_each_tdx_security_field_and_freshness(self):
         for td15 in (False, True):
             base = tdx_session_material(quote_fixture(td15=td15))
@@ -663,7 +699,7 @@ class SessionMaterialTests(unittest.TestCase):
         profile = {"mrtd": report["mr_td"], **{f"rtmr{i}": report[f"rt_mr{i}"] for i in range(4)}}
         for rtmr3 in (None, "ff" * 48):
             with self.subTest(rtmr3=rtmr3):
-                self.assertIsNone(chutes.chutes_measurement_name(
+                self.assertIsNone(chutes.chutes_measurement_profile(
                     {"report": {"TD10": report}}, [dict(profile, rtmr3=rtmr3)],
                 ))
 

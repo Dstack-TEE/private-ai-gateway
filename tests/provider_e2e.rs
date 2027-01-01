@@ -1672,6 +1672,7 @@ async fn privatemode_middleware_capacity_retry_reverifies_the_bound_route() {
                     e2ee: None,
                 },
                 vec![ForwardCandidate {
+                    first_pass_user_tier: None,
                     format: private_ai_gateway::middleware::types::ProviderFormat::Openai,
                     route_id: "privatemode-provider:public-model".to_string(),
                     body: request_body.clone(),
@@ -2588,6 +2589,7 @@ async fn chutes_responses_route_decodes_and_bills_the_responses_protocol() {
             control_post_timeout_ms: Some(2000),
             sse_keepalive_ms: Some(0),
             send_request_features: Some(false),
+            provider_names: Default::default(),
         },
     )
     .unwrap();
@@ -2612,6 +2614,8 @@ async fn chutes_responses_route_decodes_and_bills_the_responses_protocol() {
                 user_model: Some("provider-model".into()),
                 stream: true,
                 tee_only: false,
+                seen_request: None,
+                relay: None,
             },
         )
         .await;

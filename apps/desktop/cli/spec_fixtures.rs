@@ -7,6 +7,9 @@
 use crate::aci::types::{
     AttestationEnvelope, AttestationReport, ServiceCapabilities, SourceProvenance,
 };
+use crate::client::{host_of, AciClient};
+use crate::transcript::{Transcript, ID_1, ID_2, ID_3, ID_4, ID_5, ID_6};
+use crate::verify::ServiceVerification;
 use serde_json::{json, Value};
 
 const WIRE_FIXTURES: &str = include_str!("tests/fixtures/aci_wire_fixtures.json");
@@ -67,6 +70,36 @@ pub fn vector_report() -> AttestationReport {
             serving: "aggregator".to_string(),
             ..Default::default()
         },
+    }
+}
+
+pub fn renewed_report() -> AttestationReport {
+    let mut report = vector_report();
+    report.attestation.workload_keyset["not_after"] = json!(KEYSET_NOT_AFTER + 86_400);
+    report.workload_keyset_digest = crate::checks::established_identity(&report)
+        .expect("renewed fixture keyset parses")
+        .keyset_digest;
+    report
+}
+
+pub fn verified_transcript() -> Transcript {
+    let mut transcript = Transcript::default();
+    for check in [ID_1, ID_2, ID_3, ID_4, ID_5, ID_6] {
+        transcript.pass(check, "verified service fixture");
+    }
+    transcript
+}
+
+pub fn verified_service(base_url: &str, report: AttestationReport) -> ServiceVerification {
+    ServiceVerification {
+        transcript: verified_transcript(),
+        identity: Some(crate::checks::established_identity(&report).unwrap()),
+        report,
+        client: AciClient::new().unwrap(),
+        base_url: base_url.to_owned(),
+        host: host_of(base_url).unwrap(),
+        observed_spki: None,
+        tls_pins: vec!["c0".repeat(32)],
     }
 }
 

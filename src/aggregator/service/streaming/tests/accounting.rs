@@ -44,6 +44,7 @@ impl Control {
             control_post_timeout_ms: Some(2000),
             sse_keepalive_ms: None,
             send_request_features: None,
+            provider_names: Default::default(),
         })
         .unwrap();
         Self {
@@ -60,6 +61,7 @@ impl Control {
             endpoint: "/v1/chat/completions".into(),
             request_model: "fixture".into(),
             pricing: Some(json!({"inputCostPerToken":"1", "outputCostPerToken":"2"})),
+            omit_usage_cost: false,
             spend_mode: None,
             tenant: TenantIdentity {
                 user_id: Some(9),
@@ -76,6 +78,7 @@ impl Control {
             prefix_hash: None,
             session_kind: None,
             started: Instant::now(),
+            relay: None,
         }
     }
     async fn captured(&self) -> Value {

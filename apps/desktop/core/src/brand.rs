@@ -68,14 +68,19 @@ impl AboutLink {
 mod tests {
     use super::*;
 
-    /// tauri.conf.json is the source of the identity it shares with Rust.
     #[test]
-    fn identity_matches_the_tauri_config() {
+    fn identity_matches_the_shell_and_installer() {
+        let shell: serde_json::Value =
+            serde_json::from_str(include_str!("../../nsh.json")).expect("nsh.json is valid JSON");
+        assert_eq!(shell["name"], PRODUCT_NAME);
+        assert_eq!(shell["window"]["title"], PRODUCT_NAME);
+        assert_eq!(shell["id"], APP_IDENTIFIER);
+        assert_eq!(shell["schemes"], serde_json::json!([APP_IDENTIFIER]));
+
         let config: serde_json::Value =
             serde_json::from_str(include_str!("../../src-tauri/tauri.conf.json"))
                 .expect("tauri.conf.json is valid JSON");
         assert_eq!(config["productName"], PRODUCT_NAME);
-        assert_eq!(config["app"]["windows"][0]["title"], PRODUCT_NAME);
         assert_eq!(config["identifier"], APP_IDENTIFIER);
         assert_eq!(
             config["plugins"]["deep-link"]["desktop"]["schemes"],

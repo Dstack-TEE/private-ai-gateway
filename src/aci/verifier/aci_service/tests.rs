@@ -121,12 +121,18 @@ async fn aci_identity_and_authenticated_material_control_snapshot_reuse_and_expi
             .expires_at,
         now + 5
     );
-    assert!(sessions(capped.clone(), now + 5).is_err());
+    // Expired evidence drops out of listings without failing the entire request.
+    assert!(sessions(capped.clone(), now + 5).unwrap().is_empty());
     let service = material_service(capped.clone(), now + 5, store.clone());
-    assert!(service
-        .forward_chat_completion(b"{}", None, false, Some(capped))
-        .await
-        .is_err());
+    use crate::aggregator::service::{ServiceError, UpstreamVerificationError};
+    assert!(matches!(
+        service
+            .forward_chat_completion(b"{}", None, false, Some(capped))
+            .await,
+        Err(ServiceError::UpstreamVerification(
+            UpstreamVerificationError::VerifierFailed(VerificationFailure::KeysetExpired)
+        ))
+    ));
     // Even a copied native profile cannot supply accepted identity via claims.
     let mut untrusted = event.clone();
     untrusted.aci_identity = None;

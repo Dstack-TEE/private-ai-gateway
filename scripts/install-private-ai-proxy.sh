@@ -87,16 +87,6 @@ curl_get() {
   curl --fail --silent --show-error --location --retry 3 --connect-timeout 10 --max-time 120 --proto '=https' --tlsv1.2 "$@"
 }
 
-if [ -z "$VERSION" ]; then
-  VERSION=$(curl_get "https://pkg.redpill.ai/desktop/$CHANNEL/latest-version") ||
-    fail "cannot read the $CHANNEL release feed; use --version to select a published release"
-fi
-
-case "$VERSION" in *[!0-9.beta-]*) fail "invalid version for the $CHANNEL channel" ;; esac
-version_pattern='(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
-if [ "$CHANNEL" = beta ]; then version_pattern="$version_pattern(-beta\.[1-9][0-9]*)?"; fi
-printf '%s' "$VERSION" | LC_ALL=C grep -Eq "^$version_pattern\$" || fail "invalid version for the $CHANNEL channel"
-
 case "$(uname -s)" in
   Darwin) PLATFORM=macos ;;
   Linux) PLATFORM=linux ;;
@@ -107,6 +97,20 @@ case "$(uname -m)" in
   x86_64|amd64) ARCH=x64 ;;
   *) fail "supported architectures are arm64 and x86_64" ;;
 esac
+
+# A shell under Rosetta reports x86_64 on Apple silicon.
+if [ "$PLATFORM-$ARCH" = macos-x64 ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then ARCH=arm64; fi
+
+if [ -z "$VERSION" ]; then
+  [ "$PLATFORM-$ARCH" != macos-x64 ] || fail "0.16.0 is the last release for Intel Macs; use --version 0.16.0 to install it"
+  VERSION=$(curl_get "https://pkg.redpill.ai/desktop/$CHANNEL/latest-version") ||
+    fail "cannot read the $CHANNEL release feed; use --version to select a published release"
+fi
+
+case "$VERSION" in *[!0-9.beta-]*) fail "invalid version for the $CHANNEL channel" ;; esac
+version_pattern='(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
+if [ "$CHANNEL" = beta ]; then version_pattern="$version_pattern(-beta\.[1-9][0-9]*)?"; fi
+printf '%s' "$VERSION" | LC_ALL=C grep -Eq "^$version_pattern\$" || fail "invalid version for the $CHANNEL channel"
 
 BASE="private-ai-proxy-cli-$VERSION-$PLATFORM-$ARCH"
 ARCHIVE="$BASE.tar.gz"

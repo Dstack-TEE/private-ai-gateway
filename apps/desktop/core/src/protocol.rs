@@ -86,7 +86,7 @@ pub trait Call: Into<Command> {
 macro_rules! commands {
     (@parse [$($variant:tt)*] [$($request:tt)*] [$($name:ident)*]) => {
         /// A command as `{"command": name, "params": {…}}`: the name is the
-        /// snake_case variant and the Tauri command of the renderer method
+        /// snake_case variant and the native command of the renderer method
         /// that forwards it; parameters are camelCase like the renderer's.
         #[derive(Serialize, Deserialize)]
         #[serde(
@@ -495,7 +495,7 @@ mod tests {
 
     #[test]
     fn commands_have_stable_names_and_parameters() {
-        // The names are Tauri command names and web RPC paths; the
+        // The names are native command names and web RPC paths; the
         // parameters are what the renderer sends.
         let commands = [
             (Command::GetState {}, "get_state", json!({})),

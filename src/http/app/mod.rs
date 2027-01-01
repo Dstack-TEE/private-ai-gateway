@@ -24,6 +24,8 @@
 //!   middleware only.
 //! * `GET  /v1/embeddings/models` - embedding model catalog (control-plane
 //!   middleware only).
+//! * `GET  /v1/providers`, `GET /v1/endpoints/zdr` - provider and
+//!   zero-data-retention endpoint catalogs (control-plane middleware only).
 //! * `GET  /v1/usage` - relay usage for the caller's key to the control plane
 //!   (control-plane middleware only).
 //! * `GET  /health` - unauthenticated liveness probe for load balancers and
@@ -67,10 +69,10 @@ use std::sync::Arc;
 
 use axum::{
     extract::{DefaultBodyLimit, Request, State},
-    http::{HeaderName, HeaderValue},
+    http::{HeaderName, HeaderValue, Method},
     middleware::{self, Next},
     response::Response,
-    routing::{get, post},
+    routing::{get, post, MethodRouter},
     Router,
 };
 use hyper::body::Incoming;
@@ -81,15 +83,16 @@ use tower::ServiceExt as _;
 use tower_http::cors::CorsLayer;
 
 /// Request-body cap for the inference surface. Multimodal chat payloads with
-/// base64 image parts routinely run 5–20 MB; axum's 2 MB default rejected them
-/// with an extractor-level 413 that reached clients as a connection reset.
+/// base64 image and video parts run to tens of MB; axum's 2 MB default rejected
+/// them with an extractor-level 413 that reached clients as a connection reset.
 /// Bodies are buffered in memory, so the cap stays bounded rather than
 /// unlimited.
-pub(super) const MAX_REQUEST_BODY_BYTES: usize = 32 * 1024 * 1024;
+pub(super) const MAX_REQUEST_BODY_BYTES: usize = 100 * 1024 * 1024;
 
 use crate::aggregator::service::{
-    AciService, AUDIO_SPEECH_PATH, AUDIO_TRANSCRIPTIONS_PATH, IMAGES_EDITS_PATH,
-    IMAGES_GENERATIONS_PATH, RERANK_PATH,
+    AciService, AUDIO_SPEECH_PATH, AUDIO_TRANSCRIPTIONS_PATH, CHAT_COMPLETIONS_PATH,
+    COMPLETIONS_PATH, EMBEDDINGS_PATH, IMAGES_EDITS_PATH, IMAGES_GENERATIONS_PATH, MESSAGES_PATH,
+    RERANK_PATH, RESPONSES_PATH, SYSTEMONE_PATH,
 };
 use crate::aggregator::upstream_config::UpstreamConfigManager;
 use crate::middleware::Middleware;
@@ -97,6 +100,7 @@ use crate::middleware::Middleware;
 mod backend;
 mod error_responses;
 mod handlers;
+mod ohttp;
 mod rejected_body;
 mod util;
 mod write_idle_timeout;
@@ -105,8 +109,8 @@ use handlers::{
     accepted_releases, aci_attestation_report, aci_list_sessions, aci_receipt, admin_get_upstreams,
     admin_put_upstreams, attestation_report, attested_session, audio_speech, audio_transcriptions,
     chat_completions, completions, embeddings, embeddings_models, health, images_edits,
-    images_generations, messages, metrics, models, models_subpath, receipt_by_chat_id, rerank,
-    responses, root, systemone, usage,
+    images_generations, messages, metrics, models, models_subpath, providers, receipt_by_chat_id,
+    rerank, responses, root, systemone, usage, zdr_endpoints,
 };
 
 /// Serve the public entry, wrapping each connection's IO with a write-idle
@@ -182,6 +186,9 @@ pub struct AppState {
     pub upstream_config: Option<Arc<UpstreamConfigManager>>,
     pub admin_token: Option<String>,
     middleware: Option<Arc<Middleware>>,
+    /// Set on the router behind the OHTTP gateway: every inference request it
+    /// serves is TEE-only, whatever its hostname.
+    sealed: bool,
 }
 
 pub fn build_router(service: Arc<AciService>) -> Router {
@@ -223,28 +230,70 @@ fn build_router_inner(
         upstream_config,
         admin_token,
         middleware,
+        sealed: false,
     };
-    Router::new()
+    // The gateway dispatches to its own copy of the API, which has no gateway
+    // route, so a sealed request cannot reach the gateway again.
+    let gateway = state.service.ohttp_gateway_key().map(|key| {
+        let sealed_api = api_router(
+            AppState {
+                sealed: true,
+                ..state.clone()
+            },
+            None,
+        );
+        ohttp::router(key, &state, sealed_api)
+    });
+    api_router(state, gateway)
+}
+
+type InferenceHandler = fn() -> MethodRouter<AppState>;
+
+/// The inference routes, all `POST`. Each handler ends in
+/// `dispatch_completion`, so with the middleware a request reaches a provider
+/// only through `/consult/pre`, where the OHTTP gateway records a sealed
+/// inference request as seen.
+const INFERENCE_ROUTES: [(&str, InferenceHandler); 13] = [
+    (CHAT_COMPLETIONS_PATH, || post(chat_completions)),
+    (COMPLETIONS_PATH, || post(completions)),
+    (EMBEDDINGS_PATH, || post(embeddings)),
+    (MESSAGES_PATH, || post(messages)),
+    (RESPONSES_PATH, || post(responses)),
+    (SYSTEMONE_PATH, || post(systemone)),
+    (AUDIO_TRANSCRIPTIONS_PATH, || post(audio_transcriptions)),
+    (AUDIO_SPEECH_PATH, || post(audio_speech)),
+    (IMAGES_GENERATIONS_PATH, || post(images_generations)),
+    (IMAGES_EDITS_PATH, || post(images_edits)),
+    (RERANK_PATH, || post(rerank)),
+    ("/v2/rerank", || post(rerank)),
+    ("/rerank", || post(rerank)),
+];
+
+/// Whether the API serves `method` on `path` with an inference route.
+fn is_inference_route(method: &Method, path: &str) -> bool {
+    method == Method::POST && INFERENCE_ROUTES.iter().any(|(route, _)| *route == path)
+}
+
+/// The API routes, and the OHTTP gateway's if given, with the layers every
+/// API response gets.
+fn api_router(state: AppState, gateway: Option<Router<AppState>>) -> Router {
+    // OpenAI- and Anthropic-compatible inference surface.
+    let inference = INFERENCE_ROUTES
+        .into_iter()
+        .fold(Router::new(), |router, (path, handler)| {
+            router.route(path, handler())
+        });
+    inference
+        // Wraps only the inference routes above.
+        .route_layer(middleware::from_fn(request_id_middleware))
         .route("/", get(root))
         .route("/health", get(health))
-        // OpenAI- and Anthropic-compatible inference surface.
         .route("/v1/models", get(models))
         .route("/v1/models/*rest", get(models_subpath))
         .route("/v1/embeddings/models", get(embeddings_models))
+        .route("/v1/providers", get(providers))
+        .route("/v1/endpoints/zdr", get(zdr_endpoints))
         .route("/v1/usage", get(usage))
-        .route("/v1/chat/completions", post(chat_completions))
-        .route("/v1/completions", post(completions))
-        .route("/v1/embeddings", post(embeddings))
-        .route("/v1/messages", post(messages))
-        .route("/v1/responses", post(responses))
-        .route("/v1/systemone", post(systemone))
-        .route(AUDIO_TRANSCRIPTIONS_PATH, post(audio_transcriptions))
-        .route(AUDIO_SPEECH_PATH, post(audio_speech))
-        .route(IMAGES_GENERATIONS_PATH, post(images_generations))
-        .route(IMAGES_EDITS_PATH, post(images_edits))
-        .route(RERANK_PATH, post(rerank))
-        .route("/v2/rerank", post(rerank))
-        .route("/rerank", post(rerank))
         // Gateway operations.
         .route("/v1/metrics", get(metrics))
         .route(
@@ -261,6 +310,7 @@ fn build_router_inner(
         // we owe no back-compat to earlier private-ai-gateway paths).
         .route("/v1/attestation/report", get(attestation_report))
         .route("/v1/signature/:chat_id", get(receipt_by_chat_id))
+        .merge(gateway.unwrap_or_default())
         // Permissive CORS so browser clients can call the gateway directly.
         // It answers preflight OPTIONS before routing, which otherwise 405s
         // since the routes only declare GET/POST/PUT.
@@ -280,6 +330,30 @@ fn build_router_inner(
         .with_state(state)
 }
 
+/// The gateway's id for one inference request.
+#[derive(Clone)]
+struct RequestId(String);
+
+/// Give an inference request its id before the handler runs (the OHTTP
+/// gateway sets a relay request's id first) and name it on every response,
+/// refusals included, in the header the surface's SDK reads.
+async fn request_id_middleware(mut req: Request, next: Next) -> Response {
+    let RequestId(request_id) = req
+        .extensions_mut()
+        .get_or_insert_with(|| RequestId(backend::generate_request_id()))
+        .clone();
+    let path = req.uri().path().to_owned();
+    let mut resp = next.run(req).await;
+    let status = resp.status();
+    if status.is_server_error() {
+        tracing::warn!(request_id = %request_id, path = %path, status = status.as_u16(), "inference request failed");
+    } else if status.is_client_error() {
+        tracing::info!(request_id = %request_id, path = %path, status = status.as_u16(), "inference request refused");
+    }
+    crate::middleware::apply_request_id_header(&mut resp, &path, &request_id);
+    resp
+}
+
 /// Middleware that stamps `X-ACI-Version` and `X-ACI-Keyset-Digest` on every
 /// response, including errors (§5.2). Unauthenticated routing hints: a
 /// changed digest tells the client to re-fetch and re-verify the attestation
@@ -290,15 +364,19 @@ async fn aci_headers_middleware(
     next: Next,
 ) -> Response {
     let mut resp = next.run(req).await;
-    let headers = resp.headers_mut();
+    stamp_aci_headers(&state.service, resp.headers_mut());
+    resp
+}
+
+/// Set `X-ACI-Version`, and `X-ACI-Keyset-Digest` unless the handler set it.
+fn stamp_aci_headers(service: &AciService, headers: &mut axum::http::HeaderMap) {
     headers.insert(
         HeaderName::from_static("x-aci-version"),
         HeaderValue::from_static("aci/1"),
     );
     if !headers.contains_key("x-aci-keyset-digest") {
-        if let Ok(v) = HeaderValue::from_str(&state.service.workload_keyset_digest()) {
+        if let Ok(v) = HeaderValue::from_str(&service.workload_keyset_digest()) {
             headers.insert(HeaderName::from_static("x-aci-keyset-digest"), v);
         }
     }
-    resp
 }

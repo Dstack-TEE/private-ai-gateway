@@ -739,6 +739,67 @@ async fn external_provider_failure_names_a_cause_and_keeps_the_verifiers_words_a
 }
 
 #[tokio::test]
+async fn tinfoil_freshness_caps_cache_and_rejects_expired_results() {
+    use std::time::Duration;
+
+    let request = UpstreamVerificationRequest {
+        upstream_name: "tinfoil".into(),
+        url_origin: Some("https://provider.example".into()),
+        model_id: "provider-model".into(),
+        forwarded_body_hash: format!("sha256:{}", "22".repeat(32)),
+        required: true,
+    };
+    let verifier = |seconds: u64, ttl| {
+        let output = json!({
+            "result": "verified",
+            "attested_scope": "router",
+            "freshness_expires_at": seconds,
+            "evidence": {
+                "digest": "sha256:a70b9a3cf4004870baf0343cec2e20dfd21db6f23ad27a26da9a625f399e1b1f",
+                "data": "data:application/json;base64,eyJmaXh0dXJlIjoicHJvdmlkZXItbW9kZWwifQ==",
+            },
+            "channel_bindings": [{
+                "type": "tls_spki_sha256",
+                "origin": "https://provider.example",
+                "spki_sha256": "ab".repeat(32),
+            }],
+        });
+        ExternalProviderVerifier::with_command_and_cache(
+            "tinfoil",
+            AttestationScope::PerRouter,
+            vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                format!("cat >/dev/null; printf '%s' '{output}'"),
+            ],
+            5,
+            ttl,
+        )
+        .unwrap()
+    };
+    for ttl in [0, 300] {
+        let expired = verifier(current_unix_secs(), ttl);
+        assert_eq!(
+            expired.verify(request.clone()).await.result,
+            VerificationResult::Failed
+        );
+        assert!(expired.cached(&request).is_none());
+    }
+    let capped = verifier(current_unix_secs() + 60, 300);
+    assert_eq!(
+        capped.verify(request.clone()).await.result,
+        VerificationResult::Verified
+    );
+    tokio::time::pause();
+    let remaining = capped.cache_remaining(&request).unwrap();
+    assert!(remaining <= Duration::from_secs(60));
+    assert!(remaining > Duration::from_secs(50));
+    tokio::time::advance(remaining).await;
+    assert!(capped.cached(&request).is_none());
+    assert!(capped.cache_remaining(&request).is_none());
+}
+
+#[tokio::test]
 async fn external_provider_verifier_caches_verified_bindings() {
     let directory = tempfile::tempdir().unwrap();
     let counter_path = directory.path().join("counter");
@@ -767,6 +828,9 @@ async fn external_provider_verifier_caches_verified_bindings() {
         required: true,
     };
     let first = verifier.verify(request.clone()).await;
+    // Legacy bridge output omits freshness_expires_at and keeps the configured TTL.
+    let remaining = verifier.cache_remaining(&request).unwrap();
+    assert!(remaining.as_secs() > 290 && remaining.as_secs() <= 300);
     let second_request = UpstreamVerificationRequest {
         forwarded_body_hash: format!("sha256:{}", "33".repeat(32)),
         required: false,

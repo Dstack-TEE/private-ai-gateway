@@ -38,7 +38,13 @@ app.post('/consult/pre', async (c) => {
     apiKeyHash?: string;
     model?: string;
     endpoint: string;
+    seenRequest?: unknown;
   };
+  // Sealed OHTTP requests need a shared replay record, which this example
+  // does not keep; any non-200 answer makes the gateway refuse them.
+  if (body.seenRequest !== undefined) {
+    return c.text('seen requests are not recorded', 501);
+  }
   const model = body.model ?? '';
   if (!model) {
     return c.json({ allow: false, status: 400, message: 'Model parameter is required' });

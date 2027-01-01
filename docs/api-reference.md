@@ -18,7 +18,7 @@ All responses, including errors, carry:
 | `X-ACI-Keyset-Digest` | digest of the keyset current when the response headers were produced; the exchange's receipt cites the same digest. |
 
 The router permits cross-origin browser requests. Inference handlers read JSON
-bodies under a 32 MiB limit. A larger body receives `413` in the surface's JSON
+bodies under a 100 MiB limit. A larger body receives `413` in the surface's JSON
 error envelope. The Anthropic envelope includes the request ID; the OpenAI
 envelope does not.
 
@@ -337,6 +337,13 @@ In middleware mode, an unconstrained, non-E2EE stream can be committed as HTTP
 `200` before the upstream answers, and that response omits `X-Receipt-Id`; see
 [Streaming keepalives and early commit](configuration-reference.md#streaming-keepalives-and-early-commit).
 
+In middleware mode, priced responses carry `usage.cost` unless the control plane
+sets [`omitUsageCost`](control-plane-contract.md#post-consultpre). When set,
+the gateway removes `usage.cost` and `usage.cost_details` from the client
+response before `response.returned` is hashed, while billing and usage reports
+remain unchanged. It changes only the usage fields of JSON objects the gateway
+can parse.
+
 ### Event-stream framing
 
 SSE fields use WHATWG parsing with LF, CRLF or bare CR line endings and an optional
@@ -507,6 +514,11 @@ extension events, which verifiers that do not know them ignore (ACI §7.4):
 | `route.selected` | The selected route's `target_route_id` |
 | `response.received` | Hash of the upstream response body before response transforms |
 
+Tinfoil `claims.extra` identifies either a signed router release by
+`config_repo`, `release_tag` and `release_digest`, or a registry-approved
+config by `attestation_format: "v3"`, `config_project`, `config_digest` and
+`config_registry_id` with separate `runtime_repo`, `runtime_tag` and `runtime_digest`.
+
 An admitted Tinfoil router response can also add an `upstream.tinfoil_enclave`
 extension event. Its `enclave` string records the `Tinfoil-Enclave` header
 from the selected response when its value is 1 to 256 bytes.
@@ -519,6 +531,8 @@ See [Tinfoil verification](providers/tinfoil/verification.md#channel-binding-and
 | `GET /v1/models` | Returns the configured model-router catalog. | Relays `/models` and the query string to the control plane. |
 | `GET /v1/models/{subpath}` | `404` | Relays `/models/{subpath}` and the query string to the control plane. |
 | `GET /v1/embeddings/models` | `404` | Relays `/embeddings/models` and the query string to the control plane. |
+| `GET /v1/providers` | `404` | Relays `/providers` and the query string to the control plane. |
+| `GET /v1/endpoints/zdr` | `404` | Relays `/endpoints/zdr` and the query string to the control plane. |
 
 On a [TEE-only hostname](configuration-reference.md#tee-only-hostnames), the
 catalog lists only TEE models. Direct mode keeps the models whose configured
@@ -573,6 +587,67 @@ defined by the provider's verifier, documented on its
 [verification page](providers/README.md). The gateway enforces only the
 verifier's result and channel binding.
 
+## OHTTP gateway
+
+The gateway serves [OHTTP E2EE](../spec/ohttp-e2ee.md) (E2EE version `3`).
+
+| Method and path | Authentication | Response |
+| --- | --- | --- |
+| `GET /.well-known/ohttp-gateway` | Public | The gateway key configuration as `application/ohttp-keys`. The keyset lists the same key with `algo` `ohttp-mlkem768-x25519-hkdf-sha256-aes-256-gcm`. |
+| `POST /.well-known/ohttp-gateway` | The sealed request's own credential, or a relay's outer `Authorization` | A request sealed as `message/ohttp-chunked-req` gets `200` with `message/ohttp-chunked-res` and `Incremental: ?1`, streamed as the API produces it. A request sealed as `message/ohttp-req` gets `200` with `message/ohttp-res` once the response is complete. A relay's request gets `200` with `text/event-stream` ([below](#relays-that-hold-the-api-key)). Any other content type gets `415`. |
+
+The sealed request is served by the API above, exactly as the same request in
+plaintext, except that every inference request is
+[TEE-only](configuration-reference.md#tee-only-hostnames) whatever its
+hostname. The sealed response carries the API's status, headers, including
+`X-Receipt-Id`, and body. Receipts hash the request and response bodies inside
+the seal.
+
+A request that does not decrypt under the gateway key gets a plain `400` with
+the `ohttp-key` problem type; one shorter than the 7-byte OHTTP header gets a
+plain `400` with no body. A `message/ohttp-req` request with an outer
+`Authorization` also gets a plain `400`, before it is read. A sealed request
+larger than the largest plaintext body limit plus sealing overhead, about 106
+MiB, gets a plain `413`.
+
+Refusals after decryption are sealed, and each carries a request id header:
+
+| Condition | Sealed response |
+| --- | --- |
+| The sealed `Date` is missing, unreadable, or more than 300 seconds from the gateway clock | `400` `application/problem+json` with the `date` problem type and the gateway's `Date` header |
+| The authority is not the outer `Host`, the scheme is not `https`, the target is the gateway itself, a header is `X-E2EE-*`, `X-Client-Pub-Key`, `X-Model-Pub-Key`, or `X-Signing-Algo`, or the message is not Binary HTTP | `400 e2ee_invalid_request` |
+| The same sealed request was already accepted | `400 e2ee_replay_detected` |
+| In middleware mode, the gateway cannot [record the request as seen](control-plane-contract.md#sealed-requests) with the control plane | `503 control plane unavailable` |
+
+### Relays that hold the API key
+
+A relay can pay for its users' requests with its own API key
+([spec §5](../spec/ohttp-e2ee.md#5-relays-that-hold-the-api-key)). It sends
+the sealed request in the chunked form with its key as the outer
+`Authorization`, and names the request's model and path in `E2EE-Model` and
+`E2EE-Path`. The sealed request carries no `Authorization`. The relay's key
+becomes the request's credential: it owns the receipt and, in middleware
+mode, is consulted and billed.
+
+After the `Date` and replay checks, the gateway refuses a relay's request,
+sealed, when:
+
+| Condition | Sealed response |
+| --- | --- |
+| The outer request lacks `E2EE-Model` or `E2EE-Path`, repeats one of them or `Authorization`, or the sealed request also carries `Authorization` | `400 e2ee_credential_conflict` |
+| The sealed request is not a `POST` to `/v1/chat/completions`, `/v1/completions`, `/v1/responses`, `/v1/messages`, `/v1/systemone`, `/v1/embeddings`, `/v1/rerank`, `/v1/images/generations`, `/v1/images/edits`, `/v1/audio/speech`, or `/v1/audio/transcriptions`, or has a query string | `403 e2ee_endpoint_not_allowed` |
+| `E2EE-Path` is not the sealed path byte for byte, or `E2EE-Model` is not the sealed `model` (the JSON member, or the multipart form field), or the sealed request has no `model` | `400 e2ee_relay_header_mismatch` |
+
+The response is the event stream of
+[spec §5.2](../spec/ohttp-e2ee.md#52-response-stream), with
+`Cache-Control: no-cache`. On this gateway:
+
+| Member | Meaning |
+| --- | --- |
+| `request_id` | The sealed response's [request id](#error-handling), the id the gateway logs and bills the request under. |
+| `usage` | The cumulative usage the client has received so far, read from the stream's events or, once complete, the JSON body. A Messages stream's usage combines its `message_start` and latest `message_delta`. In middleware mode token usage is what the control plane bills, and includes `cost` when the route is priced unless the control plane sets [`omitUsageCost`](control-plane-contract.md#post-consultpre). Audio speech reports the characters the service counts in the input, `{"type": "characters", "characters": 5}`, once the response succeeds. |
+| `error` | An error response gives its own error's `type` and `code`, and the `date` error gives its problem type. In middleware mode, a failure inside a `200` response, such as a broken stream, gives the error type of the recorded status and the failure class as `code`, for example `{"type": "upstream_error", "code": "upstream_transport"}`. |
+
 ## Legacy compatibility endpoints
 
 | Method and path | Behavior |
@@ -589,10 +664,15 @@ receipt or E2EE keys. Verify `GET /v1/aci/attestation` for those.
 Without `model`, the route returns the gateway report on any host. With
 `model=<id>`, it answers only on a
 [TEE-only hostname](configuration-reference.md#tee-only-hostnames) whose
-`/v1/models` catalog lists that id. Any other host or model returns `404`, and
+`/v1/models` catalog lists that id. A listed alias answers for the model its
+`alias_target` names. Any other host or model returns `404`, and
 a catalog that cannot be read returns `502`. An answered request may add
 upstream GPU evidence for supported providers, and Chutes returns its own
-multi-instance legacy report. New ACI verifiers should use the canonical
+multi-instance legacy report. Entries from Chutes VM image 1.6.0 or later also
+carry `workload`, the listed `config_id`, `gpu_evidence_raw`, and
+`nvswitch_evidence_raw`, which the
+[`report_data` check](providers/chutes/verification.md#verification-algorithm)
+needs. New ACI verifiers should use the canonical
 endpoints and follow the receipt's session reference.
 
 ## Operations endpoints
@@ -623,8 +703,10 @@ When no candidate succeeds and some answered with `429` or the capacity marker,
 the gateway waits 2000 ms plus up to 2000 ms of random jitter and retries those
 candidates once. When a rejection carried a longer `Retry-After` (in seconds),
 the gateway waits that long instead, up to ten seconds. It skips this retry
-after ten seconds of forwarding. The receipt records the route that served the
-response. Usage reports carry each attempt to the control plane.
+after ten seconds of forwarding. A control plane can have some candidates asked
+in a [first pass](control-plane-contract.md#first-pass) before this walk. The
+receipt records the route that served the response. Usage reports carry each
+attempt to the control plane.
 
 ## Error handling
 
@@ -646,8 +728,9 @@ The following errors use the OpenAI envelope on every path, including
 `/v1/messages`: E2EE header and decryption errors, `X-Upstream-Verification`,
 invalid JSON, and invalid `provider.aci_*` fields.
 
-Every response to an inference request names the gateway's request id:
-`x-request-id` on the OpenAI paths and `request-id` on `/v1/messages`. It is
+Every response to an inference request, refusals included, names the
+gateway's request id: `request-id` on `/v1/messages`, `x-typesafe-request-id`
+on `/v1/systemone`, and `x-request-id` on the other inference paths. It is
 the id the gateway logs the request under and is generated by the gateway,
 whichever upstream served the request.
 

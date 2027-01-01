@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, RwLock, Weak};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aci_verify::decode_hex_32;
 use serde::{Deserialize, Serialize};
@@ -31,6 +31,31 @@ use crate::aggregator::upstream_config::AttestationScope;
 
 const NEAR_AI_MODEL_MISMATCH_TTL: Duration = Duration::from_secs(60);
 const NEAR_AI_EVIDENCE_UNAVAILABLE_TTL: Duration = Duration::from_secs(10);
+
+/// Sample the monotonic clock first so conversion never extends validity.
+fn freshness_deadline(unix_seconds: u64) -> Option<Instant> {
+    let now = Instant::now();
+    let wall = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+    let remaining = Duration::from_secs(unix_seconds).checked_sub(wall)?;
+    now.checked_add(remaining)
+        .filter(|end| *end > Instant::now())
+}
+
+// Admission checks wall time. A clock jump must not let an expiry retry
+// retrieve the same stale event from a still-live monotonic cache entry.
+fn cache_lifetime(entry: &CachedProviderEvent) -> Option<Duration> {
+    if entry
+        .event
+        .freshness_expires_at
+        .is_some_and(|end| super::current_unix_secs() >= end)
+    {
+        return None;
+    }
+    entry
+        .expires_at
+        .checked_duration_since(Instant::now())
+        .filter(|remaining| !remaining.is_zero())
+}
 
 type VerifyLocks = HashMap<Option<ExternalProviderVerifierCacheKey>, Weak<AsyncMutex<()>>>;
 
@@ -281,7 +306,6 @@ impl ExternalProviderVerifier {
 
     fn cached_event(&self, request: &UpstreamVerificationRequest) -> Option<UpstreamVerifiedEvent> {
         let cache_key = self.cache_key(request);
-        let now = Instant::now();
         let cached = self
             .cache
             .read()
@@ -289,7 +313,7 @@ impl ExternalProviderVerifier {
             .get(&cache_key)
             .cloned();
         match cached {
-            Some(cached) if now < cached.expires_at => Some(cached.event_for(request)),
+            Some(cached) if cache_lifetime(&cached).is_some() => Some(cached.event_for(request)),
             Some(_) => {
                 let mut cache = self
                     .cache
@@ -297,7 +321,7 @@ impl ExternalProviderVerifier {
                     .expect("external provider verifier cache poisoned");
                 if cache
                     .get(&cache_key)
-                    .is_some_and(|entry| entry.expires_at <= now)
+                    .is_some_and(|entry| cache_lifetime(entry).is_none())
                 {
                     cache.remove(&cache_key);
                 }
@@ -319,10 +343,7 @@ impl ExternalProviderVerifier {
         if entry.event.result != VerificationResult::Verified {
             return None;
         }
-        entry
-            .expires_at
-            .checked_duration_since(Instant::now())
-            .filter(|remaining| !remaining.is_zero())
+        cache_lifetime(entry)
     }
 
     pub(super) async fn refresh(
@@ -337,8 +358,17 @@ impl ExternalProviderVerifier {
     async fn verify_uncached(&self, request: UpstreamVerificationRequest) -> UpstreamVerifiedEvent {
         let cache_key = self.cache_key(&request);
         let started = Instant::now();
-        let event = self.verifier_event(request).await;
-        self.maybe_cache_event(cache_key, &event, started);
+        let event = self.verifier_event(request.clone()).await;
+        let deadline = match (event.result, event.freshness_expires_at) {
+            (VerificationResult::Verified, Some(seconds)) => {
+                let Some(end) = freshness_deadline(seconds) else {
+                    return self.failed_event(request, "expired verifier evidence");
+                };
+                Some(end)
+            }
+            _ => None,
+        };
+        self.maybe_cache_event(cache_key, &event, started, deadline);
         event
     }
 
@@ -377,6 +407,9 @@ impl ExternalProviderVerifier {
         match self.event_from_output(request.clone(), &output) {
             Ok(event) => {
                 if event.result == VerificationResult::Verified {
+                    if let Some(warning) = &output.warning {
+                        tracing::warn!(upstream = %request.upstream_name, provider = self.provider, %warning, "provider verification warning");
+                    }
                     if let Err(err) = self.record_provider_session(&output) {
                         return self.failed_event(request, err);
                     }
@@ -392,11 +425,13 @@ impl ExternalProviderVerifier {
         cache_key: ExternalProviderVerifierCacheKey,
         event: &UpstreamVerifiedEvent,
         started: Instant,
+        deadline: Option<Instant>,
     ) {
         let now = Instant::now();
         let expires_at = match (event.result, event.failure) {
             (VerificationResult::Verified, _) if self.cache_ttl_seconds > 0 => {
-                started + Duration::from_secs(self.cache_ttl_seconds)
+                let ttl_end = started + Duration::from_secs(self.cache_ttl_seconds);
+                deadline.map_or(ttl_end, |end| end.min(ttl_end))
             }
             // The NEAR AI bridge uses binding_mismatch for the model-name check.
             (VerificationResult::Failed, VerificationFailure::BindingMismatch)
@@ -560,6 +595,7 @@ impl ExternalProviderVerifier {
         }
         Ok(UpstreamVerifiedEvent {
             aci_identity: None,
+            freshness_expires_at: output.freshness_expires_at,
             verification_round: (!self.evidence_binds_platform_state())
                 .then(VerificationRound::fresh),
             upstream_name: request.upstream_name,
@@ -691,6 +727,8 @@ impl ExternalProviderVerifierCacheKey {
 
 #[derive(Deserialize)]
 struct ExternalProviderVerifierOutput {
+    /// Exclusive Unix-seconds bound on authorization, independent of the cache TTL.
+    freshness_expires_at: Option<u64>,
     result: String,
     verifier_id: Option<String>,
     /// Why it failed, from the closed set receipts and clients are told.
@@ -698,6 +736,8 @@ struct ExternalProviderVerifierOutput {
     failure: VerificationFailure,
     /// The verifier's own account, for the log and the operator only.
     reason: Option<String>,
+    /// An operator-only warning on successful verification, excluded from receipts.
+    warning: Option<String>,
     evidence: Option<Value>,
     #[serde(default)]
     channel_bindings: Vec<ExternalChannelBinding>,

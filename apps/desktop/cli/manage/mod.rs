@@ -413,9 +413,12 @@ fn service(client: &Client, global: &Global, command: &Service) -> Result<Value,
             #[cfg(unix)]
             {
                 use std::os::unix::process::CommandExt;
-                let error = desktop_core::launch::child_command(&backend)
-                    .arg("--supervised")
-                    .exec();
+                let mut command = desktop_core::launch::child_command(&backend);
+                command.arg("--supervised");
+                if let Some(path) = path_with_command_link() {
+                    command.env("PATH", path);
+                }
+                let error = command.exec();
                 Err(format!("Cannot run {}: {error}", backend.display()).into())
             }
             #[cfg(not(unix))]
@@ -423,6 +426,20 @@ fn service(client: &Client, global: &Global, command: &Service) -> Result<Value,
         }
         Service::Status => status(client),
     }
+}
+
+/// PATH with the directory of the command link the service manager ran, which
+/// its own PATH may lack. An update started by the backend looks for the link there.
+#[cfg(unix)]
+fn path_with_command_link() -> Option<std::ffi::OsString> {
+    let link = PathBuf::from(std::env::args_os().next()?);
+    let directory = link.parent().filter(|directory| directory.is_absolute())?;
+    let path = std::env::var_os("PATH");
+    let mut directories: Vec<_> = path.iter().flat_map(std::env::split_paths).collect();
+    if !directories.iter().any(|entry| entry == directory) {
+        directories.push(directory.to_owned());
+    }
+    std::env::join_paths(directories).ok()
 }
 
 fn uninstall_cleanup(client: &Client) -> Result<(), CallError> {
@@ -877,22 +894,10 @@ fn agent_change(
         default_model: model,
         ..ConnectOptions::default()
     };
-    if dry_run {
-        let request = rpc::PreviewAgent {
-            agent_id: id.into(),
-            connect,
-            options,
-        };
-        return value(if let Some(version) = &checked_backend {
-            agent_paths::warn_if_unreported(version);
-            client.call_in_instance(request, &version.instance_id)?
-        } else {
-            client.call(request)?
-        });
-    }
     // The preview needs the verified catalog. Get consent to start it before
     // presenting or applying any agent configuration changes.
-    let supervision_notice = if connect && (!running || !client.state()?.is_protected()) {
+    let supervision_notice = if !dry_run && connect && (!running || !client.state()?.is_protected())
+    {
         confirm(global, "Start protection before connecting this agent?")?;
         let state = start_with_supervision(client, global, None, 90)?;
         checked_backend = Some(agent_paths::check(client, agent)?);
@@ -903,38 +908,42 @@ fn agent_change(
     if let Some(version) = &checked_backend {
         agent_paths::warn_if_unreported(version);
     }
-    let revision = match revision {
-        Some(revision) => {
-            confirm(
-                global,
-                "Apply this previously previewed agent configuration revision?",
-            )?;
-            revision.to_string()
-        }
-        None => {
-            let preview = client.call(rpc::PreviewAgent {
+    let instance = checked_backend
+        .as_ref()
+        .map(|version| version.instance_id.as_str());
+    let revision = if let Some(revision) = revision.filter(|_| !dry_run) {
+        confirm(
+            global,
+            "Apply this previously previewed agent configuration revision?",
+        )?;
+        revision.to_string()
+    } else {
+        let preview = client.call_to(
+            rpc::PreviewAgent {
                 agent_id: id.into(),
                 connect,
                 options: options.clone(),
-            })?;
-            if !global.yes && global.interactive() {
-                eprintln!("{}", output::details(&value(&preview)?));
-            }
-            confirm(global, "Apply these agent configuration changes?")?;
-            preview.revision
+            },
+            instance,
+        )?;
+        if dry_run {
+            return value(preview);
         }
+        if !global.yes && global.interactive() {
+            eprintln!("{}", output::details(&value(&preview)?));
+        }
+        confirm(global, "Apply these agent configuration changes?")?;
+        preview.revision
     };
-    let request = rpc::ApplyAgent {
-        agent_id: id.into(),
-        connect,
-        revision,
-        options,
-    };
-    let status = if let Some(version) = &checked_backend {
-        client.call_in_instance(request, &version.instance_id)?
-    } else {
-        client.call(request)?
-    };
+    let status = client.call_to(
+        rpc::ApplyAgent {
+            agent_id: id.into(),
+            connect,
+            revision,
+            options,
+        },
+        instance,
+    )?;
     // Success would mean the agent is routed; it still uses its own provider.
     if connect && status.recorded && !status.connected {
         let next = if client.state()?.session_active {

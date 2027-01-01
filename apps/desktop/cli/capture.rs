@@ -58,9 +58,14 @@ pub fn tee<E: std::error::Error + Send + Sync + 'static>(
     upstream: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
     on_complete: CompletionHook,
 ) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static {
+    // The owner may drop the stream before polling its first byte.
+    let mut capture = Capture {
+        hasher: Sha256::new(),
+        len: 0,
+        hook: Some(on_complete),
+    };
     async_stream::stream! {
         let mut upstream = std::pin::pin!(upstream);
-        let mut capture = Capture { hasher: Sha256::new(), len: 0, hook: Some(on_complete) };
         while let Some(item) = upstream.next().await {
             match item {
                 Ok(chunk) => {
@@ -140,6 +145,15 @@ mod tests {
                 panic!("upstream error reported with the wrong outcome")
             }
         }
+    }
+
+    #[test]
+    fn dropping_an_unpolled_stream_records_an_empty_partial_response() {
+        let (stream, rx) = chunks(vec![]);
+        drop(stream);
+        assert!(
+            matches!(rx.try_recv(), Ok(StreamEnd::Cancelled(digest)) if digest == BodyDigest::of(b""))
+        );
     }
 
     #[tokio::test]

@@ -19,7 +19,7 @@ lookup.
 | Platform | Desktop app package | Executable location | CLI registration |
 | --- | --- | --- | --- |
 | Windows | NSIS | The three executables are siblings in the selected app directory | The installer calls `private-ai-proxy cli install`. It records ownership only when it inserts a current-user PATH entry. |
-| macOS | Separate arm64 and x64 DMG apps (only the Mac App Store build is Universal) | `Private AI Proxy.app/Contents/MacOS` | The app registers the bundled CLI automatically on startup without elevation. |
+| macOS | arm64 DMG app | `Private AI Proxy.app/Contents/MacOS` | The app registers the bundled CLI automatically on startup without elevation. |
 | Linux | DEB, RPM, or Arch package | `/usr/bin` | The package manager owns all three paths; no registration command is required. |
 
 When updating a Windows desktop installation in place and the installed CLI supports upgrade resume,
@@ -31,8 +31,8 @@ hook calls `private-ai-proxy --yes service disable --for-uninstall`, then
 `private-ai-proxy --yes stop --offline --for-uninstall`, which restores agents that a background service
 that was not running left pointed at the Local API and completes uninstall
 provider cleanup. For an in-app update, the app stops the background service in update
-mode, keeping agents pointed at the Local API for the next background service. Tauri
-runs the installer in place with `/UPDATE`, which checks that the background service
+mode, keeping agents pointed at the Local API for the next background service. The
+native host runs the installer with `/UPDATE`, which checks that the background service
 has exited and holds the instance lock through file replacement.
 Silent setup (`/S`), a passive upgrade to a newer version (`/P`), and
 choosing **Do not uninstall** on the interactive maintenance page can update
@@ -230,7 +230,7 @@ is not part of the tag pipeline; the
 [install guide](../../../docs/private-ai-proxy-install.md#homebrew) explains
 how it is updated.
 
-`Desktop Tauri` is also the package-smoke entry point. A manual run on a branch
+`Desktop Native Shell` is also the package-smoke entry point. A manual run on a branch
 builds unsigned test packages of the committed version and never creates a
 release; `package_only` skips the full verification.
 

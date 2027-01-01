@@ -12,18 +12,18 @@ Gateway server. Build and submission instructions live in [Mac App Store](mac-ap
 | macOS Open at login | `SMAppService.mainAppService` | Same | Shared; explicit user action only |
 | Windows / Linux Open at login | App's tray startup. On by default once on Windows. | Not a MAS target | Platform difference |
 | Start background service at login | systemd user service on Linux, launchd user agent on macOS | Unavailable | Background service startup and crash recovery |
-| Minimum macOS | 13.0 | 13.0 | Shared SMAppService requirement |
+| Minimum macOS | 14.0 | 14.0 | Native Shell requirement |
 | Agent discovery, config projection, token issuance / revocation | Shared projector | Same | Shared |
 | Home filesystem access | Ordinary Home | NSOpenPanel selection and persistent security-scoped bookmark | Sandbox requirement |
 | Agent credentials | Bundled helper / native file reference | Authorized Home token files / native file reference | Sandbox parent boundary |
 | Settings and upstream API keys / OAuth secrets | `config.toml` and owner-only `credentials.toml` in `~/.config/private-ai-proxy` ([Settings files](configuration.md)) | Same files, in the app container's `Config` subdirectory: the sandbox cannot write `~/.config` | Shared; never projected into Home |
-| App update | Tauri signed background updater | App Store | Channel requirement |
+| App update | Native Shell host with signed update packages | App Store | Channel requirement |
 | CLI registration | Available | Disabled | No shared-location code installation in MAS |
 | OAuth, manual key entry, account balance | Available | Available | Shared |
 | Provider billing from balance | Available | Available when the provider returns `canTopUp` and a scoped account slug | Shared external cloud-account action |
 | Account / Get API key web portals | Available | Hidden and native commands denied pending neutral destinations | Free companion review policy |
 | Backend after GUI exit | Existing persistent service | Stops on GUI exit, including parent loss | MAS lifecycle requirement |
-| Packaging | Platform packages and updater artifacts | Universal app and signed pkg, provisioning profile | Channel requirement |
+| Packaging | Platform packages and updater artifacts | App and signed pkg, provisioning profile | Channel requirement |
 
 Capabilities describe only channel policy: `nativeUpdates`, `cliRegistration`,
 `accountPortalLinks`, and `sandboxHomeAccess`. Autostart backend,
@@ -83,7 +83,7 @@ release with that changelog section as its notes.
   every package), then run `Desktop release PR` manually.
 
 The tag starts `Desktop release` (`desktop-release.yml`), which runs only for
-release tags and calls `Desktop Tauri` (`desktop-native.yml`) at the tagged
+release tags and calls `Desktop Native Shell` (`desktop-native.yml`) at the tagged
 commit. The tag must match the committed version and be contained in `main`.
 The run verifies and builds all six targets. For a stable version it also calls
 `Desktop Mac App Store` in parallel to sign, validate and upload the App Store
@@ -97,7 +97,7 @@ needs a fresh submission because every item in the previous completed submission
 was removed. Apple publishes the stable version after approval. See the
 [Mac App Store runbook](mac-app-store.md#submit-and-rollback) for dry runs and recovery.
 
-The App Store build's CFBundleVersion is `100 + <Desktop release run number>`.
+The stable App Store build's CFBundleVersion is `100 + <Desktop release run number>`.
 A Mac app's build number must increase with every upload, across versions, and
 is at most three integers and 18 characters
 ([TN2420](https://developer.apple.com/library/archive/technotes/tn2420/_index.html)).
@@ -168,8 +168,14 @@ row covers local-file DNF upgrades. For a signed release tag, the Fedora 43
 row runs the 0.11.1 updater's `rpm -U` command without pre-importing the
 release key. Stock RPM must warn `NOKEY` and succeed. With signature
 enforcement enabled, RPM must reject the upgrade until the key is imported.
-The DMG rows cover a clean install, and Tauri's in-app download and signature
+The DMG rows cover a clean install, and the NSH host’s in-app download and signature
 checks remain manual.
+
+To check relaunch, start the build under test and use **Restart to Update**
+to install a newer signed build. The running version chooses the restart path.
+Also replace the package while the desktop is open and choose **Restart App**.
+For both paths, confirm the new desktop and service start automatically,
+the window is reachable, and the profile and settings are retained.
 
 ### Release GitHub App
 
@@ -309,6 +315,10 @@ lists only the commits since the last beta, so curate the notes before merging.
 2. Check the App Store path: `gh workflow run desktop-mac-app-store.yml --ref main`.
    A manual run packages, signs and validates the App Store build without
    uploading it ([Mac App Store](mac-app-store.md#build-and-signing-prerequisites)).
+   Use the separate [TestFlight candidate](mac-app-store.md#testflight-candidate)
+   workflow on the reviewed main commit for signed Mac testing. Complete the
+   [signed Mac and TestFlight gates](mac-app-store.md#signed-mac-and-testflight-gates)
+   before merging the stable release PR.
 3. Push an empty commit with the stable version in a `Release-As` footer, then
    run `Desktop release PR`, because an empty commit does not match its path
    filter:
@@ -649,7 +659,7 @@ agent settings.
 
 | Installation | Update key or source | How it updates | Backend and restart |
 | --- | --- | --- | --- |
-| macOS DMG app | `darwin-<arch>` (`.app.tar.gz`) | In-app: the Tauri updater replaces the app bundle | The owned backend is stopped first. The relaunched app starts the new backend using the same LaunchAgent when enabled |
+| macOS DMG app | `darwin-<arch>` (`.app.tar.gz`) | In-app: the NSH updater replaces the app bundle | The owned backend is stopped first. The relaunched app starts the new backend using the same LaunchAgent when enabled |
 | Windows desktop via WinGet | WinGet or the signed NSIS updater | Upgrade with WinGet or in the desktop app | Close the desktop window for package manager upgrades. On supported installs, the setup restarts a running backend and resumes protection. A stopped backend stays stopped |
 | Windows CLI via WinGet | WinGet stable package | `pap update` prints the WinGet upgrade command | Existing processes must close before upgrading |
 | Windows NSIS (current user) | `windows-<arch>` (the updater falls back from `windows-<arch>-nsis`) | Run the signed setup manually, or update in-app with `/P /UPDATE /R` | In-place manual setup restarts a running backend on supported installs. In-app updates stop the owned backend first and relaunch the app to resume protection. If an in-app installer check fails before file replacement, it relaunches the installed app |
@@ -665,7 +675,7 @@ agent settings.
 | Homebrew formula | Homebrew tap | `pap update` prints `brew upgrade private-ai-proxy` | Close any running processes before upgrading |
 | npm, pnpm, Bun, Yarn Classic | Version from `latest.json` | `pap update` prints the manager’s global command. npm targets the prefix of the installed wrapper | As above |
 | Official Windows install script | Same | `pap update` verifies the tagged installer and schedules it to run in the recorded install directory once the CLI exits | The installer stops the running backend in update mode, replaces the directory, and restarts protection with the saved session |
-| Official install script (macOS and Linux) | Same | `pap update` verifies and runs the target release's installer using the recorded install directory and existing command links. `pap doctor` prints manual steps | `pap update` stops the backend under the update locks. Rerunning the installer switches the links first. Both restart the running backend and retain its protection session |
+| Official install script (macOS and Linux) | Same | `pap update`, or **Install Update** in the [web UI](cli.md#updates-from-the-web-ui), which runs it, verifies and runs the target release's installer using the recorded install directory and existing command links. `pap doctor` prints manual steps | `pap update` stops the backend under the update locks. Rerunning the installer switches the links first. Both restart the running backend and retain its protection session |
 | Portable archive | Same | As above with the archive URL; extract it into a fresh directory | As above |
 | Mac App Store | App Store | App Store | MAS has no feed checks |
 | AppImage (legacy) | None | Unsupported; migrate to a native package manually | — |
@@ -707,13 +717,11 @@ installs still use the selected feed and verified release package.
 
 Native package versions keep prereleases ordered before their stable release:
 DEB and RPM `x.y.z~beta.n` (RPM release `1`, no epoch) and Arch `x.y.zbeta.n`.
-Tauri writes the SemVer string verbatim, so the package job repackages the
-Tauri DEB payload as DEB, RPM and Arch packages with
-[nfpm](https://nfpm.goreleaser.com/), GoReleaser's packager. It uses the
-executable from Tauri's RPM in the RPM package so Tauri selects the right
-update format. Older desktop RPMs that shipped the DEB executable need a
+[nfpm](https://nfpm.goreleaser.com/) packages the Native Shell runner,
+its adjacent nsh/ resources and PAP sidecars in /usr/lib/org.dstack.private-ai-proxy,
+with command links in /usr/bin. Older desktop RPMs that shipped the DEB executable need a
 one-time [manual RPM upgrade](../../../docs/private-ai-proxy-install.md#verify-linux-packages).
-nfpm also builds the CLI packages (`scripts/package-linux.mjs`). It writes a
+nfpm also builds the CLI packages (scripts/package-linux.mjs). It writes a
 SemVer prerelease with a tilde, which sorts before the release in dpkg (Debian Policy 5.6.12) and
 rpm (Fedora versioning guidelines). Its archlinux packager drops the
 prerelease from `pkgver`, so Arch packages get the pacman form instead, which
@@ -727,7 +735,7 @@ restarts the active systemd user service. A backend outside that service
 keeps running its old build until it stops. Run `pap service restart` as
 the owning user to switch it to the new build. Package metadata (name,
 maintainer, homepage and the desktop description) comes from the brand
-configuration, as Tauri's does, and every entry carries the commit time (or
+configuration, and every entry carries the commit time (or
 `SOURCE_DATE_EPOCH`), so pacman's file checks match.
 
 Removing a package runs its uninstall cleanup, including when APT or DNF

@@ -39,6 +39,11 @@ function main(command) {
   const target = `${process.platform}-${process.arch}`;
   const { name, version, optionalDependencies } = require("../package.json");
   const platform = platformPackage(process.platform, process.arch, optionalDependencies);
+  if (target === "darwin-x64") {
+    fail(`0.16.0 is the last release for Intel Macs. On an Intel Mac, install ${name}@0.16.0. `
+      + "On Apple silicon, reinstall with an arm64 Node.js.");
+    return;
+  }
   if (!platform) {
     const supportedTargets = Object.keys(optionalDependencies).map((alias) => alias.slice(name.length + 1));
     fail(`unsupported platform ${target}; supported platforms are ${supportedTargets.join(", ")}`);

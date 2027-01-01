@@ -41,7 +41,7 @@ on a reader-app entitlement.
 ## Build and signing prerequisites
 
 A stable release tag runs `Desktop release`, which calls `Desktop Mac App Store`
-through `Desktop Tauri` to upload the Mac App Store build. A successful upload
+through `Desktop Native Shell` to upload the Mac App Store build. A successful upload
 starts `Desktop Mac App Store Review` with the exact uploaded version and build
 number. The Direct release can publish once its packages and the App Store upload
 succeed. Both workflows resolve at the tagged commit and use the committed app
@@ -49,7 +49,7 @@ version. See [Release orchestration](distribution.md#release-orchestration).
 
 The `Desktop Mac App Store` worker pins the GitHub-hosted **xcode-27** image
 (macOS 27, Apple Silicon) for verification and production packaging, retaining
-`universal-apple-darwin`. It does not use `macos-latest`; record the actual
+`aarch64-apple-darwin`. It does not use `macos-latest`; record the actual
 Xcode version in the build log.
 
 Configure the protected `mac-app-store` environment using the step-scoped
@@ -77,10 +77,9 @@ increase with every upload, across versions
 ([TN2420](https://developer.apple.com/library/archive/technotes/tn2420/_index.html)).
 Releases number it `100 + <Desktop release run number>` (see
 [Release orchestration](distribution.md#release-orchestration)).
-`Desktop release` runs only for `desktop-v*` tags and only stable tags upload,
-so builds skip the numbers of beta tags. There is no manual upload path; a new
-build number needs a new release tag. ASC confirms uniqueness and ordering; the
-repository validates syntax only. For a local unsigned build of a stable
+`Desktop release` runs only for `desktop-v*` tags and only stable tags upload.
+[TestFlight candidates](#testflight-candidate) use a dotted suffix between
+release numbers. ASC confirms uniqueness and ordering. For a local unsigned build of a stable
 version on macOS:
 
 ```sh
@@ -89,8 +88,8 @@ APPLE_APP_STORE_BUILD_NUMBER=1 npm run dist:app-store -- --bundles app
 
 The build number in the example is not an ASC reservation. The dedicated
 Tauri overlay disables native updates and produces an app rather than a DMG.
-The packaging script checks identifier, Developer Tools category, macOS >=13,
-versions, exact executable inventory, both architectures, and profile validity
+The packaging script checks identifier, Developer Tools category, macOS >=14,
+versions, exact executable inventory, the arm64 architecture, and profile validity
 before signing children, app, then installer. The app receives App Sandbox,
 network client/server, user-selected read/write, app-scoped bookmark and
 profile-derived identity entitlements. Children receive only sandbox and inherit
@@ -100,7 +99,7 @@ See [Settings files](configuration.md).
 
 Apple does not allow a Mac App Store distribution-signed app to launch before
 App Store processing. The workflow therefore smoke-tests a temporary ad-hoc
-signed copy of the same Universal MAS binaries with the shared runtime sandbox
+signed copy of the same MAS binaries with the shared runtime sandbox
 entitlements, then signs the untouched build output for distribution. The smoke
 copy omits the profile-derived identity entitlements. The packaging script
 validates those on the final app, and `altool --validate-app` validates
@@ -109,22 +108,22 @@ still supports altool validation and upload; its [deprecation applies to notariz
 Do not attempt to make the distribution package
 locally runnable or weaken its signature to satisfy CI.
 
-Pull requests and pushes to `main` only verify. Uploads happen only when a
-stable release tag calls the workflow; the upload must run from that tag and
-passes App Store validation before delivery. The workflow downloads asc
+Pull requests and pushes to `main` only verify. Stable release tags and the
+separate TestFlight workflow both run App Store validation before delivery.
+The workflow downloads asc
 [5.14.3](https://github.com/rorkai/App-Store-Connect-CLI/releases/tag/5.14.3) for the
 runner's architecture and verifies a hardcoded SHA-256 from that release's
 official checksums. asc uses the same API key file with keychain bypass and
 strict authentication, without storing a profile. Upload requests are bounded
 at 15 minutes. The upload job records the accepted version and build number in
-its summary and retains the signed pkg as a workflow artifact. The review job
+its summary and retains the signed pkg as a workflow artifact. The stable tag's review job
 waits up to 45 minutes with `asc builds wait` for that build to become `VALID`.
 After a processing timeout, use **Re-run failed jobs** once the build is
 `VALID`. If Apple reports `INVALID` or `FAILED`, inspect the processing error
 in App Store Connect and prepare a corrected build with a higher build number.
 
 A manual run (`gh workflow run desktop-mac-app-store.yml --ref main`) also
-takes the release path up to that validation: Universal build, smoke test,
+takes the release path up to that validation: build, smoke test,
 signing and `altool --validate-app`, plus the asc checksum, authentication and
 read-only app lookup checks, but no upload. Run it before promoting a
 stable version, and after changing the packaging. The `mac-app-store`
@@ -148,6 +147,30 @@ on a re-run ([Variables](https://docs.github.com/en/actions/reference/workflows-
 An asc processing failure or timeout can follow a successful upload. Check App
 Store Connect for the build or pending upload before retrying; do not upload
 the same build number again. See [App Store job recovery](distribution.md#if-the-app-store-job-fails-on-the-tag).
+
+## TestFlight candidate
+
+After the latest desktop beta tag finishes successfully, review the changes
+on `main` and check that its committed version still matches that beta. Run
+[Desktop TestFlight](../../../.github/workflows/desktop-testflight.yml) once
+with the full reviewed SHA. The workflow checks the SHA at dispatch and again
+before upload. It builds the upcoming stable marketing version from `main`.
+
+```sh
+gh workflow run desktop-testflight.yml --ref main -f main_sha="$reviewed_sha"
+```
+
+The build number appends the TestFlight workflow run number to the latest
+desktop release's build number. For example, release run 67 and TestFlight
+run 1 produce `167.1`, leaving `168` for the next release. A re-run keeps the
+same number. Check ASC for an existing or pending upload before retrying.
+
+This workflow stops after upload. It creates no tag, publishes no Direct
+packages and starts no App Store review. Check processing in App Store Connect,
+confirm the exact build is available to the intended internal testing group,
+then complete the [signed tests](#signed-mac-and-testflight-gates) using the
+downloaded app. Record the source SHA, version, build, architectures and results.
+Repeat for a new candidate if the app changes before promotion.
 
 ## Privacy and export compliance
 
@@ -186,11 +209,11 @@ References: [SDK requirements](https://developer.apple.com/support/third-party-S
 
 ## Signed Mac and TestFlight gates
 
-- Verify the submitted pkg signatures, profile, entitlements and arm64/x86_64
-  slices. Test both architectures through a development-signed build or
+- Verify the submitted pkg signatures, profile, entitlements and arm64
+  architecture. Test through a development-signed build or
   TestFlight; a Mac App Store distribution-signed app cannot run directly before
   App Store processing.
-- Confirm macOS 13+ login registration requires a user toggle, approval-required
+- Confirm macOS 14+ login registration requires a user toggle, approval-required
   status opens System Settings, disabling unregisters, and login opens quietly.
 - Follow the linked activation flow from both Overview and Agents: their Enable
   buttons share the same action and query. Before Enable, no picker or Home scan
@@ -295,7 +318,7 @@ Run from `apps/desktop`: focused Agent contract tests; `cargo test --locked
 with the `mac-app-store` feature; `npm run check` (TypeScript and the
 renderer's Node tests, Agent Integrations among them); `npm run test:release`
 (includes MAS package tests); and
-`git diff --check`. In CI, `Desktop Tauri` (`desktop-native.yml`) runs fmt, the
+`git diff --check`. In CI, `Desktop Native Shell` (`desktop-native.yml`) runs fmt, the
 workspace clippy and tests, `npm run check` and `npm run test:release` on
 Linux; `Desktop Mac App Store` runs the `mac-app-store` feature clippy and
 tests on xcode-27, where its macOS-only code compiles. Both run for every

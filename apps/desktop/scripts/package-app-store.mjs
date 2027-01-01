@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
-import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, open, rm, lstat, writeFile } from "node:fs/promises";
+import { chmod, copyFile, cp, mkdir, mkdtemp, readFile, readdir, open, rm, lstat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,6 +8,22 @@ import { parseArgs } from "node:util";
 import { MAC_APP_STORE_SIDECARS, validateAppStoreBuildNumber } from "./distribution.mjs";
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+// Give the Store build its own feature selection, lockfile and generated Cargo workspace.
+export async function stageStoreProject(scratch, manifest) {
+  const host = manifest.dependencies["pap-host"];
+  const project = path.join(scratch, "store");
+  // NSH requires imported assets, including the SVGs in Marks.tsx, inside the staged app.
+  for (const item of ["src", "assets/tray", "src-tauri/icons/icon.png", "node_modules/@lobehub/icons-static-svg"]) {
+    await cp(path.join(appRoot, item), path.join(project, item), { recursive: true });
+  }
+  for (const dependency of Object.values(manifest.dependencies)) {
+    if (dependency.path) dependency.path = path.relative(project, path.resolve(appRoot, dependency.path));
+  }
+  host.features = [...(host.features ?? []), "mac-app-store"];
+  await writeFile(path.join(project, "nsh.json"), JSON.stringify(manifest));
+  return project;
+}
 
 export function appStoreRuntimeEntitlements() {
   return {
@@ -63,7 +79,7 @@ export function validateAppStoreManifest(info, bundleIdentifier) {
   if (info.CFBundleIdentifier !== bundleIdentifier) throw new Error("Application bundle identifier does not match the provisioning profile");
   if (!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(info.CFBundleShortVersionString ?? "")) throw new Error("A stable marketing version is required");
   validateAppStoreBuildNumber(info.CFBundleVersion);
-  if (!/^\d+(?:\.\d+){0,2}$/.test(info.LSMinimumSystemVersion ?? "") || Number(info.LSMinimumSystemVersion.split(".")[0]) < 13) throw new Error("macOS 13 or newer is required for SMAppService");
+  if (!/^\d+(?:\.\d+){0,2}$/.test(info.LSMinimumSystemVersion ?? "") || Number(info.LSMinimumSystemVersion.split(".")[0]) < 14) throw new Error("Native Shell requires macOS 14 or newer");
   if (info.LSApplicationCategoryType !== "public.app-category.developer-tools") throw new Error("App Store category must be Developer Tools");
   if (typeof info.CFBundleExecutable !== "string" || !/^[A-Za-z0-9._-]+$/.test(info.CFBundleExecutable) || info.CFBundleExecutable === "." || info.CFBundleExecutable === "..") throw new Error("Invalid application executable name");
   return [info.CFBundleExecutable, ...MAC_APP_STORE_SIDECARS];
@@ -168,10 +184,8 @@ async function main() {
     for (const name of [mainExecutable, ...children]) {
       const executable = path.join(executableDirectory, name);
       await requireFile(executable, `Bundled ${name} executable`);
-      const architectures = new Set(run("xcrun", ["lipo", "-archs", executable], { capture: true }).trim().split(/\s+/));
-      if (!architectures.has("arm64") || !architectures.has("x86_64")) {
-        throw new Error(`${name} is not a Universal macOS executable`);
-      }
+      const architectures = run("xcrun", ["lipo", "-archs", executable], { capture: true }).trim();
+      if (architectures !== "arm64") throw new Error(`${name} is not an arm64 macOS executable: ${architectures}`);
     }
     for (const name of children) {
       const executable = path.join(executableDirectory, name);

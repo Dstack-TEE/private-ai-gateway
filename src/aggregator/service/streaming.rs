@@ -861,6 +861,7 @@ impl Stream for ResponseOwner {
                         );
                     }
                 }
+                this.report_relay_failure();
                 if let Err(error) = &result {
                     this.fail(error);
                 } else if let Some(accounting) = this.mode.accounting_mut() {
@@ -911,6 +912,7 @@ impl Stream for ResponseOwner {
             match bytes {
                 Ok(bytes) if bytes.is_empty() => {}
                 Ok(bytes) => {
+                    this.report_relay_failure();
                     return Poll::Ready(Some(Ok(bytes)));
                 }
                 Err(error) => {
@@ -921,6 +923,12 @@ impl Stream for ResponseOwner {
     }
 }
 impl ResponseOwner {
+    /// A paying relay learns of a failure no later than the bytes that carry it.
+    fn report_relay_failure(&self) {
+        if let (Some(failure), Some(accounting)) = (self.failure, self.mode.accounting()) {
+            accounting.handle.report_relay_failure(failure);
+        }
+    }
     fn stream_error(&mut self, error: &ServiceError) {
         let already_failed = self.failure.is_some();
         let upstream = matches!(error, ServiceError::Upstream(_));

@@ -17,6 +17,7 @@ pub mod images;
 pub mod media;
 pub mod pricing;
 pub mod reasoning;
+pub mod relay;
 pub mod request_features;
 pub mod request_transform;
 pub mod rerank;
@@ -37,12 +38,15 @@ use axum::{
 pub use cache_salt::CacheSaltKey;
 pub use completion::CompletionInput;
 pub use config::MiddlewareConfig;
-pub use control::{hash_api_key, ControlClient};
+pub use control::{hash_api_key, ControlClient, ControlError, SeenRequest};
+pub use relay::Relay;
 pub use request_features::PrefixHashKey;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::aggregator::service::AciService;
+use crate::aggregator::upstream_config::UpstreamProvider;
 use errors::Surface;
 
 /// Validate buffered JSON metadata and return its upstream allowlist, when applicable.
@@ -92,6 +96,8 @@ pub struct Middleware {
     sse_keepalive_ms: Option<u64>,
     /// See `MiddlewareConfig::send_request_features`; `None` means on.
     send_request_features: bool,
+    /// See `MiddlewareConfig::provider_names`.
+    provider_names: BTreeMap<String, Vec<UpstreamProvider>>,
     /// Keys the consult `prefixHash`; see `request_features::PrefixHashKey`.
     prefix_hash_key: PrefixHashKey,
     cache_salt_key: CacheSaltKey,
@@ -107,6 +113,7 @@ impl Middleware {
             control: ControlClient::new(config)?,
             sse_keepalive_ms: config.sse_keepalive_ms,
             send_request_features: config.send_request_features.unwrap_or(true),
+            provider_names: config.provider_names.clone(),
             prefix_hash_key,
             cache_salt_key,
         })
@@ -144,15 +151,17 @@ impl Middleware {
         }
     }
 
-    /// Whether the control-plane catalog at `v1_path` lists `model` by `id`.
+    /// The model id the control-plane catalog at `v1_path` serves `model` under:
+    /// the entry's `alias_target.slug` when it is an alias, else its own `id`.
+    /// `None` when the catalog does not list `model`.
     /// Fails closed: an unreachable control plane, a non-200 status, or a body
     /// that is not an OpenAI-shaped model list is an error response.
-    pub async fn catalog_lists_model(
+    pub async fn catalog_served_model(
         &self,
         v1_path: &str,
         api_key_hash: Option<&str>,
         model: &str,
-    ) -> Result<bool, Response> {
+    ) -> Result<Option<String>, Response> {
         #[derive(serde::Deserialize)]
         struct Catalog {
             data: Vec<Entry>,
@@ -160,6 +169,11 @@ impl Middleware {
         #[derive(serde::Deserialize)]
         struct Entry {
             id: String,
+            alias_target: Option<AliasTarget>,
+        }
+        #[derive(serde::Deserialize)]
+        struct AliasTarget {
+            slug: String,
         }
         let control_path = v1_path.strip_prefix("/v1").unwrap_or(v1_path);
         let catalog = match self.control.catalog_get(control_path, api_key_hash).await {
@@ -178,12 +192,22 @@ impl Middleware {
             }
         };
         match serde_json::from_slice::<Catalog>(&catalog.body) {
-            Ok(catalog) => Ok(catalog.data.iter().any(|entry| entry.id == model)),
+            Ok(catalog) => Ok(catalog
+                .data
+                .into_iter()
+                .find(|entry| entry.id == model)
+                .map(|entry| entry.alias_target.map_or(entry.id, |target| target.slug))),
             Err(err) => {
                 tracing::error!(error = %err, path = control_path, "control catalog is not a model list");
                 Err(control_unavailable_response())
             }
         }
+    }
+
+    /// Record a sealed OHTTP request as seen with the control plane; false when
+    /// it was already seen.
+    pub async fn record_seen_request(&self, request: &SeenRequest) -> Result<bool, ControlError> {
+        self.control.record_seen_request(request).await
     }
 
     /// Run the completion flow: consult the control plane, shape
@@ -193,20 +217,17 @@ impl Middleware {
         service: &Arc<AciService>,
         input: CompletionInput,
     ) -> Response {
-        let request_id = input.request_id.clone();
-        let endpoint_path = input.endpoint_path;
-        let mut response = completion::run(
+        completion::run(
             &self.control,
             service,
             self.sse_keepalive_ms,
             self.send_request_features,
+            &self.provider_names,
             &self.prefix_hash_key,
             &self.cache_salt_key,
             input,
         )
-        .await;
-        apply_request_id_header(&mut response, endpoint_path, &request_id);
-        response
+        .await
     }
 }
 
@@ -259,6 +280,7 @@ mod tests {
             control_post_timeout_ms: Some(2_000),
             sse_keepalive_ms: None,
             send_request_features: None,
+            provider_names: Default::default(),
         })
         .unwrap();
 
@@ -285,6 +307,7 @@ mod tests {
             control_post_timeout_ms: Some(200),
             sse_keepalive_ms: None,
             send_request_features: None,
+            provider_names: Default::default(),
         })
         .unwrap();
 

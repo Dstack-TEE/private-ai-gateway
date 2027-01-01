@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use axum::{
     body::{Body, Bytes},
-    extract::{Path, Query, RawQuery, State},
+    extract::{Extension, Path, Query, RawQuery, State},
     http::{HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     Json,
@@ -27,24 +27,28 @@ use crate::aggregator::service::{
 use crate::aggregator::upstream_config::{parse_config_text, UpstreamProvider};
 
 use super::backend::{
-    fetch_upstream_nvidia_payload, forward_to_backend, generate_request_id,
-    inbound_aci_forward_depth, strip_empty_tool_calls, upstream_direct_response,
-    upstream_proxy_error_response, BackendForwardInput,
+    fetch_upstream_nvidia_payload, forward_to_backend, inbound_aci_forward_depth,
+    strip_empty_tool_calls, upstream_direct_response, upstream_proxy_error_response,
+    BackendForwardInput,
 };
 use super::error_responses::{
     admin_not_found_response, e2ee_error_response, error_response, insert_str_header,
     internal_error_response, unknown_downstream_host_response, unsupported_e2ee_response,
     upstream_config_error_response,
 };
+use super::ohttp::SealedRequest;
 use super::rejected_body::discard_before_reply;
 use super::util::{
     e2ee_request_parts, enforce_admin, enforce_owner, extract_bearer, force_tee_true,
     has_e2ee_headers, header_str, request_host_domain,
 };
-use super::AppState;
+use super::{AppState, RequestId};
 use crate::middleware::errors::Surface;
 use crate::middleware::request_transform::Endpoint;
-use crate::middleware::{hash_api_key, CompletionInput};
+use crate::middleware::{hash_api_key, CompletionInput, Middleware};
+
+/// What the OHTTP gateway left on a request it decrypted, if any.
+type SealedExtension = Option<Extension<SealedRequest>>;
 
 #[derive(Deserialize)]
 pub(super) struct AttestationQuery {
@@ -114,11 +118,13 @@ fn tee_only_catalog_query(
     }
 }
 
-/// Whether this request's hostname is TEE-only (see `AciService::is_tee_only_host`).
+/// Whether this request may reach only TEE upstreams: every request through
+/// the OHTTP gateway, otherwise per hostname (see `AciService::is_tee_only_host`).
 fn is_tee_only_request(state: &AppState, headers: &HeaderMap) -> bool {
-    state
-        .service
-        .is_tee_only_host(request_host_domain(headers).as_deref())
+    state.sealed
+        || state
+            .service
+            .is_tee_only_host(request_host_domain(headers).as_deref())
 }
 
 /// The hash of the key a catalog request carried, relayed so the control
@@ -219,6 +225,49 @@ pub(super) async fn embeddings_models(
         .await
 }
 
+// Provider catalog. Only meaningful in the control-plane middleware topology.
+pub(super) async fn providers(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response {
+    relay_catalog(&state, &headers, "/v1/providers", query).await
+}
+
+// Catalog of zero-data-retention endpoints. Only meaningful in the
+// control-plane middleware topology.
+pub(super) async fn zdr_endpoints(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response {
+    relay_catalog(&state, &headers, "/v1/endpoints/zdr", query).await
+}
+
+/// Relay a catalog the control plane owns, as the model catalogs are relayed:
+/// with the caller's key hash, and `tee=true` forced on a TEE-only host.
+async fn relay_catalog(
+    state: &AppState,
+    headers: &HeaderMap,
+    path: &str,
+    query: Option<String>,
+) -> Response {
+    let Some(middleware) = state.middleware.clone() else {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "this catalog is not available in direct-upstream mode",
+        );
+    };
+    let query = tee_only_catalog_query(state, headers, query);
+    middleware
+        .handle_catalog(
+            &catalog_path(path, query),
+            caller_key_hash(headers).as_deref(),
+        )
+        .await
+}
+
 // Usage is owned by the control plane and is relayed for the caller's key.
 // Only meaningful in the control-plane middleware topology.
 pub(super) async fn usage(
@@ -302,12 +351,15 @@ pub(super) async fn attestation_report(
     Query(q): Query<AttestationQuery>,
 ) -> Response {
     let domain = request_host_domain(&headers);
-    let model = q.model.as_deref().filter(|m| !m.is_empty());
-    if let Some(model) = model {
-        if let Err(response) = legacy_report_serves_model(&state, &headers, model).await {
-            return response;
-        }
-    }
+    // The id upstreams are configured under; a requested alias resolves to it.
+    let served_model = match q.model.as_deref().filter(|m| !m.is_empty()) {
+        Some(model) => match legacy_report_served_model(&state, &headers, model).await {
+            Ok(served) => Some(served),
+            Err(response) => return response,
+        },
+        None => None,
+    };
+    let model = served_model.as_deref();
 
     // Resolve the configured upstream serving `model`.
     let target = model.and_then(|m| {
@@ -350,6 +402,7 @@ pub(super) async fn attestation_report(
             q.version.unwrap_or(1),
             Some(&nonce),
             domain.as_deref(),
+            is_tee_only_request(&state, &headers),
         )
         .await
     {
@@ -387,11 +440,12 @@ pub(super) async fn attestation_report(
 /// A model-scoped legacy report reads as "this model runs in a TEE", so it
 /// answers only on a TEE-only host whose catalog (the one `/v1/models` serves
 /// there) lists `model`. Anything else is a 404; a catalog failure is an error.
-async fn legacy_report_serves_model(
+/// Returns the id `model` is served under, which differs when it is an alias.
+async fn legacy_report_served_model(
     state: &AppState,
     headers: &HeaderMap,
     model: &str,
-) -> Result<(), Response> {
+) -> Result<String, Response> {
     if !is_tee_only_request(state, headers) {
         return Err(error_response(
             StatusCode::NOT_FOUND,
@@ -399,28 +453,36 @@ async fn legacy_report_serves_model(
             "model attestation is only available on a TEE-only host",
         ));
     }
-    let listed = match state.middleware.as_deref() {
-        Some(middleware) => {
-            let path = catalog_path("/v1/models", tee_only_catalog_query(state, headers, None));
-            middleware
-                .catalog_lists_model(&path, caller_key_hash(headers).as_deref(), model)
-                .await?
-        }
+    let served = match state.middleware.as_deref() {
+        Some(middleware) => catalog_served_model(state, middleware, headers, model).await?,
         None => state
             .service
             .tee_catalog_lists_model(model)
             .await
-            .map_err(internal_error_response)?,
+            .map_err(internal_error_response)?
+            .then(|| model.to_string()),
     };
-    if listed {
-        Ok(())
-    } else {
-        Err(error_response(
+    served.ok_or_else(|| {
+        error_response(
             StatusCode::NOT_FOUND,
             "not_found",
             format!("model {model} is not served on this host"),
-        ))
-    }
+        )
+    })
+}
+
+/// The id `model` is served under in the control-plane catalog this host's
+/// `/v1/models` answers with (see [`Middleware::catalog_served_model`]).
+async fn catalog_served_model(
+    state: &AppState,
+    middleware: &Middleware,
+    headers: &HeaderMap,
+    model: &str,
+) -> Result<Option<String>, Response> {
+    let path = catalog_path("/v1/models", tee_only_catalog_query(state, headers, None));
+    middleware
+        .catalog_served_model(&path, caller_key_hash(headers).as_deref(), model)
+        .await
 }
 
 /// The nonce a legacy report binds: the client's when supplied (and non-empty),
@@ -461,7 +523,11 @@ pub(super) async fn aci_attestation_report(
     let domain = request_host_domain(&headers);
     match state
         .service
-        .attestation_report_for_domain(q.nonce, domain.as_deref())
+        .attestation_report_for_domain(
+            q.nonce,
+            domain.as_deref(),
+            is_tee_only_request(&state, &headers),
+        )
         .await
     {
         Ok(report) => Json(report).into_response(),
@@ -545,25 +611,40 @@ pub(super) fn report_with_legacy_attestation_fields(
 
 pub(super) async fn chat_completions(
     State(state): State<AppState>,
+    Extension(RequestId(id)): Extension<RequestId>,
+    sealed: SealedExtension,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    openai_completion_endpoint(state, headers, body, CHAT_COMPLETIONS_PATH, false).await
+    openai_completion_endpoint(
+        state,
+        id,
+        sealed,
+        headers,
+        body,
+        CHAT_COMPLETIONS_PATH,
+        false,
+    )
+    .await
 }
 
 pub(super) async fn embeddings(
     State(state): State<AppState>,
+    Extension(RequestId(id)): Extension<RequestId>,
+    sealed: SealedExtension,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
     // OpenAI embeddings is buffered-only: any client-sent `stream:true`
     // is forced back to buffered so the receipt/E2EE pipeline runs the
     // single non-streaming response path.
-    openai_completion_endpoint(state, headers, body, EMBEDDINGS_PATH, true).await
+    openai_completion_endpoint(state, id, sealed, headers, body, EMBEDDINGS_PATH, true).await
 }
 
 pub(super) async fn messages(
     State(state): State<AppState>,
+    Extension(RequestId(id)): Extension<RequestId>,
+    sealed: SealedExtension,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
@@ -579,11 +660,13 @@ pub(super) async fn messages(
             "E2EE v2 is not supported on /v1/messages",
         );
     }
-    openai_completion_endpoint(state, headers, body, MESSAGES_PATH, false).await
+    openai_completion_endpoint(state, id, sealed, headers, body, MESSAGES_PATH, false).await
 }
 
 pub(super) async fn responses(
     State(state): State<AppState>,
+    Extension(RequestId(id)): Extension<RequestId>,
+    sealed: SealedExtension,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
@@ -600,11 +683,13 @@ pub(super) async fn responses(
             "E2EE v2 is not supported on /v1/responses",
         );
     }
-    openai_completion_endpoint(state, headers, body, RESPONSES_PATH, false).await
+    openai_completion_endpoint(state, id, sealed, headers, body, RESPONSES_PATH, false).await
 }
 
 pub(super) async fn systemone(
     State(state): State<AppState>,
+    Extension(RequestId(id)): Extension<RequestId>,
+    sealed: SealedExtension,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
@@ -615,51 +700,79 @@ pub(super) async fn systemone(
             "E2EE v2 is not supported on /v1/systemone",
         );
     }
-    openai_completion_endpoint(state, headers, body, SYSTEMONE_PATH, true).await
+    openai_completion_endpoint(state, id, sealed, headers, body, SYSTEMONE_PATH, true).await
 }
 
 pub(super) async fn rerank(
     State(state): State<AppState>,
+    Extension(RequestId(id)): Extension<RequestId>,
+    sealed: SealedExtension,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    buffered_native_endpoint(state, headers, body, Endpoint::Rerank).await
+    buffered_native_endpoint(state, id, sealed, headers, body, Endpoint::Rerank).await
 }
 
 pub(super) async fn images_edits(
     State(state): State<AppState>,
+    Extension(RequestId(id)): Extension<RequestId>,
+    sealed: SealedExtension,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    buffered_native_endpoint(state, headers, body, Endpoint::ImagesEdits).await
+    buffered_native_endpoint(state, id, sealed, headers, body, Endpoint::ImagesEdits).await
 }
 
 pub(super) async fn images_generations(
     State(state): State<AppState>,
+    Extension(RequestId(id)): Extension<RequestId>,
+    sealed: SealedExtension,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    buffered_native_endpoint(state, headers, body, Endpoint::ImagesGenerations).await
+    buffered_native_endpoint(
+        state,
+        id,
+        sealed,
+        headers,
+        body,
+        Endpoint::ImagesGenerations,
+    )
+    .await
 }
 
 pub(super) async fn audio_speech(
     State(state): State<AppState>,
+    Extension(RequestId(id)): Extension<RequestId>,
+    sealed: SealedExtension,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    buffered_native_endpoint(state, headers, body, Endpoint::AudioSpeech).await
+    buffered_native_endpoint(state, id, sealed, headers, body, Endpoint::AudioSpeech).await
 }
 
 pub(super) async fn audio_transcriptions(
     State(state): State<AppState>,
+    Extension(RequestId(id)): Extension<RequestId>,
+    sealed: SealedExtension,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    buffered_native_endpoint(state, headers, body, Endpoint::AudioTranscriptions).await
+    buffered_native_endpoint(
+        state,
+        id,
+        sealed,
+        headers,
+        body,
+        Endpoint::AudioTranscriptions,
+    )
+    .await
 }
 
 async fn buffered_native_endpoint(
     state: AppState,
+    request_id: String,
+    sealed: SealedExtension,
     headers: HeaderMap,
     body: Body,
     endpoint: Endpoint,
@@ -694,7 +807,6 @@ async fn buffered_native_endpoint(
         )
         .await;
     }
-    let request_id = generate_request_id();
     use crate::middleware::media::{IMAGE_EDIT, TRANSCRIPTION};
     let media = match endpoint {
         Endpoint::AudioTranscriptions => Some(&TRANSCRIPTION),
@@ -767,6 +879,7 @@ async fn buffered_native_endpoint(
         endpoint,
         None,
         request_id,
+        sealed,
     ) {
         Ok(input) => input,
         Err(response) => return *response,
@@ -927,7 +1040,10 @@ fn body_too_large_response(
     let body = crate::middleware::errors::envelope_bytes(
         surface,
         crate::middleware::errors::error_type(surface, 413),
-        "request body exceeds the 32 MiB limit",
+        &format!(
+            "request body exceeds the {} MiB limit",
+            super::MAX_REQUEST_BODY_BYTES / (1024 * 1024)
+        ),
         Some(request_id),
     );
     let mut headers = HeaderMap::new();
@@ -944,15 +1060,16 @@ fn body_too_large_response(
 
 pub(super) async fn openai_completion_endpoint(
     state: AppState,
+    request_id: String,
+    sealed: SealedExtension,
     headers: HeaderMap,
     body: Body,
     endpoint_path: &'static str,
     force_buffered: bool,
 ) -> Response {
-    // The request id and surface exist before the body is read so an oversize
-    // body is refused with a proper envelope rather than the extractor-level
-    // 413 (an unread upload hyper turns into a connection reset).
-    let request_id = generate_request_id();
+    // The surface exists before the body is read so an oversize body is
+    // refused with a proper envelope rather than the extractor-level 413 (an
+    // unread upload hyper turns into a connection reset).
     let surface = if endpoint_path == MESSAGES_PATH {
         Surface::Anthropic
     } else {
@@ -970,9 +1087,8 @@ pub(super) async fn openai_completion_endpoint(
         Err(err) => return e2ee_error_response(err),
     };
     // `supported_e2ee_versions` advertises client-facing E2EE extensions (ACI
-    // §6). The inherited
-    // dstack-vllm-proxy path predates it and is identified by
-    // `x-signing-algo`, so an explicit ACI opt-out does not disable that path.
+    // §6). The inherited dstack-vllm-proxy path predates it and is identified
+    // by `x-signing-algo`, so this check does not apply to it.
     // A missing version is left to the v2 parser so it returns the precise
     // `e2ee_header_missing` error.
     if headers.get("x-signing-algo").is_none()
@@ -1034,6 +1150,7 @@ pub(super) async fn openai_completion_endpoint(
         endpoint,
         e2ee,
         request_id,
+        sealed,
     ) {
         Ok(input) => input,
         Err(response) => return *response,
@@ -1103,6 +1220,7 @@ async fn read_json_body(
     Ok(body)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn completion_input(
     state: &AppState,
     headers: &HeaderMap,
@@ -1111,7 +1229,31 @@ fn completion_input(
     endpoint: Endpoint,
     e2ee: Option<E2eeRequestContext>,
     request_id: String,
+    sealed: SealedExtension,
 ) -> Result<CompletionInput, Box<Response>> {
+    // OHTTP E2EE §5.1: the relay's `E2EE-Model` names the model this
+    // endpoint routes and bills on.
+    let SealedRequest { seen, relay } = sealed.map(|Extension(sealed)| sealed).unwrap_or_default();
+    if let Some(relay) = &relay {
+        let model = parsed.get("model").and_then(Value::as_str);
+        if !model.is_some_and(|model| relay.declares_model(model)) {
+            return Err(Box::new(error_response(
+                StatusCode::BAD_REQUEST,
+                "e2ee_relay_header_mismatch",
+                match model {
+                    Some(_) => "E2EE-Model differs from the sealed request's model",
+                    None => "the sealed request has no model",
+                },
+            )));
+        }
+        // A speech response carries no usage; the service counts the input.
+        if endpoint == Endpoint::AudioSpeech {
+            if let Some(usage) = crate::middleware::speech::usage(&parsed) {
+                relay.record_request_usage(usage);
+            }
+        }
+    }
+
     if headers.contains_key("x-upstream-verification") {
         return Err(Box::new(error_response(
             StatusCode::BAD_REQUEST,
@@ -1167,6 +1309,8 @@ fn completion_input(
         user_model,
         stream: false,
         tee_only,
+        seen_request: seen,
+        relay,
     })
 }
 
@@ -1221,10 +1365,12 @@ async fn dispatch_completion(
 
 pub(super) async fn completions(
     State(state): State<AppState>,
+    Extension(RequestId(id)): Extension<RequestId>,
+    sealed: SealedExtension,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    openai_completion_endpoint(state, headers, body, COMPLETIONS_PATH, false).await
+    openai_completion_endpoint(state, id, sealed, headers, body, COMPLETIONS_PATH, false).await
 }
 
 /// Canonical ACI receipt — the §7.2 receipt document. `id` accepts the
@@ -1264,7 +1410,8 @@ pub(super) async fn aci_receipt(
 ///
 /// Sessions are per-TEE-channel, not per-model, so a `?model=` filter is
 /// resolved to the upstream(s) that serve that model (via the upstream config)
-/// and then matched on `upstream_name`.
+/// and then matched on `upstream_name`. A name no upstream is configured with
+/// may be a control-plane alias, so it is looked up in the catalog first.
 ///
 /// Intentionally unauthenticated (like [`attested_session`]): a session record
 /// is a transparency artifact carrying only verification material — upstream
@@ -1275,14 +1422,29 @@ pub(super) async fn aci_receipt(
 /// bytes. This keeps any larger/raw evidence payload off the broad listing.
 pub(super) async fn aci_list_sessions(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(q): Query<SessionListQuery>,
 ) -> Response {
+    let mut model = q.model;
+    if let (Some(name), Some(config), Some(middleware)) = (
+        model.as_deref(),
+        state.upstream_config.as_ref(),
+        state.middleware.as_deref(),
+    ) {
+        if !config.configures_model(name) {
+            match catalog_served_model(&state, middleware, &headers, name).await {
+                Ok(Some(served)) => model = Some(served),
+                Ok(None) => {}
+                Err(response) => return response,
+            }
+        }
+    }
     let requests = state
         .upstream_config
         .as_ref()
         .map(|config| {
             config.current_verification_requests(
-                q.model.as_deref(),
+                model.as_deref(),
                 q.upstream_name.as_deref(),
                 state.middleware.is_some(),
             )

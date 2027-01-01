@@ -315,12 +315,14 @@ npm install @phala/aci-verifier
 ```
 
 The browser entry can verify an E2EE v2.1 gateway using its attested encryption
-key. Use your gateway URL and the compose hash you reviewed.
+key. Use your gateway URL and the `measurements.json` of the
+[release you reviewed](../clients/verifier-ts/README.md#pin-a-release), parsed
+into `release`.
 
 ```ts
 import { E2EE_V2_1_X25519, verifyService } from '@phala/aci-verifier';
 const { verdict } = await verifyService('https://gateway.example', {
-  acceptedComposeHashes: ['<reviewed sha256(app_compose)>'],
+  acceptedReleases: [release],
   channel: { e2ee: E2EE_V2_1_X25519 },
 });
 console.log(verdict.line); // VERIFIED / PARTIAL / NOT VERIFIED
@@ -328,7 +330,7 @@ console.log(verdict.line); // VERIFIED / PARTIAL / NOT VERIFIED
 
 It fetches the report with a fresh nonce and verifies the hardware quote
 (via [`@phala/dcap-qvl`](https://www.npmjs.com/package/@phala/dcap-qvl) against
-the Phala PCCS), the binding chain, and the compose measurement. It skips key
+the Phala PCCS), the binding chain, and the compose and boot measurements. It skips key
 custody (check 5) and checks the attested E2EE key for channel binding (check 6).
 Use that key to encrypt requests as shown in the
 [E2EE client guide](e2ee-v2.1-migration.md#client-use-the-typescript-sdk).

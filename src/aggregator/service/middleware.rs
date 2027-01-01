@@ -430,12 +430,6 @@ impl AciService {
         let candidate_route_ids: Vec<String> =
             candidates.iter().map(|c| c.route_id.clone()).collect();
 
-        // Optional x-user-tier passed through to every upstream attempt.
-        let mut upstream_headers: HashMap<String, String> = HashMap::new();
-        if let Some(tier) = req.context.user_tier.as_deref() {
-            upstream_headers.insert("x-user-tier".to_string(), tier.to_string());
-        }
-
         // Highest-priority error across exhausted candidates, returned if
         // no candidate succeeds.
         //
@@ -464,13 +458,26 @@ impl AciService {
         // nothing better follows. See [`RetainedResponse`].
         let mut retained: Option<RetainedResponse> = None;
 
+        // Candidates with a first-pass tier are walked on their own first; the
+        // others wait in `held_back` until that pass is over.
+        let mut first_pass = candidates
+            .iter()
+            .any(|candidate| candidate.first_pass_user_tier.is_some());
+        let (mut current, mut held_back): (Vec<ForwardCandidate>, Vec<ForwardCandidate>) =
+            candidates
+                .into_iter()
+                .partition(|candidate| !first_pass || candidate.first_pass_user_tier.is_some());
+
+        // How many of `failed_attempts` were sent the first-pass tier.
+        let mut first_pass_attempts = 0;
+
         // Capacity-retry pass state (see CAPACITY_RETRY_DELAY_MS). The walk
-        // below runs at most twice; `failed_attempts`, `retained` and
-        // `aggregated_err` deliberately carry across passes so every attempt
-        // stays observable and attempt indices never collide.
+        // below runs once, preceded by the first pass when there is one and
+        // followed by at most one delayed pass; `failed_attempts`, `retained`
+        // and `aggregated_err` deliberately carry across passes so every
+        // attempt stays observable and attempt indices never collide.
         let forward_started = Instant::now();
         let mut capacity_retry_done = false;
-        let mut current: Vec<ForwardCandidate> = candidates;
 
         // Candidate indices (into `current`) whose attempt this pass came back
         // as a capacity signal — the exact set a retry pass replays. Tracked by
@@ -487,7 +494,14 @@ impl AciService {
             let last_index = current.len() - 1;
             for (index, candidate) in current.iter().enumerate() {
                 let route_id = candidate.route_id.clone();
-                let is_last = index == last_index;
+                // Whether another pass follows the first one is decided at its end.
+                let is_last = !first_pass && index == last_index;
+                // Optional x-user-tier passed through to the upstream.
+                let user_tier = if first_pass {
+                    &candidate.first_pass_user_tier
+                } else {
+                    &req.context.user_tier
+                };
                 let attempt_started = Instant::now();
                 // Mirrored into the journal as well as the local list: the
                 // local list reaches the caller only through the forward
@@ -508,7 +522,14 @@ impl AciService {
                 // abandoned anywhere in the attempt — the verification await
                 // included, which can be slow on a verifier-cache miss — is
                 // attributed to it.
-                receipt_journal.set_in_flight(&route_id, failed_attempts.len() as u32);
+                let already_failed = failed_attempts[first_pass_attempts..]
+                    .iter()
+                    .any(|attempt| attempt.route_id == route_id);
+                receipt_journal.set_in_flight(
+                    &route_id,
+                    failed_attempts.len() as u32,
+                    already_failed,
+                );
 
                 let (prepared, source_protocol) = match self
                     .upstream
@@ -517,7 +538,10 @@ impl AciService {
                         body: candidate.body.clone().into(),
                         form: req.form.clone(),
                         content_type: None,
-                        headers: upstream_headers.clone(),
+                        headers: user_tier
+                            .iter()
+                            .map(|tier| ("x-user-tier".to_string(), tier.clone()))
+                            .collect(),
                         path: Some(candidate.endpoint.path().to_string()),
                         target_route_id: Some(route_id.clone()),
                     })
@@ -607,28 +631,35 @@ impl AciService {
                     Err(err) => return Err(err),
                 };
 
-                let admission = match self.admit_upstream(
-                    recorded_event,
-                    &req.aci_session_ids,
-                    &prepared.model_id,
-                    Some(&receipt_journal),
-                ) {
+                let admission = match self
+                    .admit_upstream(
+                        recorded_event,
+                        &req.aci_session_ids,
+                        &prepared,
+                        user_model.as_deref(),
+                        caller_supplied_upstream_event,
+                        Some(&receipt_journal),
+                    )
+                    .await
+                {
                     Ok(admission) => admission,
                     Err(error @ ServiceError::EarlyResponseKeysetExpired) => {
                         return Ok(all_failed(failed_attempts, error));
                     }
-                    Err(err) => {
-                        if matches!(
-                            err,
-                            ServiceError::UpstreamVerification(
-                                UpstreamVerificationError::NoEligibleAttestedSession(_)
-                            )
-                        ) {
-                            upgrade_err(&mut aggregated_err, 0, err);
-                            continue;
-                        }
-                        return Err(err);
+                    Err(
+                        err @ ServiceError::UpstreamVerification(
+                            UpstreamVerificationError::NoEligibleAttestedSession(_),
+                        ),
+                    ) => {
+                        upgrade_err(&mut aggregated_err, 0, err);
+                        continue;
                     }
+                    Err(err @ ServiceError::UpstreamVerification(_)) => {
+                        abandon(&mut failed_attempts, 502, None);
+                        upgrade_err(&mut aggregated_err, 3, err);
+                        continue;
+                    }
+                    Err(err) => return Err(err),
                 };
 
                 let forwarded_body = prepared.request.body.clone();
@@ -746,6 +777,12 @@ impl AciService {
                                 capacity_wait = capacity_wait.max(retry_after(&upstream_headers));
                             }
                             let upstream_request_id = request_id_from_headers(&upstream_headers);
+                            // The candidate refused the first-pass tier, not
+                            // the request, and is asked again: nothing to relay.
+                            if first_pass && is_capacity {
+                                abandon(&mut failed_attempts, attempt_status, upstream_request_id);
+                                continue;
+                            }
                             retained = Some(RetainedResponse::Streaming {
                                 error: StreamingUpstreamError {
                                     upstream_status: status,
@@ -934,6 +971,12 @@ impl AciService {
                         capacity_wait = capacity_wait.max(retry_after(&upstream_response.headers));
                     }
                     let upstream_request_id = request_id_from_headers(&upstream_response.headers);
+                    // The candidate refused the first-pass tier, not the
+                    // request, and is asked again: nothing to relay.
+                    if first_pass && is_capacity {
+                        abandon(&mut failed_attempts, attempt_status, upstream_request_id);
+                        continue;
+                    }
                     retained = Some(RetainedResponse::Buffered {
                         inputs: Box::new(BufferedCommit {
                             response: upstream_response,
@@ -970,11 +1013,29 @@ impl AciService {
                 );
             }
 
-            // Chain exhausted without a 2xx. One delayed second pass over the
-            // candidates that answered 429 — a capacity wall is a second-scale
-            // transient, unlike the hard failures which stay abandoned.
-            if !capacity_indices.is_empty()
-                && capacity_retry_eligible(capacity_retry_done, forward_started)
+            // Pass exhausted without a 2xx. Only its capacity rejections may be
+            // asked again; hard failures stay abandoned.
+            let mut index = 0;
+            current.retain(|_| {
+                index += 1;
+                capacity_indices.contains(&(index - 1))
+            });
+
+            // They refused only the first-pass tier, so go on at once with
+            // `user_tier`: them first, then the candidates held back.
+            if first_pass {
+                first_pass = false;
+                first_pass_attempts = failed_attempts.len();
+                current.append(&mut held_back);
+                if current.is_empty() {
+                    break;
+                }
+                continue;
+            }
+
+            // One delayed further pass: a capacity wall is a second-scale
+            // transient.
+            if !current.is_empty() && capacity_retry_eligible(capacity_retry_done, forward_started)
             {
                 capacity_retry_done = true;
                 if let Some(retained) = retained.as_mut() {
@@ -989,10 +1050,6 @@ impl AciService {
                     Duration::from_millis(CAPACITY_RETRY_DELAY_MS + jitter).max(capacity_wait),
                 )
                 .await;
-                current = capacity_indices
-                    .iter()
-                    .map(|&i| current[i].clone())
-                    .collect();
                 continue;
             }
             break;

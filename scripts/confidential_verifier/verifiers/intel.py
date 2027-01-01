@@ -1,4 +1,3 @@
-import dcap_qvl
 import time
 import json
 import os
@@ -9,6 +8,11 @@ from typing import Any, Dict, Optional
 from ..types import VerificationResult
 from .base import Verifier
 from dotenv import load_dotenv
+
+if __package__ == "scripts.confidential_verifier.verifiers":
+    from ...verifier_dcap import verify_tdx_quote
+else:
+    from verifier_dcap import verify_tdx_quote
 
 load_dotenv()
 
@@ -35,7 +39,7 @@ class IntelTdxVerifier(Verifier):
             raise ValueError("Quote must be hex string, bytes, or dict")
 
         try:
-            result = await dcap_qvl.get_collateral_and_verify(quote_bytes)
+            result = await verify_tdx_quote(quote_bytes)
             res = self._format_result(result)
             if model_id:
                 res.model_id = model_id

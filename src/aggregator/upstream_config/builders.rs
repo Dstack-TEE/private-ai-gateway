@@ -94,7 +94,8 @@ fn build_model_router(
                     .with_cache_salt_field(provider_cache_salt_field(cfg.provider))
                     // NEAR's native JSON contains only text, without duration.
                     .with_force_verbose_json(cfg.provider == UpstreamProvider::NearAi)
-                    .with_is_tee(Some(provider_is_tee(cfg.provider))),
+                    .with_is_tee(Some(provider_is_tee(cfg.provider)))
+                    .with_provider(cfg.provider),
                 )
                 .map_err(|e| UpstreamConfigError::InvalidConfig(e.to_string()))?;
         }

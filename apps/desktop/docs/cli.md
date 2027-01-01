@@ -590,11 +590,14 @@ it asks `Web UI is off. Enable it on <address>:<port>? [y/N]`; `--yes` enables i
 
 Signing in sets a session cookie, so reloading and other tabs of the same
 browser share the session until it ends. As in code-server, sessions do not
-time out. They end when the page signs out (Settings > Connections > Sign
-Out), when the password changes, when the web UI is turned off or its listener
-moves, when settings are reset, when the service restarts, and, for the least
-recently used of 16 open sessions, when another browser signs in. The page then
-returns to the sign-in page. Browsers cannot read or change the password; as
+time out and outlast a restart or upgrade of the service; a page left open
+across an upgrade reloads to match the new version. Sessions end
+when the page signs out (Settings > Connections > Sign Out), when the password
+changes (also in `credentials.toml` while the service is stopped), when the web
+UI is turned off or the running service moves its listener, when settings are
+reset, when the service starts with the web UI off, and, for the least recently
+used of 16 open sessions, when another browser signs in. The page then returns
+to the sign-in page. Browsers cannot read or change the password; as
 with code-server and Jupyter, it is managed outside the browser.
 
 Security model:
@@ -607,8 +610,16 @@ Security model:
   version is verified with Argon2id until replaced.
 - Sessions are server-side. The browser holds only a 256-bit random token in a
   `pap_session_<port>` cookie with `HttpOnly; SameSite=Strict; Path=/` and a
-  400-day `Max-Age`, the longest browsers keep; the service stores only its SHA-256 digest, so page
-  scripts never see it. The cookie cannot be `Secure` because the listener
+  400-day `Max-Age`, the longest browsers keep; page scripts never see it.
+  The service keeps only an HMAC-SHA256 of the password keyed by that token, in
+  memory and in the owner-only `local-state.json`. It neither opens a session
+  nor allows guessing the password without the token, and it stops matching
+  once the password differs.
+- If `local-state.json` is damaged or cannot be written, signing in and out
+  still works but is not saved, and the service logs a warning: a new session
+  then ends with the service, and a session signed out meanwhile can return
+  after a restart. Changing the password ends it for good.
+- The cookie cannot be `Secure` because the listener
   speaks plain HTTP, even on loopback. Cookies are not scoped to a port, so the
   name carries the port: a local web UI and a tunneled one on another port keep
   separate sessions. Signing out, and any response to an ended session,
@@ -658,9 +669,35 @@ The browser UI degrades desktop-only integration:
 | Clipboard and external links | Browser clipboard and allowlisted HTTPS tabs. |
 | Open at login, tray/menu state | Hidden. Protect on launch remains shared with the background service. |
 | OS notifications | Hidden. |
-| Software updates | Settings > About announces a newer release in the saved channel with the exact upgrade steps for the background service's installation; it never installs anything. |
+| Software updates | Settings > About announces a newer release in the saved channel with the exact upgrade steps for the background service's installation. For installs made by the macOS or Linux install script, **Install Update** has the service [run them](#updates-from-the-web-ui). |
 | CLI registration | Hidden. |
 | Account sign-in | RedPill and Phala both use a device code, so the sign-in can be approved from any browser; no callback reaches the service machine. |
+
+### Updates from the Web UI
+
+Where the macOS or Linux install script installed PAP, Settings > About offers
+**Install Update** once the saved channel has a newer release. After a
+confirmation the background service runs its own `pap update`, which verifies
+the release as it does in a terminal. The browser sends no version, address,
+channel or path. Every other installation needs root, another package manager
+or its files unlocked, so its page shows the command only.
+
+The updater outlives the service it replaces: under systemd it runs in the
+transient user unit `private-ai-proxy-update.service`, elsewhere in its own
+session. If systemd cannot create the unit, nothing is installed and the page
+says so.
+
+- One update runs at a time; a second request is refused.
+- If the feed, a download made before the service stops, or the verification
+  fails, the service keeps running and the page shows the reason.
+- If the installation fails after the service stopped, the previous version
+  starts again and the page says that the update was not installed.
+- If neither version answers within ten minutes, the page stops waiting and names
+  the commands to run on the host.
+- After an update, protection resumes and the page reloads into the new version.
+
+The updater's output is in `update.log` in the [logs directory](#logs), which
+holds the latest attempt only.
 
 ### Remote Access
 
@@ -873,7 +910,8 @@ The background service writes its diagnostics to `service.<date>.log` in the
 file per day with the last seven kept, like Ollama's `~/.ollama/logs`. The
 CLI and the desktop app print theirs on stderr. Only this app's own events are
 logged, not its libraries'. The service log also records startup, every
-protection status change and error, and each shutdown step. Logs never contain API keys,
+protection status change and error, and each shutdown step. An update started
+from the web UI writes to `update.log` beside it. Logs never contain API keys,
 tokens or the web UI password. The exported diagnostics report names the
 directory with the home directory shown as `~`.
 
@@ -897,6 +935,10 @@ directory with the home directory shown as `~`.
 | Installation and connection diagnostics | `doctor` |
 | Package upgrades | `update` |
 
+When a system package owns the command, `pap --json cli status` reports
+`systemManaged: true`. Settings → Advanced shows the command directory and
+leaves removal to the package manager.
+
 `models list` shows each model's id, name (with `[Uncensored]` when the
 service marks the model `uncensored`, and `(Deprecated)` or
 `(Deprecating <date>)` once the service sets a deprecation date, a calendar
@@ -919,7 +961,9 @@ transcription models), capabilities, and every price that applies.
 protected share of forwarded requests), then shows each record's id, local
 time, agent (`Local API` for the Local API's own key), model (or path), usage,
 reported cost and result (as the app shows it, such as `Protected`, `Cancelled`
-or `Upstream failed`). Usage is billed images, audio duration, or speech
+or `Upstream failed`). When a client cancels before a response arrives,
+the record has status 0 because no HTTP status was received. Delivery to the
+service is unconfirmed. Usage is billed images, audio duration, or speech
 characters of a media request, then its token count. `usage show <id>` prints
 the receipt dialog: verdict, request, outcome, network, usage, cost, receipt
 ID, notes and verification details. `status` adds a `Media` line to the
@@ -945,7 +989,9 @@ and `speech_characters` columns. Exports refuse existing destination files.
 the record's audit checked, byte for byte as the service returned it, to archive
 or re-verify offline with `pap audit --receipt`. Receipts hold hashes and
 verification metadata, never request or response content. They stay in the
-local usage database, and `usage clear` deletes them with the records. An audit
+local usage database, and `usage clear` deletes them with the records.
+Requests already forwarded when you clear history can finish, but their late
+usage reports and receipts stay out of the cleared history. An audit
 reads at most 64 KiB of a receipt (the spec's test vector is under 1 KiB); a
 larger document fails the audit without being checked or saved, so `--receipt`
 reports that no receipt is saved, as it does before the audit finishes.

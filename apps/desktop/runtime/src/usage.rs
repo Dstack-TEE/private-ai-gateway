@@ -1,12 +1,13 @@
 use std::{
     fs,
-    io::{ErrorKind, Write},
+    io::{self, ErrorKind},
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
 };
 
 use rusqlite::{
-    params, params_from_iter, types::Value as SqlValue, Connection, OptionalExtension, Row,
+    params, params_from_iter, types::Value as SqlValue, Connection, OpenFlags, OptionalExtension,
+    Row,
 };
 use rusqlite_migration::{Migrations, M};
 
@@ -21,6 +22,55 @@ const MAX_PAGE_SIZE: usize = 100;
 
 pub struct UsageStore {
     connection: Mutex<Connection>,
+    reader: Option<Mutex<Connection>>,
+}
+
+pub(crate) struct UsageChange {
+    previous: Option<RequestActivity>,
+    pub current: RequestActivity,
+}
+
+impl UsageChange {
+    /// Keep these contributions in sync with the full SQL summary used on resume.
+    pub fn apply(&self, session: &str, totals: &mut UsageSummary) {
+        if let Some(old) = self
+            .previous
+            .as_ref()
+            .filter(|row| row.session_id == session)
+        {
+            adjust(totals, old, u64::saturating_sub, -1.0);
+        }
+        if self.current.session_id == session {
+            adjust(totals, &self.current, u64::saturating_add, 1.0);
+        }
+    }
+}
+
+fn adjust(total: &mut UsageSummary, row: &RequestActivity, change: fn(u64, u64) -> u64, sign: f64) {
+    total.requests = change(total.requests, 1);
+    total.input_tokens = change(total.input_tokens, row.input_tokens.unwrap_or_default());
+    total.output_tokens = change(total.output_tokens, row.output_tokens.unwrap_or_default());
+    total.cache_read_tokens = change(
+        total.cache_read_tokens,
+        row.cache_read_tokens.unwrap_or_default(),
+    );
+    total.cache_write_tokens = change(
+        total.cache_write_tokens,
+        row.cache_write_tokens.unwrap_or_default(),
+    );
+    total.image_count = change(total.image_count, row.image_count.unwrap_or_default());
+    total.audio_seconds = change(total.audio_seconds, row.audio_seconds.unwrap_or_default());
+    total.speech_characters = change(
+        total.speech_characters,
+        row.speech_characters.unwrap_or_default(),
+    );
+    total.protected = change(
+        total.protected,
+        u64::from(row.verified == Some(true) && (200..300).contains(&row.status)),
+    );
+    total.blocked_locally = change(total.blocked_locally, u64::from(!row.left_device));
+    total.failed_proof = change(total.failed_proof, u64::from(row.verified == Some(false)));
+    total.cost_usd += sign * row.cost_usd.unwrap_or_default();
 }
 
 impl UsageStore {
@@ -55,6 +105,14 @@ impl UsageStore {
             .ok_or("The usage database path has no parent")?;
         private_fs::create_private_dir(parent)
             .map_err(|error| format!("Cannot create the app data directory: {error}"))?;
+        // SQLite NOFOLLOW rejects symlinks in *any* component, including
+        // macOS /var. Resolve the directory only, never the database itself.
+        #[cfg(unix)]
+        let path = parent
+            .join(".")
+            .canonicalize()
+            .map_err(|error| format!("Cannot resolve the app data directory: {error}"))?
+            .join(path.file_name().ok_or("Missing usage database filename")?);
         match fs::symlink_metadata(&path) {
             Ok(meta) if meta.file_type().is_symlink() => {
                 return Err("Refusing to open a symlink as the usage database".to_string());
@@ -66,11 +124,24 @@ impl UsageStore {
             }
             Err(error) => return Err(format!("Cannot inspect the usage database: {error}")),
         }
-        let store = Self::new(
-            Connection::open(&path)
-                .map_err(|error| format!("Cannot open the usage database: {error}"))?,
+        let mut store = Self::new(
+            Connection::open_with_flags(
+                &path,
+                OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+            )
+            .map_err(|error| format!("Cannot open the usage database: {error}"))?,
         )?;
         secure_file(&path)?;
+        // WAL readers can hold a consistent snapshot without blocking the writer.
+        // Fall back to the writer for an in-memory store or unavailable reader.
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        store.reader = match Connection::open_with_flags(&path, flags) {
+            Ok(reader) => Some(Mutex::new(reader)),
+            Err(error) => {
+                tracing::warn!("Using one usage connection: {error}");
+                None
+            }
+        };
         Ok(store)
     }
 
@@ -95,24 +166,33 @@ impl UsageStore {
             .map_err(|error| format!("Cannot upgrade the usage database: {error}"))?;
         Ok(Self {
             connection: Mutex::new(connection),
+            reader: None,
         })
     }
 
-    pub fn upsert(&self, item: &RequestActivity) -> Result<(), String> {
-        if item.path == "/v1/models" {
-            return Ok(());
-        }
-        self.lock()?
-            .execute(
+    /// The persisted row is also the source of truth for the live preview.
+    /// Read its prior contribution by primary key, even after it left the preview.
+    pub(crate) fn record(
+        &self,
+        items: &[(RequestActivity, Option<String>)],
+    ) -> Result<Vec<UsageChange>, String> {
+        let mut connection = self.lock()?;
+        let tx = connection.transaction().map_err(db_error)?;
+        let mut changes = Vec::with_capacity(items.len());
+        {
+            let mut lookup = tx
+                .prepare_cached(&format!("SELECT {COLUMNS} FROM usage_records WHERE id = ?"))
+                .map_err(db_error)?;
+            let mut write = tx.prepare_cached(&format!(
                 "INSERT INTO usage_records (
                    id, session_id, at, agent, model, method, path, status, streamed,
                    receipt_id, verified, detail, locally_constrained, rewritten,
                    left_device, input_tokens, output_tokens, cache_read_tokens,
                    cache_write_tokens, cost_usd, response_interruption, image_count,
-                   audio_seconds, speech_characters, updated_at
+                   audio_seconds, speech_characters, receipt, updated_at
                  ) VALUES (
                    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
-                   ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, unixepoch()
+                   ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, unixepoch()
                  )
                  ON CONFLICT(id) DO UPDATE SET
                    session_id = excluded.session_id,
@@ -138,54 +218,87 @@ impl UsageStore {
                    image_count = coalesce(excluded.image_count, usage_records.image_count),
                    audio_seconds = coalesce(excluded.audio_seconds, usage_records.audio_seconds),
                    speech_characters = coalesce(excluded.speech_characters, usage_records.speech_characters),
-                   updated_at = unixepoch()",
-                params![
-                    item.id,
-                    item.session_id,
-                    item.at,
-                    item.agent,
-                    item.model,
-                    item.method,
-                    item.path,
-                    item.status,
-                    item.streamed,
-                    item.receipt_id,
-                    item.verified,
-                    item.detail,
-                    item.local_policy_applied,
-                    item.rewritten,
-                    item.left_device,
-                    item.input_tokens,
-                    item.output_tokens,
-                    item.cache_read_tokens,
-                    item.cache_write_tokens,
-                    item.cost_usd,
-                    item.response_interruption.map(|cause| cause as u8),
-                    item.image_count,
-                    item.audio_seconds,
-                    item.speech_characters,
-                ],
-            )
-            .map_err(|error| format!("Cannot save usage: {error}"))?;
-        Ok(())
+                   receipt = coalesce(excluded.receipt, usage_records.receipt),
+                   updated_at = unixepoch()
+                 RETURNING {COLUMNS}"
+            )).map_err(db_error)?;
+            for (item, receipt) in items {
+                if item.path == "/v1/models" {
+                    continue;
+                }
+                let previous = lookup
+                    .query_row([&item.id], row_to_activity)
+                    .optional()
+                    .map_err(db_error)?;
+                let current = write
+                    .query_row(
+                        params![
+                            item.id,
+                            item.session_id,
+                            item.at,
+                            item.agent,
+                            item.model,
+                            item.method,
+                            item.path,
+                            item.status,
+                            item.streamed,
+                            item.receipt_id,
+                            item.verified,
+                            item.detail,
+                            item.local_policy_applied,
+                            item.rewritten,
+                            item.left_device,
+                            item.input_tokens,
+                            item.output_tokens,
+                            item.cache_read_tokens,
+                            item.cache_write_tokens,
+                            item.cost_usd,
+                            item.response_interruption.map(|cause| cause as u8),
+                            item.image_count,
+                            item.audio_seconds,
+                            item.speech_characters,
+                            receipt,
+                        ],
+                        row_to_activity,
+                    )
+                    .map_err(|error| format!("Cannot save usage: {error}"))?;
+                changes.push(UsageChange { previous, current });
+            }
+        }
+        tx.commit().map_err(db_error)?;
+        Ok(changes)
+    }
+
+    #[cfg(test)]
+    fn upsert(&self, item: &RequestActivity) -> Result<(), String> {
+        self.record(&[(item.clone(), None)]).map(|_| ())
     }
 
     pub fn page(&self, query: &UsageQuery) -> Result<UsagePage, String> {
-        let (where_sql, bindings) = filters(query, true)?;
-        let (summary_where, summary_bindings) = filters(query, false)?;
+        let (where_sql, mut bindings) = filters(query)?;
+        // Only the item query is paginated. Totals cover the whole filtered range.
+        let filter_count = bindings.len();
+        let cursor_sql = if let Some(cursor) = &query.cursor {
+            let (at, id) = parse_cursor(cursor)?;
+            bindings.push(SqlValue::Integer(to_i64(at)?));
+            bindings.push(SqlValue::Text(id));
+            " AND (at, id) < (?, ?)"
+        } else {
+            ""
+        };
         let limit = query
             .limit
             .unwrap_or(DEFAULT_PAGE_SIZE)
             .clamp(1, MAX_PAGE_SIZE);
-        let connection = self.lock()?;
-        let mut item_bindings = bindings;
-        item_bindings.push(SqlValue::Integer((limit + 1) as i64));
+        let mut reader = self.reader()?;
+        let connection = reader.transaction().map_err(db_error)?;
+        bindings.push(SqlValue::Integer((limit + 1) as i64));
         let mut items = query_all(
             &connection,
             &format!(
-                "SELECT {COLUMNS} FROM usage_records {where_sql} ORDER BY at DESC, id DESC LIMIT ?"
+                "SELECT {COLUMNS} FROM usage_records {where_sql}{cursor_sql} ORDER BY at DESC, id DESC LIMIT ?"
             ),
-            &item_bindings,
+            &bindings,
             row_to_activity,
         )?;
         let has_more = items.len() > limit;
@@ -194,11 +307,13 @@ impl UsageStore {
             .then(|| items.last().map(|item| format!("{}:{}", item.at, item.id)))
             .flatten();
 
-        let summary = summary(&connection, &summary_where, &summary_bindings)?;
-        let series = series(&connection, &summary_where, &summary_bindings)?;
-        let model_series = model_series(&connection, &summary_where, &summary_bindings)?;
+        let filters = &bindings[..filter_count];
+        let summary = summary(&connection, &where_sql, filters)?;
+        let series = series(&connection, &where_sql, filters)?;
+        let model_series = model_series(&connection, &where_sql, filters)?;
         let agents = facet(&connection, "agent")?;
         let models = facet(&connection, "model")?;
+        connection.commit().map_err(db_error)?;
         Ok(UsagePage {
             items,
             next_cursor,
@@ -215,7 +330,7 @@ impl UsageStore {
             session_id: Some(session_id.to_string()),
             ..UsageQuery::default()
         };
-        let (where_sql, bindings) = filters(&query, false)?;
+        let (where_sql, bindings) = filters(&query)?;
         let connection = self.lock()?;
         summary(&connection, &where_sql, &bindings)
     }
@@ -233,18 +348,6 @@ impl UsageStore {
             )
             .optional()
             .map_err(db_error)
-    }
-
-    /// Keeps the receipt document an audit checked, exactly as the service
-    /// returned it, with its record.
-    pub fn save_receipt(&self, record_id: &str, receipt: &str) -> Result<(), String> {
-        self.lock()?
-            .execute(
-                "UPDATE usage_records SET receipt = ?2 WHERE id = ?1",
-                params![record_id, receipt],
-            )
-            .map(|_| ())
-            .map_err(|error| format!("Cannot save the receipt: {error}"))
     }
 
     /// A record's saved receipt document (`Some(None)` when its audit fetched
@@ -266,62 +369,57 @@ impl UsageStore {
         if path.as_os_str().is_empty() {
             return Err("Choose a destination for the CSV export".to_string());
         }
-        let mut all = query.clone();
-        all.cursor = None;
-        let (where_sql, bindings) = filters(&all, false)?;
-        // Render under the database lock, then write the file without it.
-        let mut csv = csv::Writer::from_writer(Vec::new());
-        csv.write_record([
-            "timestamp",
-            "id",
-            "session_id",
-            "agent",
-            "model",
-            "method",
-            "path",
-            "status",
-            "streamed",
-            "left_device",
-            "receipt_id",
-            "verified",
-            "input_tokens",
-            "output_tokens",
-            "cache_read_tokens",
-            "cache_write_tokens",
-            "cost_usd",
-            "detail",
-            "image_count",
-            "audio_seconds",
-            "speech_characters",
-        ])
-        .map_err(csv_error)?;
+        let (where_sql, bindings) = filters(query)?;
         let mut count = 0;
-        {
-            let connection = self.lock()?;
-            let mut statement = connection
-                .prepare(&format!(
-                    "SELECT {COLUMNS} FROM usage_records {where_sql} ORDER BY at DESC, id DESC"
-                ))
-                .map_err(db_error)?;
-            let rows = statement
-                .query_map(params_from_iter(bindings.iter()), row_to_activity)
-                .map_err(db_error)?;
-            for item in rows {
-                csv.write_record(csv_record(&item.map_err(db_error)?))
-                    .map_err(csv_error)?;
-                count += 1;
-            }
-        }
-        let csv = csv.into_inner().map_err(csv_error)?;
-        // The export appears complete or not at all, never over an existing file.
-        private_fs::publish(path, Publish::NoClobber, |file| file.write_all(&csv)).map_err(
-            |error| match error.kind() {
-                ErrorKind::AlreadyExists | ErrorKind::NotFound | ErrorKind::PermissionDenied => {
-                    "Cannot create the usage export. Choose a new writable file path.".to_string()
+        private_fs::publish(path, Publish::NoClobber, |file| {
+            let mut csv = csv::Writer::from_writer(file);
+            csv.write_record([
+                "timestamp",
+                "id",
+                "session_id",
+                "agent",
+                "model",
+                "method",
+                "path",
+                "status",
+                "streamed",
+                "left_device",
+                "receipt_id",
+                "verified",
+                "input_tokens",
+                "output_tokens",
+                "cache_read_tokens",
+                "cache_write_tokens",
+                "cost_usd",
+                "detail",
+                "image_count",
+                "audio_seconds",
+                "speech_characters",
+            ])?;
+
+            {
+                let connection = self.reader().map_err(io::Error::other)?;
+                let mut statement = connection
+                    .prepare(&format!(
+                        "SELECT {COLUMNS} FROM usage_records {where_sql} ORDER BY at DESC, id DESC"
+                    ))
+                    .map_err(io::Error::other)?;
+                let rows = statement
+                    .query_map(params_from_iter(bindings.iter()), row_to_activity)
+                    .map_err(io::Error::other)?;
+                for item in rows {
+                    csv.write_record(csv_record(&item.map_err(io::Error::other)?))?;
+                    count += 1;
                 }
-                _ => "The usage export could not be completed.".to_string(),
-            },
-        )?;
+            }
+            csv.flush()
+        })
+        .map_err(|error| match error.kind() {
+            ErrorKind::AlreadyExists | ErrorKind::NotFound | ErrorKind::PermissionDenied => {
+                "Cannot create the usage export. Choose a new writable file path.".to_string()
+            }
+            _ => "The usage export could not be completed.".to_string(),
+        })?;
         Ok(count)
     }
 
@@ -331,6 +429,14 @@ impl UsageStore {
             .execute("DELETE FROM usage_records", [])
             .map_err(db_error)?;
         Ok(changed as u64)
+    }
+
+    fn reader(&self) -> Result<MutexGuard<'_, Connection>, String> {
+        self.reader
+            .as_ref()
+            .unwrap_or(&self.connection)
+            .lock()
+            .map_err(|_| "The usage database is unavailable".to_string())
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, Connection>, String> {
@@ -421,37 +527,28 @@ const MIGRATIONS_SLICE: &[M<'_>] = &[
 ];
 const MIGRATIONS: Migrations<'_> = Migrations::from_slice(MIGRATIONS_SLICE);
 
-fn filters(query: &UsageQuery, include_cursor: bool) -> Result<(String, Vec<SqlValue>), String> {
-    let mut clauses = vec!["path != '/v1/models'".to_string()];
+fn filters(query: &UsageQuery) -> Result<(String, Vec<SqlValue>), String> {
+    let mut clauses = vec!["path != '/v1/models'"];
     let mut values = Vec::new();
     if let Some(agent) = clean_filter(query.agent.as_deref(), "agent")? {
-        clauses.push("agent = ?".to_string());
+        clauses.push("agent = ?");
         values.push(SqlValue::Text(agent));
     }
     if let Some(model) = clean_filter(query.model.as_deref(), "model")? {
-        clauses.push("model = ?".to_string());
+        clauses.push("model = ?");
         values.push(SqlValue::Text(model));
     }
     if let Some(session_id) = clean_filter(query.session_id.as_deref(), "session")? {
-        clauses.push("session_id = ?".to_string());
+        clauses.push("session_id = ?");
         values.push(SqlValue::Text(session_id));
     }
     if let Some(since) = query.since {
-        clauses.push("at >= ?".to_string());
+        clauses.push("at >= ?");
         values.push(SqlValue::Integer(to_i64(since)?));
     }
     if let Some(until) = query.until {
-        clauses.push("at < ?".to_string());
+        clauses.push("at < ?");
         values.push(SqlValue::Integer(to_i64(until)?));
-    }
-    if include_cursor {
-        if let Some(cursor) = query.cursor.as_deref() {
-            let (at, id) = parse_cursor(cursor)?;
-            clauses.push("(at < ? OR (at = ? AND id < ?))".to_string());
-            values.push(SqlValue::Integer(to_i64(at)?));
-            values.push(SqlValue::Integer(to_i64(at)?));
-            values.push(SqlValue::Text(id));
-        }
     }
     Ok((format!("WHERE {}", clauses.join(" AND ")), values))
 }
@@ -492,9 +589,9 @@ fn summary(
                         coalesce(sum(cost_usd), 0),
                         coalesce(sum(image_count), 0), coalesce(sum(audio_seconds), 0),
                         coalesce(sum(speech_characters), 0),
-                        coalesce(sum(CASE WHEN verified = 1 AND status BETWEEN 200 AND 299 THEN 1 ELSE 0 END), 0),
-                        coalesce(sum(CASE WHEN left_device = 0 THEN 1 ELSE 0 END), 0),
-                        coalesce(sum(CASE WHEN verified = 0 THEN 1 ELSE 0 END), 0)
+                        count(*) FILTER (WHERE verified = 1 AND status BETWEEN 200 AND 299),
+                        count(*) FILTER (WHERE left_device = 0),
+                        count(*) FILTER (WHERE verified = 0)
                  FROM usage_records {where_sql}"
             ),
             params_from_iter(bindings.iter()),
@@ -657,10 +754,6 @@ fn neutralize_formula(value: String) -> String {
     }
 }
 
-fn csv_error<E>(_: E) -> String {
-    "The usage export could not be completed.".to_string()
-}
-
 fn to_i64(value: u64) -> Result<i64, String> {
     i64::try_from(value).map_err(|_| "Usage timestamp is out of range".to_string())
 }
@@ -671,8 +764,12 @@ fn db_error(error: rusqlite::Error) -> String {
 
 #[cfg(unix)]
 fn secure_file(path: &Path) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .and_then(|file| file.set_permissions(fs::Permissions::from_mode(0o600)))
         .map_err(|error| format!("Cannot secure the usage database: {error}"))
 }
 
@@ -789,30 +886,20 @@ mod tests {
         assert_eq!(first.summary.requests, 2);
         assert_eq!(first.summary.input_tokens, 200);
         assert_eq!(first.model_series.len(), 2);
+        let mut requests = 0;
+        let mut tokens = 0;
+        let mut cost = 0.0;
+        for point in &first.model_series {
+            requests += point.requests;
+            tokens += point.tokens;
+            cost += point.cost_usd;
+        }
+        assert_eq!(requests, first.summary.requests);
         assert_eq!(
-            first
-                .model_series
-                .iter()
-                .map(|point| point.requests)
-                .sum::<u64>(),
-            first.summary.requests
-        );
-        assert_eq!(
-            first
-                .model_series
-                .iter()
-                .map(|point| point.tokens)
-                .sum::<u64>(),
+            tokens,
             first.summary.input_tokens + first.summary.output_tokens
         );
-        assert_eq!(
-            first
-                .model_series
-                .iter()
-                .map(|point| point.cost_usd)
-                .sum::<f64>(),
-            first.summary.cost_usd
-        );
+        assert_eq!(cost, first.summary.cost_usd);
         assert!(!first.models.iter().any(|model| model == "catalog-only"));
         let second = store
             .page(&UsageQuery {
@@ -857,29 +944,99 @@ mod tests {
     }
 
     #[test]
+    fn incremental_totals_match_full_summary_across_delayed_and_corrected_results() {
+        let store = UsageStore::memory().unwrap();
+        let mut totals = UsageSummary::default();
+        for phase in 0..4 {
+            let mut batch = Vec::new();
+            for n in 0..80 {
+                let mut row = item(&format!("request-{n}"), n, "codex", "test");
+                row.session_id = if phase == 3 && n % 3 == 0 {
+                    "other"
+                } else {
+                    "active"
+                }
+                .into();
+                row.left_device = n % 5 != 0;
+                row.status = if phase == 2 && n % 2 == 0 { 502 } else { 200 };
+                row.verified = (phase > 0).then_some(n % 7 != 0);
+                row.input_tokens = (phase == 1).then_some(n);
+                row.cache_read_tokens = Some(n * 7);
+                row.cache_write_tokens = Some(n * 8);
+                row.cost_usd = Some(n as f64 / 128.0);
+                row.image_count = Some(n % 5);
+                row.audio_seconds = Some(n * phase);
+                row.speech_characters = Some(n + phase);
+                batch.push((row, None));
+            }
+            for change in store.record(&batch).unwrap() {
+                change.apply("active", &mut totals);
+            }
+            assert_eq!(
+                serde_json::json!(totals),
+                serde_json::json!(store.session_summary("active").unwrap())
+            );
+        }
+    }
+
+    #[test]
     fn opaque_ids_are_valid_cursor_tiebreakers() {
         let store = UsageStore::memory().unwrap();
-        store
-            .upsert(&item("tag:request/agent@example", 10, "hermes", "model-a"))
-            .unwrap();
-        store
-            .upsert(&item("older", 9, "hermes", "model-a"))
-            .unwrap();
-        let first = store
-            .page(&UsageQuery {
-                limit: Some(1),
-                ..UsageQuery::default()
-            })
-            .unwrap();
-        assert_eq!(first.items[0].id, "tag:request/agent@example");
-        let second = store
-            .page(&UsageQuery {
-                cursor: first.next_cursor,
-                limit: Some(1),
-                ..UsageQuery::default()
-            })
-            .unwrap();
-        assert_eq!(second.items[0].id, "older");
+        store.upsert(&item("a", 10, "hermes", "model-a")).unwrap();
+        let page = store.page(&UsageQuery::default()).unwrap();
+        assert_eq!(page.summary.requests, 1);
+
+        // A later ID breaks a timestamp tie. An older row with a higher ID
+        // must still follow both, and the other agent must stay filtered out.
+        for (id, at, agent) in [
+            ("tag:request/agent@example", 10, "hermes"),
+            ("b", 10, "pi"),
+            ("z", 9, "hermes"),
+        ] {
+            store.upsert(&item(id, at, agent, "model-a")).unwrap();
+        }
+        let mut query = UsageQuery {
+            limit: Some(1),
+            agent: Some("hermes".into()),
+            ..UsageQuery::default()
+        };
+        for id in ["tag:request/agent@example", "a", "z"] {
+            let page = store.page(&query).unwrap();
+            assert_eq!(page.items.len(), 1);
+            assert_eq!(page.items[0].id, id);
+            assert_eq!(page.summary.requests, 3);
+            assert_eq!(page.series[0].requests, 3);
+            assert_eq!(page.model_series[0].requests, 3);
+            query.cursor = page.next_cursor;
+        }
+        assert!(query.cursor.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn usage_accepts_a_linked_parent_but_refuses_a_linked_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(dir.path(), &alias).unwrap();
+        let path = alias.join("usage.sqlite3");
+        let store = UsageStore::open(path.clone()).unwrap();
+        assert!(store.reader.is_some());
+        let link = alias.join("linked.sqlite3");
+        std::os::unix::fs::symlink(path, &link).unwrap();
+        assert!(UsageStore::open(link).is_err());
+    }
+
+    #[test]
+    fn a_read_snapshot_does_not_block_recording_or_see_partial_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = UsageStore::open(dir.path().join("usage.sqlite3")).unwrap();
+        let mut reader = store.reader.as_ref().unwrap().lock().unwrap();
+        let snapshot = reader.transaction().unwrap();
+        assert_eq!(summary(&snapshot, "", &[]).unwrap().requests, 0);
+        store.upsert(&item("new", 10, "codex", "model-a")).unwrap();
+        assert_eq!(summary(&snapshot, "", &[]).unwrap().requests, 0);
+        snapshot.commit().unwrap();
+        assert_eq!(summary(&reader, "", &[]).unwrap().requests, 1);
     }
 
     #[test]
@@ -942,7 +1099,9 @@ mod tests {
         let store = UsageStore::open(path.clone()).unwrap();
         assert_eq!(store.get("kept").unwrap().unwrap().session_id, "session-0");
         // Migration 2 added the receipt column.
-        store.save_receipt("kept", "{}").unwrap();
+        store
+            .record(&[(store.get("kept").unwrap().unwrap(), Some("{}".into()))])
+            .unwrap();
         assert_eq!(store.receipt("kept").unwrap(), Some(Some("{}".to_string())));
         let version: i64 = store
             .lock()
@@ -1044,7 +1203,9 @@ mod tests {
         store.upsert(&item("a1", 10, "codex", "model-a")).unwrap();
         assert_eq!(store.receipt("a1").unwrap(), Some(None));
         let document = "{\"api_version\": \"aci/1\",\n  \"served_at\": 1750000000}";
-        store.save_receipt("a1", document).unwrap();
+        store
+            .record(&[(item("a1", 10, "codex", "model-a"), Some(document.into()))])
+            .unwrap();
         // Later events for the record do not clear it.
         store.upsert(&item("a1", 10, "codex", "model-a")).unwrap();
         assert_eq!(
@@ -1054,15 +1215,5 @@ mod tests {
         assert_eq!(store.receipt("missing").unwrap(), None);
         store.clear().unwrap();
         assert_eq!(store.receipt("a1").unwrap(), None);
-    }
-
-    #[test]
-    fn memory_store_supports_the_same_queries() {
-        let store = UsageStore::memory().unwrap();
-        store.upsert(&item("a1", 10, "hermes", "model-a")).unwrap();
-        assert_eq!(
-            store.page(&UsageQuery::default()).unwrap().summary.requests,
-            1
-        );
     }
 }

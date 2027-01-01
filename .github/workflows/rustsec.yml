@@ -33,3 +33,7 @@ jobs:
       - run: cargo install cargo-audit --version 0.23.0 --locked
       - run: cargo audit --file Cargo.lock --deny warnings
         working-directory: ${{ matrix.directory }}
+      - name: Audit the Native Shell host with the desktop advisory policy
+        if: matrix.directory == 'apps/desktop'
+        working-directory: apps/desktop
+        run: cargo audit --file ext/pap-host/Cargo.lock --deny warnings

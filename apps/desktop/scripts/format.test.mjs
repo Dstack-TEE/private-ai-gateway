@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { countOf, currency, formatCalendarDate, formatCompact, formatMoney, formatUsageValue } from "../src/renderer/lib/format.ts";
+import { countOf, currency, formatCalendarDate, formatCompact, formatMoney, formatUsageValue } from "../src/shared/lib/format.ts";
 
 test("a count of one takes the singular, any other count the plural", () => {
   assert.equal(countOf(1, "record", "records"), "1 record");

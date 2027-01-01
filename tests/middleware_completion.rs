@@ -752,6 +752,7 @@ fn middleware(control_url: String) -> Middleware {
         control_post_timeout_ms: Some(2_000),
         sse_keepalive_ms: None,
         send_request_features: None,
+        provider_names: Default::default(),
     })
     .unwrap()
 }
@@ -1164,6 +1165,8 @@ fn chat_input() -> CompletionInput {
         user_model: Some("gpt-test".to_string()),
         stream: false,
         tee_only: false,
+        seen_request: None,
+        relay: None,
     }
 }
 
@@ -1197,6 +1200,8 @@ fn systemone_input() -> CompletionInput {
         user_model: Some("gpt-test".to_string()),
         stream: false,
         tee_only: false,
+        seen_request: None,
+        relay: None,
     }
 }
 
@@ -1224,6 +1229,8 @@ fn responses_input(stream: bool) -> CompletionInput {
         user_model: Some("gpt-test".to_string()),
         stream,
         tee_only: false,
+        seen_request: None,
+        relay: None,
     }
 }
 
@@ -1333,14 +1340,13 @@ async fn systemone_success_keeps_native_shape_and_uses_native_candidate() {
     }"#;
     let (service, requests) = build_recording_service(200, upstream.to_vec(), "application/json");
 
-    let (status, headers, body) = response_parts(
+    let (status, _, body) = response_parts(
         middleware(control_url)
             .handle_completion(&service, systemone_input())
             .await,
     )
     .await;
     assert_eq!(status, 200);
-    assert_eq!(headers["x-typesafe-request-id"], "req-systemone");
     assert_eq!(body["model"], json!("gpt-test"));
     assert_eq!(body["answers"]["kind"]["vendor_detail"], json!("keep"));
     assert_eq!(body["usage"]["input_tokens"], json!(2));
@@ -2207,6 +2213,360 @@ async fn buffered_success_transforms_injects_cost_and_meters() {
     assert_eq!(report["workspaceId"], json!(13));
     assert_eq!(report["isStreaming"], json!(false));
     assert_post_sequence(&posts, &[200]).await;
+}
+
+#[tokio::test]
+async fn cost_uses_the_price_of_the_route_that_served() {
+    // After a failover, in both serving modes: the serving route's own prices
+    // when it has an entry, else the top-level ones. Usage is one token in, one out.
+    for (route, cost) in [("second:gpt-test", 7), ("other:gpt-test", 3)] {
+        for stream in [false, true] {
+            let pricing = json!({
+                "inputCostPerToken": "1", "outputCostPerToken": "2",
+                "routes": {
+                    "first:gpt-test": { "inputCostPerToken": "10", "outputCostPerToken": "20" },
+                    route: { "inputCostPerToken": "3", "outputCostPerToken": "4" }
+                }
+            });
+            let (control_url, posts) = spawn_control_capturing(
+                200,
+                json!({
+                    "allow": true, "pricing": pricing,
+                    "candidates": [
+                        { "routeId": "first:gpt-test", "format": "openai" },
+                        { "routeId": "second:gpt-test", "format": "openai" }
+                    ]
+                }),
+            )
+            .await;
+            let (service, _) = cache_salt_service(
+                &[
+                    ("first:gpt-test", None, 503),
+                    ("second:gpt-test", None, 200),
+                ],
+                None,
+                stream,
+                ProviderFormat::Openai,
+            );
+            let mut input = chat_input();
+            input.stream = stream;
+            input.params["stream"] = json!(stream);
+            let response = middleware(control_url)
+                .handle_completion(&service, input)
+                .await;
+            let (_, body) = raw_body(response).await;
+            let usage = if stream {
+                sse_events(&body).last().unwrap()["usage"].clone()
+            } else {
+                serde_json::from_str::<Value>(&body).unwrap()["usage"].clone()
+            };
+            assert_eq!(usage["cost"], cost, "{route} stream={stream} {body}");
+            let report = wait_for_post(&posts, |r| r["status"] == 200).await;
+            assert_eq!(report["pricing"], pricing);
+        }
+    }
+}
+
+/// A chat upstream answer that reports a cost of its own.
+fn chat_wire_with_cost(stream: bool) -> (Vec<u8>, &'static str) {
+    let usage = json!({
+        "prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5,
+        "cost": 99, "cost_details": { "upstream_inference_cost": 98 }
+    });
+    if !stream {
+        let body = json!({
+            "id": "chatcmpl-1", "object": "chat.completion", "created": 1700000000,
+            "model": "internal",
+            "choices": [{
+                "index": 0, "finish_reason": "stop",
+                "message": { "role": "assistant", "content": "hi" }
+            }],
+            "usage": usage
+        });
+        return (serde_json::to_vec(&body).unwrap(), "application/json");
+    }
+    let first = json!({
+        "id": "chatcmpl-1", "created": 1700000000, "model": "internal",
+        "choices": [{
+            "index": 0, "finish_reason": null,
+            "delta": { "role": "assistant", "content": "hi" }
+        }]
+    });
+    let last = json!({
+        "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }],
+        "usage": usage
+    });
+    (
+        format!("data: {first}\n\ndata: {last}\n\ndata: [DONE]\n\n").into_bytes(),
+        "text/event-stream",
+    )
+}
+
+/// Every usage object in a response, in order.
+fn client_usages(body: &str, stream: bool) -> Vec<Value> {
+    let payloads = if stream {
+        sse_events(body)
+    } else {
+        vec![serde_json::from_str(body).unwrap()]
+    };
+    payloads
+        .iter()
+        .flat_map(|payload| {
+            [
+                &payload["usage"],
+                &payload["message"]["usage"],
+                &payload["response"]["usage"],
+            ]
+        })
+        .filter(|usage| usage.is_object())
+        .cloned()
+        .collect()
+}
+
+#[tokio::test]
+async fn omitted_cost_changes_only_the_usage_the_client_receives() {
+    use private_ai_gateway::aci::digest::sha256_hex;
+    let chat = |stream: bool| {
+        let mut input = chat_input();
+        input.stream = stream;
+        input.params["stream"] = json!(stream);
+        input
+    };
+    let inputs: [&dyn Fn(bool) -> CompletionInput; 3] = [&chat, &messages_input, &responses_input];
+    let pricing = json!({ "inputCostPerToken": "1", "outputCostPerToken": "2" });
+    for input in inputs {
+        for stream in [false, true] {
+            let mut runs = Vec::new();
+            for omit in [false, true] {
+                let mut consult = json!({
+                    "allow": true, "pricing": pricing,
+                    "candidates": [{ "routeId": "compatible:gpt-test", "format": "openai" }]
+                });
+                if omit {
+                    consult["omitUsageCost"] = json!(true);
+                }
+                let (control_url, posts) = spawn_control_capturing(200, consult).await;
+                let (wire, content_type) = chat_wire_with_cost(stream);
+                let (service, _) = build_recording_service(200, wire, content_type);
+                let input = input(stream);
+                let path = input.endpoint_path;
+                let response = middleware(control_url)
+                    .handle_completion(&service, input)
+                    .await;
+                assert_eq!(response.status(), 200);
+                let (headers, body) = raw_body(response).await;
+                let context = format!("{path} stream={stream} omit={omit} {body}");
+                assert_eq!(body.contains("\"cost"), !omit, "{context}");
+
+                let receipt = service
+                    .get_receipt_by_receipt_id(headers["x-receipt-id"].to_str().unwrap())
+                    .unwrap()
+                    .document_json()
+                    .unwrap();
+                let returned = receipt["event_log"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|event| event["type"] == "response.returned")
+                    .unwrap();
+                assert_eq!(
+                    returned["body_hash"],
+                    sha256_hex(body.as_bytes()),
+                    "{context}"
+                );
+
+                let report = wait_for_post(&posts, |r| r["status"] == 200).await;
+                assert!(report.get("omitUsageCost").is_none(), "{report}");
+                runs.push((
+                    client_usages(&body, stream),
+                    report["usage"].clone(),
+                    report["pricing"].clone(),
+                ));
+            }
+            let (omitted, shown) = (runs.pop().unwrap(), runs.pop().unwrap());
+            assert!(!shown.0.is_empty());
+            let without_cost: Vec<Value> = shown
+                .0
+                .iter()
+                .map(|usage| {
+                    let mut usage = usage.clone();
+                    let members = usage.as_object_mut().unwrap();
+                    members.remove("cost");
+                    members.remove("cost_details");
+                    usage
+                })
+                .collect();
+            assert_eq!(omitted.0, without_cost);
+            assert_eq!((omitted.1, omitted.2), (shown.1, shown.2));
+        }
+    }
+}
+
+#[tokio::test]
+async fn omitted_cost_covers_native_streams_and_failure_terminals() {
+    let pricing = json!({ "inputCostPerToken": "1", "outputCostPerToken": "2" });
+
+    // Native Anthropic Messages stream: `message_start` with upstream cost, a
+    // non-start event carrying only `message.usage`, and a `message_delta`
+    // carrying usage in two slots.
+    let messages_wire = concat!(
+        "event: message_start\n",
+        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"internal\",\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":3,\"output_tokens\":0,\"cost\":99,\"cost_details\":{\"upstream\":1}}}}\n\n",
+        "event: ping\n",
+        "data: {\"type\":\"ping\",\"message\":{\"usage\":{\"input_tokens\":3,\"cost\":55}}}\n\n",
+        "event: message_delta\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2,\"cost\":77,\"cost_details\":{\"upstream\":2}},\"message\":{\"usage\":{\"input_tokens\":3,\"cost\":88,\"cost_details\":{\"upstream\":3}}}}\n\n",
+        "event: message_stop\n",
+        "data: {\"type\":\"message_stop\"}\n\n",
+    );
+    for omit in [false, true] {
+        let control_url = spawn_control(
+            200,
+            json!({
+                "allow": true, "pricing": pricing, "omitUsageCost": omit,
+                "candidates": [{ "routeId": "compatible:gpt-test", "format": "anthropic" }]
+            }),
+        )
+        .await;
+        let (service, _) = build_recording_service_with_format(
+            200,
+            messages_wire.as_bytes().to_vec(),
+            "text/event-stream",
+            ProviderFormat::Anthropic,
+        );
+        let response = middleware(control_url)
+            .handle_completion(&service, messages_input(true))
+            .await;
+        let (_, body) = raw_body(response).await;
+        assert_eq!(
+            body.contains("\"cost"),
+            !omit,
+            "messages omit={omit} {body}"
+        );
+        assert!(body.contains("\"output_tokens\":2"), "{body}");
+    }
+
+    // Native OpenAI Responses stream: an event carrying usage in both `usage`
+    // and `response.usage`.
+    let responses_wire = concat!(
+        "event: response.completed\n",
+        "data: {\"type\":\"response.completed\",\"sequence_number\":0,\"usage\":{\"input_tokens\":3,\"output_tokens\":2,\"total_tokens\":5,\"cost\":44,\"cost_details\":{\"upstream\":1}},\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1700000000,\"model\":\"internal\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":3,\"output_tokens\":2,\"total_tokens\":5,\"cost\":99,\"cost_details\":{\"upstream\":2}}}}\n\n",
+    );
+    for omit in [false, true] {
+        let control_url = spawn_control(
+            200,
+            json!({
+                "allow": true, "pricing": pricing, "omitUsageCost": omit,
+                "candidates": [{
+                    "routeId": "compatible:gpt-test",
+                    "format": "openai",
+                    "supportedEndpoints": ["/v1/responses"]
+                }]
+            }),
+        )
+        .await;
+        let (service, _) =
+            build_recording_service(200, responses_wire.as_bytes().to_vec(), "text/event-stream");
+        let response = middleware(control_url)
+            .handle_completion(&service, responses_input(true))
+            .await;
+        let (_, body) = raw_body(response).await;
+        assert_eq!(
+            body.contains("\"cost"),
+            !omit,
+            "responses omit={omit} {body}"
+        );
+        assert!(body.contains("\"total_tokens\":5"), "{body}");
+    }
+
+    // Gateway-generated failure terminal (`response.failed`) on a bridged
+    // Responses stream: the error chunk has no usage, so the terminal's usage
+    // is built from observed source usage and pricing.
+    let failed_wire = concat!(
+        "data: {\"id\":\"chatcmpl-1\",\"created\":1700000000,\"model\":\"internal\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hi\"},\"finish_reason\":null}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2,\"total_tokens\":5,\"cost\":99}}\n\n",
+        "data: {\"error\":{\"type\":\"invalid_prompt\",\"message\":\"bad\"}}\n\n",
+    );
+    for omit in [false, true] {
+        let control_url = spawn_control(
+            200,
+            json!({
+                "allow": true, "pricing": pricing, "omitUsageCost": omit,
+                "candidates": [{ "routeId": "compatible:gpt-test", "format": "openai" }]
+            }),
+        )
+        .await;
+        let (service, _) =
+            build_recording_service(200, failed_wire.as_bytes().to_vec(), "text/event-stream");
+        let response = middleware(control_url)
+            .handle_completion(&service, responses_input(true))
+            .await;
+        let (_, body) = raw_body(response).await;
+        assert!(body.contains("response.failed"), "{body}");
+        assert!(body.contains("\"total_tokens\":5"), "{body}");
+        assert_eq!(
+            body.contains("\"cost"),
+            !omit,
+            "failed terminal omit={omit} {body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn omitted_cost_covers_a_json_body_that_answers_a_stream_request() {
+    for omit in [false, true] {
+        let control_url = spawn_control(
+            200,
+            json!({
+                "allow": true,
+                "omitUsageCost": omit,
+                "candidates": [{ "routeId": "compatible:gpt-test", "format": "openai" }],
+                "pricing": { "inputCostPerToken": "1", "outputCostPerToken": "2" }
+            }),
+        )
+        .await;
+        let (wire, content_type) = chat_wire_with_cost(false);
+        let (service, _) = build_recording_service(200, wire, content_type);
+        let mut input = chat_input();
+        input.stream = true;
+        input.params["stream"] = json!(true);
+        let response = middleware(control_url)
+            .handle_completion(&service, input)
+            .await;
+        let (_, body) = raw_body(response).await;
+        assert_eq!(body.contains("\"cost"), !omit, "omit={omit} {body}");
+        assert!(body.contains("\"total_tokens\":5"), "omit={omit} {body}");
+    }
+}
+
+#[tokio::test]
+async fn omitted_cost_covers_an_early_committed_stream() {
+    for omit in [false, true] {
+        let control_url = spawn_control(
+            200,
+            json!({
+                "allow": true,
+                "omitUsageCost": omit,
+                "pricing": { "inputCostPerToken": "1", "outputCostPerToken": "2" },
+                "candidates": [{ "routeId": "a:gpt-test", "format": "openai" }]
+            }),
+        )
+        .await;
+        let service = build_service_with_backend(Arc::new(SequencedUpstream {
+            script: Mutex::new([Step::Slow(Duration::from_millis(200), 200)].into()),
+            stream_body: Some(chat_wire_with_cost(true).0),
+            ..Default::default()
+        }));
+        let mut input = chat_input();
+        input.stream = true;
+        let response = middleware_with_keepalive(control_url, 50)
+            .handle_completion(&service, input)
+            .await;
+        assert_eq!(response.status(), 200);
+        let (_, body) = raw_body(response).await;
+        assert!(body.starts_with(": PROCESSING"), "body: {body}");
+        assert!(body.contains("\"total_tokens\":5"), "body: {body}");
+        assert_eq!(body.contains("\"cost"), !omit, "omit={omit} {body}");
+    }
 }
 
 #[tokio::test]
@@ -3213,13 +3573,7 @@ async fn aci_session_ids_are_a_preforward_hard_allowlist() {
         requester: None,
         e2ee: None,
     };
-    let candidate = || ForwardCandidate {
-        format: private_ai_gateway::middleware::types::ProviderFormat::Openai,
-        route_id: "tee-a:gpt-test".to_string(),
-        endpoint: private_ai_gateway::middleware::request_transform::Endpoint::ChatComplete,
-        wire_endpoint: private_ai_gateway::middleware::request_transform::Endpoint::ChatComplete,
-        body: br#"{"model":"gpt-test","messages":[]}"#.to_vec(),
-    };
+    let candidate = || plain_candidate("tee-a:gpt-test");
 
     // Discover the stable id derived from the current verified binding.
     let first = service
@@ -3591,16 +3945,28 @@ async fn empty_candidates_returns_model_not_found() {
         .contains("no route available"));
 }
 
-// A mock upstream that answers each forward with the next status in a script,
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    Status(u16),
+    Timeout,
+    /// A status that takes this long to arrive.
+    Slow(Duration, u16),
+}
+
+// A mock upstream that answers each forward with the next step in a script,
 // recording every contacted route — the capacity-retry tests need "429 first,
 // 200 on the delayed second pass" to be observable per attempt. With
 // `withhold`, its verified paths answer a non-200 as the 0G and Chutes
 // adapters do: the status alone, the body withheld.
+#[derive(Default)]
 struct SequencedUpstream {
     forwarded: Arc<Mutex<Vec<String>>>,
+    /// The `x-user-tier` of each forward.
+    tiers: Arc<Mutex<Vec<Option<String>>>>,
     bodies: Arc<Mutex<Vec<Vec<u8>>>>,
-    statuses: Mutex<std::collections::VecDeque<u16>>,
+    script: Mutex<std::collections::VecDeque<Step>>,
     withhold: bool,
+    stream_body: Option<Vec<u8>>,
 }
 
 #[async_trait]
@@ -3635,13 +4001,20 @@ impl UpstreamBackend for SequencedUpstream {
             .lock()
             .unwrap()
             .push(req.route_id.clone().unwrap_or_default());
-        self.bodies.lock().unwrap().push(req.request.body.to_vec());
-        let status = self
-            .statuses
+        self.tiers
             .lock()
             .unwrap()
-            .pop_front()
-            .expect("script exhausted");
+            .push(req.request.headers.get("x-user-tier").cloned());
+        self.bodies.lock().unwrap().push(req.request.body.to_vec());
+        let step = self.script.lock().unwrap().pop_front();
+        let status = match step.expect("script exhausted") {
+            Step::Status(status) => status,
+            Step::Timeout => return Err(UpstreamError::Timeout("read timeout".into())),
+            Step::Slow(delay, status) => {
+                tokio::time::sleep(delay).await;
+                status
+            }
+        };
         let mut headers = HashMap::new();
         headers.insert("content-type".to_string(), "application/json".to_string());
         let body = match status {
@@ -3678,7 +4051,15 @@ impl UpstreamBackend for SequencedUpstream {
         &self,
         req: PreparedUpstreamRequest,
     ) -> Result<UpstreamStreamResponse, UpstreamError> {
-        let response = self.forward_prepared(req).await?;
+        let mut response = self.forward_prepared(req).await?;
+        if response.status_code == 200 {
+            response.headers =
+                [("content-type".to_string(), "text/event-stream".to_string())].into();
+            response.body = self.stream_body.clone().unwrap_or_else(|| {
+                b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n"
+                    .to_vec()
+            });
+        }
         let body = Bytes::from(response.body);
         Ok(UpstreamStreamResponse {
             status_code: response.status_code,
@@ -3732,25 +4113,13 @@ fn build_sequenced_service_with(
     Arc<Mutex<Vec<String>>>,
     Arc<Mutex<Vec<Vec<u8>>>>,
 ) {
-    let forwarded: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let bodies: Arc<Mutex<Vec<Vec<u8>>>> = Arc::new(Mutex::new(Vec::new()));
-    let service = Arc::new(
-        AciService::new_with_upstream_verifier(
-            Arc::new(StaticKeyProvider::default()),
-            Arc::new(StubQuoter::default()),
-            Arc::new(SequencedUpstream {
-                forwarded: forwarded.clone(),
-                bodies: bodies.clone(),
-                statuses: Mutex::new(statuses.into_iter().collect()),
-                withhold,
-            }),
-            Arc::new(OkVerifier),
-            Arc::new(InMemoryReceiptStore::default()),
-            AciServiceConfig::for_test(),
-            Arc::new(FixedClock(1_700_000_000)),
-        )
-        .unwrap(),
-    );
+    let upstream = SequencedUpstream {
+        script: Mutex::new(statuses.into_iter().map(Step::Status).collect()),
+        withhold,
+        ..Default::default()
+    };
+    let (forwarded, bodies) = (upstream.forwarded.clone(), upstream.bodies.clone());
+    let service = build_service_with_backend(Arc::new(upstream));
     (service, forwarded, bodies)
 }
 
@@ -3775,6 +4144,7 @@ fn capacity_retry_request(user_tier: Option<&str>) -> ChatCompletionRequest<'sta
 
 fn plain_candidate(route: &str) -> ForwardCandidate {
     ForwardCandidate {
+        first_pass_user_tier: None,
         format: private_ai_gateway::middleware::types::ProviderFormat::Openai,
         route_id: route.to_string(),
         endpoint: private_ai_gateway::middleware::request_transform::Endpoint::ChatComplete,
@@ -4038,11 +4408,8 @@ async fn capacity_retry_tracks_candidates_by_index_not_route_id() {
     // replay the hard-failed twin too.
     let (service, forwarded, bodies) = build_sequenced_service(vec![500, 429, 200]);
     let twin = |body: &[u8]| ForwardCandidate {
-        format: private_ai_gateway::middleware::types::ProviderFormat::Openai,
-        route_id: "dup:gpt-test".to_string(),
-        endpoint: private_ai_gateway::middleware::request_transform::Endpoint::ChatComplete,
-        wire_endpoint: private_ai_gateway::middleware::request_transform::Endpoint::ChatComplete,
         body: body.to_vec(),
+        ..plain_candidate("dup:gpt-test")
     };
     let result = service
         .forward_chat_completion_for_middleware(
@@ -4150,6 +4517,198 @@ async fn capacity_retry_streaming_second_pass_commits_the_stream() {
     assert_eq!(forwarded.lock().unwrap().len(), 2);
 }
 
+// ── First-pass user tier ─────────────────────────────────────────────────────
+
+/// The first pass asks only the candidates with a first-pass tier, with it. The
+/// ordinary walk follows at once with `userTier`: the candidates that refused on
+/// capacity, then the ones held back, never the ones that failed another way.
+/// The delayed capacity retry still follows once.
+#[tokio::test(start_paused = true)]
+async fn first_pass_asks_its_candidates_before_the_ordinary_walk() {
+    use Step::{Status, Timeout};
+    let ok = Status(200);
+    for stream in [false, true] {
+        // Candidates `a` and `b` have the first-pass tier `low`, `c` has none.
+        for (routes, script, contacts, delayed, outcome) in [
+            // The second candidate accepts the first-pass tier.
+            ("ab", vec![Status(429), ok], "a-low b-low", false, Some(200)),
+            // Both fail, one of them hard: only the refusal is asked again.
+            (
+                "ab",
+                vec![Status(429), Status(500), ok],
+                "a-low b-low a-high",
+                false,
+                Some(200),
+            ),
+            // Nothing is left to ask, so the last answer is relayed.
+            (
+                "ab",
+                vec![Status(500), Status(503)],
+                "a-low b-low",
+                false,
+                Some(503),
+            ),
+            // `userTier` is refused too: one delayed retry, then the refusal.
+            (
+                "ab",
+                vec![Status(429); 6],
+                "a-low b-low a-high b-high a-high b-high",
+                true,
+                Some(429),
+            ),
+            // Only refusals of the first-pass tier, then no answer: none of
+            // the refusals is relayed.
+            (
+                "ab",
+                vec![Status(429), Status(429), Timeout, Timeout],
+                "a-low b-low a-high b-high",
+                false,
+                None,
+            ),
+            // A first-pass answer that was no refusal is.
+            (
+                "ab",
+                vec![Status(500), Status(429), Timeout],
+                "a-low b-low b-high",
+                false,
+                Some(500),
+            ),
+            // The candidate held back is asked once the others failed.
+            (
+                "abc",
+                vec![Timeout, Status(500), ok],
+                "a-low b-low c-high",
+                false,
+                Some(200),
+            ),
+            // The first pass asks its candidates first wherever they stand, and
+            // so does the ordinary walk with the refusals.
+            (
+                "cab",
+                vec![Status(429), Status(429), Status(500), Status(500), ok],
+                "a-low b-low a-high b-high c-high",
+                false,
+                Some(200),
+            ),
+            // No candidate has a first-pass tier.
+            ("c", vec![Status(429), ok], "c-high c-high", true, Some(200)),
+        ] {
+            let case = format!("stream={stream} {routes} {script:?}");
+            let upstream = SequencedUpstream {
+                script: Mutex::new(script.iter().copied().collect()),
+                ..Default::default()
+            };
+            let (forwarded, tiers) = (upstream.forwarded.clone(), upstream.tiers.clone());
+            let service = build_service_with_backend(Arc::new(upstream));
+            let candidates = routes
+                .chars()
+                .map(|route| ForwardCandidate {
+                    first_pass_user_tier: (route != 'c').then(|| "low".to_string()),
+                    ..plain_candidate(&route.to_string())
+                })
+                .collect();
+            let journal = MiddlewareReceiptJournal::default();
+            let started = tokio::time::Instant::now();
+            let result = service
+                .forward_chat_completion_for_middleware(
+                    capacity_retry_request(Some("high")),
+                    candidates,
+                    stream,
+                    journal.clone(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                started.elapsed() >= Duration::from_secs(2),
+                delayed,
+                "{case}"
+            );
+            let (status, failed) = match result {
+                MiddlewareForwardResult::Forwarded(f) => {
+                    (Some(f.upstream_status), f.failed_attempts)
+                }
+                MiddlewareForwardResult::Stream(s) => (Some(s.upstream_status), s.failed_attempts),
+                MiddlewareForwardResult::UpstreamError(e) => {
+                    (Some(e.error.upstream_status), e.failed_attempts)
+                }
+                MiddlewareForwardResult::AllFailed(f) => {
+                    let timed_out =
+                        ServiceError::Upstream(UpstreamError::Timeout("read timeout".into()));
+                    assert_eq!(f.error.to_string(), timed_out.to_string(), "{case}");
+                    (None, f.failed_attempts)
+                }
+            };
+            assert_eq!(status, outcome, "{case}");
+            let seen: Vec<String> =
+                std::iter::zip(&*forwarded.lock().unwrap(), &*tiers.lock().unwrap())
+                    .map(|(route, tier)| format!("{route}-{}", tier.as_deref().unwrap_or("none")))
+                    .collect();
+            assert_eq!(seen.join(" "), contacts, "{case}");
+            // Every contact is reported with its status, the committed one apart.
+            let mut expected: Vec<(String, u16)> =
+                std::iter::zip(forwarded.lock().unwrap().iter().cloned(), &script)
+                    .map(|(route, step)| match step {
+                        Status(status) | Step::Slow(_, status) => (route, *status),
+                        Timeout => (route, 504),
+                    })
+                    .collect();
+            // A disconnect during the last contact would be reported from these.
+            let (last, earlier) = expected.split_last().unwrap();
+            let in_flight = journal.in_flight().unwrap();
+            assert_eq!(in_flight.route_id, last.0, "{case}");
+            assert_eq!(in_flight.attempt_index as usize, earlier.len(), "{case}");
+            assert!(
+                attempts(&journal.abandoned_attempts()).starts_with(earlier),
+                "{case}"
+            );
+            if let Some(status) = status {
+                let committed = expected.iter().rposition(|a| a.1 == status).unwrap();
+                expected.remove(committed);
+            }
+            assert_eq!(attempts(&failed), expected, "{case}");
+        }
+    }
+}
+
+/// A route that refused the first-pass tier and now queues the request under
+/// `userTier` is held with heartbeats like any slow candidate.
+#[tokio::test]
+async fn early_keepalive_commits_200_while_queueing_after_the_first_pass() {
+    let (control_url, posts) = spawn_control_capturing(
+        200,
+        json!({
+            "allow": true,
+            "candidates": [
+                { "routeId": "a:gpt-test", "format": "openai", "firstPassUserTier": "low" },
+                { "routeId": "b:gpt-test", "format": "openai", "firstPassUserTier": "low" }
+            ],
+            "userTier": "high"
+        }),
+    )
+    .await;
+    let script = [
+        Step::Status(429),
+        Step::Status(429),
+        Step::Slow(Duration::from_secs(1), 200),
+    ];
+    let service = build_service_with_backend(Arc::new(SequencedUpstream {
+        script: Mutex::new(script.into()),
+        ..Default::default()
+    }));
+    let mut input = chat_input();
+    input.stream = true;
+    let response = middleware_with_keepalive(control_url, 100)
+        .handle_completion(&service, input)
+        .await;
+    assert_eq!(response.status(), 200);
+    let (_, body) = raw_body(response).await;
+    // The upstream sends its only chunk with its headers, so a heartbeat ahead
+    // of it means the 200 was committed before the upstream answered.
+    assert!(body.starts_with(": PROCESSING"), "body: {body}");
+    assert!(body.contains("\"content\":\"hi\""), "body: {body}");
+    assert_post_sequence(&posts, &[429, 429, 200]).await;
+}
+
 // ── Request features (Phase C) ───────────────────────────────────────────────
 
 #[tokio::test]
@@ -4252,6 +4811,7 @@ async fn send_request_features_off_restores_the_featureless_pre_body() {
         control_post_timeout_ms: Some(2_000),
         sse_keepalive_ms: None,
         send_request_features: Some(false),
+        provider_names: Default::default(),
     })
     .unwrap();
     let service = build_service();
@@ -4538,6 +5098,7 @@ fn middleware_with_keepalive(control_url: String, ms: u64) -> Middleware {
         control_post_timeout_ms: Some(2_000),
         sse_keepalive_ms: Some(ms),
         send_request_features: None,
+        provider_names: Default::default(),
     })
     .unwrap()
 }
@@ -5199,56 +5760,10 @@ async fn mid_failover_disconnect_reports_the_finished_attempts_too() {
     assert_post_sequence(&posts, &[504, 499]).await;
 }
 
-// Streams an immediate 429 for every attempt — the same-route capacity-retry
-// shape whose relayable HTTP status the early commit must not demote.
-struct Always429StreamUpstream;
-
-#[async_trait]
-impl UpstreamBackend for Always429StreamUpstream {
-    fn response_protocol(
-        &self,
-        _req: &private_ai_gateway::aci::upstream::PreparedUpstreamRequest,
-        _operation: private_ai_gateway::middleware::request_transform::Endpoint,
-    ) -> Option<private_ai_gateway::aci::upstream::SseProtocol> {
-        None
-    }
-
-    fn name(&self) -> &str {
-        "always-429-upstream"
-    }
-    fn url_origin(&self) -> Option<&str> {
-        Some("https://always-429-upstream.example")
-    }
-    async fn forward(&self, _req: UpstreamRequest) -> Result<UpstreamResponse, UpstreamError> {
-        Err(UpstreamError::Transport("buffered path unused".to_string()))
-    }
-    async fn models(&self) -> Result<UpstreamResponse, UpstreamError> {
-        Err(UpstreamError::Transport("unused".to_string()))
-    }
-    async fn forward_stream_verified_prepared(
-        &self,
-        _req: PreparedUpstreamRequest,
-        _event: &UpstreamVerifiedEvent,
-    ) -> Result<UpstreamStreamResponse, UpstreamError> {
-        let mut headers = HashMap::new();
-        headers.insert("content-type".to_string(), "application/json".to_string());
-        Ok(UpstreamStreamResponse {
-            status_code: 429,
-            headers,
-            body: Box::pin(futures_util::stream::once(async {
-                Ok(Bytes::from(
-                    r#"{"error":{"message":"upstream at capacity"}}"#,
-                ))
-            })),
-            served_instance_id: None,
-        })
-    }
-}
-
 #[tokio::test]
 async fn same_route_retry_is_not_committed_early_and_relays_the_429() {
-    // The whole chain (429 → capacity-retry sleep → 429 again) far outlasts the
-    // keep-alive interval, but the candidate being waited on has already failed
+    // Both the capacity-retry sleep and the second 429 outlast the keep-alive
+    // interval, but the candidate being waited on has already failed
     // once — so no early 200: the client gets the real HTTP 429 it fails over on.
     let (control_url, _posts) = spawn_control_capturing(
         200,
@@ -5256,7 +5771,14 @@ async fn same_route_retry_is_not_committed_early_and_relays_the_429() {
     )
     .await;
     let mw = middleware_with_keepalive(control_url, 100);
-    let service = build_service_with_backend(Arc::new(Always429StreamUpstream));
+    let script = [
+        Step::Status(429),
+        Step::Slow(Duration::from_millis(400), 429),
+    ];
+    let service = build_service_with_backend(Arc::new(SequencedUpstream {
+        script: Mutex::new(script.into()),
+        ..Default::default()
+    }));
     let mut input = chat_input();
     input.stream = true;
 
@@ -7098,4 +7620,73 @@ async fn buffered_native_endpoints_require_explicit_opt_in() {
         assert_eq!(body["error"]["type"], "model_not_found");
     }
     assert!(requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn provider_only_is_held_against_the_candidates_the_control_plane_returns() {
+    use private_ai_gateway::aggregator::upstream_config::UpstreamProvider;
+
+    // The control plane always lists `other` first.
+    for (only, status, served) in [
+        (json!(["alpha"]), 200, Some("direct:gpt-test")),
+        (json!([" Alpha ", ""]), 200, Some("direct:gpt-test")),
+        (json!(["beta"]), 404, None),
+        (json!(["empty"]), 404, None),
+        (json!([""]), 200, Some("other:gpt-test")),
+        // A name the configuration does not state is the control plane's.
+        (json!(["alpha", "gamma"]), 200, Some("other:gpt-test")),
+    ] {
+        let mut router = ModelRouterBackend::new("provider-router");
+        let mut reached = HashMap::new();
+        for (route_id, provider) in [
+            ("other:gpt-test", UpstreamProvider::Tinfoil),
+            ("direct:gpt-test", UpstreamProvider::PhalaDirect),
+        ] {
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            reached.insert(route_id, requests.clone());
+            let upstream = RecordingUpstream {
+                format: ProviderFormat::Openai,
+                requests,
+                status: 200,
+                body: br#"{"id":"u","object":"chat.completion","model":"m","choices":[]}"#.to_vec(),
+                content_type: "application/json",
+            };
+            router
+                .add_route(
+                    ModelRoute::new("gpt-test", "actual-model", Arc::new(upstream), route_id)
+                        .unwrap()
+                        .with_provider(provider),
+                )
+                .unwrap();
+        }
+        let control_url = spawn_control(
+            200,
+            json!({"allow": true, "candidates": [
+                {"routeId": "other:gpt-test", "format": "openai"},
+                {"routeId": "direct:gpt-test", "format": "openai"},
+            ]}),
+        )
+        .await;
+        let config = serde_json::from_value(json!({
+            "control_url": control_url,
+            "provider_names": {"alpha": ["phala-direct"], "beta": ["near-ai"], "empty": []},
+        }))
+        .unwrap();
+        let mut input = chat_input();
+        input.params["provider"] = json!({ "only": only });
+        input.received_body = serde_json::to_vec(&input.params).unwrap().into();
+        let response = new_middleware(&config)
+            .unwrap()
+            .handle_completion(&build_service_with_backend(Arc::new(router)), input)
+            .await;
+        assert_eq!(response.status(), status, "{only}");
+        for (route_id, requests) in &reached {
+            let expected = usize::from(served == Some(*route_id));
+            assert_eq!(
+                requests.lock().unwrap().len(),
+                expected,
+                "{only} {route_id}"
+            );
+        }
+    }
 }

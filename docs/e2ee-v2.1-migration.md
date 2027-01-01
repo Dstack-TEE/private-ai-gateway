@@ -46,12 +46,13 @@ Everything rests on the gateway key the client encrypts to, so the client must
 take it from an attestation report it verified itself:
 
 - Verify with a fresh nonce, which `verifyService` does.
-- Pin the gateway releases you accept with `acceptedComposeHashes`. Without the
+- Pin the gateway releases you accept with
+  [`acceptedReleases`](../clients/verifier-ts/README.md#pin-a-release). Without a
   pin, any genuine dstack workload passes, including one run by whoever sits
   between the client and the gateway.
 - Bind the channel to the attested v2.1 key with
   `channel: { e2ee: E2EE_V2_1_X25519 }` (ACI §9.1(6)). A client behind a relay
-  cannot observe the gateway's TLS certificate; this binding needs the compose
+  cannot observe the gateway's TLS certificate; this binding needs the release
   pin and holds only for requests sent through `createE2eeFetch`.
 - Fetching the report through your own API is fine once it is pinned: a relay
   can neither forge the quote nor remove the v2.1 key from it.
@@ -72,8 +73,9 @@ import OpenAI from 'openai';
 import { createE2eeFetch, E2EE_V2_1_X25519, verifyService } from '@phala/aci-verifier';
 
 // 1. Verify the gateway against the releases you reviewed, bound to its E2EE key.
+//    `release` is the parsed measurements.json of a reviewed release.
 const transcript = await verifyService('https://gateway.example', {
-  acceptedComposeHashes: ['<reviewed sha256(app_compose)>'],
+  acceptedReleases: [release],
   channel: { e2ee: E2EE_V2_1_X25519 },
 });
 if (!transcript.verdict.verified) throw new Error(transcript.verdict.line);
@@ -195,7 +197,10 @@ Intel TDX, implement [ACI §9.1](../spec/aci.md#91-verify-the-workload-identity)
 5. **Release.** Replay `evidence.event_log` to RTMR3 and compare it with the
    quote's RTMR3. Check that `SHA-256(evidence.app_compose)` equals the
    measured `compose-hash` event, and that this hash is on your list of
-   reviewed releases. The replay follows dstack's `cc-eventlog`; our port is in
+   reviewed releases. Compare the quote's MRTD and RTMR0-2, the measured
+   `os-image-hash` event, and `evidence.vm_config` with the `os` object of the
+   same release's `measurements.json`, and the measured `app-id` and
+   `key-provider` events with its `app.app_id` and `kms.ca_public_key`. The replay follows dstack's `cc-eventlog`; our port is in
    [`clients/verifier-ts/src/dstack-event-log.ts`](../clients/verifier-ts/src/dstack-event-log.ts).
 6. **Key.** Take the `x25519-aes-256-gcm-hkdf-sha256-v2.1` entry from this
    keyset. It is the only key the client encrypts to.
@@ -259,8 +264,8 @@ and `usage`.
 
 ## Roll out
 
-1. Enable the gateway's v2.1 support. With `enable_e2ee` on, the reference
-   gateway already advertises `"2.1"` and lists the v2.1 key.
+1. Run a gateway that supports v2.1. The reference gateway advertises
+   `"2.1"` and lists the v2.1 key.
 2. Make your API forward v2.1 requests and responses as above. Legacy and v2
    requests keep working, so old and new clients can run side by side.
 3. Ship clients that use v2.1.

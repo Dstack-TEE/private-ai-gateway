@@ -10,6 +10,12 @@ supported coding agents without giving those agents the provider credential.
 It ships as a desktop app and the `pap` CLI, which both manage one per-user
 background service. This directory holds all of them and their packaging.
 
+On macOS, closing the main window with the red button or ⌘W keeps Private AI
+Proxy in the menu bar and removes it from the app switcher and Dock. Pinned
+Dock shortcuts stay in place. Choose **Open Private AI Proxy** in the menu
+bar to restore the window and Dock icon. Minimize (⌘M) and Hide (⌘H) keep
+the Dock icon.
+
 For help with Private AI Proxy, email [support@redpill.ai](mailto:support@redpill.ai).
 
 Private AI Proxy and the remote Private AI Gateway are independent projects that
@@ -44,8 +50,10 @@ Working on it:
 
 | Path | Responsibility |
 | --- | --- |
-| `src/renderer` | React UI and native-window content |
-| `src-tauri` | Tauri application, system integration, tray, menus, dialogs, updates |
+| `src/nsh` | Native Shell TSX screens shared by the desktop and browser |
+| `src/shared` | Generated contracts, transports and shared presentation logic |
+| `ext/pap-host` | Native Shell Rust bridge, operating system integration and updates |
+| `src-tauri` | Installer metadata, artwork and platform hooks for the prebuilt NSH executable |
 | [`cli`](cli/README.md) | The `pap` CLI, the only command-line surface (arguments, output, completions), ACI relying-party verifier, local streaming proxy, and the `private-ai-proxy-service` entry point |
 | `core` | Client side shared by the app, CLI and background service: contracts, the management API and its client, the local endpoint, the `config.toml` model, paths |
 | `runtime` | Persistent background service: controller, settings files, the management API server, verifier sessions, usage, account login, web UI |
@@ -174,7 +182,8 @@ Requirements:
 - Node.js 22.22.2 or later in the 22.x series, 24.15.0 or later in the 24.x series, or 26 and newer
 - npm 12.2.3
 - Rust 1.100.1 with rustfmt and clippy
-- Tauri platform dependencies for the host OS
+- [Native Shell 0.10.0](https://nsh.dev/docs/installation), including the web component
+- macOS 14+, Windows 10 1809+, or Linux with GTK 4.14+ and WebKitGTK 6 development packages
 - Xcode 26 or newer when generating the adaptive macOS icon
 
 Install dependencies and run the desktop app:
@@ -198,22 +207,29 @@ cd apps/desktop
 cargo build --package private-ai-proxy --bin private-ai-proxy
 ```
 
-All five Rust packages under `apps/desktop` share this workspace's `Cargo.lock`
-and write build output to `apps/desktop/target` unless `CARGO_TARGET_DIR` is set.
-Tauri, its sidecars, and the standalone CLI therefore resolve one dependency
-graph and reuse one build cache.
+The CLI, service, agent bridge, shared core and installer metadata use the desktop
+workspace lockfile. Cargo writes their build output to `apps/desktop/target`
+unless `CARGO_TARGET_DIR` is set.
 
-The Tauri development server is only the renderer transport used by
-`tauri dev`. The same renderer, built with `npm run build:web`, is the web UI
-the background service serves (see [the CLI guide](docs/cli.md#web-ui)); it talks
-to the real service, never to a mock desktop runtime, and there are no
-screenshot-specific production branches.
+Native Shell loads `src/nsh/App.tsx` on desktop and web. The desktop target links
+`ext/pap-host` as a separate Cargo workspace. The browser uses the existing
+same-origin API and event stream. Run `npm run build:web` before building the service
+to embed the site. See [Web UI](docs/cli.md#web-ui) for sign-in and
+[packaging](packaging/nsh/README.md) for release prerequisites.
+
+## Native Shell components
+
+Screens import shared controls from `src/nsh/ui`. The controls use `nsh/base` for keyboard, focus and accessibility behavior. Reuse the icon registry in `ui/icons.ts` and the bundled publisher and provider marks in `ui/Marks.tsx`. Model IDs use the publisher before the first slash, with a generic icon for unknown publishers. Keep neutral surfaces, borders and inputs on the NSH default palette and define app tokens in `src/nsh/theme.json`. The manifest supplies the same light and dark theme on macOS, Windows, Linux and Web. Adapt layout to the available width and gate features on capabilities. Keep API calls in the screens and their domain helpers.
+
+Run `npm run dev:ui` from `apps/desktop` to open the standalone component preview. The root `Preview.tsx` entry loads the same manifest and theme as the application. Use the appearance selector to compare light and dark modes. CI renders both in Chromium. The examples use local state and work independently of the service. Add examples for new controls and states in `src/nsh/Preview.tsx`.
 
 ## Verification
 
-Run the focused checks from `apps/desktop`:
+Run the focused checks from `apps/desktop`. CI runs `nsh test .` for the Rust host and colocated NSH tests, including delayed update responses and sheet interactions.
 
 ```bash
+nsh check .
+nsh test .
 npm run check
 npm run test:release
 
@@ -228,8 +244,16 @@ committed file is stale.
 
 The Rust suites cover protocol verification, local proxy behavior, lifecycle,
 configuration transactions, recovery, usage, and native command boundaries.
-Renderer correctness is checked by TypeScript and exercised through the real
-Tauri application; there is no in-page mock API or Playwright screenshot suite.
+Run `npm run test:ui` with the Chromium build for the locked Playwright version. The tests package the web app and preview, verify sign-in cancellation, compare both appearance screenshots, and exercise keyboard selection, form controls and dialog dismissal at phone width. The desktop workflow uses the pinned Playwright Noble image to keep fonts and browser versions reproducible. For intentional changes, run `npm run build:web` and `npm run build:ui` first. In the workflow’s Playwright image, mount `apps/desktop` as the working directory and run `node_modules/.bin/playwright test --config tests/ui/playwright.config.mjs --update-snapshots`. Inspect the changes in `tests/ui/screenshots` before committing. The WebKit sign-in check runs against the packaged application under its Content Security Policy.
+
+## Overview And Usage
+
+Overview shows up to three installed agents. Choose **View all** to manage
+the full list. Returning through the Usage tab restores the selected filters
+and chart metric. **View all** in Recent usage opens the unfiltered view.
+The last matching first page stays visible during refresh.
+When the history has changed, the chart reserves its space while loading
+fresh data. Signing out clears these in-memory selections and results.
 
 ## Profiles And Credentials
 
@@ -242,6 +266,10 @@ credential.
 
 ## Model Catalog
 
+Open a model to see its full name, ID and prices. The catalog keeps the main
+prices visible as the window narrows and moves cache prices and context
+length into the model details.
+
 The verified live catalog (`GET /v1/models` through the ACI verifier) supplies
 the app's model list. Every listed model is offered on the Chat Completions,
 Messages and Responses surfaces unless its `output_modalities` excludes text;
@@ -250,8 +278,8 @@ image and transcription surfaces require an explicit `image` or
 OpenRouter's `endpoints` and LiteLLM's `supported_endpoints` do, is offered on
 exactly those paths instead (`/v1/chat/completions` also covers Messages and
 Responses); this decides the routes, the Local API examples and the agents'
-pickers. Models are listed newest first (the entry's
-`created` time), then by id, wherever the catalog is shown: `GET /v1/models`,
+pickers. Models the service recommends (the entry's `priority`, lowest first)
+lead the list. The rest follow newest first (`created`), then by id, wherever the catalog is shown: `GET /v1/models`,
 the app, and connected agents' pickers.
 
 After verification the app also reads the gateway's `/v1/embeddings/models`
@@ -289,12 +317,10 @@ only at startup, such as Codex's app server, needs a restart to see them
 
 Product identity is committed where each consumer reads it:
 
-- `src-tauri/tauri.conf.json` is the source of the product name (also the main
-  window title), identifier, deep-link scheme, publisher, bundle metadata,
-  installer images and the DMG layout. The Linux packages
-  (`scripts/package-linux.mjs`) and the renderer (`src/renderer/brand/brand.ts`
-  imports `productName`) read it directly. `core/src/brand.rs` repeats the
-  product name, identifier and publisher for Rust, and its unit test fails when
+- `nsh.json` names the app, window title, identifier and URL scheme. Keep
+  `src-tauri/tauri.conf.json` in sync for the installer metadata, publisher,
+  artwork and DMG layout. `core/src/brand.rs` defines the product name,
+  identifier and publisher for Rust, and its unit test fails when
   they differ from the config. The identifier names the data directory and
   credential namespace, so a mismatch would split user data.
 - `core/src/brand.rs` also holds the byline and the support link, and derives
@@ -307,11 +333,11 @@ Product identity is committed where each consumer reads it:
   maintainer address.
 - Images: `src-tauri/icons/` (from `tauri icon`, plus the Icon Composer project
   `AppIcon.icon` that `npm run build` compiles on macOS), the tray icons
-  `assets/tray/{protected,unprotected}{,-dark,-linux}.png` (the black ones are
-  the macOS menu bar template; the Linux ones are the `-dark` mark on a black
-  disc, since Linux panels do not report their color, with the unprotected
-  mark lightened to #8A8A8A for 3:1 contrast on dark panels),
-  `src/renderer/brand/app-icon-{light,dark}.png`,
+  `assets/tray/{protected,unprotected}.svg` (NSH tints these templates to match
+  the macOS menu bar or Windows taskbar text), Linux panel icons
+  `assets/tray/{protected,unprotected}-linux.png` (a white or #8A8A8A mark
+  on a black disc for contrast on light and dark panels),
+  `src/nsh/assets/app-icon-{light,dark}.png`,
   and the installer images
   `src-tauri/installer/brand-header.bmp` (150×57), `brand-sidebar.bmp`
   (164×314, the NSIS sizes) and `brand-dmg-background.png` (660×440, matching
@@ -325,9 +351,8 @@ that `bundle.icon` lists:
 npm exec tauri icon brand/dstack/icon/app-icon.png -- -o /tmp/icons
 ```
 
-A second brand replaces exactly these values and images. It can do this in a
-`tauri build --config` overlay for the Tauri values, its own `brand.rs` and
-`brand.ts`, and its support contact. Its identifier gives it a separate data and credential
+A second brand updates the manifest, installer config, `brand.rs`, app assets
+and support contact together. Its identifier gives it a separate data and credential
 namespace. The default identifier `org.dstack.private-ai-proxy` also differs
 from earlier beta builds.
 
@@ -343,7 +368,7 @@ and how each installation updates.
 ## Design Rules
 
 - Keep policy, persistence, verification, and lifecycle in Rust.
-- Keep renderer components presentation-only and use Tauri for OS integration.
+- Keep renderer components presentation-only and use NSH and `ext/pap-host` for OS integration.
 - Prefer one implementation and one source of truth over compatibility layers.
 - Treat profiles, credentials, agent configuration, and update installation as
   explicit transactions with recoverable failure states.

@@ -1,0 +1,56 @@
+name: Desktop TestFlight
+
+on:
+  workflow_dispatch:
+    inputs:
+      main_sha:
+        description: Full reviewed main commit to upload for internal Mac testing
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-testflight
+  cancel-in-progress: false
+
+jobs:
+  candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      build_number: ${{ steps.resolve.outputs.build_number }}
+    steps:
+      - name: Reserve a build number between desktop releases
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAIN_SHA: ${{ inputs.main_sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != refs/heads/main || "$MAIN_SHA" != "$GITHUB_SHA" ]]; then
+            echo 'TestFlight requires the reviewed main SHA.' >&2
+            exit 1
+          fi
+          # Stable builds use 100 + the release run number. A dotted suffix
+          # keeps candidates below the next tag, even across repeated builds.
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/desktop-release.yml/runs?per_page=1" |
+            jq -er --arg run "$GITHUB_RUN_NUMBER" '
+              .workflow_runs[0]
+              | select(.event == "push" and .conclusion == "success")
+              | select(.head_branch | test("^desktop-v[0-9]+[.][0-9]+[.][0-9]+-beta[.][0-9]+$"))
+              | "tag=\(.head_branch)", "build_number=\(100 + .run_number).\($run)"
+            ' >> "$GITHUB_OUTPUT"
+
+  upload:
+    needs: candidate
+    uses: ./.github/workflows/desktop-mac-app-store.yml
+    with:
+      testflight_tag: ${{ needs.candidate.outputs.tag }}
+      build_number: ${{ needs.candidate.outputs.build_number }}
+    secrets: inherit

@@ -18,6 +18,7 @@ use crate::client::{
     VERIFICATION_TIMEOUT,
 };
 use crate::transcript::Transcript;
+use crate::{print_json, safe, write_stdout};
 
 /// Why a verification could not run or did not pass: the service could not
 /// be reached or is not an ACI service (authored for the user), its verdict
@@ -61,6 +62,32 @@ pub struct ServiceVerification {
     /// keys the report declares its clients pin (§4.2), which id-6 required
     /// the observed key to be among. Empty unless id-6 passed.
     pub tls_pins: Vec<String>,
+}
+
+impl ServiceVerification {
+    /// Pin the verified service before either command makes its next request.
+    /// On success, leave JSON output to the command itself.
+    pub(crate) fn report_and_pin(&self, json: bool, action: &str) -> Result<(), String> {
+        if !json {
+            write_stdout(
+                format!(
+                    "== service verification: {} ==\n{}\n",
+                    safe(&self.base_url),
+                    self.transcript.render_human()
+                )
+                .as_bytes(),
+            )?;
+        }
+        if !self.transcript.verified() {
+            if json {
+                print_json(&self.transcript.to_json())?;
+            }
+            return Err(format!(
+                "service verification failed; not {action} (fail closed)"
+            ));
+        }
+        self.client.pin(&self.host, &self.tls_pins)
+    }
 }
 
 pub async fn verify_service(

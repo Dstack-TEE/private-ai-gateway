@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { AuthoredError, errorMessage } from "../src/renderer/lib/error-message.ts";
+import { AuthoredError, errorMessage } from "../src/shared/lib/error-message.ts";
 
 const fallback = "The operation could not complete. Try again. If it keeps happening, export diagnostics from Settings and report the problem.";
 
@@ -17,7 +17,7 @@ test("any other failure shows the fallback, never raw text or nothing", () => {
 });
 
 test("an unreadable state gives an authored reason, or the backend's own, never the fallback's advice twice", async () => {
-  const { unavailableState } = await import("../src/renderer/lib/protection.ts");
+  const { unavailableState } = await import("../src/shared/lib/protection.ts");
   assert.equal(unavailableState(new AuthoredError("The service is restarting.")).error, "The service is restarting.");
   assert.equal(unavailableState(new TypeError("Failed to fetch")).error, "The background service is unavailable.");
 });

@@ -150,7 +150,8 @@ resolves to the latest Node 24 release. All rows check the CLI version, that
 the enabled login service starts the upgraded backend, and that a saved
 Private AI Proxy preference survives. Live runs connect OpenCode and make a
 request before the upgrade, then check the connection and make a request after
-relogin.
+relogin. Where the upgrade itself restarts the backend, they also make one
+before anything else restarts it.
 The installed CLI supplies the RedPill preset during profile setup, so the
 upgrade exercises the previous release's saved profile.
 Keyless runs compare the user's OpenCode configuration. Afterward the
@@ -196,9 +197,9 @@ every macOS and Windows row.
 
 | Row | Package source |
 | --- | --- |
-| `macos-arm64-dmg`, `macos-x64-dmg` | Same-run or tagged release DMG, copied to `/Applications` |
+| `macos-arm64-dmg` | Same-run or tagged release DMG, copied to `/Applications` |
 | `windows-x64-nsis`, `windows-arm64-nsis` | Previous stable, then the same-run or tagged installer in silent `/UPDATE` mode |
-| `macos-arm64-homebrew`, `macos-x64-homebrew` | Official Homebrew formula |
+| `macos-arm64-homebrew` | Official Homebrew formula |
 | `windows-x64-script`, `windows-arm64-script` | Previous stable, then the checkout's PowerShell installer and same-run CLI archive. The published row uses the official hosted installer |
 
 With a `tag` input, the DMG and NSIS rows verify the tagged release's
@@ -223,9 +224,8 @@ silently and use `/P` to upgrade with a newer setup bundle containing the same
 candidate binaries. Both paths must replace a running backend and preserve its
 session on live runs. A reinstall
 over a stopped backend must leave it idle. The DMG rows cover installation only. The
-macOS in-app upgrade uses a separate app bundle archive, and the product
-exposes Tauri's updater check, download and signature verification through
-the desktop UI.
+macOS in-app upgrade uses a separate app bundle archive. The native host
+checks for updates, downloads the archive and verifies its signature.
 
 The macOS rows inspect the backend's LaunchAgent and replay a login with
 `launchctl bootout` and `bootstrap`. The Windows desktop rows replay the

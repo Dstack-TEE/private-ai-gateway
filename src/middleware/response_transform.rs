@@ -959,6 +959,20 @@ fn retain_allowed(object: &mut serde_json::Map<String, Value>, allowed: &[&str])
     object.len() != before
 }
 
+/// Remove the cost members from every usage of a client payload, whoever
+/// wrote them. Returns whether anything was removed.
+pub(crate) fn omit_usage_cost(body: &mut Value) -> bool {
+    let mut removed = false;
+    for usage in ["/usage", "/message/usage", "/response/usage"] {
+        if let Some(usage) = body.pointer_mut(usage).and_then(Value::as_object_mut) {
+            let before = usage.len();
+            usage.retain(|key, _| key != "cost" && key != "cost_details");
+            removed |= usage.len() != before;
+        }
+    }
+    removed
+}
+
 pub(crate) fn filter_usage(usage: Option<&mut Value>, protocol: SseProtocol) -> bool {
     let allowed = match protocol {
         SseProtocol::OpenaiChat => CHAT_USAGE,

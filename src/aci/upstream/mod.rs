@@ -26,6 +26,7 @@ use bytes::Bytes;
 use futures_util::{stream, Stream};
 
 use crate::aci::receipt::UpstreamVerifiedEvent;
+use crate::aggregator::upstream_config::UpstreamProvider;
 use crate::endpoint::Endpoint;
 pub use crate::sse_protocol::SseProtocol;
 
@@ -209,6 +210,12 @@ pub trait UpstreamBackend: Send + Sync {
             route_id: None,
             is_tee: None,
         })
+    }
+
+    /// The configured provider of the upstream `route_id` selects. `None` means
+    /// unknown. Wrappers must delegate.
+    fn route_provider(&self, _route_id: &str) -> Option<UpstreamProvider> {
+        None
     }
 
     /// Response wire protocol for the selected operation on this prepared

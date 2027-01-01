@@ -33,17 +33,19 @@ with another type. Evidence with a missing or null tag must pass the same TDX
 checks. For each eligible instance with evidence and an E2EE public key, the
 adapter runs these checks.
 
-1. Computes `expected = SHA256(nonce || e2e_pubkey)` over the provider's exact string concatenation.
-2. Reads `report_data` from the TDX quote at byte offset `48 + 520` and requires its first 32 bytes to equal `expected`. The upper 32 bytes hold a hash of the attestation proxy certificate's public key, which step 7 checks. [Chutes quote verification source](https://github.com/chutesai/chutes-api/blob/3b5609f4/api/server/util.py#L1235-L1265)
-3. Rejects the TDX debug attribute.
-4. Fetches DCAP collateral and verifies the quote with `dcap_qvl`.
-5. Requires the verified MRTD and RTMR0-3 to match one of the fetched measurement profiles.
+1. Rejects the TDX debug attribute.
+2. Fetches DCAP collateral and verifies the quote with `dcap_qvl`.
+3. Requires the verified MRTD and RTMR0-3 to match one of the fetched measurement profiles.
+4. Computes `n = SHA256(nonce || e2e_pubkey)` over the provider's exact string concatenation, and takes the VM image version from the matched profile, never from the unsigned evidence JSON. A profile without a valid version is rejected.
+   - Before 1.6.0, the evidence must carry no `workload`, and `expected` is `n`.
+   - From 1.6.0, the evidence must carry a `workload` whose `chute_id` is the requested chute and whose `config_id` is the one `/e2e/instances` lists for the instance. `expected` is `SHA256(n || image_digest || SHA256(chute_id) || SHA256(config_id) || SHA256(gpu_evidence_raw) || SHA256(nvswitch_evidence_raw))` over raw bytes. [Chutes report_data layout](https://github.com/chutesai/sek8s/blob/9cc25b07742307204c7a0e2c44bc231c32299272/docs/tee-verification.md#key-concepts)
+5. Reads `report_data` from the TDX quote at byte offset `48 + 520` and requires its first 32 bytes to equal `expected`. The upper 32 bytes hold a hash of the attestation proxy certificate's public key, which step 7 checks. [Chutes quote verification source](https://github.com/chutesai/chutes-api/blob/3b5609f4/api/server/util.py#L1235-L1265)
 6. Records the TCB status returned by the quote verifier.
-7. Reads the GPU evidence from the signed body. The chute pod assembles the instance's evidence response, and Chutes' attestation proxy in the VM relays it as `attested_body`, signed with an RSA key created in the VM at boot. The adapter verifies the RSA-PKCS1v15-SHA256 `signature` with the `certificate`, and requires SHA-256 of the certificate's public key (DER SPKI) to equal bytes 32-63 of `report_data`. The body's quote (`quote`, or `tdx_quote` from older sek8s releases) must equal the verified quote, and its `nonce` must equal the request nonce. The GPU evidence is the body's `nvtrust_evidence`. The unsigned top-level `gpu_evidence` is never sent to NVIDIA. [Proxy signing source](https://github.com/chutesai/sek8s/blob/3a74f23/src/attestation-proxy/attestation_proxy/signing.py#L69-L76)
-8. Posts the signed GPU evidence to NVIDIA NRAS with `expected` as the nonce. It verifies the platform JWT's ES384 signature against NVIDIA's published JWKS and checks the issuer, platform subject, and expiry. It records a positive supplemental result only when the signed `x-nvidia-overall-att-result` is true and `eat_nonce` equals `expected`. [NVIDIA NRAS JWKS](https://docs.api.nvidia.com/attestation/reference/nras-jwks-api)
+7. Reads the GPU evidence from the signed body. The chute pod assembles the instance's evidence response, and Chutes' attestation proxy in the VM relays it as `attested_body`, signed with an RSA key created in the VM at boot. The adapter verifies the RSA-PKCS1v15-SHA256 `signature` with the `certificate`, and requires SHA-256 of the certificate's public key (DER SPKI) to equal bytes 32-63 of `report_data`. The body's quote (`quote`, or `tdx_quote` from older sek8s releases) must equal the verified quote, and its `nonce` must equal the request nonce. The GPU evidence is the body's `gpu_evidence`, named `nvtrust_evidence` before VM image 1.6.0. The unsigned top-level `gpu_evidence` is never sent to NVIDIA. [Proxy signing source](https://github.com/chutesai/sek8s/blob/3a74f23/src/attestation-proxy/attestation_proxy/signing.py#L69-L76)
+8. Posts the signed GPU evidence to NVIDIA NRAS with `n` as the nonce, in both `report_data` layouts. It verifies the platform JWT's ES384 signature against NVIDIA's published JWKS and checks the issuer, platform subject, and expiry. It records a positive supplemental result only when the signed `x-nvidia-overall-att-result` is true and `eat_nonce` equals `n`. [NVIDIA NRAS JWKS](https://docs.api.nvidia.com/attestation/reference/nras-jwks-api)
 9. When NRAS passes, reads each GPU's mode from its SPDM measurement report, the bytes NRAS just verified. Following NVIDIA's verifier, opaque-data field 36 holds it: `0` single-GPU (`spt`), `1` multi-GPU (`mpt`), `2` Protected PCIe (`ppcie`). [NVIDIA opaque-data parser](https://github.com/NVIDIA/nvtrust/blob/78e7aa5/guest_tools/gpu_verifiers/local_gpu_verifier/src/verifier/attestation/spdm_msrt_resp_msg.py#L258-L377)
 
-An instance produces a binding only if steps 1 through 5 succeed. At least one instance binding is required for the provider result to be `verified`. A wrong nonce or a substituted E2EE key fails step 2 with `Chutes E2EE key binding does not match report_data`, and a tampered quote fails DCAP signature verification.
+An instance produces a binding only if steps 1 through 5 succeed. At least one instance binding is required for the provider result to be `verified`. A wrong nonce, a substituted E2EE key, or a changed workload or raw evidence string fails step 5 with `Chutes E2EE key binding does not match report_data`, and a tampered quote fails DCAP signature verification.
 
 Steps 7 to 9 are supplemental: a failure leaves the GPU facts unverified and keeps the binding. Each instance records them in `provider_claims.instance_gpu`, next to `gpu_evidence_present`, `gpu_evidence_nonce_matched` and `gpu_arch`:
 
@@ -106,12 +108,16 @@ Chutes never asserts `no_unattested_accelerators`, on any hardware:
 
 The claim could be asserted if measured code in the VM bound the GPU evidence to the quote, for example a digest of it in `report_data`, or attested every GPU in a measured boot gate as Tinfoil and dstack do, and the measured VM configuration turned PCI hotplug off.
 
-8×H200 is refuted. When the signed, NRAS-verified GPUs report Protected PCIe mode, NVLink traffic between them is not encrypted and passes through NVSwitches, which Chutes passes into the VM without NVSwitch evidence. 8×B200 and 8×B300 (multi-GPU mode) and 8×RTX PRO 6000 (single-GPU mode) stay unknown. [NVIDIA confidential computing release notes](https://docs.nvidia.com/confidential-computing/release-notes/r595-trd1.md), [sek8s GPU profiles](https://github.com/chutesai/sek8s/blob/3a74f23/src/chutes-cvm/chutes_cvm/guest/gpu/profiles.py#L274-L316)
+These points describe VM images before 1.6.0. From 1.6.0 the quote binds the pod's image digest and the GPU evidence, but the adapter's accelerator claim does not rely on that yet: no review has covered the new image's evidence collection, GPU gate, or hotplug setting.
+
+8×H200 is refuted. When the signed, NRAS-verified GPUs report Protected PCIe mode, NVLink traffic between them is not encrypted and passes through NVSwitches, whose evidence the adapter does not check. 8×B200 and 8×B300 (multi-GPU mode) and 8×RTX PRO 6000 (single-GPU mode) stay unknown. [NVIDIA confidential computing release notes](https://docs.nvidia.com/confidential-computing/release-notes/r595-trd1.md), [sek8s GPU profiles](https://github.com/chutesai/sek8s/blob/3a74f23/src/chutes-cvm/chutes_cvm/guest/gpu/profiles.py#L274-L316)
 
 ## Limitations
 
 - Middleware injects a per-user, provider-separated `cache_salt` into text-generation bodies before receipt hashing and Chutes encryption. Caller salt strings only subdivide the user's partition. Passthrough to vLLM is an observed provider behavior, not an attestation-backed cache-isolation guarantee. See the [live isolation observation](../../prefix-cache-isolation.md#observed-enforcement) and [disposable-CVM runbook](../../cache-salt-cvm-test.md). Hermetic coverage: `cargo test --test middleware_completion cache_salt`.
 - The adapter uses Chutes' public measurement feed as its allowlist. It falls back to the deprecated feed on HTTP 404, 405, 410, or 501. Both feeds returned the same measurement tuples in [round 2](review.md#round-2-2026-11-23-pst). The public Chutes API source omits release-candidate profiles from the legacy feed, including those for debug builds. [Chutes measurement source](https://github.com/chutesai/chutes-api/blob/3b5609f4/api/server/router.py#L485-L522), [sek8s measurement guide](https://github.com/chutesai/sek8s/blob/v1.5.0/docs/reproducing-measurements.md)
+- The workload's image digest is bound to the quote but not compared with the digests Chutes publishes at `/chutes/image_digests`, so a session does not show that an instance runs the published image. The digest stays in the recorded evidence.
+- From VM image 1.6.0, the quote also binds the NVSwitch evidence. The adapter checks that binding but does not verify the evidence with NVIDIA, and it leaves `gpu_evidence_machine_bound` false on every version.
 - GPU evidence is supplemental. When signed GPU evidence is available after the CPU
   and E2EE-key checks, the adapter fetches the JWKS once with a five-second
   limit and shares it across the instance checks. The whole GPU step gets up
@@ -124,7 +130,7 @@ The claim could be asserted if measured code in the VM bound the GPU evidence to
 
 ## Reproduce
 
-Run the hermetic checks with `uv run --locked python tests/provider_verifier/session_material_soundness.py`.
+Run the hermetic checks with `uv run --locked python tests/provider_verifier/session_material_soundness.py` and `uv run --locked python -m unittest scripts.live_e2e.tests.test_chutes_verifier`.
 
 Set `PROVIDER_API_KEY` to your Chutes API key, then run this command in Bash
 from the repository root.

@@ -100,7 +100,7 @@ impl CallError {
 }
 
 /// Serialized as the API error `{"code", "message"}`, so every transport
-/// (the HTTP API, Tauri commands, `--json`) reports failures in one shape.
+/// (the HTTP API, native commands, `--json`) reports failures in one shape.
 impl Serialize for CallError {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         self.clone().into_api().serialize(serializer)
@@ -592,7 +592,8 @@ impl Client {
         self.call_to(request, Some(instance_id))
     }
 
-    fn call_to<C: Call>(
+    /// Keep preview and apply pinned to the backend checked by the CLI when available.
+    pub fn call_to<C: Call>(
         &self,
         request: C,
         instance_id: Option<&str>,

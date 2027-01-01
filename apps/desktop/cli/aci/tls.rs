@@ -21,11 +21,16 @@ pub fn observing_spki_client(
     connect_timeout_seconds: u64,
     read_timeout_seconds: u64,
 ) -> Result<reqwest::Client, String> {
-    crate::install_crypto_provider();
-    let inner = rustls::client::WebPkiServerVerifier::builder(webpki_root_store())
-        .build()
-        .map_err(|e| format!("failed to build TLS verifier: {e}"))?;
-    let tls = rustls::ClientConfig::builder()
+    let provider = crypto_provider()?;
+    let inner = rustls::client::WebPkiServerVerifier::builder_with_provider(
+        webpki_root_store(),
+        provider.clone(),
+    )
+    .build()
+    .map_err(|e| format!("failed to build TLS verifier: {e}"))?;
+    let tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("failed to configure TLS versions: {e}"))?
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(ObservingSpkiVerifier {
             inner,
@@ -49,8 +54,10 @@ pub fn webpki_client(
     connect_timeout: Duration,
     timeout: Duration,
 ) -> Result<reqwest::Client, String> {
-    crate::install_crypto_provider();
-    let tls = rustls::ClientConfig::builder()
+    let provider = crypto_provider()?;
+    let tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("failed to configure TLS versions: {e}"))?
         .with_root_certificates(webpki_root_store())
         .with_no_client_auth();
     reqwest::Client::builder()
@@ -59,6 +66,13 @@ pub fn webpki_client(
         .use_preconfigured_tls(tls)
         .build()
         .map_err(|e| format!("failed to build HTTP client: {}", error_chain_message(&e)))
+}
+
+pub(crate) fn crypto_provider() -> Result<Arc<rustls::crypto::CryptoProvider>, String> {
+    crate::install_crypto_provider();
+    rustls::crypto::CryptoProvider::get_default()
+        .cloned()
+        .ok_or_else(|| "TLS crypto provider unavailable".to_owned())
 }
 
 fn webpki_root_store() -> Arc<rustls::RootCertStore> {

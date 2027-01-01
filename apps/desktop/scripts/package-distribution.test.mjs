@@ -29,6 +29,23 @@ test("standalone installers and the Tauri CLI bundle match the distribution mani
   assert.deepEqual(tauri.bundle.externalBin, binaries.map((name) => `binaries/${name}`));
 });
 
+test("installer metadata matches NSH and cannot build a substitute desktop executable", async () => {
+  const metadata = JSON.parse(execFileSync("cargo", ["metadata", "--locked", "--no-deps", "--format-version", "1"], {
+    cwd: new URL("..", import.meta.url), encoding: "utf8",
+  }));
+  const installer = metadata.packages.find((pkg) => pkg.name === "private-ai-proxy-desktop");
+  assert.ok(installer);
+  assert.deepEqual(installer.targets.map((target) => target.kind), [["lib"]]);
+  assert.deepEqual(installer.dependencies, []);
+  const app = JSON.parse(await read("../nsh.json"));
+  const config = JSON.parse(await read("../src-tauri/tauri.conf.json"));
+  assert.equal(app.version, installer.version);
+  assert.equal(app.version, config.version);
+  assert.equal(app.name, config.productName);
+  assert.equal(app.id, config.identifier);
+  assert.deepEqual(app.schemes, config.plugins["deep-link"].desktop.schemes);
+});
+
 const unixPlatform = { darwin: "macos", linux: "linux" }[process.platform];
 const supportedUnix = unixPlatform && ["arm64", "x64"].includes(process.arch);
 
@@ -61,6 +78,23 @@ esac
   assert.ifError(invalid.error);
   assert.equal(invalid.status, 1, invalid.stderr);
   assert.equal(invalid.stderr.trimEnd(), "private-ai-proxy installer: invalid version for the stable channel");
+});
+
+test("Unix installer uses arm64 under Rosetta and stops on Intel Macs", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "pap-installer-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const command = (name, body) => writeFile(path.join(root, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  await command("uname", 'case "$1" in -s) echo Darwin ;; -m) echo x86_64 ;; esac');
+  await command("sysctl", 'echo "$APPLE_SILICON"');
+  await command("curl", 'for url do :; done\ncase "$url" in */latest-version) echo 9.9.9 ;; *) echo "$url" >&2; exit 1 ;; esac');
+  const installer = fileURLToPath(new URL("../../../scripts/install-private-ai-proxy.sh", import.meta.url));
+  const run = (appleSilicon, ...args) => spawnSync("sh", [installer, ...args], {
+    encoding: "utf8", timeout: 10_000,
+    env: { ...process.env, HOME: root, TMPDIR: root, PATH: `${root}${path.delimiter}${process.env.PATH}`, APPLE_SILICON: appleSilicon },
+  }).stderr;
+  assert.match(run("1"), /private-ai-proxy-cli-9\.9\.9-macos-arm64\.tar\.gz/);
+  assert.match(run("0"), /0\.16\.0 is the last release for Intel Macs/);
+  assert.match(run("0", "--version", "0.16.0"), /private-ai-proxy-cli-0\.16\.0-macos-x64\.tar\.gz/);
 });
 
 test("Unix installer preserves the previous version and reports recovery after a restart failure", { skip: !supportedUnix }, async (t) => {

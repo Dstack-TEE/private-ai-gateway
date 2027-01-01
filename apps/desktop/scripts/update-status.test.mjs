@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { activityLabel, offersRestart } from "../src/renderer/lib/update-status.ts";
+import { activityLabel, offersRestart } from "../src/shared/lib/update-status.ts";
 
 test("Restart to Update stays clickable while a check or download runs", () => {
   assert.equal(offersRestart(true, undefined), true);

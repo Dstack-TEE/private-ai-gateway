@@ -402,37 +402,46 @@ pub(super) fn os_known_good_claim(event: &UpstreamVerifiedEvent) -> Claim {
 }
 
 /// `no_unattested_accelerators` for a PhalaDirect CVM, which runs the model
-/// itself. Its attested vm_config must pass in no NVSwitches (dstack's boot
-/// attestation covers GPUs only) and turn hotplug off, so the device set is fixed.
+/// itself. Its attested vm_config must turn hotplug off, so the device set is
+/// fixed, and dstack's boot attestation must cover every GPU and NVSwitch in it.
 pub(super) fn phala_direct_accelerators_claim(event: &UpstreamVerifiedEvent) -> Claim {
     let claims = event.provider_claims.as_ref();
     let fact = |key: &str| claims.and_then(|c| c.get(key));
-    let fixed_without_switches = fact("num_nvswitches").and_then(Value::as_u64) == Some(0)
-        && fact("hotplug_off").and_then(Value::as_bool) == Some(true);
-    if !fixed_without_switches {
+    if fact("hotplug_off").and_then(Value::as_bool) != Some(true) {
         return Claim::unknown();
     }
-    if fact("num_gpus").and_then(Value::as_u64) == Some(0) {
+    let Some(nvswitches) = fact("num_nvswitches").and_then(Value::as_u64) else {
+        return Claim::unknown();
+    };
+    if fact("num_gpus").and_then(Value::as_u64) == Some(0) && nvswitches == 0 {
         return Claim::asserted(
             ClaimSource::HardwareProven,
             "no accelerator attached: the attested boot configuration has num_gpus 0, \
              num_nvswitches 0 and hotplug off",
         );
     }
-    // Only per-GPU CC mode encrypts GPU-to-GPU traffic; Protected PCIe mode
-    // trusts NVLink and needs attested NVSwitches.
     let boot = fact("gpu_boot_attestation");
     match (
         boot.and_then(|b| b.get("devices")).and_then(Value::as_u64),
         boot.and_then(|b| b.get("cc_mode")).and_then(Value::as_str),
+        nvswitches,
     ) {
-        (Some(devices), Some("on")) => Claim::asserted(
+        (Some(devices), Some("on"), 0) => Claim::asserted(
             ClaimSource::HardwareProven,
             format!(
                 "dstack OS attested all {devices} NVIDIA GPU(s) at boot in confidential-computing \
                  mode, measured into RTMR3 before system-ready; the attested boot configuration \
                  has num_nvswitches 0 and hotplug off"
             ),
+        ),
+        // Protected PCIe leaves NVLink unencrypted, so the NVSwitches must be
+        // attested too. dstack OS records this mode only after attesting one
+        // full fabric of 8 GPUs and 4 locked NVSwitches.
+        (Some(8), Some("ppcie"), 4) => Claim::asserted(
+            ClaimSource::HardwareProven,
+            "dstack OS attested all 8 NVIDIA GPUs and 4 NVSwitches at boot in Protected PCIe \
+             mode, measured into RTMR3 before system-ready; the attested boot configuration \
+             has num_nvswitches 4 and hotplug off",
         ),
         _ => Claim::unknown(),
     }
@@ -453,26 +462,33 @@ pub(super) fn chutes_accelerators_claim(event: &UpstreamVerifiedEvent) -> Claim 
         return Claim::unknown();
     }
     // Protected PCIe trusts NVLink: the NVSwitches carrying plaintext must be
-    // attested, and Chutes serves no NVSwitch evidence.
+    // attested, and the verifier checks no Chutes NVSwitch evidence.
     Claim::refuted(
         ClaimSource::VerifierDerived,
         "the GPUs' signed reports show Protected PCIe mode, where NVLink traffic between \
-         GPUs is not encrypted and passes through NVSwitches; Chutes serves no NVSwitch \
-         evidence",
+         GPUs is not encrypted and passes through NVSwitches, whose evidence the \
+         verifier does not check",
     )
 }
 
-/// The repository whose release workflow signs Tinfoil's router.
+/// Registry names are /org/project/revision. Older evidence names the release repository.
 const TINFOIL_ROUTER_REPO: &str = "tinfoilsh/confidential-model-router";
 
-/// `no_unattested_accelerators` for Tinfoil's router. The release must be signed
-/// by the router repository, and its measured config must attach no GPU and
-/// leave debug off. Past the router, the claim rests on the signed router code,
-/// which forwards only to model enclaves it verifies against pinned releases.
 pub(super) fn tinfoil_accelerators_claim(event: &UpstreamVerifiedEvent) -> Claim {
     let claims = event.provider_claims.as_ref();
     let fact = |key: &str| claims.and_then(|c| c.get(key));
-    if fact("config_repo").and_then(Value::as_str) == Some(TINFOIL_ROUTER_REPO)
+    let router = if fact("attestation_format").and_then(Value::as_str) == Some("v3") {
+        fact("config_project")
+            .and_then(Value::as_str)
+            .and_then(|name| name.strip_prefix('/'))
+            .and_then(|name| name.rsplit_once('/'))
+            .is_some_and(|(project, revision)| {
+                project == TINFOIL_ROUTER_REPO && !revision.is_empty()
+            })
+    } else {
+        fact("config_repo").and_then(Value::as_str) == Some(TINFOIL_ROUTER_REPO)
+    };
+    if router
         && fact("router_gpus").and_then(Value::as_u64) == Some(0)
         && fact("router_debug").and_then(Value::as_bool) == Some(false)
     {
@@ -487,10 +503,6 @@ pub(super) fn tinfoil_accelerators_claim(event: &UpstreamVerifiedEvent) -> Claim
     }
 }
 
-/// Tinfoil traces its serving software to reviewed source: the SEV-SNP launch
-/// measurement is compared against the Sigstore golden values published for the
-/// build's repo. Cite the source repo and release digest when the verifier
-/// reported them.
 pub(super) fn tinfoil_software_claim(event: &UpstreamVerifiedEvent) -> Claim {
     let field = |key: &str| {
         event
@@ -499,6 +511,22 @@ pub(super) fn tinfoil_software_claim(event: &UpstreamVerifiedEvent) -> Claim {
             .and_then(|c| c.get(key))
             .and_then(Value::as_str)
     };
+    if field("attestation_format") == Some("v3") {
+        let (Some(project), Some(digest), Some(repo), Some(tag)) = (
+            field("config_project"),
+            field("config_digest"),
+            field("runtime_repo"),
+            field("runtime_tag"),
+        ) else {
+            return Claim::unknown();
+        };
+        return Claim::asserted(
+            ClaimSource::VerifierDerived,
+            format!(
+                "Registry-approved config {project} ({digest}) on endorsed runtime {repo}@{tag}"
+            ),
+        );
+    }
     let reason = match (field("config_repo"), field("release_digest")) {
         (Some(repo), Some(digest)) => {
             format!("Sigstore-verified code measurement matches {repo} (release {digest})")
@@ -850,6 +878,33 @@ mod claim_mapping_tests {
         );
     }
 
+    #[test]
+    fn tinfoil_registry_config_identifies_runtime_and_router() {
+        let mut facts = json!({
+            "attestation_format": "v3",
+            "config_project": "/tinfoilsh/confidential-model-router/r1",
+            "config_digest": "sha256:abc123",
+            "runtime_repo": "tinfoilsh/cvmimage",
+            "runtime_tag": "v1",
+            "router_gpus": 0,
+            "router_debug": false,
+        });
+        let claims = session_claims_for_event(&event(
+            Some("tinfoil"),
+            VerificationResult::Verified,
+            Some(facts.clone()),
+        ));
+        assert_eq!(
+            claims.no_unattested_accelerators.status,
+            ClaimStatus::Asserted
+        );
+        assert_eq!(claims.serving_software_known_good.reason.as_deref(), Some(
+            "Registry-approved config /tinfoilsh/confidential-model-router/r1 (sha256:abc123) on endorsed runtime tinfoilsh/cvmimage@v1"
+        ));
+        facts["config_project"] = json!("/other/confidential-model-router/r1");
+        assert_eq!(tinfoil_accelerators(facts).status, ClaimStatus::Unknown);
+    }
+
     fn tinfoil_accelerators(provider_claims: Value) -> crate::aggregator::session::Claim {
         session_claims_for_event(&event(
             Some("tinfoil"),
@@ -1071,7 +1126,7 @@ mod claim_mapping_tests {
     }
 
     #[test]
-    fn phala_direct_asserts_only_a_fixed_switchless_device_set() {
+    fn phala_direct_asserts_only_a_fixed_fully_attested_device_set() {
         // Every attested GPU in per-GPU CC mode, no NVSwitches, hotplug off.
         let gpus = phala_direct_accelerators(json!({
             "num_gpus": 8, "num_nvswitches": 0, "hotplug_off": true,
@@ -1084,6 +1139,19 @@ mod claim_mapping_tests {
             .as_deref()
             .unwrap_or_default()
             .contains("attested all 8 NVIDIA GPU(s) at boot"));
+
+        // One full Protected PCIe fabric, NVSwitches included, hotplug off.
+        let fabric = phala_direct_accelerators(json!({
+            "num_gpus": 8, "num_nvswitches": 4, "hotplug_off": true,
+            "gpu_boot_attestation": {"devices": 8, "cc_mode": "ppcie"},
+        }));
+        assert_eq!(fabric.status, ClaimStatus::Asserted);
+        assert_eq!(fabric.source, Some(ClaimSource::HardwareProven));
+        assert!(fabric
+            .reason
+            .as_deref()
+            .unwrap_or_default()
+            .contains("all 8 NVIDIA GPUs and 4 NVSwitches at boot in Protected PCIe"));
 
         // A CPU-only CVM with a fixed device set has no accelerator to attest.
         let cpu = phala_direct_accelerators(json!({
@@ -1111,15 +1179,44 @@ mod claim_mapping_tests {
                     "gpu_boot_attestation": {"devices": 8, "cc_mode": "on"},
                 }),
             ),
-            // NVSwitches passed in: the boot attestation covers GPUs only.
             (
-                "ppcie with nvswitches",
+                "ppcie, hotplug on",
                 json!({
-                    "num_gpus": 8, "num_nvswitches": 4, "hotplug_off": true,
+                    "num_gpus": 8, "num_nvswitches": 4, "hotplug_off": false,
                     "gpu_boot_attestation": {"devices": 8, "cc_mode": "ppcie"},
                 }),
             ),
-            // Protected PCIe mode leaves NVLink unencrypted.
+            // In per-GPU CC mode the boot attestation covers GPUs only.
+            (
+                "nvswitches in per-GPU cc mode",
+                json!({
+                    "num_gpus": 8, "num_nvswitches": 4, "hotplug_off": true,
+                    "gpu_boot_attestation": {"devices": 8, "cc_mode": "on"},
+                }),
+            ),
+            (
+                "nvswitches without gpus",
+                json!({
+                    "num_gpus": 0, "num_nvswitches": 4, "hotplug_off": true,
+                    "gpu_boot_attestation": null,
+                }),
+            ),
+            // Protected PCIe trusts NVLink: exactly the 8 GPUs and 4 NVSwitches
+            // that dstack attests may be attached.
+            (
+                "ppcie with an unattested nvswitch",
+                json!({
+                    "num_gpus": 8, "num_nvswitches": 5, "hotplug_off": true,
+                    "gpu_boot_attestation": {"devices": 8, "cc_mode": "ppcie"},
+                }),
+            ),
+            (
+                "ppcie with a partial gpu set",
+                json!({
+                    "num_gpus": 4, "num_nvswitches": 4, "hotplug_off": true,
+                    "gpu_boot_attestation": {"devices": 4, "cc_mode": "ppcie"},
+                }),
+            ),
             (
                 "ppcie without nvswitches",
                 json!({

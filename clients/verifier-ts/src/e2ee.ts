@@ -50,7 +50,7 @@ export interface E2eeFetchOptions {
   /**
    * A VERIFIED transcript whose id-2, id-4, and id-6 passed with `channel: { e2ee:
    * E2EE_V2_1_X25519 }`, e.g. from `verifyService(url, {
-   * acceptedComposeHashes, channel: { e2ee: E2EE_V2_1_X25519 } })`.
+   * acceptedReleases, channel: { e2ee: E2EE_V2_1_X25519 } })`.
    */
   transcript: ReportTranscript;
   /** The underlying `fetch`. Defaults to `globalThis.fetch`. */

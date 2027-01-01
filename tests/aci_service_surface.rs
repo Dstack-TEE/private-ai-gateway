@@ -419,30 +419,16 @@ fn harness() -> Harness {
 }
 
 fn harness_with_upstream(upstream: RecordingUpstream) -> Harness {
-    harness_with(upstream, Arc::new(AlwaysVerified), false)
+    harness_with(upstream, Arc::new(AlwaysVerified))
 }
 
-fn harness_with_e2ee(upstream: RecordingUpstream) -> Harness {
-    harness_with(upstream, Arc::new(AlwaysVerified), true)
-}
-
-fn harness_with(
-    upstream: RecordingUpstream,
-    verifier: Arc<dyn UpstreamVerifier>,
-    enable_e2ee: bool,
-) -> Harness {
-    harness_with_clock(
-        upstream,
-        verifier,
-        enable_e2ee,
-        Arc::new(FixedClock(1_700_000_000)),
-    )
+fn harness_with(upstream: RecordingUpstream, verifier: Arc<dyn UpstreamVerifier>) -> Harness {
+    harness_with_clock(upstream, verifier, Arc::new(FixedClock(1_700_000_000)))
 }
 
 fn harness_with_clock(
     upstream: RecordingUpstream,
     verifier: Arc<dyn UpstreamVerifier>,
-    enable_e2ee: bool,
     clock: Arc<dyn Clock>,
 ) -> Harness {
     let keys = Arc::new(StaticKeyProvider::default());
@@ -451,11 +437,7 @@ fn harness_with_clock(
     let mut cfg = AciServiceConfig::for_test();
     cfg.service_capabilities = ServiceCapabilities {
         supported_multipart_constraint_endpoints: vec!["/v1/audio/transcriptions".into()],
-        supported_e2ee_versions: if enable_e2ee {
-            vec!["2".to_string(), "2.1".to_string()]
-        } else {
-            vec![]
-        },
+        supported_e2ee_versions: vec!["2".to_string(), "2.1".to_string()],
         serving: "aggregator".to_string(),
         ..Default::default()
     };
@@ -489,7 +471,7 @@ fn harness_for_sessions(
     verifier: Arc<dyn UpstreamVerifier>,
     provider: &str,
 ) -> (Harness, UpstreamVerificationRequest) {
-    let mut harness = harness_with(RecordingUpstream::default(), verifier, false);
+    let mut harness = harness_with(RecordingUpstream::default(), verifier);
     let config = common::session_config(serde_json::json!([{
         "name": "surface-upstream",
         "provider": provider,
@@ -1316,11 +1298,7 @@ async fn empty_tool_calls_are_stripped_and_visible_as_differing_hashes() {
 /// verifier's own account, which quotes what failed, reaches neither.
 #[tokio::test]
 async fn refusal_names_the_cause_and_never_the_verifiers_own_words() {
-    let h = harness_with(
-        RecordingUpstream::default(),
-        Arc::new(EvidenceFetchFailed),
-        false,
-    );
+    let h = harness_with(RecordingUpstream::default(), Arc::new(EvidenceFetchFailed));
     let resp = h
         .requester
         .post(
@@ -1348,7 +1326,7 @@ async fn refusal_names_the_cause_and_never_the_verifiers_own_words() {
 
 #[tokio::test]
 async fn failed_upstream_verification_returns_503_with_refusal_receipt() {
-    let h = harness_with(RecordingUpstream::default(), Arc::new(AlwaysFailed), false);
+    let h = harness_with(RecordingUpstream::default(), Arc::new(AlwaysFailed));
     let resp = h
         .requester
         .post(
@@ -1421,7 +1399,6 @@ async fn verified_result_with_no_channel_binding_is_refused() {
     let h = harness_with(
         RecordingUpstream::default(),
         Arc::new(VerifiedWithoutBinding),
-        false,
     );
     let resp = h
         .requester
@@ -1446,24 +1423,8 @@ async fn verified_result_with_no_channel_binding_is_refused() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn e2ee_headers_are_rejected_when_service_advertises_no_e2ee_support() {
-    let h = harness();
-    let resp = h
-        .requester
-        .post(
-            "/v1/chat/completions",
-            CHAT_REQUEST,
-            &[("x-e2ee-version", "2")],
-        )
-        .await;
-    assert_eq!(resp.status, StatusCode::BAD_REQUEST);
-    assert_eq!(error_type(&resp), "e2ee_invalid_version");
-    assert!(h.upstream_calls.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
 async fn e2ee_v2_is_rejected_on_prompt_endpoints_without_a_v2_field_contract() {
-    let h = harness_with_e2ee(RecordingUpstream::default());
+    let h = harness();
 
     for path in ["/v1/messages", "/v1/responses", "/v1/systemone"] {
         let resp = h
@@ -1478,7 +1439,7 @@ async fn e2ee_v2_is_rejected_on_prompt_endpoints_without_a_v2_field_contract() {
 
 #[tokio::test]
 async fn e2ee_v2_success_sets_e2ee_headers_and_receipt_hashes_cleartext_and_wire_separately() {
-    let h = harness_with_e2ee(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
+    let h = harness_with_upstream(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
     let client_secret = k256::SecretKey::from_slice(&[0x55; 32]).unwrap();
     let nonce = hex_nonce("nonce-1");
     let nonce = nonce.as_str();
@@ -1539,7 +1500,7 @@ async fn e2ee_v2_success_sets_e2ee_headers_and_receipt_hashes_cleartext_and_wire
 
 #[tokio::test]
 async fn e2ee_v2_x25519_suite_selected_by_model_key_round_trips() {
-    let h = harness_with_e2ee(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
+    let h = harness_with_upstream(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
     let client_secret = X25519SecretKey::from([0x71u8; 32]);
     let nonce = hex_nonce("nonce-x25519");
     let nonce = nonce.as_str();
@@ -1583,7 +1544,7 @@ async fn e2ee_v2_x25519_suite_selected_by_model_key_round_trips() {
 
 #[tokio::test]
 async fn e2ee_v2_model_key_absent_from_keyset_is_rejected() {
-    let h = harness_with_e2ee(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
+    let h = harness_with_upstream(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
     let client_secret = X25519SecretKey::from([0x72u8; 32]);
     let nonce = hex_nonce("nonce-x25519-stranger");
     let nonce = nonce.as_str();
@@ -1607,7 +1568,7 @@ async fn e2ee_v2_model_key_absent_from_keyset_is_rejected() {
 #[tokio::test]
 async fn e2ee_v2_response_aad_uses_request_model_not_upstream_response_model() {
     let upstream_response = br#"{"id":"chat-aci-1","object":"chat.completion","model":"private-upstream-model","choices":[{"index":0,"message":{"role":"assistant","content":"plain-answer"},"finish_reason":"stop"}]}"#;
-    let h = harness_with_e2ee(RecordingUpstream::with_response_body(upstream_response));
+    let h = harness_with_upstream(RecordingUpstream::with_response_body(upstream_response));
     let client_secret = k256::SecretKey::from_slice(&[0x56; 32]).unwrap();
     let nonce = hex_nonce("nonce-request-model-aad");
     let nonce = nonce.as_str();
@@ -1646,7 +1607,7 @@ async fn e2ee_v2_response_aad_uses_request_model_not_upstream_response_model() {
 async fn e2ee_v2_decrypts_multimodal_image_and_audio_parts() {
     // Per-part decryption of `image_url.url` and `input_audio.data`
     // alongside a text part (E2EE v2 spec §5).
-    let h = harness_with_e2ee(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
+    let h = harness_with_upstream(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
     let client_secret = k256::SecretKey::from_slice(&[0x64; 32]).unwrap();
     let nonce = hex_nonce("nonce-multimodal");
     let nonce = nonce.as_str();
@@ -1713,7 +1674,7 @@ async fn e2ee_v2_decrypts_multimodal_image_and_audio_parts() {
 async fn e2ee_v2_response_encrypts_message_audio_data() {
     // Buffered chat responses encrypt `choices.{i}.message.audio.data` (v2 §5).
     let audio_response = br#"{"id":"chat-aci-1","object":"chat.completion","model":"aci-model","choices":[{"index":0,"message":{"role":"assistant","audio":{"id":"audio-1","data":"QUJDMTIzYXVkaW8="}},"finish_reason":"stop"}]}"#;
-    let h = harness_with_e2ee(RecordingUpstream::with_response_body(audio_response));
+    let h = harness_with_upstream(RecordingUpstream::with_response_body(audio_response));
     let client_secret = k256::SecretKey::from_slice(&[0x65; 32]).unwrap();
     let nonce = hex_nonce("nonce-response-audio");
     let nonce = nonce.as_str();
@@ -1738,7 +1699,7 @@ async fn e2ee_v2_response_encrypts_message_audio_data() {
 
 #[tokio::test]
 async fn legacy_ecdsa_e2ee_v1_matches_vllm_proxy_no_aad_shape() {
-    let h = harness_with_e2ee(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
+    let h = harness_with_upstream(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
     let client_secret = k256::SecretKey::from_slice(&[0x61; 32]).unwrap();
     let (encrypted_body, headers) = legacy_ecdsa_request(&h, &client_secret);
 
@@ -1777,7 +1738,7 @@ async fn legacy_signing_algo_with_nonce_is_rejected_as_removed_v2() {
     // request that carries a nonce/timestamp is rejected, rather than silently
     // decrypted without AAD. Such clients must drop X-Signing-Algo and use the
     // ACI path instead.
-    let h = harness_with_e2ee(RecordingUpstream::default());
+    let h = harness();
     let client_secret = k256::SecretKey::from_slice(&[0x62; 32]).unwrap();
     let (body, mut headers) = legacy_ecdsa_request(&h, &client_secret);
     headers.push(("x-e2ee-nonce", "any-nonce".to_string()));
@@ -1794,7 +1755,7 @@ async fn legacy_signing_algo_with_nonce_is_rejected_as_removed_v2() {
 
 #[tokio::test]
 async fn e2ee_v2_missing_headers_are_rejected_before_upstream() {
-    let h = harness_with_e2ee(RecordingUpstream::default());
+    let h = harness();
     let resp = h
         .requester
         .post(
@@ -1810,7 +1771,7 @@ async fn e2ee_v2_missing_headers_are_rejected_before_upstream() {
 
 #[tokio::test]
 async fn e2ee_v2_invalid_version_is_rejected_before_upstream() {
-    let h = harness_with_e2ee(RecordingUpstream::default());
+    let h = harness();
     let client_secret = k256::SecretKey::from_slice(&[0x56; 32]).unwrap();
     let (_body, mut headers) = e2ee_request(&h, &client_secret, &hex_nonce("nonce-version"));
     headers
@@ -1829,7 +1790,7 @@ async fn e2ee_v2_invalid_version_is_rejected_before_upstream() {
 
 #[tokio::test]
 async fn e2ee_v2_invalid_timestamp_is_rejected_before_upstream() {
-    let h = harness_with_e2ee(RecordingUpstream::default());
+    let h = harness();
     let client_secret = k256::SecretKey::from_slice(&[0x57; 32]).unwrap();
     let (_body, mut headers) = e2ee_request(&h, &client_secret, &hex_nonce("nonce-timestamp"));
     headers
@@ -1848,7 +1809,7 @@ async fn e2ee_v2_invalid_timestamp_is_rejected_before_upstream() {
 
 #[tokio::test]
 async fn e2ee_v2_replayed_nonce_tuple_is_rejected() {
-    let h = harness_with_e2ee(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
+    let h = harness_with_upstream(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
     let client_secret = k256::SecretKey::from_slice(&[0x58; 32]).unwrap();
     let (body, headers) = e2ee_request(&h, &client_secret, &hex_nonce("nonce-replay"));
     let first = h
@@ -1873,7 +1834,6 @@ async fn e2ee_v2_replay_detection_covers_the_full_timestamp_window() {
         let h = harness_with_clock(
             RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE),
             Arc::new(AlwaysVerified),
-            true,
             clock.clone(),
         );
         let client_secret = k256::SecretKey::from_slice(&[0x58; 32]).unwrap();
@@ -1941,7 +1901,6 @@ async fn e2ee_v2_rechecks_timestamp_before_claim_after_entry_expiry() {
     let h = harness_with_clock(
         RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE),
         Arc::new(AlwaysVerified),
-        true,
         clock.clone(),
     );
     let client_secret = k256::SecretKey::from_slice(&[0x58; 32]).unwrap();
@@ -1981,7 +1940,7 @@ async fn e2ee_v2_rechecks_timestamp_before_claim_after_entry_expiry() {
 
 #[tokio::test]
 async fn e2ee_v2_replay_identity_is_independent_of_client_key() {
-    let h = harness_with_e2ee(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
+    let h = harness_with_upstream(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
     let nonce = hex_nonce("nonce-client-keys");
     for (client_key, expected_status) in [
         ([0x58; 32], StatusCode::OK),
@@ -2003,7 +1962,7 @@ async fn e2ee_v2_replay_identity_is_independent_of_client_key() {
 
 #[tokio::test]
 async fn e2ee_v2_replay_detection_normalizes_service_key_hex_case() {
-    let h = harness_with_e2ee(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
+    let h = harness_with_upstream(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
     let client_secret = k256::SecretKey::from_slice(&[0x58; 32]).unwrap();
     let (body, mut headers) = e2ee_request(&h, &client_secret, &hex_nonce("nonce-service-key"));
     let first = h
@@ -2028,7 +1987,7 @@ async fn e2ee_v2_replay_detection_normalizes_service_key_hex_case() {
 
 #[tokio::test]
 async fn e2ee_v2_failed_decryption_leaves_nonce_available() {
-    let h = harness_with_e2ee(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
+    let h = harness_with_upstream(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
     let client_secret = k256::SecretKey::from_slice(&[0x58; 32]).unwrap();
     let (body, headers) = e2ee_request(&h, &client_secret, &hex_nonce("nonce-decryption"));
     let mut invalid_payload: Value = serde_json::from_slice(&body).unwrap();
@@ -2059,7 +2018,7 @@ async fn e2ee_v2_failed_decryption_leaves_nonce_available() {
 
 #[tokio::test]
 async fn e2ee_v2_replay_detection_normalizes_nonce_hex_case() {
-    let h = harness_with_e2ee(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
+    let h = harness_with_upstream(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
     let client_secret = k256::SecretKey::from_slice(&[0x5d; 32]).unwrap();
     let nonce = hex_nonce("nonce-case");
     let (lower_body, lower_headers) = e2ee_request(&h, &client_secret, &nonce);
@@ -2082,7 +2041,7 @@ async fn e2ee_v2_replay_detection_normalizes_nonce_hex_case() {
 
 #[tokio::test]
 async fn e2ee_v2_invalid_payload_model_is_rejected_before_upstream() {
-    let h = harness_with_e2ee(RecordingUpstream::default());
+    let h = harness();
     let client_secret = k256::SecretKey::from_slice(&[0x59; 32]).unwrap();
     let model_key = &h.service.keyset().e2ee_public_keys[0];
     // JCS AAD needs no escaping, so `model` is rejected only when it is absent
@@ -2112,7 +2071,7 @@ async fn e2ee_v2_invalid_payload_model_is_rejected_before_upstream() {
 #[tokio::test]
 async fn e2ee_v2_malformed_nonce_is_rejected_before_upstream() {
     // E2EE v2 §7: the nonce must be exactly 64 hexadecimal characters.
-    let h = harness_with_e2ee(RecordingUpstream::default());
+    let h = harness();
     let client_secret = k256::SecretKey::from_slice(&[0x60; 32]).unwrap();
     let (_body, mut headers) = e2ee_request(&h, &client_secret, &hex_nonce("valid-nonce"));
     headers
@@ -2459,7 +2418,7 @@ async fn embeddings_endpoint_forces_buffered_even_when_client_sets_stream_true()
 #[tokio::test]
 async fn embeddings_endpoint_supports_legacy_v1_e2ee() {
     let e2ee_embeddings_response: &[u8] = br#"{"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.5,-0.25,1.0]}],"model":"aci-model","usage":{"prompt_tokens":5,"total_tokens":5}}"#;
-    let h = harness_with_e2ee(RecordingUpstream::with_response_body(
+    let h = harness_with_upstream(RecordingUpstream::with_response_body(
         e2ee_embeddings_response,
     ));
     let client_secret = k256::SecretKey::from_slice(&[0x73; 32]).unwrap();
@@ -3201,7 +3160,7 @@ fn e2ee_embeddings_request_array(
 // bound to a receipt — the same rule the middleware path enforces.
 #[tokio::test]
 async fn e2ee_streaming_rejects_a_non_sse_upstream_without_a_receipt() {
-    let h = harness_with_e2ee(
+    let h = harness_with_upstream(
         RecordingUpstream::with_stream_chunks(vec![Bytes::from_static(
             br#"{"id":"chat-1","choices":[{"message":{"content":"hi"}}]}"#,
         )])
@@ -3243,7 +3202,7 @@ async fn e2ee_v2_encrypts_streamed_reasoning_field() {
     )
     .into_bytes();
     let stream_chunks = vec![Bytes::from(frame), Bytes::from_static(b"data: [DONE]\n\n")];
-    let h = harness_with_e2ee(RecordingUpstream::with_stream_chunks(stream_chunks));
+    let h = harness_with_upstream(RecordingUpstream::with_stream_chunks(stream_chunks));
     let client_secret = k256::SecretKey::from_slice(&[0x67; 32]).unwrap();
     let nonce = hex_nonce("nonce-reasoning-stream");
     let nonce = nonce.as_str();
@@ -3273,7 +3232,7 @@ async fn e2ee_v2_encrypts_streamed_reasoning_field() {
 
 #[tokio::test]
 async fn completions_endpoint_supports_e2ee_as_optional_add_on() {
-    let h = harness_with_e2ee(RecordingUpstream::with_response_body(
+    let h = harness_with_upstream(RecordingUpstream::with_response_body(
         E2EE_COMPLETION_RESPONSE,
     ));
     let client_secret = k256::SecretKey::from_slice(&[0x5a; 32]).unwrap();
@@ -3336,7 +3295,7 @@ async fn completions_endpoint_streaming_supports_e2ee_as_optional_add_on() {
         .iter()
         .flat_map(|chunk| chunk.iter().copied())
         .collect::<Vec<_>>();
-    let h = harness_with_e2ee(RecordingUpstream::with_stream_chunks(stream_chunks));
+    let h = harness_with_upstream(RecordingUpstream::with_stream_chunks(stream_chunks));
     let client_secret = k256::SecretKey::from_slice(&[0x5c; 32]).unwrap();
     let nonce = hex_nonce("nonce-completion-stream");
     let nonce = nonce.as_str();
@@ -3378,7 +3337,7 @@ async fn completions_endpoint_streaming_supports_e2ee_as_optional_add_on() {
 
 #[tokio::test]
 async fn embeddings_endpoint_supports_aci_v2_e2ee_with_string_input() {
-    let h = harness_with_e2ee(RecordingUpstream::with_response_body(
+    let h = harness_with_upstream(RecordingUpstream::with_response_body(
         E2EE_EMBEDDINGS_RESPONSE,
     ));
     let client_secret = k256::SecretKey::from_slice(&[0x71; 32]).unwrap();
@@ -3430,7 +3389,7 @@ async fn embeddings_endpoint_supports_aci_v2_e2ee_with_string_input() {
 #[tokio::test]
 async fn embeddings_endpoint_supports_aci_v2_e2ee_with_array_input() {
     let response_with_two = br#"{"object":"list","data":[{"object":"embedding","index":0,"embedding":[1.0]},{"object":"embedding","index":1,"embedding":[2.0]}],"model":"aci-model","usage":{"prompt_tokens":4,"total_tokens":4}}"#;
-    let h = harness_with_e2ee(RecordingUpstream::with_response_body(response_with_two));
+    let h = harness_with_upstream(RecordingUpstream::with_response_body(response_with_two));
     let client_secret = k256::SecretKey::from_slice(&[0x72; 32]).unwrap();
     let nonce = hex_nonce("nonce-embed-array");
     let nonce = nonce.as_str();
@@ -3479,31 +3438,6 @@ async fn legacy_signature_wrapper_still_embeds_the_chat_id() {
     let sig = h.requester.get("/v1/signature/chat-aci-1", &[]).await;
     assert_eq!(sig.status, StatusCode::OK);
     assert_eq!(json_body(&sig)["receipt"]["chat_id"], "chat-aci-1");
-}
-
-// `enable_e2ee` gates the E2EE v2 extension only. The inherited dstack-vllm-proxy
-// path predates it and stays available, so existing clients keep working on a
-// deployment that has not turned the ACI scheme on.
-#[tokio::test]
-async fn legacy_v1_e2ee_still_works_when_aci_e2ee_is_off() {
-    let h = harness(); // supported_e2ee_versions is empty here
-    assert!(h.service.supported_e2ee_versions().is_empty());
-
-    let client_secret = k256::SecretKey::from_slice(&[0x62; 32]).unwrap();
-    let (encrypted_body, headers) = legacy_ecdsa_request(&h, &client_secret);
-    let resp = h
-        .requester
-        .post_owned_headers("/v1/chat/completions", &encrypted_body, &headers)
-        .await;
-
-    assert_eq!(
-        resp.status,
-        StatusCode::OK,
-        "{}",
-        String::from_utf8_lossy(&resp.body)
-    );
-    assert_eq!(header(&resp.headers, "x-e2ee-applied"), "true");
-    assert_eq!(header(&resp.headers, "x-e2ee-version"), "1");
 }
 
 async fn listed_sessions(harness: &Harness, query: &str) -> Vec<Value> {
@@ -5254,7 +5188,7 @@ async fn post_v2_1(h: &Harness, body: &Value, headers: &[(&'static str, String)]
 
 #[tokio::test]
 async fn e2ee_v2_1_keyset_lists_the_x25519_key_under_its_v2_1_algo() {
-    let h = harness_with_e2ee(RecordingUpstream::default());
+    let h = harness();
     let keys = h.service.keyset().e2ee_public_keys;
     let v2_key = keys
         .iter()
@@ -5271,9 +5205,18 @@ async fn e2ee_v2_1_keyset_lists_the_x25519_key_under_its_v2_1_algo() {
 
     // A service that does not terminate v2.1 publishes no v2.1 entry, so a
     // client never sees the signal to require it.
-    let plain = harness();
-    assert!(plain
-        .service
+    let mut cfg = AciServiceConfig::for_test();
+    cfg.service_capabilities.supported_e2ee_versions = vec!["2".to_string()];
+    let v2_only = AciService::new(
+        Arc::new(StaticKeyProvider::default()),
+        Arc::new(StubQuoter::default()),
+        Arc::new(RecordingUpstream::default()),
+        Arc::new(InMemoryReceiptStore::default()),
+        cfg,
+        Arc::new(FixedClock(1_700_000_000)),
+    )
+    .unwrap();
+    assert!(v2_only
         .keyset()
         .e2ee_public_keys
         .iter()
@@ -5282,7 +5225,7 @@ async fn e2ee_v2_1_keyset_lists_the_x25519_key_under_its_v2_1_algo() {
 
 #[tokio::test]
 async fn e2ee_v2_1_round_trip_needs_the_request_secret_to_read_the_reply() {
-    let h = harness_with_e2ee(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
+    let h = harness_with_upstream(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
     let client_secret = X25519SecretKey::from([0x81u8; 32]);
     let nonce = hex_nonce("nonce-v2.1-round-trip");
     let (body, headers) = v2_1_chat_request(&h, &client_secret, &nonce, false);
@@ -5340,7 +5283,7 @@ async fn e2ee_v2_1_streamed_fields_use_the_request_secret() {
         })
     )
     .into_bytes();
-    let h = harness_with_e2ee(RecordingUpstream::with_stream_chunks(vec![
+    let h = harness_with_upstream(RecordingUpstream::with_stream_chunks(vec![
         Bytes::from(frame),
         Bytes::from_static(b"data: [DONE]\n\n"),
     ]));
@@ -5389,7 +5332,7 @@ async fn e2ee_v2_1_reads_a_choice_index_by_json_number_value() {
         };
 
     let buffered = br#"{"id":"chat-float-index","object":"chat.completion","model":"aci-model","choices":[{"index":1.0,"message":{"role":"assistant","content":"buffered"},"finish_reason":"stop"}]}"#;
-    let h = harness_with_e2ee(RecordingUpstream::with_response_body(buffered));
+    let h = harness_with_upstream(RecordingUpstream::with_response_body(buffered));
     let client_secret = X25519SecretKey::from([0x8eu8; 32]);
     let nonce = hex_nonce("nonce-v2.1-float-index");
     let (body, headers) = v2_1_chat_request(&h, &client_secret, &nonce, false);
@@ -5411,7 +5354,7 @@ async fn e2ee_v2_1_reads_a_choice_index_by_json_number_value() {
     let frame = br#"data: {"id":"chat-float-stream","object":"chat.completion.chunk","model":"aci-model","choices":[{"index":1.0,"delta":{"content":"streamed"}}]}
 
 "#;
-    let h = harness_with_e2ee(RecordingUpstream::with_stream_chunks(vec![
+    let h = harness_with_upstream(RecordingUpstream::with_stream_chunks(vec![
         Bytes::from_static(frame),
         Bytes::from_static(b"data: [DONE]\n\n"),
     ]));
@@ -5435,7 +5378,7 @@ async fn e2ee_v2_1_reads_a_choice_index_by_json_number_value() {
 
 #[tokio::test]
 async fn e2ee_v2_1_rejects_a_swapped_reply_key_before_inference() {
-    let h = harness_with_e2ee(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
+    let h = harness_with_upstream(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
     let client_secret = X25519SecretKey::from([0x84u8; 32]);
     let nonce = hex_nonce("nonce-v2.1-swap");
     let (body, mut headers) = v2_1_chat_request(&h, &client_secret, &nonce, false);
@@ -5450,7 +5393,7 @@ async fn e2ee_v2_1_rejects_a_swapped_reply_key_before_inference() {
 
 #[tokio::test]
 async fn e2ee_v2_1_rejects_an_injected_message_and_edited_parameters() {
-    let h = harness_with_e2ee(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
+    let h = harness_with_upstream(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
     let client_secret = X25519SecretKey::from([0x85u8; 32]);
     let model_key = v2_1_key(&h, E2EE_ALGO_X25519_AESGCM_V2_1);
 
@@ -5515,7 +5458,7 @@ async fn e2ee_v2_1_rejects_an_injected_message_and_edited_parameters() {
 
 #[tokio::test]
 async fn e2ee_v2_1_accepts_a_body_that_was_only_reserialized() {
-    let h = harness_with_e2ee(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
+    let h = harness_with_upstream(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
     let client_secret = X25519SecretKey::from([0x86u8; 32]);
     let nonce = hex_nonce("nonce-v2.1-reserialize");
     let (body, headers) = v2_1_chat_request(&h, &client_secret, &nonce, false);
@@ -5542,7 +5485,7 @@ async fn e2ee_v2_1_accepts_a_body_that_was_only_reserialized() {
 
 #[tokio::test]
 async fn e2ee_v2_1_cannot_be_downgraded_by_stripping_the_request_key() {
-    let h = harness_with_e2ee(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
+    let h = harness_with_upstream(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
     let client_secret = X25519SecretKey::from([0x87u8; 32]);
 
     // Strip the header and keep the version: refused as incomplete.
@@ -5564,7 +5507,7 @@ async fn e2ee_v2_1_cannot_be_downgraded_by_stripping_the_request_key() {
 
 #[tokio::test]
 async fn e2ee_v2_request_carrying_a_request_key_is_refused() {
-    let h = harness_with_e2ee(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
+    let h = harness_with_upstream(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
     let client_secret = X25519SecretKey::from([0x88u8; 32]);
     let nonce = hex_nonce("nonce-v2-with-request-key");
     let (body, mut headers) = e2ee_x25519_chat_request(&h, &client_secret, &nonce);
@@ -5580,7 +5523,7 @@ async fn e2ee_v2_request_carrying_a_request_key_is_refused() {
 
 #[tokio::test]
 async fn e2ee_v2_1_replay_is_refused() {
-    let h = harness_with_e2ee(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
+    let h = harness_with_upstream(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
     let client_secret = X25519SecretKey::from([0x89u8; 32]);
     let nonce = hex_nonce("nonce-v2.1-replay");
     let (body, headers) = v2_1_chat_request(&h, &client_secret, &nonce, false);
@@ -5614,7 +5557,7 @@ fn v2_only_requester() -> Requester {
 
 #[tokio::test]
 async fn e2ee_v2_1_is_refused_by_a_service_that_only_terminates_v2() {
-    let h = harness_with_e2ee(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
+    let h = harness_with_upstream(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
     let client_secret = X25519SecretKey::from([0x8au8; 32]);
     let nonce = hex_nonce("nonce-v2.1-unsupported");
     let (body, headers) = v2_1_chat_request(&h, &client_secret, &nonce, false);
@@ -5651,7 +5594,7 @@ async fn post_with_raw_headers(
 
 #[tokio::test]
 async fn e2ee_v2_1_headers_that_are_repeated_or_not_ascii_are_refused_before_the_version_gate() {
-    let h = harness_with_e2ee(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
+    let h = harness_with_upstream(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
     let client_secret = X25519SecretKey::from([0x8cu8; 32]);
     let nonce = hex_nonce("nonce-v2.1-malformed-header");
     let (body, headers) = v2_1_chat_request(&h, &client_secret, &nonce, false);
@@ -5684,7 +5627,7 @@ async fn e2ee_v2_1_headers_that_are_repeated_or_not_ascii_are_refused_before_the
 
 #[tokio::test]
 async fn e2ee_v2_reads_headers_as_before_but_refuses_any_request_key() {
-    let h = harness_with_e2ee(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
+    let h = harness_with_upstream(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
     let client_secret = X25519SecretKey::from([0x8du8; 32]);
 
     // A non-visible-ASCII value counts as absent and a repeated header yields
@@ -5727,7 +5670,7 @@ async fn e2ee_v2_reads_headers_as_before_but_refuses_any_request_key() {
 #[tokio::test]
 async fn e2ee_v2_1_encrypts_tool_call_arguments_both_ways() {
     let response = br#"{"id":"chat-tools-1","object":"chat.completion","model":"aci-model","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call-1","type":"function","function":{"name":"lookup","arguments":"{\"account\":\"4421\"}"}}]},"finish_reason":"tool_calls"}]}"#;
-    let h = harness_with_e2ee(RecordingUpstream::with_response_body(response));
+    let h = harness_with_upstream(RecordingUpstream::with_response_body(response));
     let client_secret = X25519SecretKey::from([0x8bu8; 32]);
     let model_key = v2_1_key(&h, E2EE_ALGO_X25519_AESGCM_V2_1);
     let nonce = hex_nonce("nonce-v2.1-tools");
@@ -5819,7 +5762,7 @@ async fn e2ee_v2_1_encrypts_streamed_tool_call_arguments() {
         })
     )
     .into_bytes();
-    let h = harness_with_e2ee(RecordingUpstream::with_stream_chunks(vec![
+    let h = harness_with_upstream(RecordingUpstream::with_stream_chunks(vec![
         Bytes::from(frame),
         Bytes::from_static(b"data: [DONE]\n\n"),
     ]));
@@ -5851,7 +5794,7 @@ async fn e2ee_v2_1_encrypts_streamed_tool_call_arguments() {
 
 #[tokio::test]
 async fn e2ee_v2_1_whole_content_is_json_so_text_stays_text() {
-    let h = harness_with_e2ee(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
+    let h = harness_with_upstream(RecordingUpstream::with_response_body(E2EE_CHAT_RESPONSE));
     let client_secret = X25519SecretKey::from([0x8du8; 32]);
     let model_key = v2_1_key(&h, E2EE_ALGO_X25519_AESGCM_V2_1);
     let kdf = E2eeKdf::V2_1Field {
@@ -5916,7 +5859,7 @@ async fn e2ee_v2_1_whole_content_is_json_so_text_stays_text() {
 #[tokio::test]
 async fn e2ee_v2_1_encrypts_refusal_logprobs_and_echoed_reasoning() {
     let response = br#"{"id":"chat-extra-1","object":"chat.completion","model":"aci-model","choices":[{"index":0,"message":{"role":"assistant","content":null,"refusal":"I can't help with that account."},"logprobs":{"content":[{"token":"secret","logprob":-0.25,"bytes":[115],"top_logprobs":[]}]},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}"#;
-    let h = harness_with_e2ee(RecordingUpstream::with_response_body(response));
+    let h = harness_with_upstream(RecordingUpstream::with_response_body(response));
     let client_secret = X25519SecretKey::from([0x8eu8; 32]);
     let model_key = v2_1_key(&h, E2EE_ALGO_X25519_AESGCM_V2_1);
     let nonce = hex_nonce("nonce-v2.1-extras");

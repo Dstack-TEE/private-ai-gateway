@@ -24,6 +24,7 @@ pub(crate) use server::{routes, Gate};
 #[cfg(feature = "web-ui")]
 pub use throttle::Throttle;
 
+use crate::local_state::LocalState;
 use desktop_core::listen::ResolvedListen;
 
 pub struct WebUi {
@@ -36,9 +37,9 @@ pub struct WebUi {
 }
 
 impl WebUi {
-    pub(crate) fn new(handle: Handle) -> Self {
+    pub(crate) fn new(handle: Handle, local_state: Arc<LocalState>) -> Self {
         Self {
-            auth: Arc::default(),
+            auth: Arc::new(Auth::new(local_state)),
             #[cfg(feature = "web-ui")]
             throttle: Arc::default(),
             running: Mutex::new(None),
@@ -46,15 +47,24 @@ impl WebUi {
         }
     }
 
-    /// Closes the listener and every browser session, so its port can be
-    /// bound again once this returns.
+    /// Closes the listener, then ends every browser session.
     pub(crate) async fn stop(&self) {
+        self.close().await;
+        let auth = self.auth.clone();
+        // Saving that the sessions ended writes a file.
+        if let Err(error) = tokio::task::spawn_blocking(move || auth.revoke_all()).await {
+            tracing::warn!("Cannot end the web UI sessions: {error}");
+        }
+    }
+
+    /// Closes the listener, so its port can be bound again once this returns.
+    /// Browser sessions stay open for the next start.
+    pub(crate) async fn close(&self) {
         let previous = self
             .running
             .lock()
             .ok()
             .and_then(|mut running| running.take());
-        self.auth.revoke_all();
         if let Some((shutdown, server)) = previous {
             shutdown.cancel();
             // Only until the listener is closed: the request that stopped
@@ -93,11 +103,22 @@ impl WebUi {
         Err("The web UI is not included in this build".into())
     }
 
+    #[cfg(test)]
+    pub(crate) fn auth(&self) -> &Auth {
+        &self.auth
+    }
+
     pub(crate) fn has_password(&self) -> bool {
         self.auth.has_password()
     }
 
-    /// Applies a saved password change; every browser session ends.
+    /// Applies the saved password at startup and takes up the saved sessions.
+    pub(crate) fn restore(&self, secret: Option<password::Secret>) {
+        self.auth.restore(secret);
+    }
+
+    /// Applies a saved password change; every browser session ends. It writes
+    /// a file; run it off the async runtime.
     pub(crate) fn set_password(&self, secret: Option<password::Secret>) {
         self.auth.set_password(secret);
     }

@@ -14,14 +14,17 @@ control-plane request includes `Authorization: Bearer <token>`.
 For an inference request, the gateway:
 
 1. Parses and, when needed, decrypts the client body.
-2. Calls `POST /consult/pre` before any provider request.
+2. Calls `POST /consult/pre` before any provider request. For a sealed OHTTP
+   request, the same call records the request as seen
+   ([sealed requests](#sealed-requests)).
 3. Shapes one upstream request per returned candidate.
 4. Tries the candidates in order and finalizes the client response.
 5. Calls `POST /consult/post` for admitted attempts and reportable request
    outcomes, including failures and client cancellation.
 
 The pre-consult fails closed, so a control-plane outage denies every inference
-request. Run the control plane close to the gateway and make it highly
+request. So does [`POST /seen-requests`](#post-seen-requests), which records
+every other sealed request. Run the control plane close to the gateway and make it highly
 available. The post-consult is best effort because the client response may
 already have been served.
 
@@ -59,6 +62,7 @@ The request uses camelCase:
 | `provider` | No | Original client provider-routing object, forwarded without schema reduction. The control plane should validate all policy fields it supports. |
 | `request` | No | Content-derived routing features. Omitted when `middleware.send_request_features` is false or the gateway does not recognize the endpoint body. |
 | `tee` | No | `true` when the request arrived on a [TEE-only hostname](configuration-reference.md#tee-only-hostnames). The control plane should deny a non-TEE model, normally with `404`. |
+| `seenRequest` | No | Present for a sealed OHTTP request. See [sealed requests](#sealed-requests). |
 
 ### Request features
 
@@ -110,7 +114,8 @@ An allow response:
 | Response field | Required | Contract |
 | --- | --- | --- |
 | `allow` | Yes | Boolean decision. |
-| `pricing` | No | Per-token prices as numeric strings or numbers: `inputCostPerToken`, `outputCostPerToken`, `cacheReadCostPerToken`, and `cacheCreationCostPerToken`. A missing input or output price counts as zero; a missing cache price uses the input price. When pricing is present, the gateway prices the upstream usage and adds the result to the client's response as `usage.cost`, in buffered and streaming responses. The object is copied to post-consult reports. `imageCostPerImage` adds per-image pricing; see [Image generation](#image-generation). |
+| `pricing` | No | Per-token prices as numeric strings or numbers: `inputCostPerToken`, `outputCostPerToken`, `cacheReadCostPerToken`, and `cacheCreationCostPerToken`. A missing input or output price counts as zero; a missing cache price uses the input price. When pricing is present, the gateway prices the upstream usage and adds the result to the client's response as `usage.cost`, in buffered and streaming responses, unless `omitUsageCost` is `true`. The object is copied to post-consult reports. `imageCostPerImage` adds per-image pricing; see [Image generation](#image-generation). An optional `routes` object maps a `routeId` to a complete price block with the same fields, which replaces the top-level prices when that route serves the request; a route without an entry uses the top-level prices. |
+| `omitUsageCost` | No | When `true`, the gateway does not add `usage.cost` and removes `cost` and `cost_details` from every client-visible `usage` object—in buffered bodies, stream events, and non-SSE responses to streaming requests—before hashing `response.returned`. It changes only the usage fields of JSON objects the gateway can parse. Post-consult reports and their `pricing` are unchanged. Omitted means `false`. |
 | `candidates` | Required for an allowed inference | Ordered route candidates. An empty or missing list produces a no-route error. |
 | `candidates[].routeId` | Yes | `<upstream name>:<public model ID>` matching the active gateway upstream config. |
 | `candidates[].format` | Yes | `openai` or `anthropic`. Selects request and response transformation. For every streaming operation, the resulting route protocol must agree with any protocol declared by the selected backend for the shaped upstream wire operation, independently of its URL path. This declaration validates the route protocol and never replaces source decoding. A contradiction is a route-attributed routing failure before forwarding. An unknown backend declaration retains forwarding with this format, but requires clean adapter EOF for receipt publication. |
@@ -119,11 +124,26 @@ An allow response:
 | `candidates[].reasoningPolicy` | No | Deployment reasoning policy applied by the gateway. See [Reasoning policy](#reasoning-policy). |
 | `candidates[].supportedEndpoints` | No | Paths the upstream serves natively. See [Endpoint eligibility](#endpoint-eligibility). |
 | `candidates[].hoistSystemMessages` | No | When `true` on an `openai` candidate, the gateway rewrites a chat completion body, including a `/v1/responses` request converted to chat, so that it has at most one `system` message and that message is first. See [System message hoisting](#system-message-hoisting). Omitted means `false`. |
+| `candidates[].firstPassUserTier` | No | Asks this candidate in a pass before the others, with this value as `x-user-tier`. See [First pass](#first-pass). |
 | `userId`, `organizationId`, `workspaceId` | No for anonymous traffic; otherwise all three required | Positive integer tenant identity and resource scope, copied to post-consult reports. `userId` also keys the middleware prompt-cache partition on supported providers; organization/workspace IDs do not change that partition. Partial groups, zero, and negative values make the consult response invalid. |
 | `virtualKeyId` | No | Opaque integer copied to post-consult reports. |
 | `spendMode` | No | `regular`, `subscription`, or `subscription_overflow`. |
-| `userTier` | No | Sent to every upstream attempt as the `x-user-tier` header. |
+| `userTier` | No | Sent to every upstream attempt as the `x-user-tier` header outside the [first pass](#first-pass). |
 | `rateLimit` | No | Used on a denied `429`; object fields are `limit` and Unix-seconds `resetAt`. |
+
+### First pass
+
+`candidates[].firstPassUserTier` lets a control plane look for a candidate that
+accepts the request under one tier before it settles for another. When any
+candidate has it:
+
+1. The gateway asks the candidates that have the field, in order, each with its
+   own value as `x-user-tier`. The others are not asked yet.
+2. If none succeeds, it goes on immediately with `userTier`: first the
+   candidates that answered `429` or the capacity marker, then the candidates
+   without the field. A candidate that failed another way is not asked again.
+
+Without the field, all candidates are asked in order with `userTier`.
 
 ### Endpoint eligibility
 
@@ -402,9 +422,9 @@ If `status` is absent, the gateway uses `403`. A denied `429` may include:
 The gateway turns that block into `Retry-After` and `X-RateLimit-*` response
 headers.
 
-Any non-200 response, timeout, transport error, or body from `/consult/pre`
-that does not parse under the rules above becomes a
-`503 control plane unavailable` denial. The gateway
+Any non-200 response other than the `409` of [sealed requests](#sealed-requests),
+timeout, transport error, or body from `/consult/pre` that does not parse under
+the rules above becomes a `503 control plane unavailable` denial. The gateway
 does not forward the inference request.
 
 The gateway reports a denial to `POST /consult/post` when the response carries
@@ -413,6 +433,17 @@ identity produces no report and no log line, so unauthenticated traffic cannot
 flood the usage pipeline. An allowed response with no usable candidates becomes
 a reported `404 model_not_found`. These reports have `selectedRouteId: null`
 and `errorSource: "control"`.
+
+### Sealed requests
+
+For an inference request through the [OHTTP gateway](../spec/ohttp-e2ee.md),
+the pre-consult also carries `seenRequest`: an object with the same `id` and
+`expiresAt` that [`POST /seen-requests`](#post-seen-requests) receives.
+Record it in the same record `/seen-requests` uses, before any other decision,
+so a request you deny is recorded too. Answer `409` when it was already seen,
+as `/seen-requests` does; the client receives a sealed
+`400 e2ee_replay_detected`. If you cannot record it, answer `5xx`. The gateway
+sends a pre-consult that carries `seenRequest` once and never resends it.
 
 ## `POST /consult/post`
 
@@ -467,7 +498,7 @@ The stable fields are:
 | `usage` | Always, nullable | Filtered source-protocol usage before client conversion and cost injection; audio transcription uses duration-only usage with no provider token counters or cost. |
 | `audio` | Successful transcription only | `{seconds, raw_duration?}`; `seconds` is a positive ceil integer. See [Audio transcription](#audio-transcription). |
 | `images` | Successful image generation only | `{count, size, quality}`: upstream image count before canonicalization; size and quality resolved from response, then request, then `"auto"`. Used with `imageCostPerImage` as described above. |
-| `pricing` | Always, nullable | Pricing returned by the pre-consult. |
+| `pricing` | Always, nullable | Pricing returned by the pre-consult, unchanged and including any `routes`. |
 | `ttftMs` | Optional | Time to first token for a streaming attempt. |
 | `isStreaming` | Optional | Whether the report covers a streaming path. |
 | `attemptIndex` | Optional | Zero-based attempt order. Use this with `requestId` when ingesting retries. |
@@ -566,6 +597,36 @@ request and attempt identity used by your billing model.
 The gateway ignores a post-consult timeout or transport failure after logging
 it. A failed usage report does not change the already selected client response.
 
+## `POST /seen-requests`
+
+The [OHTTP gateway](../spec/ohttp-e2ee.md) accepts every sealed request once.
+It records a sealed inference request in its
+[pre-consult](#sealed-requests), and every other sealed request here: after the
+request decrypts and its sealed `Date` is within 300 seconds of the gateway
+clock, before the API sees it:
+
+```json
+{ "id": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "expiresAt": 1700000300 }
+```
+
+| Field | Meaning |
+| --- | --- |
+| `id` | Lowercase SHA-256 hex of the OHTTP key identifier byte followed by the request's HPKE encapsulated key (`enc`). Each sealed request has its own. |
+| `expiresAt` | Unix seconds: the sealed `Date` plus 300. After this time the gateway refuses the request by its `Date` alone, so the record can be dropped. |
+
+Answer `200` when the id is new, and record it until `expiresAt`. Answer `409`
+when it was already seen and has not expired; the client receives a sealed
+`400 e2ee_replay_detected`. Checking and recording must be one atomic step
+across all gateway replicas.
+
+Any other status, a timeout, or a transport failure refuses the request with a
+sealed `503 control plane unavailable`, as a failed pre-consult does. The
+gateway sends each request's id once and never resends it, because a resend
+cannot be told apart from a replay.
+
+Each gateway replica also keeps its own record, and refuses a repeat it has
+already seen without calling the control plane.
+
 ## Catalog endpoints
 
 The gateway removes `/v1` from public catalog paths and relays the remaining
@@ -576,6 +637,8 @@ path and query string:
 | `GET /v1/models` | `GET /models` |
 | `GET /v1/models/providers/acme?zdr=true` | `GET /models/providers/acme?zdr=true` |
 | `GET /v1/embeddings/models` | `GET /embeddings/models` |
+| `GET /v1/providers` | `GET /providers` |
+| `GET /v1/endpoints/zdr` | `GET /endpoints/zdr` |
 
 When the request carries a bearer key, the gateway sends its lowercase
 SHA-256 hex, the same value as the consult's `apiKeyHash`, in the
@@ -587,6 +650,11 @@ The control plane owns the response schema and status. The gateway relays the
 body and status with `content-type: application/json`. A transport failure
 becomes `502 control plane unavailable`.
 
+A model entry may carry `priority`, a non-negative integer that places it in the
+recommended order, lowest first. Private AI Proxy lists these models first, and
+selects the first one an agent can use when the agent has no usable model of its
+own.
+
 For a TEE-only hostname, the gateway forces `tee=true` in the relayed query.
 The control plane must implement that filter if the deployment relies on the
 catalog to hide non-TEE models. Backend serving still requires a verified TEE
@@ -594,9 +662,14 @@ route for those hostnames.
 
 The gateway also reads the TEE-only catalog itself to decide whether a
 model-scoped [legacy attestation report](api-reference.md#legacy-compatibility-endpoints)
-may answer. There it requires a `200` OpenAI-shaped list, `{"data": [{"id": ...}]}`,
-and matches the requested model against each `id`. Any other response fails
-the report with `502`.
+may answer, and the catalog of the request's host to resolve a `?model=` name
+that no upstream is configured with in the
+[session list](attested-session-system.md#preflight-survey). There it requires a
+`200` OpenAI-shaped list, `{"data": [{"id": ...}]}`, and matches the requested
+model against each `id`. An entry that is another name for a model carries
+`alias_target`, `{"slug": ...}`, whose `slug` is the id upstreams are configured
+under; the gateway uses it in place of the alias. Any other response fails the
+request with `502`.
 
 ## Reference implementation
 

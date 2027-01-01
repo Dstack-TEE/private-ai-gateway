@@ -53,9 +53,9 @@ ships.
 | `core` | `private-ai-proxy-core` | Client side shared by every process: renderer contracts, the management API (command table, typed errors) and its HTTP client, the local endpoint, backend launch, shared UI API, release-channel update checks, the `config.toml` model, its validation and JSON Schema, app paths, locks and owner-only file primitives |
 | `runtime` | `private-ai-proxy-runtime` | The backend: controller, the settings files (`config.toml`, `credentials.toml`: in-place edits and live reload), device-local secrets (`local_state`), the management API server and command dispatch, verifier session state machine (`verifier_session`), usage store, account login, web UI, wake monitoring |
 | `agent-bridge` | `private-ai-proxy-agent-bridge` | Loopback Local API proxy, agent tokens, verified catalog, reversible agent configuration, and `private-ai-proxy-helper` |
-| `src-tauri` | `private-ai-proxy-desktop` | Tauri shell: windows, tray, menus, notifications, updates |
+| `ext/pap-host` | `pap-host` | Native Shell module for service access, notifications, updates and platform commands |
 
-Dependencies point one way: `src-tauri` → `core`; `agent-bridge` → `core`;
+Dependencies point one way: `ext/pap-host` → `core`; `agent-bridge` → `core`;
 `runtime` → `agent-bridge`, `core`; `cli` → all three. The desktop shell only
 talks to the backend over its management API, so it links neither the backend nor the agent
 bridge (no HTTP server, SQLite, keyring, agent config editors or CLI parser). The
@@ -63,51 +63,28 @@ backend binary lives in `cli` because it injects the in-process verifier, which
 `cli` owns, into `runtime` through `VerifierLauncher`.
 
 "Gateway" names the remote Private AI Gateway. The renderer, desktop shell,
-web UI and backend ship together (clients require a matching `BUILD_VERSION`, and
-web UI sessions end when the service restarts), so their internal contract,
+web UI and backend ship together, so their internal contract,
 command and event names can change in one release. Only persisted data keeps
 older names: the `gateway` notification preference, which covers local
 protection problems, is stored under that key.
 
+Clients require a matching `BUILD_VERSION`. Web UI sessions outlast an upgrade,
+so an open page compares its own build with `/api/bootstrap` after signing in
+and whenever its event stream reconnects, and reloads when they differ, at most
+once per backend version.
+
 ## Module boundaries
 
-- Renderer `index.tsx` owns bootstrap and `router.tsx` the routes: in the web UI
-  every page is behind a session check (`beforeLoad` redirects to `/sign-in`,
-  TanStack Router's authenticated routes); `app.tsx` composes the window and its
-  dialogs. `features/` contains pages and dialogs, `hooks/` owns reusable
-  interactions, and `lib/` contains presentation rules and the live desktop API
-  binding. Features never import the app.
-- Dialogs are shadcn `Dialog`s in the one window, in the desktop app and the web
-  UI alike. Decisions (`useConfirm`) and failure alerts share one
-  `AlertDialog` on every platform, like WinUI's ContentDialog and libadwaita's
-  AlertDialog, one request at a time. A query, or a mutation whose failure has
-  a fixed title, reports through its `meta.errorTitle`; any other failure goes
-  through `useReportFailure`. A destructive decision focuses Cancel,
-  so Return never starts it; any other focuses its action.
-  The shell injects the platform (`<html data-platform>`) for platform
-  behaviour such as tooltip delays and drag regions; every platform and the
-  web UI use the same shadcn styles. Tray and menu items show the window and
-  leave the page or dialog they ask for in the shell, which announces it with
-  `pap://navigate`. The window takes it (`take_navigation`) once its state has
-  loaded and on each event, so a request made while the app starts is handled
-  once, with the real profiles. One requested while a dialog is
-  open shows once it closes, and one requested while a confirmation asks for an
-  answer is dropped, as with an alert. The macOS menu bar's Check for Updates…
-  also sends `pap://check-for-updates`, so the window checks again at once, as
-  Settings > About's Check for Updates does, and Settings shows the result; a
-  failed check the user asked for is also reported in an alert. One app-level handler runs every native
-  menu item, the tray's and the menu bar's. The window shows no success
-  messages: the changed value, closed dialog or save panel is the feedback.
-  Failures show inline in their dialog, form or settings row, and in an alert
-  for other in-window actions, including app-menu items, with a focused OK.
-  Failed tray actions are only logged, like other tray apps; the tray and the
-  window show the state that applies, and system notifications report
-  background failures.
-- The window shows only the app's own pages (and the development server in a
-  development build); other http(s) links, `target=_blank` ones included, and
-  `window.open` open in the default browser, and other schemes are blocked.
-  The opener plugin's link handler opens `target=_blank` links; the capability
-  lets it open only `http://` and `https://` URLs. Copying the Local API token,
+- `src/nsh/App.tsx` composes the window. `session.ts` owns the shared
+  state, browser session and navigation. The browser uses same-origin RPC
+  and server-sent events. The desktop app calls the Rust module through
+  `native.ts`. Both transports implement the generated UI contract.
+- Screens share the manifest theme and NSH Base controls. Settings and
+  the tray serialize confirmations using `AlertDialog`. The tray and macOS
+  menu bar dispatch actions from `menus.tsx`. Errors appear on the page
+  or in the affected form.
+- The desktop host opens approved external links in the system browser.
+  Copying the Local API token,
   from the tray or from a copy the renderer marks secret (`copy_text` with
   `secret`), keeps it out of clipboard history: Windows' history, cloud and
   monitoring exclusion formats, macOS's `org.nspasteboard.ConcealedType`, and
@@ -119,13 +96,10 @@ protection problems, is stored under that key.
 - Agent registry, provider data, projection, discovery and validation are separate
   modules. Apply, disconnect, recovery and rollback stay together in transactions.
 - OAuth provider/HTTP/billing helpers and verifier events are separate from their
-  session owners. Tauri command modules adapt the shared runtime to the API.
-- `core/src/ui_methods.rs` is the one list of renderer methods; it generates
-  `ui_api::Method`, the Tauri command functions, their invoke handler and the
-  Tauri app manifest, while `src-tauri/capabilities` grants them to windows.
-  `src-tauri/src/native_commands.rs` lists the shell's own commands for the
-  same handler and manifest, and a test checks that the capability grants
-  exactly the desktop commands. Event names and payload types, the supported
+  session owners.
+- `core/src/ui_methods.rs` defines the renderer methods. The native
+  module checks distribution permissions before dispatching commands.
+  Event names and payload types, the supported
   agents, project links and web UI defaults come from Rust as generated
   constants and types in `src/shared/contracts.generated.ts`.
   A method is either the management command of the same name or composed by a
@@ -134,7 +108,7 @@ protection problems, is stored under that key.
   `ui_api::requests` one; they generate `UiRequests` and `UiResponses`, which
   type the transports' `call`, so a renderer that disagrees with Rust fails
   typechecking. The names
-  are the Tauri command names and the web RPC paths, so the renderer, the CLI
+  are the native command names and the web RPC paths, so the renderer, the CLI
   and both transports use one name per command. The desktop shell runs methods with its own host
   and sends commands to the service; the service answers browsers' methods with
   its own. The renderer builds one `DesktopApi` from a transport and platform
@@ -201,12 +175,35 @@ protection problems, is stored under that key.
 
 ## Verifier execution
 
-Managed inference has one local HTTP listener. After authenticating the Agent,
-the Local API proxy swaps in the provider credential and calls the verified service
-directly with the request body and typed attribution context. The verifier makes
-the sole remote HTTP hop over its attestation-bound TLS client. Lifecycle events
+Managed inference has one local HTTP listener. Model discovery, usage and
+inference recheck the agent token after waiting for verification. The Local API
+allows 64 concurrent inference requests. A slow catalog refresh releases its
+slot temporarily. A streaming response holds its slot until the body finishes
+or the connection closes. When all slots are occupied, the Local API rejects
+new inference requests locally with HTTP 429 and `Retry-After: 1`.
+
+After authenticating the agent, the Local API proxy swaps in the provider
+credential and calls the verified service directly with the request body and
+typed attribution context. The verifier makes the sole remote HTTP hop over its
+attestation-bound TLS client. Lifecycle events
 use a direct callback, and request delivery, usage and receipt-audit updates all
-flow through `ProxyEvent`.
+flow through `ProxyEvent`. Before sending a request the proxy reserves space
+in the bounded queue for both its final usage and its audit result. Intermediate
+notifications and local refusals are best effort. If it cannot reserve both slots,
+the Local API responds with a retryable 503 before contacting the service.
+
+The backend commits up to 32 ready events together on a blocking worker.
+Each write merges the receipt and usage in one row. The old and returned rows
+update the running totals by difference, including corrections outside the
+activity preview. After a stop or profile switch, late events still count toward
+their original session in SQLite. Only the current verifier updates the live
+preview. Graceful shutdown closes the queue and waits for reserved slots and
+pending writes within the Local API drain deadline. An interrupted audit may
+leave a request without a verdict. A resumed session rebuilds its totals from
+SQLite. Clearing history advances a separate usage epoch so late results
+cannot recreate records.
+On disk, a read-only WAL connection serves pages and streams exports while
+recording continues.
 
 The verifier runs as a task owned by the backend, so it shares the backend's
 lifetime and has no separately reachable port; stopping or losing the backend
@@ -223,8 +220,7 @@ names the process and its executable), `POST /api/rpc/{command}` with the
 command's parameters as a JSON object, and `GET /api/events`, a server-sent
 event stream that starts with a state snapshot. Errors are
 `{"error": {"code", "message"}}` with a stable code and the HTTP status of its
-Docker `errdefs` class; Tauri commands reject with the same `{code, message}`
-and `--json` reports the same code. It is separate from the local inference HTTP API. An
+Docker `errdefs` class. `--json` reports the same code. It is separate from the local inference HTTP API. An
 inference key never authorizes administration.
 
 The local endpoint is a Unix socket or a Windows named pipe; peers are
@@ -275,6 +271,12 @@ changes apply live and bind failures are reported in state. Requests that pass
 the web UI's sign-in, `Host` and `Origin` checks run through the same router,
 admission and dispatch as the local endpoint, and its state stream is fed from
 the controller's state channel. Mac App Store builds omit it.
+Browsers may also start an update where the notice allows it
+(`core/src/updates/install.rs`). As Tailscale's daemon does, the service runs
+its own CLI's `pap update` in a transient systemd user unit, or in its own session
+without systemd, so the updater survives the service it stops. The request
+carries no parameters, and it is answered only while the service keeps running;
+otherwise the page compares the version and instance that come back.
 [Web UI](cli.md#web-ui) describes its password, sessions and security model.
 
 Agent changes retain preview/revision/apply validation. CSV exports are streamed

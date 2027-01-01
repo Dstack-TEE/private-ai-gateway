@@ -106,9 +106,11 @@ Clients run in one of two modes:
 
 Rust takes reviewed hashes through repeatable `--accept-compose` flags.
 TypeScript calls the same policy `acceptedComposeHashes`, and conformance tests
-keep the two aligned. Pass reviewed hashes through
-`connectAci({ policy: { acceptedComposeHashes: [...] } })`. With no accepted
-compose hashes, the TypeScript runtime uses hardware-bound mode.
+keep the two aligned. TypeScript also accepts whole releases:
+`connectAci({ policy: { acceptedReleases: [...] } })` takes reviewed
+`measurements.json` objects and requires the compose hash, boot measurements, OS
+image, VM shape, app ID, KMS CA key, and TLS keys to match one of them. Prefer it to a compose hash alone. With
+neither option, the TypeScript runtime uses hardware-bound mode.
 
 The report's `source_provenance` repository and commit are the gateway's own
 statement. The compose hash is the RTMR3-bound release anchor. Load reviewed

@@ -2,7 +2,7 @@ import { appVersion, versionRelease } from "./release-channel.mjs";
 import { MAC_APP_STORE_DISTRIBUTION, validateAppStoreBuildNumber } from "./distribution.mjs";
 
 // Release-only Tauri settings from the CI environment, merged by
-// `tauri build --config <JSON>` over the committed tauri.conf.json.
+// `tauri bundle --config <JSON>` over the committed tauri.conf.json.
 export function releaseConfig(buildDistribution, env = process.env, version = appVersion()) {
   const appStoreBuildNumber = env.APPLE_APP_STORE_BUILD_NUMBER?.trim();
   const updaterKey = env.TAURI_UPDATER_PUBLIC_KEY?.trim();

@@ -23,6 +23,7 @@ node --input-type=module <<'NODE'
 await import('@phala/aci-verifier');
 await import('@phala/aci-verifier/browser');
 await import('@phala/aci-verifier/e2ee');
+await import('@phala/aci-verifier/ohttp');
 await import('@phala/aci-verifier/node');
 await import('@phala/aci-verifier/bun');
 await import('@phala/aci-verifier/runtime');

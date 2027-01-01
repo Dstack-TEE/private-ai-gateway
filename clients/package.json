@@ -21,14 +21,14 @@
     "lint:packages": "npm run lint:package -w @phala/aci-verifier"
   },
   "devDependencies": {
-    "@arethetypeswrong/cli": "^0.18.5",
-    "@types/bun": "^1.4.5",
+    "@arethetypeswrong/cli": "^0.18.6",
+    "@types/bun": "^1.5.0",
     "@types/node": "^20.0.0",
     "esbuild": "^0.28.2",
-    "oxfmt": "^0.81.0",
-    "oxlint": "^1.96.0",
+    "oxfmt": "^0.84.0",
+    "oxlint": "^1.99.0",
     "publint": "^0.3.25",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   },
   "engines": {
     "node": ">=22.19.0",

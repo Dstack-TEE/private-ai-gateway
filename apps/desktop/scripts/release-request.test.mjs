@@ -2,6 +2,22 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { appStoreVersion, desktopRelease, npmRelease } from "./release-request.mjs";
 
+test("TestFlight packages the pending stable version only on matching main", () => {
+  const candidate = {
+    committed: "0.3.0-beta.2",
+    testflightTag: "desktop-v0.3.0-beta.2",
+    ref: "refs/heads/main",
+    upload: true,
+    buildNumber: "104.1",
+  };
+  assert.equal(appStoreVersion(candidate), "0.3.0");
+  for (const bad of [
+    { ref: "refs/heads/topic" }, { ref: "refs/tags/desktop-v0.3.0" }, { upload: false },
+    { committed: "0.3.0" }, { testflightTag: "desktop-v0.3.0-beta.1" },
+    { buildNumber: "99999.1" }, { buildNumber: "105" }, { testflightTag: "" },
+  ]) assert.throws(() => appStoreVersion({ ...candidate, ...bad }));
+});
+
 test("release requests resolve only from their release tags", () => {
   const tag = { event: "push", ref: "refs/tags/desktop-v0.3.0", refName: "desktop-v0.3.0", packageOnly: false, runNumber: 4 };
   assert.deepEqual(desktopRelease({ ...tag, version: "0.3.0" }), { version: "0.3.0", channel: "stable", app_store_build_number: "104" });
@@ -10,6 +26,7 @@ test("release requests resolve only from their release tags", () => {
 
   const upload = { committed: "0.3.0", upload: true, ref: "refs/tags/desktop-v0.3.0", buildNumber: "104" };
   assert.equal(appStoreVersion(upload), "0.3.0");
+  assert.throws(() => appStoreVersion({ ...upload, buildNumber: "99999.1" }), /Validation builds/);
   assert.equal(appStoreVersion({ committed: "0.2.0-beta.10", upload: false, ref: "refs/heads/main", buildNumber: "99999.12" }), "0.2.0");
   for (const bad of [{ ref: "refs/heads/main" }, { committed: "0.3.0-beta.1", ref: "refs/tags/desktop-v0.3.0-beta.1" }, { buildNumber: "1.2.3.4" }]) assert.throws(() => appStoreVersion({ ...upload, ...bad }));
 

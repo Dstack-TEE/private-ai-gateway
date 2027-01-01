@@ -18,6 +18,7 @@ use ed25519_dalek::VerifyingKey;
 use sha3::{Digest, Keccak256};
 
 use super::e2ee::E2eeKdf;
+use super::ohttp::OhttpGatewayKey;
 use super::types::{KeyedPublicKey, TlsSpki};
 
 /// The baseline signature algorithm every verifier implements; a keyset
@@ -105,6 +106,12 @@ pub trait KeyProvider: Send + Sync {
     ) -> Result<Vec<u8>, KeyError> {
         let _ = (ciphertext_hex, aad, kdf);
         Err(KeyError::UnknownE2eeKeyId(key_id.to_string()))
+    }
+
+    /// The OHTTP E2EE (v3) gateway key, when this provider holds one. The
+    /// service lists it, and serves the gateway, only while it advertises v3.
+    fn ohttp_gateway_key(&self) -> Option<&OhttpGatewayKey> {
+        None
     }
 
     /// legacy `X-Signing-Algo` compatibility keys (`ecdsa` / `ed25519`

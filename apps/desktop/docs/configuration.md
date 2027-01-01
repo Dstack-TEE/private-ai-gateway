@@ -51,6 +51,19 @@ The service generates the web UI password when none is set; see
 [Web UI](cli.md#web-ui). A `password-hash` in its place comes from an earlier
 version and keeps signing in until a new password replaces it.
 
+When you save a key or sign in, the service writes a `[profiles.work.target]`
+section beside the key in `credentials.toml`. It records the provider and
+normalized URL, plus the account, organization and workspace IDs when present.
+If a save is interrupted or the files are synced separately, the service
+withholds a mismatched key and reports the profile in `pap settings show`.
+Restore the matching profile or save the intended endpoint and key together
+(or sign in again). Account cleanup for the affected profile waits until the
+files agree. If the profile is missing, the service ignores its bound key
+and continues cleanup for unrelated profiles.
+
+Legacy and hand-written entries without a target still work by profile ID.
+Re-enter the key to bind it to its current profile.
+
 Existing RedPill and Phala profiles with their previous preset URLs use the
 Rapid endpoints when loaded. The next settings write saves the new URLs.
 Version 1 profile backups with the previous preset URLs can still be imported.
@@ -60,8 +73,10 @@ Usage history, agent connection records, agent tokens, caches, locks and logs
 are state, not settings; they stay in the app data directory. So does
 `local-state.json` (owner-only), which holds secrets that describe this device
 rather than the user: the values a connected agent's credential fields held
-before the connection took them over (put back on disconnect) and replaced
-account keys this device still has to revoke. Like `agent-connections.json`
+before the connection took them over (put back on disconnect), replaced
+account keys this device still has to revoke, and verifiers of the browser
+sessions signed in to the [web UI](cli.md#web-ui), never their tokens or the
+password. Like `agent-connections.json`
 beside it, it must not be copied to another device.
 
 ## Locations
@@ -239,8 +254,10 @@ helper's DACL may grant modification rights only to those principals.
   agent as they arrive. Each signed receipt is fetched and audited after the
   response was delivered, and a failed audit is reported in Usage; it cannot
   retract bytes the agent already received.
-- **Agent model choices stay user-owned.** Changing an agent's model keeps its
-  connection authorized. An unavailable model or one from another provider
+- **Agent model choices stay user-owned.** An agent with no usable model selected
+  starts on the first one the service recommends, or on
+  `deepseek/deepseek-flash-latest` when it recommends none. Changing an agent's model
+  keeps its connection authorized. An unavailable model or one from another provider
   can show a notice. Changing routing or credential settings inside the
   Private AI Proxy provider pauses that agent without restoring its file
   while protection is running. Reconnect projects the recorded settings again,

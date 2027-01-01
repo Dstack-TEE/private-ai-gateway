@@ -6,6 +6,7 @@
 //! response, inject cost, post the usage report, and finalize through the
 //! existing receipt/E2EE finalizers.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -31,9 +32,10 @@ use crate::aggregator::service::{
     MiddlewareForwardResult, MiddlewareReceiptDraft, MiddlewareReceiptJournal, ReceiptOwner,
     ServiceError, ServiceResponseStream, UpstreamVerificationError,
 };
+use crate::aggregator::upstream_config::UpstreamProvider;
 
 use super::cache_salt::CacheSaltKey;
-use super::control::ControlClient;
+use super::control::{AlreadySeen, ControlClient, SeenRequest};
 use super::errors::{self, Surface};
 use super::reasoning;
 use super::request_features::{self, PrefixHashKey, SessionKind};
@@ -78,6 +80,11 @@ pub struct CompletionInput {
     /// so the control plane 404s a non-TEE model before any forward. Attested
     /// serving itself is enforced via `aci_required` (forced true alongside this).
     pub tee_only: bool,
+    /// A sealed OHTTP request, recorded as seen by the pre-consult.
+    pub seen_request: Option<SeenRequest>,
+    /// Set when a relay that holds the API key pays for the request (OHTTP
+    /// E2EE §5): failures are reported to it as they are recorded.
+    pub relay: Option<super::Relay>,
 }
 
 /// What response finalization needs to answer a request the gateway itself
@@ -97,11 +104,13 @@ struct OutcomeCtx<'a> {
 }
 
 /// Run the completion flow and produce the client response.
+#[allow(clippy::too_many_arguments)]
 pub async fn run(
     control: &ControlClient,
     service: &Arc<AciService>,
     sse_keepalive_ms: Option<u64>,
     send_request_features: bool,
+    provider_names: &BTreeMap<String, Vec<UpstreamProvider>>,
     prefix_hash_key: &PrefixHashKey,
     cache_salt_key: &CacheSaltKey,
     input: CompletionInput,
@@ -112,6 +121,7 @@ pub async fn run(
         service,
         sse_keepalive_ms,
         send_request_features,
+        provider_names,
         prefix_hash_key,
         cache_salt_key,
         input,
@@ -127,6 +137,7 @@ async fn run_inner(
     service: &Arc<AciService>,
     sse_keepalive_ms: Option<u64>,
     send_request_features: bool,
+    provider_names: &BTreeMap<String, Vec<UpstreamProvider>>,
     prefix_hash_key: &PrefixHashKey,
     cache_salt_key: &CacheSaltKey,
     input: CompletionInput,
@@ -149,6 +160,8 @@ async fn run_inner(
         user_model,
         stream,
         tee_only,
+        seen_request,
+        relay,
     } = input;
 
     // Capture the caller's optional sub-partition before bridges or allowlists
@@ -271,7 +284,7 @@ async fn run_inner(
         None
     };
 
-    let consult = control
+    let consult = match control
         .consult_pre(
             model,
             client_endpoint.path(),
@@ -279,8 +292,16 @@ async fn run_inner(
             provider,
             tee_only,
             request_features.as_ref(),
+            seen_request.as_ref(),
         )
-        .await;
+        .await
+    {
+        Ok(consult) => consult,
+        Err(AlreadySeen) => {
+            tracing::info!(request_id = %request_id, "sealed request refused: already seen");
+            return errors::replay_detected();
+        }
+    };
 
     let mut meter = Meter {
         control: control.clone(),
@@ -288,6 +309,7 @@ async fn run_inner(
         endpoint_path,
         request_model: model.unwrap_or("").to_string(),
         pricing: consult.pricing.clone(),
+        omit_usage_cost: consult.omit_usage_cost,
         spend_mode: consult.spend_mode,
         tenant: consult.tenant,
         virtual_key_id: consult.virtual_key_id,
@@ -303,6 +325,7 @@ async fn run_inner(
         attempt_delivery: None,
         images: None,
         audio: None,
+        relay,
     };
 
     // Denial (also the fail-closed control-unavailable path: allow=false, 503).
@@ -339,7 +362,11 @@ async fn run_inner(
         return finalize_generated(status, body, &[], e2ee, outcome_ctx);
     }
 
-    let candidates = drop_conflicting_route_twins(consult.candidates.clone().unwrap_or_default());
+    let mut candidates =
+        drop_conflicting_route_twins(consult.candidates.clone().unwrap_or_default());
+    // None left takes the `model_not_found` exit below.
+    let route_provider = |route_id: &str| service.upstream().route_provider(route_id);
+    hold_provider_block(&mut candidates, provider_names, provider, route_provider);
     // Shape one body per candidate (typed per-route contract).
     let shaped = match build_candidates(
         &params,
@@ -418,6 +445,7 @@ async fn run_inner(
             body: serde_json::to_vec(&candidate.body).unwrap_or_default(),
             endpoint: candidate.endpoint,
             wire_endpoint: candidate.wire_endpoint,
+            first_pass_user_tier: candidate.first_pass_user_tier,
         })
         .collect();
 
@@ -500,18 +528,18 @@ async fn run_inner(
                 Ok(result) => break result,
                 Err(_) => {
                     // Commit only while the candidate being waited on has not
-                    // itself failed in this request. A same-route retry (the
-                    // capacity second pass above all) usually ends in a
+                    // itself failed under the tier now sent. A same-route
+                    // retry (the delayed capacity pass above all) usually ends in a
                     // relayable HTTP status — a 429 the caller uses to fail
                     // over and that its uptime accounting excludes — which an
                     // early 200 would demote to an in-band error. A fresh
                     // candidate that is merely slow is the case this commit
-                    // exists for, whatever happened to its predecessors.
-                    let abandoned = journal.abandoned_attempts();
-                    let waiting_on_clean_candidate = match journal.in_flight() {
-                        Some(current) => !abandoned.iter().any(|a| a.route_id == current.route_id),
-                        None => abandoned.is_empty(),
-                    };
+                    // exists for, whatever happened to its predecessors. So is
+                    // a candidate that refused the first-pass tier and is now
+                    // queueing the request under the other one.
+                    let waiting_on_clean_candidate = journal
+                        .in_flight()
+                        .is_some_and(|current| !current.already_failed);
                     if !waiting_on_clean_candidate {
                         continue;
                     }
@@ -722,7 +750,11 @@ async fn run_inner(
                 // Priced from the usage that is reported, so the cost shown is the
                 // cost billed: the bridge's Responses usage cannot carry
                 // cache-creation tokens.
-                if let Some(pricing_config) = consult.pricing.as_ref().filter(|p| !p.is_null()) {
+                if consult.omit_usage_cost {
+                    response_transform::omit_usage_cost(&mut transformed);
+                } else if let Some(pricing_config) =
+                    pricing::for_route(consult.pricing.as_ref(), Some(&forward.selected_route))
+                {
                     if meter.audio.is_some() || meter.images.is_some() {
                         let cost = if let Some(audio) = meter.audio.as_ref() {
                             pricing::compute_audio_cost(pricing_config, audio)
@@ -779,6 +811,9 @@ async fn run_inner(
                 // while retaining the upstream usage for billing.
                 let failed_response = echo.is_some()
                     && transformed.get("status").and_then(Value::as_str) == Some("failed");
+                if failed_response {
+                    meter.report_relay_failure(surface, 502, ErrorClass::UpstreamResponseFailed);
+                }
                 meter.success(
                     if failed_response {
                         502
@@ -991,6 +1026,83 @@ async fn run_inner(
     }
 }
 
+/// Hold the control plane's candidates to the providers a request's `provider`
+/// block allows: `only`, `order` when `allow_fallbacks` is `false`, and
+/// `ignore`. A list is held only when every name in it is stated in
+/// `provider_names`; `ignore` drops what it states. Anything else is left to
+/// the control plane.
+fn hold_provider_block(
+    candidates: &mut Vec<RouteCandidate>,
+    names: &BTreeMap<String, Vec<UpstreamProvider>>,
+    provider: Option<&Value>,
+    route_provider: impl Fn(&str) -> Option<UpstreamProvider>,
+) {
+    let Some(provider) = provider else {
+        return;
+    };
+    let mut allowed = vec![listed_providers(names, provider.get("only"))];
+    if provider.get("allow_fallbacks").and_then(Value::as_bool) == Some(false) {
+        allowed.push(listed_providers(names, provider.get("order")));
+    }
+    let ignored = stated_providers(names, provider.get("ignore"));
+    candidates.retain(|candidate| {
+        let provider = route_provider(&candidate.route_id);
+        let kept = allowed
+            .iter()
+            .flatten()
+            .all(|allowed| provider.is_some_and(|p| allowed.contains(&p)))
+            && !provider.is_some_and(|p| ignored.contains(&p));
+        if !kept {
+            tracing::warn!(route_id = %candidate.route_id, "dropped a candidate outside the provider block");
+        }
+        kept
+    });
+}
+
+/// A list of provider names, normalized as the control plane does: trimmed,
+/// lowercased, empty names ignored, so a spelling cannot skip a check. `None`
+/// when the field is absent or not a list of strings.
+fn request_names(field: Option<&Value>) -> Option<Vec<String>> {
+    field?
+        .as_array()?
+        .iter()
+        .map(|name| name.as_str().map(|name| name.trim().to_lowercase()))
+        .filter(|name| name.as_ref().is_none_or(|name| !name.is_empty()))
+        .collect()
+}
+
+/// The providers a list allows, or `None` when it is absent, malformed, empty
+/// or names one the configuration does not state: the control plane decides.
+fn listed_providers(
+    names: &BTreeMap<String, Vec<UpstreamProvider>>,
+    field: Option<&Value>,
+) -> Option<Vec<UpstreamProvider>> {
+    let listed = request_names(field)?;
+    if listed.is_empty() {
+        return None;
+    }
+    let mut allowed = Vec::new();
+    for name in listed {
+        allowed.extend(names.get(&name)?);
+    }
+    Some(allowed)
+}
+
+/// The providers of every name in a list that the configuration states; a name
+/// it does not state is left to the control plane.
+fn stated_providers(
+    names: &BTreeMap<String, Vec<UpstreamProvider>>,
+    field: Option<&Value>,
+) -> Vec<UpstreamProvider> {
+    request_names(field)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|name| names.get(name))
+        .flatten()
+        .copied()
+        .collect()
+}
+
 /// Enforce at the consult boundary what the selected-format lookups below
 /// assume: one route id, one description. A repeated id is legitimate (an
 /// ordered candidate list may name a route twice), but only as an IDENTICAL copy —
@@ -1034,6 +1146,7 @@ pub(super) struct Meter {
     endpoint_path: &'static str,
     request_model: String,
     pricing: Option<Value>,
+    omit_usage_cost: bool,
     spend_mode: Option<SpendMode>,
     tenant: TenantIdentity,
     virtual_key_id: Option<i64>,
@@ -1046,6 +1159,7 @@ pub(super) struct Meter {
     /// Present only between arming the forward and reporting its outcome.
     armed: Option<MiddlewareReceiptJournal>,
     pub(super) attempt_delivery: Option<JoinHandle<()>>,
+    relay: Option<super::Relay>,
 }
 
 impl Meter {
@@ -1393,6 +1507,9 @@ fn json_stream(
                     inputs.endpoint,
                     Some(&inputs.identity.request_id),
                 );
+                if accounting.omit_usage_cost() {
+                    response_transform::omit_usage_cost(&mut value);
+                }
                 bytes = serde_json::to_vec(&value)
                     .map_err(|_| {
                         ServiceError::AdmissionInvariant("JSON response encoding failed")
@@ -1416,6 +1533,16 @@ impl Meter {
     /// The terminal report has been scheduled or is owned by stream accounting.
     pub(super) fn disarm(&mut self) {
         self.armed = None;
+    }
+
+    /// Tell the paying relay that a successful response carries a failure.
+    fn report_relay_failure(&self, surface: Surface, status: u16, class: ErrorClass) {
+        if let Some(relay) = &self.relay {
+            relay.report_error(
+                errors::error_type(surface, status),
+                serde_json::json!(class),
+            );
+        }
     }
 
     /// Hand accounting to the response owner; the pending-forward guard stands down.
@@ -1447,6 +1574,7 @@ impl Meter {
             endpoint: self.endpoint_path.to_string(),
             request_model: self.request_model.clone(),
             pricing: self.pricing.clone(),
+            omit_usage_cost: self.omit_usage_cost,
             spend_mode: self.spend_mode,
             tenant: self.tenant,
             virtual_key_id: self.virtual_key_id,
@@ -1457,6 +1585,7 @@ impl Meter {
             prefix_hash: self.prefix_hash.clone(),
             session_kind: self.session_kind,
             started: self.started,
+            relay: self.relay.clone(),
         }
     }
 
@@ -1869,6 +1998,7 @@ fn insert_header(headers: &mut HeaderMap, name: &str, value: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     /// A report's source decides whose health a failure counts against.
     #[test]
@@ -1903,7 +2033,72 @@ mod tests {
             engine: None,
             reasoning_format: None,
             reasoning_policy: None,
+            first_pass_user_tier: None,
         }
+    }
+
+    /// Hold three routes of three providers to a provider block and name the
+    /// routes left, in order.
+    fn held(provider: Value) -> Vec<String> {
+        let names = BTreeMap::from([
+            ("alpha".to_string(), vec![UpstreamProvider::PhalaDirect]),
+            ("beta".to_string(), vec![UpstreamProvider::Tinfoil]),
+            ("gamma".to_string(), vec![UpstreamProvider::NearAi]),
+        ]);
+        let mut candidates = vec![
+            twin("t:m", ProviderFormat::Openai),
+            twin("p:m", ProviderFormat::Openai),
+            twin("n:m", ProviderFormat::Openai),
+        ];
+        let route_provider = |route_id: &str| match route_id {
+            "t:m" => Some(UpstreamProvider::Tinfoil),
+            "p:m" => Some(UpstreamProvider::PhalaDirect),
+            "n:m" => Some(UpstreamProvider::NearAi),
+            _ => None,
+        };
+        hold_provider_block(&mut candidates, &names, Some(&provider), route_provider);
+        candidates.into_iter().map(|c| c.route_id).collect()
+    }
+
+    #[test]
+    fn ignore_drops_the_routes_of_every_stated_provider() {
+        assert_eq!(held(json!({"ignore": ["beta"]})), ["p:m", "n:m"]);
+        assert_eq!(held(json!({"ignore": [" BETA ", "gamma"]})), ["p:m"]);
+        // A name the configuration does not state is the control plane's.
+        assert_eq!(held(json!({"ignore": ["delta", "beta"]})), ["p:m", "n:m"]);
+        assert_eq!(
+            held(json!({"ignore": ["alpha", "beta", "gamma"]})),
+            Vec::<String>::new()
+        );
+        // Not a list of names: left to the control plane, which refuses it.
+        assert_eq!(held(json!({"ignore": "beta"})), ["t:m", "p:m", "n:m"]);
+    }
+
+    #[test]
+    fn without_fallbacks_order_restricts_like_only() {
+        assert_eq!(
+            held(json!({"allow_fallbacks": false, "order": ["gamma", "alpha"]})),
+            ["p:m", "n:m"]
+        );
+        // With fallbacks, order is the control plane's preference.
+        assert_eq!(held(json!({"order": ["gamma"]})), ["t:m", "p:m", "n:m"]);
+        // A name the configuration does not state is the control plane's.
+        assert_eq!(
+            held(json!({"allow_fallbacks": false, "order": ["gamma", "delta"]})),
+            ["t:m", "p:m", "n:m"]
+        );
+    }
+
+    #[test]
+    fn the_constraints_compose() {
+        assert_eq!(
+            held(json!({"only": ["alpha", "gamma"], "ignore": ["gamma"]})),
+            ["p:m"]
+        );
+        assert_eq!(
+            held(json!({"only": ["alpha"], "order": ["gamma"], "allow_fallbacks": false})),
+            Vec::<String>::new()
+        );
     }
 
     #[test]

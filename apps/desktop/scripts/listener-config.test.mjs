@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { listenerDraft, listenerPort } from "../src/renderer/lib/local-api-config.ts";
+import { listenerDraft, listenerPort } from "../src/shared/lib/local-api-config.ts";
 
 const draft = (fields) => ({ ...listenerDraft({ listenAddress: "127.0.0.1", allowNetworkAccess: false, port: 4180 }), ...fields });
 

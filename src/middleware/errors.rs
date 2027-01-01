@@ -332,6 +332,18 @@ fn json_response(body: &Value, status: u16, extra_headers: &[(&str, String)]) ->
         .into_response()
 }
 
+/// The sealed refusal of an OHTTP request that was already accepted
+/// (`spec/ohttp-e2ee.md` §6), in the gateway's own error shape.
+pub fn replay_detected() -> Response {
+    error_response(
+        Surface::Openai,
+        400,
+        "e2ee_replay_detected",
+        "this sealed request was already accepted",
+        None,
+    )
+}
+
 /// Build a client-facing error response in the right envelope for `surface`.
 pub fn error_response(
     surface: Surface,

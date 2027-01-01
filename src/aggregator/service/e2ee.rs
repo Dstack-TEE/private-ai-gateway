@@ -31,22 +31,24 @@ impl AciService {
         &self,
         nonce: Option<String>,
     ) -> Result<AttestationReport, ServiceError> {
-        self.attestation_report_for_domain(nonce, None).await
+        self.attestation_report_for_domain(nonce, None, self.is_tee_only_host(None))
+            .await
     }
 
     /// Build a fresh attestation report and annotate it with the downstream
     /// TLS binding selected for `domain`, when the configured keyset contains
-    /// an exact domain match.
+    /// an exact domain match. `tee_only` is what the request's route serves.
     pub async fn attestation_report_for_domain(
         &self,
         nonce: Option<String>,
         domain: Option<&str>,
+        tee_only: bool,
     ) -> Result<AttestationReport, ServiceError> {
         let keyset = self.current_keyset();
         let statement = attestation_statement(keyset.digest(), nonce.as_deref())?;
         let rd = report_data(&statement);
         let quote = self.quoter.get_quote(rd).await?;
-        self.assemble_report(&keyset, &rd, quote, domain)
+        self.assemble_report(&keyset, &rd, quote, domain, tee_only)
     }
 
     /// Legacy dstack-vllm-proxy compatibility report. The quote binds
@@ -64,10 +66,11 @@ impl AciService {
         version: u32,
         nonce: Option<&str>,
         domain: Option<&str>,
+        tee_only: bool,
     ) -> Result<AttestationReport, ServiceError> {
         let rd = self.legacy_report_data(signing_algo, version, nonce, domain)?;
         let quote = self.quoter.get_quote_raw(rd).await?;
-        self.assemble_report(&self.current_keyset(), &rd, quote, domain)
+        self.assemble_report(&self.current_keyset(), &rd, quote, domain, tee_only)
     }
 
     /// Build `identity(32) ‖ nonce(32)`. The nonce is the raw 32 bytes when it
@@ -184,6 +187,7 @@ impl AciService {
         report_data_bytes: &[u8],
         quote: crate::aci::keys::Quote,
         domain: Option<&str>,
+        tee_only: bool,
     ) -> Result<AttestationReport, ServiceError> {
         let mut evidence = json!({
             "quote": hex::encode(&quote.raw_quote),
@@ -224,7 +228,7 @@ impl AciService {
                 evidence,
             },
             service_capabilities: ServiceCapabilities {
-                tee_only: Some(self.is_tee_only_host(domain)),
+                tee_only: Some(tee_only),
                 ..self.config.service_capabilities.clone()
             },
         })

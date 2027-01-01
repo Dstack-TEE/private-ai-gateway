@@ -466,31 +466,40 @@ impl UpstreamBackend for ChutesProviderBackend {
     /// a fresh nonce, fetches the live per-instance evidence and E2EE public keys
     /// from Chutes, and assembles the old multi-instance shape:
     /// `{ attestation_type, nonce, all_attestations: [{instance_id, nonce,
-    /// e2e_pubkey, intel_quote, gpu_evidence}] }`. The nonce is server-generated
+    /// e2e_pubkey, intel_quote, gpu_evidence}] }`. From Chutes VM image 1.6.0 an
+    /// entry also carries the other inputs of the quote's `report_data`. The nonce is server-generated
     /// (clients verify the GPU evidence against the returned nonce).
     async fn chutes_attestation_report(&self, model: &str) -> Result<Value, UpstreamError> {
         let api_key = self.api_key()?;
         let chute_id = self.resolve_chute_id(model, &api_key).await?;
         let nonce = random_nonce_hex();
-        let pubkeys: HashMap<String, String> = self
+        let instances: HashMap<String, ChutesInstanceInfo> = self
             .fetch_instances(&chute_id, &api_key)
             .await?
             .instances
             .into_iter()
-            .map(|i| (i.instance_id, i.e2e_pubkey))
+            .map(|i| (i.instance_id.clone(), i))
             .collect();
         let evidence = self.fetch_evidence(&chute_id, &nonce, &api_key).await?;
 
         let all_attestations: Vec<Value> = evidence
             .into_iter()
             .map(|item| {
-                serde_json::json!({
+                let instance = instances.get(&item.instance_id);
+                let mut entry = serde_json::json!({
                     "instance_id": item.instance_id,
                     "nonce": nonce,
-                    "e2e_pubkey": pubkeys.get(&item.instance_id).cloned(),
+                    "e2e_pubkey": instance.map(|i| &i.e2e_pubkey),
                     "intel_quote": item.quote,
                     "gpu_evidence": item.gpu_evidence,
-                })
+                });
+                if let Some(workload) = item.workload {
+                    entry["workload"] = workload;
+                    entry["config_id"] = serde_json::json!(instance.map(|i| &i.config_id));
+                    entry["gpu_evidence_raw"] = serde_json::json!(item.gpu_evidence_raw);
+                    entry["nvswitch_evidence_raw"] = serde_json::json!(item.nvswitch_evidence_raw);
+                }
+                entry
             })
             .collect();
 
@@ -535,6 +544,8 @@ struct ChutesInstanceInfo {
     instance_id: String,
     e2e_pubkey: String,
     nonces: Vec<String>,
+    #[serde(default)]
+    config_id: Value,
 }
 
 #[derive(Debug, Deserialize)]
@@ -551,6 +562,13 @@ struct ChutesInstanceEvidence {
     quote: Option<Value>,
     #[serde(default)]
     gpu_evidence: Value,
+    /// Present from VM image 1.6.0, whose quote binds it and the two raw evidence strings.
+    #[serde(default)]
+    workload: Option<Value>,
+    #[serde(default)]
+    gpu_evidence_raw: Value,
+    #[serde(default)]
+    nvswitch_evidence_raw: Value,
 }
 
 fn random_nonce_hex() -> String {

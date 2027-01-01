@@ -239,18 +239,6 @@ fn rejection(transcript: &Transcript) -> String {
 }
 
 pub(super) fn managed_reporter(events: tokio::sync::mpsc::Sender<ProxyEvent>) -> Reporter {
-    // Receipt verdicts are correctness-sensitive. Serialize them through a
-    // lossless handoff and await the runtime's bounded queue off the response
-    // hot path. The agent-bridge proxy's own usage-progress emitter remains
-    // intentionally lossy when its bounded queue is saturated.
-    let (verdicts, mut pending) = tokio::sync::mpsc::unbounded_channel();
-    tokio::spawn(async move {
-        while let Some(event) = pending.recv().await {
-            if events.send(event).await.is_err() {
-                break;
-            }
-        }
-    });
     Arc::new(move |outcome| {
         let Some(context) = outcome.context else {
             return;
@@ -264,34 +252,32 @@ pub(super) fn managed_reporter(events: tokio::sync::mpsc::Sender<ProxyEvent>) ->
                     .and_then(receipt_speech_characters)
             })
             .flatten();
-        let _ = verdicts.send(ProxyEvent {
-            generation: context.generation,
-            request_id: context.request_id,
-            session_id: context.session_id,
-            agent: Some(context.agent),
-            method: outcome.method.as_str().to_string(),
-            path: outcome.path,
-            model: context.model,
-            status: outcome.status,
-            streamed: outcome.streamed,
-            receipt_id: outcome.receipt_id,
-            receipt: outcome.receipt,
-            verified: outcome.verified,
-            response_interruption: outcome.response_interruption,
-            detail: outcome.detail,
-            at: context.at,
-            local_policy_applied: Some(outcome.local_policy_applied),
-            rewritten: outcome.rewritten,
-            left_device: true,
-            input_tokens: None,
-            output_tokens: None,
-            cache_read_tokens: None,
-            cache_write_tokens: None,
-            cost_usd: None,
-            image_count: None,
-            audio_seconds: None,
-            speech_characters,
-        });
+        context.verdict.send(
+            &events,
+            ProxyEvent {
+                usage_epoch: context.usage_epoch,
+                generation: context.generation,
+                request_id: context.request_id,
+                session_id: context.session_id,
+                agent: Some(context.agent),
+                method: outcome.method.as_str().to_string(),
+                path: outcome.path,
+                model: context.model,
+                status: outcome.status,
+                streamed: outcome.streamed,
+                receipt_id: outcome.receipt_id,
+                receipt: outcome.receipt,
+                verified: outcome.verified,
+                response_interruption: outcome.response_interruption,
+                detail: outcome.detail,
+                at: context.at,
+                local_policy_applied: Some(outcome.local_policy_applied),
+                rewritten: outcome.rewritten,
+                left_device: true,
+                speech_characters,
+                ..ProxyEvent::default()
+            },
+        );
     })
 }
 

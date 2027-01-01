@@ -45,13 +45,9 @@ pub(super) fn codex_catalog(catalog: &Catalog) -> Result<serde_json::Value, Stri
                 .as_object()
                 .cloned()
                 .ok_or_else(|| "The app-owned Codex model catalog is malformed".to_string())?;
-            let capabilities = model.string_array("supported_features");
             let reasoning = model.reasons();
-            let verbosity = capabilities.iter().any(|value| value == "verbosity");
-            let image = model
-                .string_array("input_modalities")
-                .iter()
-                .any(|value| value == "image");
+            let verbosity = model.strings("supported_features").any(|value| value == "verbosity");
+            let image = model.strings("input_modalities").any(|value| value == "image");
             // Keep the baseline's context defaults when the provider gives no limit.
             // Clearing them would disable Codex's derived auto-compaction threshold.
             if let Some(context) = model.remote.context_length {

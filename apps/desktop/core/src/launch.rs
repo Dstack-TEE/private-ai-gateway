@@ -142,7 +142,9 @@ pub(crate) fn spawn_background_with_args(args: &[&str]) -> Result<BackgroundServ
         .stderr(Stdio::piped());
     // Inherit runtime-selection variables unchanged. A child-only data override
     // would move its socket away from the parent's Linux or macOS endpoint.
-    let mut child = spawn_detached(&mut command)
+    detach(&mut command);
+    let mut child = command
+        .spawn()
         .map_err(|error| format!("Cannot start PAP service: {error}"))?;
     let stderr = child
         .stderr
@@ -230,10 +232,10 @@ pub fn wait_for_exit(pid: u32, timeout: Duration) -> Result<(), String> {
     observe_exit(pid)?.wait(timeout)
 }
 
-/// Starts the service in its own session, so it outlives the terminal or app
-/// that started it.
+/// Starts the process in its own session, so it outlives the terminal, app or
+/// service that started it.
 #[cfg(all(unix, not(all(target_os = "macos", feature = "mac-app-store"))))]
-fn spawn_detached(command: &mut Command) -> io::Result<Child> {
+pub(crate) fn detach(command: &mut Command) {
     use std::os::unix::process::CommandExt;
 
     // SAFETY: `setsid` is async-signal-safe and the closure performs no other
@@ -247,32 +249,27 @@ fn spawn_detached(command: &mut Command) -> io::Result<Child> {
             }
         });
     }
-    command.spawn()
 }
 
-/// Starts the service without a console and in its own process group, so it
+/// Starts the process without a console and in its own process group, so it
 /// outlives the terminal that started it, as libuv (Node's `detached`) starts
 /// processes. Like libuv it does not ask to break away from the caller's job
 /// (`CREATE_BREAKAWAY_FROM_JOB`): process creation fails in a job that does
 /// not allow breakaway, and a job that ends its processes when it closes ends
 /// the service with them.
 #[cfg(windows)]
-fn spawn_detached(command: &mut Command) -> io::Result<Child> {
+pub(crate) fn detach(command: &mut Command) {
     use std::os::windows::process::CommandExt;
     use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS};
 
-    command
-        .creation_flags(CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS)
-        .spawn()
+    command.creation_flags(CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS);
 }
 
 #[cfg(any(
     all(target_os = "macos", feature = "mac-app-store"),
     not(any(unix, windows))
 ))]
-fn spawn_detached(command: &mut Command) -> io::Result<Child> {
-    command.spawn()
-}
+pub(crate) fn detach(_: &mut Command) {}
 
 #[cfg(target_os = "linux")]
 fn observe_exit_native(pid: u32) -> Result<ExitObserver, String> {

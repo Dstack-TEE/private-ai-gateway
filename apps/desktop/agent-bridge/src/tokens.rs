@@ -21,13 +21,7 @@ use desktop_core::private_fs::{
 
 use desktop_core::agents::Agent;
 
-use crate::{
-    agents::AgentIntegration,
-    catalog::{
-        Surface, AUDIO_SPEECH_PATH, AUDIO_TRANSCRIPTIONS_PATH, EMBEDDINGS_PATH,
-        IMAGES_GENERATIONS_PATH, IMAGE_EDITS_PATH, RERANK_PATH,
-    },
-};
+use crate::{agents::AgentIntegration, catalog::Surface};
 
 const TOKEN_BYTES: usize = 32;
 pub const LOCAL_TOOLS_AGENT: &str = "local-tools";
@@ -35,36 +29,14 @@ pub const LOCAL_TOOLS_AGENT: &str = "local-tools";
 /// Which local paths a token issued to `agent` may call. `/v1/models` and
 /// `/v1/usage` are shared. Inference and its helpers are per agent.
 pub fn agent_allows(agent: &str, path: &str) -> bool {
+    let shared = matches!(path, "/v1/models" | "/v1/usage");
     if agent == LOCAL_TOOLS_AGENT {
-        return matches!(
-            path,
-            "/v1/models"
-                | "/v1/usage"
-                | "/v1/responses"
-                | "/v1/responses/compact"
-                | "/v1/messages"
-                | "/v1/messages/count_tokens"
-                | "/v1/chat/completions"
-                | "/v1/systemone"
-                | IMAGES_GENERATIONS_PATH
-                | AUDIO_TRANSCRIPTIONS_PATH
-                | EMBEDDINGS_PATH
-                | AUDIO_SPEECH_PATH
-                | RERANK_PATH
-                | IMAGE_EDITS_PATH
-        );
+        return shared || Surface::for_path(path).is_some();
     }
     let Ok(agent) = Agent::from_id(agent) else {
         return false;
     };
-    let surface = match path {
-        "/v1/models" | "/v1/usage" => return true,
-        "/v1/responses" | "/v1/responses/compact" => Surface::Responses,
-        "/v1/messages" | "/v1/messages/count_tokens" => Surface::Messages,
-        "/v1/chat/completions" => Surface::ChatCompletions,
-        _ => return false,
-    };
-    agent.surface() == surface
+    shared || Surface::for_path(path) == Some(agent.surface())
 }
 
 #[derive(Clone)]
@@ -335,6 +307,8 @@ mod tests {
 
     #[test]
     fn tokens_are_scoped_to_their_agent_surfaces() {
+        assert!(!agent_allows("unknown", "/v1/models"));
+        assert!(!agent_allows(LOCAL_TOOLS_AGENT, "/v1/messages/unknown"));
         assert!(agent_allows("codex", "/v1/responses"));
         assert!(agent_allows("codex", "/v1/responses/compact"));
         assert!(!agent_allows("codex", "/v1/messages"));
@@ -360,14 +334,14 @@ mod tests {
         assert!(agent_allows(LOCAL_TOOLS_AGENT, "/v1/systemone"));
         assert!(agent_allows(LOCAL_TOOLS_AGENT, "/v1/images/generations"));
         assert!(agent_allows(LOCAL_TOOLS_AGENT, "/v1/audio/transcriptions"));
-        assert!(agent_allows(LOCAL_TOOLS_AGENT, EMBEDDINGS_PATH));
+        assert!(agent_allows(LOCAL_TOOLS_AGENT, "/v1/embeddings"));
         assert!(agent_allows(LOCAL_TOOLS_AGENT, "/v1/audio/speech"));
         assert!(agent_allows(LOCAL_TOOLS_AGENT, "/v1/rerank"));
         assert!(agent_allows(LOCAL_TOOLS_AGENT, "/v1/images/edits"));
         for agent in Agent::ALL {
             assert!(!agent_allows(agent.id(), "/v1/images/generations"));
             assert!(!agent_allows(agent.id(), "/v1/audio/transcriptions"));
-            assert!(!agent_allows(agent.id(), EMBEDDINGS_PATH));
+            assert!(!agent_allows(agent.id(), "/v1/embeddings"));
             assert!(!agent_allows(agent.id(), "/v1/audio/speech"));
             assert!(!agent_allows(agent.id(), "/v1/rerank"));
             assert!(!agent_allows(agent.id(), "/v1/images/edits"));

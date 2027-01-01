@@ -157,7 +157,11 @@ pub struct TinfoilProviderVerifier {
 }
 
 impl TinfoilProviderVerifier {
-    pub(crate) const RELEASE_SUBJECT_PREFIX: &str = "tinfoil-release:";
+    pub(crate) fn subject_digest(subject: &str) -> Option<&str> {
+        subject
+            .strip_prefix("tinfoil-release:")
+            .or_else(|| subject.strip_prefix("tinfoil-config:"))
+    }
 
     pub fn new(timeout_seconds: u64) -> Self {
         Self::new_with_cache(timeout_seconds, 0)
@@ -177,7 +181,7 @@ impl TinfoilProviderVerifier {
     pub(crate) fn with_accepted_subjects(mut self, subjects: &[String]) -> Self {
         for subject in subjects
             .iter()
-            .filter(|subject| subject.starts_with(Self::RELEASE_SUBJECT_PREFIX))
+            .filter(|subject| Self::subject_digest(subject).is_some())
         {
             self.verifier = self
                 .verifier
