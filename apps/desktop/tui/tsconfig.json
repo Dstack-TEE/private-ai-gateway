@@ -1,0 +1,8 @@
+{
+  "extends": "./.nsh/tsconfig.json",
+  "compilerOptions": {
+    "allowImportingTsExtensions": true,
+    "noUnusedLocals": true
+  },
+  "include": ["**/*.ts", "**/*.tsx"]
+}
