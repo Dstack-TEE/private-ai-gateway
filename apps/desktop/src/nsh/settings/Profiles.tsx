@@ -11,7 +11,7 @@ import {
 import { AuthoredError } from "../../shared/lib/error-message";
 import { countOf, formatMoney, serviceHost } from "../../shared/lib/format";
 import { activeProfile, profileIsAvailable } from "../../shared/lib/protection";
-import { followBalance, weeklyUsage } from "../pages/account-balance";
+import { confirmedBilling, followBalance, weeklyUsage } from "../pages/account-balance";
 import { openAllowed } from "../web-links";
 import { confirm, failure, List, Notice, operation, Row, Toggle } from "./controls";
 
@@ -282,6 +282,7 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
     if (balances.error()) return null;
     return balances()?.target === balanceTarget() ? balances()?.result : undefined;
   };
+  const confirmed = confirmedBilling(balanceTarget, balance);
   const checkingBilling = () => redpillLogin() && (balance() === undefined || balances.loading());
   // Only active personal plans return weekly usage, including 0% at the start of a week.
   const eligible = () => redpillLogin() && balance()?.usedPercent != null;
@@ -293,7 +294,7 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
   };
   const chosenFunding = () => {
     // What the account reports now wins over the billing method saved with the profile.
-    if (!redpillLogin()) return balance()?.funding ?? accountAuth()?.funding;
+    if (!redpillLogin()) return confirmed()?.funding ?? accountAuth()?.funding;
     return eligible() ? funding() ?? previousBilling()?.funding ?? "subscription" : "credits";
   };
   const balanceUnavailable = () => {
@@ -506,7 +507,7 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
     const phalaFunding = () => draft().provider === "phala" ? chosenFunding() : undefined;
     const fixedBilling = () => {
       if (chosenFunding() !== "subscription") return "Balance";
-      const balanceUse = balance()?.overflowToCredits ?? accountAuth()?.overflowToCredits;
+      const balanceUse = confirmed()?.overflowToCredits ?? accountAuth()?.overflowToCredits;
       if (balanceUse) return "Subscription · Balance use on";
       return phalaFunding() && balanceUse === false ? "Subscription · Balance use off" : "Subscription";
     };

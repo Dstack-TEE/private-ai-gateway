@@ -163,7 +163,7 @@ fn key_subscription_usage_reads_plan_percent_and_weekly_reset() {
     assert_eq!(balance.plan_name.as_deref(), Some("Pro"));
     assert_eq!(balance.balance_usd, None);
     assert_eq!(balance.scope, AccountScope::default());
-    assert!(!balance.subscription_inactive);
+    assert_eq!(balance.subscription_inactive, Some(false));
 }
 
 #[test]
@@ -194,7 +194,7 @@ fn lapsed_key_subscription_has_no_usage_or_balance() {
         "expires_at": "2026-11-30T08:00:00.000Z"
     }))
     .unwrap();
-    assert!(balance.subscription_inactive);
+    assert_eq!(balance.subscription_inactive, Some(true));
     assert_eq!(balance.used_percent, None);
     assert_eq!(balance.balance_usd, None);
 }
@@ -540,73 +540,6 @@ async fn failed_authorization_is_terminal_and_repeatable() {
     pending.cancel().await.unwrap();
 }
 
-/// The desktop's automatic save can fail after the key is issued, for example
-/// while writing credentials; Retry must save the same key. Phala's approval
-/// page chose its billing, so neither attempt sends one.
-#[tokio::test]
-async fn phala_save_retry_reuses_the_issued_key_for_either_billing() {
-    for funding in ["credits", "subscription"] {
-        let (base, mints, _server) = phala_mock(&[], phala_self(json!({"funding": funding}))).await;
-        let profile = ConfidentialProfileInput {
-            id: "profile-test".into(),
-            name: "Phala".into(),
-            provider: ServiceProvider::Phala,
-            remote_url: "https://rapid.inference.phala.com".into(),
-        };
-        let presentation = LoginPresentation {
-            id: "login-test".into(),
-            url: "https://cloud.phala.com/cli/verify".into(),
-            user_code: None,
-        };
-        let mut pending = PendingLogin::new(
-            presentation,
-            profile.clone(),
-            tokio::spawn(async move {
-                phala_at(client()?, "test-device".into(), 0, &base)
-                    .await
-                    .map(Authorization::Inference)
-            }),
-        );
-        timeout(Duration::from_secs(5), async {
-            while pending.poll("login-test").await.unwrap().is_none() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        // The first, automatic save issues the key; persisting it then fails,
-        // so the login stays pending for Retry.
-        let first = pending
-            .credential("login-test", &profile, None, None, None)
-            .await
-            .unwrap();
-        let retried = pending
-            .credential("login-test", &profile, None, None, None)
-            .await
-            .unwrap();
-        assert_eq!(retried.key, first.key, "{funding}");
-        assert_eq!(retried.auth, first.auth, "{funding}");
-        assert_eq!(
-            mints.load(std::sync::atomic::Ordering::SeqCst),
-            1,
-            "{funding}"
-        );
-        // A Phala save carrying a billing choice is still refused.
-        let refused = pending
-            .credential(
-                "login-test",
-                &profile,
-                None,
-                Some(AccountFunding::Credits),
-                None,
-            )
-            .await
-            .err()
-            .unwrap();
-        assert!(refused.to_string().contains("Phala Cloud approval page"));
-    }
-}
-
 #[tokio::test]
 async fn redpill_requires_an_explicit_accessible_workspace() {
     let profile = ConfidentialProfileInput {
@@ -661,7 +594,7 @@ fn workspace_and_balance_responses_are_validated() {
     );
 }
 
-fn phala_self(billing: Value) -> Value {
+pub(crate) fn phala_self(billing: Value) -> Value {
     let mut data = json!({
         "user": {"username": "alice"},
         "workspace": {"name": "Research", "slug": "research-team"},
@@ -684,7 +617,24 @@ async fn phala_mock(
     Arc<std::sync::atomic::AtomicUsize>,
     AbortOnDropHandle<std::io::Result<()>>,
 ) {
-    use axum::{routing::post, Json};
+    phala_server(
+        errors,
+        get(move |headers: HeaderMap| async move {
+            assert_eq!(headers["authorization"], "Bearer sk-test-credential");
+            Json(key_self)
+        }),
+    )
+    .await
+}
+
+async fn phala_server(
+    errors: &'static [&'static str],
+    key_self: axum::routing::MethodRouter,
+) -> (
+    String,
+    Arc<std::sync::atomic::AtomicUsize>,
+    AbortOnDropHandle<std::io::Result<()>>,
+) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let calls = Arc::new(AtomicUsize::new(0));
     let token_calls = calls.clone();
@@ -710,19 +660,49 @@ async fn phala_mock(
     });
     let app = Router::new()
         .route("/api/v1/auth/device/token", tokens)
-        .route(
-            "/api/v1/private_ai/self",
-            get(move |headers: HeaderMap| async move {
-                assert_eq!(headers["authorization"], "Bearer sk-test-credential");
-                Json(key_self)
-            }),
-        );
+        .route("/api/v1/private_ai/self", key_self);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let server = AbortOnDropHandle::new(tokio::spawn(
         async move { axum::serve(listener, app).await },
     ));
     (base, calls, server)
+}
+
+/// A Phala sign-in waiting on [`phala_mock`], as `begin` starts it, and the
+/// number of times the token endpoint was asked.
+pub(crate) async fn phala_pending(
+    errors: &'static [&'static str],
+    key_self: Value,
+) -> (
+    PendingLogin,
+    ConfidentialProfileInput,
+    Arc<std::sync::atomic::AtomicUsize>,
+    AbortOnDropHandle<std::io::Result<()>>,
+) {
+    let (base, calls, server) = phala_mock(errors, key_self).await;
+    let profile = ConfidentialProfileInput {
+        id: "profile-test".into(),
+        name: "Phala".into(),
+        provider: ServiceProvider::Phala,
+        remote_url: "https://rapid.inference.phala.com".into(),
+    };
+    let presentation = LoginPresentation {
+        id: "login-test".into(),
+        url: "https://cloud.phala.com/cli/verify".into(),
+        user_code: None,
+    };
+    let worker = tokio::spawn(async move {
+        phala(Client::new(), "test-device".into(), 0, 60, &base)
+            .await
+            .map(Authorization::Inference)
+    });
+    (
+        PendingLogin::new(presentation, profile.clone(), worker),
+        profile,
+        calls,
+        server,
+    )
 }
 
 #[tokio::test]
@@ -787,6 +767,75 @@ async fn phala_login_saves_the_billing_method_chosen_on_the_approval_page() {
     }
 }
 
+// Cloud spends the approval when it returns the key, so only the metadata read
+// may repeat. The paused clock can also fire the request timeout early, which is
+// one more transient failure.
+#[tokio::test(start_paused = true)]
+async fn phala_keeps_the_issued_key_while_its_metadata_is_late_or_has_no_slug() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for (first_delay, first_status) in [
+        (20, StatusCode::OK),
+        (600, StatusCode::OK),
+        (0, StatusCode::BAD_GATEWAY),
+        (0, StatusCode::TOO_MANY_REQUESTS),
+    ] {
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counted = reads.clone();
+        let mut data = phala_self(json!({"funding": "subscription"}));
+        data["workspace"]["slug"] = Value::Null;
+        let (base, mints, _server) = phala_server(
+            &[],
+            get(move || async move {
+                let first = counted.fetch_add(1, Ordering::SeqCst) == 0;
+                if first {
+                    tokio::time::sleep(Duration::from_secs(first_delay)).await;
+                }
+                // A proxy's error page is not JSON.
+                if first && !first_status.is_success() {
+                    (first_status, "unavailable".to_owned())
+                } else {
+                    (StatusCode::OK, data.to_string())
+                }
+            }),
+        )
+        .await;
+        let credential = phala(Client::new(), "test-device".into(), 1, 900, &base)
+            .await
+            .unwrap();
+        assert_eq!(credential.key, "sk-test-credential");
+        assert_eq!(
+            mints.load(Ordering::SeqCst),
+            1,
+            "{first_delay} {first_status}"
+        );
+        if !first_status.is_success() {
+            assert!(reads.load(Ordering::SeqCst) > 1);
+        }
+        let ProfileAuth::OAuth { scope, funding, .. } = credential.auth else {
+            panic!("expected an account");
+        };
+        assert_eq!(funding, Some(AccountFunding::Subscription));
+        let scope = scope.unwrap();
+        assert_eq!(scope.workspace.as_deref(), Some("Research"));
+        assert!(scope.workspace_slug.is_none());
+    }
+}
+
+#[tokio::test]
+async fn phala_metadata_refusals_end_the_sign_in() {
+    let (base, mints, _server) = phala_server(
+        &[],
+        get(|| async { (StatusCode::UNAUTHORIZED, Json(json!({}))) }),
+    )
+    .await;
+    let error = phala(Client::new(), "test-device".into(), 0, 60, &base)
+        .await
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("no longer accepts this key"));
+    assert_eq!(mints.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
 #[test]
 fn phala_balance_reports_the_key_plan_only_when_known() {
     let parse = |billing: Value| {
@@ -802,7 +851,15 @@ fn phala_balance_reports_the_key_plan_only_when_known() {
     assert_eq!(legacy.balance_usd.as_deref(), Some("12.5"));
     assert_eq!(legacy.granted_usd.as_deref(), Some("3"));
     assert!(legacy.funding.is_none() && legacy.used_percent.is_none());
-    assert!(!legacy.subscription_inactive);
+    assert!(legacy.subscription_inactive.is_none());
+    let mut without_slug = phala_self(json!({}));
+    without_slug["workspace"]["slug"] = Value::Null;
+    let without_slug =
+        parse_account_balance(&ServiceProvider::Phala, StatusCode::OK, &without_slug)
+            .unwrap()
+            .unwrap();
+    assert_eq!(without_slug.balance_usd.as_deref(), Some("12.5"));
+    assert!(without_slug.scope.workspace_slug.is_none());
 
     let active = parse(json!({
         "funding": "subscription", "overflow_to_credits": false, "used_percent": 42,
@@ -810,6 +867,7 @@ fn phala_balance_reports_the_key_plan_only_when_known() {
     }));
     assert_eq!(active.funding, Some(AccountFunding::Subscription));
     assert_eq!(active.overflow_to_credits, Some(false));
+    assert_eq!(active.subscription_inactive, Some(false));
     assert_eq!(active.used_percent, Some(42));
     assert_eq!(active.resets_at.as_deref(), Some("2026-12-21T00:00:00Z"));
     assert_eq!(active.plan_name.as_deref(), Some("Pro"));
@@ -820,12 +878,17 @@ fn phala_balance_reports_the_key_plan_only_when_known() {
         "funding": "subscription", "used_percent": 100, "resets_at": "2026-12-21T00:00:00Z",
         "plan_name": "Pro", "subscription_inactive": true,
     }));
-    assert!(inactive.subscription_inactive);
+    assert_eq!(inactive.subscription_inactive, Some(true));
     assert!(inactive.used_percent.is_none() && inactive.resets_at.is_none());
 
     let limited = parse(json!({"funding": "subscription", "used_percent": 100}));
     assert_eq!(limited.used_percent, Some(100));
-    assert!(!limited.subscription_inactive);
+    assert!(limited.subscription_inactive.is_none());
+    // Unknown is left out of the management API rather than sent as false.
+    assert!(serde_json::to_value(&limited)
+        .unwrap()
+        .get("subscriptionInactive")
+        .is_none());
 
     // Unknown or malformed values stay unknown rather than guessed.
     let malformed = parse(json!({
@@ -835,7 +898,7 @@ fn phala_balance_reports_the_key_plan_only_when_known() {
     assert_eq!(malformed.funding, Some(AccountFunding::Subscription));
     assert!(malformed.overflow_to_credits.is_none());
     assert!(malformed.used_percent.is_none() && malformed.resets_at.is_none());
-    assert!(malformed.plan_name.is_none() && !malformed.subscription_inactive);
+    assert!(malformed.plan_name.is_none() && malformed.subscription_inactive.is_none());
 
     // A Balance key carries no plan details even if a server sends them.
     let credits = parse(json!({
@@ -843,7 +906,7 @@ fn phala_balance_reports_the_key_plan_only_when_known() {
     }));
     assert_eq!(credits.funding, Some(AccountFunding::Credits));
     assert!(credits.used_percent.is_none() && credits.plan_name.is_none());
-    assert!(!credits.subscription_inactive);
+    assert!(credits.subscription_inactive.is_none());
 }
 
 #[test]
@@ -864,10 +927,14 @@ fn phala_errors_say_what_to_do_in_phala_cloud() {
         message(StatusCode::UNAUTHORIZED, json!({})),
         "Account: Phala Cloud no longer accepts this key. Sign in again."
     );
-    assert!(message(StatusCode::FORBIDDEN, json!({})).contains("Private AI is disabled"));
+    // Only `private_ai_disabled` says so; another 403 has another cause.
+    assert_eq!(
+        message(StatusCode::FORBIDDEN, json!({})),
+        "Account: Phala Cloud rejected the request (HTTP 403). Retry, or check Private AI in Phala Cloud."
+    );
     assert_eq!(
         message(StatusCode::BAD_REQUEST, json!({"error_code": "ERR-05-002"})),
-        "Account: This Phala Cloud workspace created too many keys in a short time. Wait an hour, then sign in again."
+        "Account: This workspace has reached Phala Cloud's limit on sign-in attempts for now. Try again later."
     );
     // Phala Cloud's device sign-in refusals. `temporarily_unavailable` is retried instead.
     for (code, expected) in [
@@ -934,6 +1001,41 @@ async fn phala_retries_the_same_device_code_more_slowly_when_asked() {
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
     // RFC 8628 §3.5: 5 seconds, then 10.
     assert!(started.elapsed() >= Duration::from_secs(15));
+}
+
+#[tokio::test(start_paused = true)]
+async fn phala_signs_in_after_cloud_could_not_confirm_the_key() {
+    let (base, calls, _server) =
+        phala_mock(&["temporarily_unavailable"], phala_self(json!({}))).await;
+    let credential = phala_at(Client::new(), "test-device".into(), 0, &base)
+        .await
+        .unwrap();
+    assert_eq!(credential.key, "sk-test-credential");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn phala_backoff_stops_when_the_sign_in_expires_or_is_cancelled() {
+    use std::sync::atomic::Ordering;
+    const UNCONFIRMED: &[&str] = &["temporarily_unavailable"; 64];
+    let (base, calls, _server) = phala_mock(UNCONFIRMED, phala_self(json!({}))).await;
+    let error = phala(Client::new(), "test-device".into(), 0, 60, &base)
+        .await
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("Authorization expired"));
+    // Polls at 0, 5, 15, 30 and 50 seconds.
+    assert!((2..=5).contains(&calls.load(Ordering::SeqCst)));
+
+    let (mut pending, _, calls, _server) = phala_pending(UNCONFIRMED, phala_self(json!({}))).await;
+    while calls.load(Ordering::SeqCst) < 2 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    pending.cancel().await.unwrap();
+    drop(pending);
+    let polled = calls.load(Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(calls.load(Ordering::SeqCst), polled);
 }
 
 #[test]

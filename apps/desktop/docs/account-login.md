@@ -21,11 +21,15 @@ Phala uses device authorization at `cloud-api.phala.com`, with
 Polling honors pending, slowdown (five more seconds for every later request,
 RFC 8628 §3.5) and expiry. `temporarily_unavailable` means Cloud could not
 confirm that it created the key: the approval stands, so polling goes on with the
-same device code, slowed down in the same way. The endpoints take JSON bodies and nest errors under
+same device code, slowed down in the same way. Cloud counts every such attempt
+towards its limit on new keys and may leave an unused key behind. The endpoints take JSON bodies and nest errors under
 `detail`, as Phala's own CLI expects, so this polling is not the `oauth2`
 crate's form-encoded RFC 8628 client. Its returned token is an inference
 key, used as issued. Account metadata must load successfully before the
-authorization is ready.
+authorization is ready. The approval is spent once Cloud returns the key, so the
+runtime keeps the key and repeats only the metadata read after a timeout, a
+connection failure, 429 or a server error, until the authorization expires. A
+workspace without a slug is accepted; its billing link is then hidden.
 
 RedPill uses public OAuth client `cGrHCOWG3S91oa0A` on `clerk.redpill.ai` with
 the device authorization grant (RFC 8628); there is no local callback listener.
@@ -153,9 +157,11 @@ refresh:
 Older Phala servers omit them all, and Cloud omits any it does not know; the
 app then shows what it showed before (workspace balance and promotional
 credits) and assumes no billing method. An unknown `funding` value or a
-malformed field stays unknown. Plan fields count only for a subscription key.
+malformed field stays unknown, including `subscription_inactive`. Plan fields count only for a subscription key.
 The current report takes precedence over the billing method saved with the
-profile, so a stale profile shows the key's actual billing. Phala's presentation
+profile, so a stale profile shows the key's actual billing. A key's billing never
+changes, so the last report stays when a later refresh fails or omits it, until
+the credential is replaced. Phala's presentation
 reuses RedPill's: weekly usage and reset for Subscription, the balance button
 for Balance, and **Subscription inactive** when the plan has lapsed. The profile
 editor shows the billing method and balance use as text, with a line saying that
@@ -166,8 +172,8 @@ also returns when it cannot issue the chosen key, asks the user to check the
 Private AI plan and sign in again. Each of Cloud's own refusals has a fixed message:
 plan keys unavailable, plan key limit reached, payment pending or past due, plan
 state unknown, no active plan, Private AI turned off, not the workspace owner, and
-too many new keys (`ERR-05-002`). 401 means the key is no longer accepted and
-403 that Private AI is disabled for the workspace. Other refusals show only the
+the hourly or daily limit on sign-in attempts (`ERR-05-002`). 401 means the key is
+no longer accepted. Other refusals show only the
 HTTP status and Phala's `ERR-NN-NNN` support code, never response text.
 
 Balances load in the profile editor after authorization or when opening a saved

@@ -868,6 +868,11 @@ for (const { name, saved = {}, reported, overview, billing, details = [], hidden
     reported: { funding: "subscription", overflowToCredits: false, planName: "Pro", subscriptionInactive: true },
     overview: "Subscription inactive", billing: "Subscription · Balance use off", details: ["Subscription inactive"], hidden: ["$12.50"],
   },
+  {
+    name: "a plan and its reset time without a usage figure",
+    reported: { funding: "subscription", planName: "Pro", resetsAt: "2027-01-04T12:00:00Z" },
+    overview: /Pro.*Resets/s, billing: "Subscription", details: [/Pro.*Resets/s], hidden: ["Weekly usage", "$12.50"],
+  },
   { name: "a Balance key", reported: { funding: "credits" }, overview: "$12.50", billing: "Balance", details: ["$12.50"] },
   { name: "the saved billing when Cloud reports none", saved: { funding: "subscription" }, reported: {}, billing: "Subscription", hidden: ["$12.50", "Balance use"] },
   { name: "no billing method when it is unknown", reported: {}, overview: "$12.50", details: ["$12.50"], hidden: ["Billing method", "Chosen in Phala Cloud"] },
@@ -892,6 +897,45 @@ for (const { name, saved = {}, reported, overview, billing, details = [], hidden
     for (const text of details) await expect(sheet).toContainText(text);
     for (const text of hidden) await expect(sheet).not.toContainText(text);
     await expect(sheet.getByRole("radio", { name: "Subscription" })).toHaveCount(0);
+  });
+}
+
+for (const refresh of ["fails", "omits the billing"]) {
+  test(`Phala keeps the confirmed billing when a refresh ${refresh}, until the credential is replaced`, async ({ page }) => {
+    const scope = { workspace: "Research" };
+    const auth = { kind: "oauth", accountId: "alice", scope };
+    const profile = { id: "work", name: "Work", provider: "phala", remoteUrl: "https://example.test", credentialSaved: true, auth: { ...auth, funding: "credits" } };
+    await serveApp(page, { profiles: [profile], activeProfileId: profile.id });
+    const balance = { scope, canTopUp: true, balanceUsd: "12.5" };
+    let reads = 0;
+    await page.route("**/api/rpc/get_account_balance", (route) => {
+      // Cloud corrects the saved Balance once; nothing after that confirms any billing.
+      if (++reads === 1) return route.fulfill({ json: { result: { ...balance, funding: "subscription", overflowToCredits: true } } });
+      return refresh === "fails" ? route.abort() : route.fulfill({ json: { result: balance } });
+    });
+    await page.route("**/api/rpc/begin_account_login", (route) => route.fulfill({ json: { result: { id: "new", url: "https://pap.test/login" } } }));
+    await page.route("**/api/rpc/poll_account_login", (route) => route.fulfill({ json: { result: { auth: { ...auth, funding: "credits" }, workspaces: [] } } }));
+    await page.route("**/api/rpc/save_account_login", (route) => route.abort());
+    await page.clock.install();
+    await page.goto("https://pap.test/settings?section=profiles");
+    const sheet = page.getByRole("dialog");
+    await sheet.getByRole("button", { name: "Edit Work", exact: true }).click();
+    const confirmed = sheet.getByText("Subscription · Balance use on", { exact: true });
+    await expect(confirmed).toBeVisible();
+    await page.clock.fastForward(61_000);
+    await expect.poll(() => reads).toBeGreaterThan(1);
+    if (refresh === "fails") await expect(sheet.getByText("Could not load balance")).toBeVisible();
+    await expect(confirmed).toBeVisible();
+    await expect(sheet.getByText("Chosen in Phala Cloud.")).toBeVisible();
+    await expect(sheet.getByRole("button", { name: "Billing", exact: true })).toHaveCount(0);
+
+    await sheet.getByRole("button", { name: "Switch", exact: true }).click();
+    await page.clock.fastForward(2_000);
+    await expect(sheet.getByText("Balance", { exact: true }).first()).toBeVisible();
+    await expect(confirmed).toHaveCount(0);
+    // Without a workspace slug there is no billing page to open.
+    if (refresh !== "fails") await expect(sheet.getByText("$12.50")).toBeVisible();
+    await expect(sheet.getByRole("button", { name: "Billing", exact: true })).toHaveCount(0);
   });
 }
 

@@ -320,6 +320,70 @@ fn completed_authorization_is_staged_until_explicit_save_and_bound_to_its_provid
     });
 }
 
+/// The desktop's automatic save can fail after the key is issued, for example
+/// while writing credentials; Retry must save the same key. Phala's approval
+/// page chose its billing, so neither attempt sends one.
+#[test]
+fn phala_save_retry_reuses_the_issued_key_for_either_billing() {
+    use crate::account_login::tests::{phala_pending, phala_self};
+    use desktop_core::contracts::{AccountFunding, ProfileAuth};
+    use serde_json::json;
+    for (name, funding) in [
+        ("credits", AccountFunding::Credits),
+        ("subscription", AccountFunding::Subscription),
+    ] {
+        let executor = tokio::runtime::Runtime::new().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = test_runtime(&executor, directory.path());
+        let credentials = directory.path().join("settings/credentials.toml");
+        executor.block_on(async {
+            let (pending, profile, mints, _server) =
+                phala_pending(&[], phala_self(json!({"funding": name}))).await;
+            *runtime.account_login.lock().await = Some(pending);
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while runtime
+                    .poll_account_login("login-test".into())
+                    .await
+                    .unwrap()
+                    .is_none()
+                {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            let save = |funding| {
+                runtime.save_account_login(
+                    "login-test".into(),
+                    profile.clone(),
+                    None,
+                    funding,
+                    None,
+                )
+            };
+            // A directory in its place makes writing the credential fail.
+            std::fs::create_dir_all(&credentials).unwrap();
+            save(None).await.unwrap_err();
+            assert!(runtime.account_login.lock().await.is_some(), "{name}");
+            std::fs::remove_dir(&credentials).unwrap();
+            // A save carrying a billing choice is refused, and the sign-in stays.
+            let refused = save(Some(AccountFunding::Credits)).await.unwrap_err();
+            assert!(refused.to_string().contains("Phala Cloud approval page"));
+
+            let saved = save(None).await.unwrap();
+            assert!(matches!(
+                saved.profiles[0].auth,
+                ProfileAuth::OAuth { funding: Some(saved), .. } if saved == funding
+            ));
+            assert_eq!(
+                runtime.load_profile_key("profile-test").unwrap().as_deref(),
+                Some("sk-test-credential")
+            );
+            assert_eq!(mints.load(std::sync::atomic::Ordering::SeqCst), 1, "{name}");
+        });
+    }
+}
+
 #[test]
 fn offline_removal_queues_cleanup_and_uncommitted_retirement_preserves_active_key() {
     use desktop_core::contracts::{ProfileAuth, ServiceProvider};

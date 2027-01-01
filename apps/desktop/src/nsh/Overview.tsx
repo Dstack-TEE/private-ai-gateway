@@ -5,7 +5,7 @@ import { Button, providerMark, CardHeader, Divider, Empty, Icon, IconButton, ico
 import { clientKeyView } from "./client-key";
 import { maskClientKey } from "../shared/lib/format";
 import { useCopy } from "./pages/use-copy";
-import { followBalance, weeklyUsage } from "./pages/account-balance";
+import { confirmedBilling, followBalance, weeklyUsage } from "./pages/account-balance";
 import { agentsView } from "./pages/agents";
 import { AccessNotice, AgentRow } from "./pages/agent-row";
 import { LocalApiExamples } from "./pages/local-api-examples";
@@ -212,7 +212,8 @@ function AccountBalanceValue(props: { profile: ConfidentialProfile; enabled: boo
   const balance = () => balances()?.key === identity() ? balances()?.value : undefined;
   followBalance(() => props.enabled, balances);
   // What the account reports now wins over the billing method saved with the profile.
-  const funding = (value: AccountBalance) => value.funding ?? (props.profile.auth.kind === "oauth" ? props.profile.auth.funding : undefined);
+  const confirmed = confirmedBilling(identity, balance);
+  const funding = () => confirmed()?.funding ?? (props.profile.auth.kind === "oauth" ? props.profile.auth.funding : undefined);
   const scopeSlug = (value: AccountBalance) => props.profile.provider === "phala" ? value.scope.workspaceSlug : value.scope.organizationSlug;
   const openBilling = async (value: AccountBalance) => {
     const slug = scopeSlug(value);
@@ -226,7 +227,7 @@ function AccountBalanceValue(props: { profile: ConfidentialProfile; enabled: boo
   return (
     <If when={balance()}>
       {(value) => (
-        <If when={value().subscriptionInactive || funding(value()) === "subscription" || value().balanceUsd == null} else={
+        <If when={value().subscriptionInactive || funding() === "subscription" || value().balanceUsd == null} else={
           <View tooltip={value().grantedUsd != null && Number(value().grantedUsd) > 0 ? `${formatMoney(Number(value().grantedUsd))} promo credits` : undefined}>
             <If when={capabilities.accountPortalLinks && value().canTopUp && scopeSlug(value())} else={
               <Text class="text-sm text-muted-foreground">{`Balance ${formatMoney(Number(value().balanceUsd))}`}</Text>
@@ -235,8 +236,8 @@ function AccountBalanceValue(props: { profile: ConfidentialProfile; enabled: boo
             </If>
           </View>
         }>
-          <If when={value().subscriptionInactive || value().usedPercent != null}>
-            <Text class="min-w-32 flex-1 text-xs text-muted-foreground">{weeklyUsage(value()) ?? ""}</Text>
+          <If when={weeklyUsage(value())}>
+            {(usage) => <Text class="min-w-32 flex-1 text-xs text-muted-foreground">{usage()}</Text>}
           </If>
         </If>
       )}

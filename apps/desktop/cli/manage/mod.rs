@@ -784,9 +784,12 @@ fn profile_value(
 ) -> Result<Value, CallError> {
     let mut result = value(profile)?;
     if let Some(balance) = balance {
-        result["subscriptionInactive"] = json!(balance.subscription_inactive);
         // Fields the account does not report stay absent, as before.
         for (key, field) in [
+            (
+                "subscriptionInactive",
+                balance.subscription_inactive.map(Value::from),
+            ),
             ("balanceUsd", balance.balance_usd.map(Value::from)),
             ("grantedUsd", balance.granted_usd.map(Value::from)),
             ("planName", balance.plan_name.map(Value::from)),
@@ -1662,7 +1665,7 @@ mod tests {
             used_percent: Some(20),
             resets_at: Some("2026-12-07T08:00:00.000Z".into()),
             plan_name: Some("Pro".into()),
-            subscription_inactive: false,
+            subscription_inactive: Some(false),
             funding: Some(AccountFunding::Subscription),
             overflow_to_credits: Some(false),
         };
@@ -1680,6 +1683,7 @@ mod tests {
             used_percent: None,
             resets_at: None,
             plan_name: None,
+            subscription_inactive: None,
             funding: None,
             overflow_to_credits: None,
             ..balance
@@ -1691,6 +1695,7 @@ mod tests {
             "planName",
             "usedPercent",
             "resetsAt",
+            "subscriptionInactive",
             "funding",
             "overflowToCredits",
         ] {

@@ -1,12 +1,24 @@
 use super::billing::phala_key_billing;
 use super::*;
 
+/// Cloud asks RedPill about the key (up to 10 seconds) and its plan (up to 30)
+/// before it answers `/private_ai/self`.
+const KEY_SELF_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// Signs in until the authorization expires after `expires` seconds.
 pub(super) async fn phala(
     client: Client,
     device: String,
     interval: u64,
+    expires: u64,
+    base: &str,
 ) -> Result<Credential, Error> {
-    phala_at(client, device, interval, PHALA_API).await
+    timeout(
+        Duration::from_secs(expires),
+        phala_at(client, device, interval, base),
+    )
+    .await
+    .map_err(|_| "Authorization expired; sign in again.".to_string())?
 }
 
 /// Polls Phala's device authorization (RFC 8628). Its endpoints take JSON and
@@ -40,19 +52,7 @@ pub(super) async fn phala_at(
             }
         }
         let key = desktop_core::config::validate_api_key(&string(&data, "access_token")?)?;
-        let (status, metadata) = request_json(
-            client
-                .get(desktop_core::endpoint(
-                    base,
-                    &["api", "v1", "private_ai", "self"],
-                )?)
-                .timeout(Duration::from_secs(5))
-                .bearer_auth(&key),
-        )
-        .await?;
-        if !status.is_success() {
-            return Err(phala_error(status, &metadata));
-        }
+        let metadata = key_self(&client, &key, interval, base).await?;
         let workspace = metadata
             .get("workspace")
             .ok_or(Error::account("Account: Missing workspace identity"))?;
@@ -72,11 +72,37 @@ pub(super) async fn phala_at(
             overflow_to_credits: billing.overflow_to_credits,
             scope: Some(Box::new(AccountScope {
                 workspace: Some(string(workspace, "name")?),
-                workspace_slug: Some(string(workspace, "slug")?),
+                // Cloud may have none; only the billing link needs it.
+                workspace_slug: string(workspace, "slug").ok(),
                 ..AccountScope::default()
             })),
         };
         return Ok(Credential { key, auth });
+    }
+}
+
+/// Reads what the issued key is for. The approval is spent once Cloud returns
+/// the key, so a transient failure repeats only this read, never the sign-in.
+async fn key_self(client: &Client, key: &str, interval: u64, base: &str) -> Result<Value, Error> {
+    let url = desktop_core::endpoint(base, &["api", "v1", "private_ai", "self"])?;
+    loop {
+        let request = client
+            .get(url.clone())
+            .timeout(KEY_SELF_TIMEOUT)
+            .bearer_auth(key);
+        match request_bytes(request).await {
+            Ok((status, bytes))
+                if !status.is_server_error() && status != StatusCode::TOO_MANY_REQUESTS =>
+            {
+                let data = parse_json(status, &bytes)?;
+                return if status.is_success() {
+                    Ok(data)
+                } else {
+                    Err(phala_error(status, &data))
+                };
+            }
+            _ => tokio::time::sleep(Duration::from_secs(interval)).await,
+        }
     }
 }
 
@@ -103,9 +129,8 @@ pub(super) fn phala_error(status: StatusCode, data: &Value) -> Error {
         Some("private_ai_disabled") => "Private AI is turned off for this Phala Cloud workspace. Sign in again with another workspace, or contact Phala support.".to_owned(),
         Some("subscription_owner_required") => "Only the owner of a personal workspace can use its Private AI plan. Sign in again and choose Balance, or your own personal workspace.".to_owned(),
         _ if status == StatusCode::UNAUTHORIZED => "Phala Cloud no longer accepts this key. Sign in again.".to_owned(),
-        _ if status == StatusCode::FORBIDDEN => "Private AI is disabled for this Phala Cloud workspace. Check Private AI in Phala Cloud, then sign in again.".to_owned(),
-        // Cloud's limit on new keys per hour and day, which retries above also count towards.
-        _ if code == Some("ERR-05-002") => "This Phala Cloud workspace created too many keys in a short time. Wait an hour, then sign in again.".to_owned(),
+        // Cloud's hourly and daily limits count attempts, also those that created no key.
+        _ if code == Some("ERR-05-002") => "This workspace has reached Phala Cloud's limit on sign-in attempts for now. Try again later.".to_owned(),
         _ => {
             let code = code.map(|code| format!(", {code}")).unwrap_or_default();
             format!(

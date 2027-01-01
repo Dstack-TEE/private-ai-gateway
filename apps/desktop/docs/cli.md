@@ -797,10 +797,10 @@ or verify. A profile without a credential is refused while protection is on,
 and neither the active profile nor protection changes.
 
 `pap profiles show ID` writes `Verified at` as a local time and adds, for a
-RedPill account the service can read, what the app shows beside the profile:
+RedPill or Phala account the service can read, what the app shows beside the profile:
 the account balance with any promo credits, and the weekly subscription usage
-or `Subscription inactive`. With `--json` they are `subscriptionInactive` and,
-when the account reports them, `balanceUsd`, `grantedUsd` (decimal strings as
+or `Subscription inactive`. With `--json` they are, when the account reports
+them, `subscriptionInactive`, `balanceUsd`, `grantedUsd` (decimal strings as
 the service reports them), `planName`, `usedPercent` and `resetsAt`; a field
 the account does not report is left out.
 

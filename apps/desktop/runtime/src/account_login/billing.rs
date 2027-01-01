@@ -71,7 +71,7 @@ pub(super) fn parse_account_balance(
                 funding: key.funding,
                 overflow_to_credits: key.overflow_to_credits,
                 scope: AccountScope {
-                    workspace_slug: Some(string(workspace, "slug")?),
+                    workspace_slug: string(workspace, "slug").ok(),
                     workspace: Some(string(workspace, "name")?),
                     ..AccountScope::default()
                 },
@@ -96,7 +96,7 @@ pub(super) fn parse_account_balance(
                 .and_then(desktop_core::account::subscription_reset_at)
                 .map(str::to_owned),
             plan_name: string(data, "plan_name").ok(),
-            subscription_inactive: false,
+            subscription_inactive: Some(false),
             funding: None,
             overflow_to_credits: None,
             scope: AccountScope {
@@ -165,7 +165,7 @@ pub(super) struct PhalaKeyBilling {
     pub used_percent: Option<u8>,
     pub resets_at: Option<String>,
     pub plan_name: Option<String>,
-    pub subscription_inactive: bool,
+    pub subscription_inactive: Option<bool>,
 }
 
 pub(super) fn phala_key_billing(data: &Value) -> PhalaKeyBilling {
@@ -181,17 +181,17 @@ pub(super) fn phala_key_billing(data: &Value) -> PhalaKeyBilling {
             ..PhalaKeyBilling::default()
         };
     }
-    let subscription_inactive =
-        data.get("subscription_inactive").and_then(Value::as_bool) == Some(true);
+    let subscription_inactive = data.get("subscription_inactive").and_then(Value::as_bool);
+    let inactive = subscription_inactive == Some(true);
     PhalaKeyBilling {
         funding,
         overflow_to_credits: data.get("overflow_to_credits").and_then(Value::as_bool),
-        used_percent: (!subscription_inactive)
+        used_percent: (!inactive)
             .then(|| data.get("used_percent").and_then(Value::as_u64))
             .flatten()
             .filter(|percent| *percent <= 100)
             .map(|percent| percent as u8),
-        resets_at: (!subscription_inactive)
+        resets_at: (!inactive)
             .then(|| data.get("resets_at").and_then(Value::as_str))
             .flatten()
             .and_then(desktop_core::account::subscription_reset_at)
@@ -229,7 +229,7 @@ pub(super) fn parse_key_usage(data: &Value) -> Option<AccountBalance> {
         used_percent,
         resets_at,
         plan_name,
-        subscription_inactive,
+        subscription_inactive: Some(subscription_inactive),
         funding: None,
         overflow_to_credits: None,
     })

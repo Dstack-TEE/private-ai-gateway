@@ -330,8 +330,9 @@ pub struct AccountBalance {
     pub used_percent: Option<u8>,
     pub resets_at: Option<String>,
     pub plan_name: Option<String>,
-    #[serde(default)]
-    pub subscription_inactive: bool,
+    /// Whether the plan has lapsed; absent when the account does not report it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subscription_inactive: Option<bool>,
     /// The key's billing method as the account reports it; `None` when unknown.
     #[serde(default)]
     pub funding: Option<AccountFunding>,

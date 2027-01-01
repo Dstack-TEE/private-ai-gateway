@@ -200,7 +200,11 @@ export type ConfidentialProfileInput = { id: string, name: string, provider: Ser
 export type AccountWorkspace = { id: number, name: string, isDefault: boolean, };
 export type AccountLoginDetails = { auth: ProfileAuth, workspaces: Array<AccountWorkspace>, };
 export type AccountFunding = "credits" | "subscription";
-export type AccountBalance = { balanceUsd: string | null, canTopUp: boolean, organizationId: string | null, grantedUsd: string | null, scope: AccountScope, usedPercent: number | null, resetsAt: string | null, planName: string | null, subscriptionInactive: boolean,
+export type AccountBalance = { balanceUsd: string | null, canTopUp: boolean, organizationId: string | null, grantedUsd: string | null, scope: AccountScope, usedPercent: number | null, resetsAt: string | null, planName: string | null,
+/**
+ * Whether the plan has lapsed; absent when the account does not report it.
+ */
+subscriptionInactive?: boolean | null,
 /**
  * The key's billing method as the account reports it; `None` when unknown.
  */

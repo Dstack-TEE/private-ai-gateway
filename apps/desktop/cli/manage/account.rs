@@ -62,9 +62,6 @@ pub(super) fn login(
                 .into(),
         );
     }
-    if options.funding.is_some() && provider != ServiceProvider::Redpill {
-        return Err("--funding is only available for RedPill.".into());
-    }
     let label = provider.label();
     let remote_url = provider
         .preset_url()
@@ -107,7 +104,7 @@ pub(super) fn login(
     };
     let workspace_id = workspace(&details, options.workspace, global)?;
     if provider == ServiceProvider::Phala {
-        show_phala_billing(client, &login.id, &details.auth);
+        show_phala_billing(&details.auth);
     }
     let funding = if provider == ServiceProvider::Redpill {
         choose_funding(
@@ -157,14 +154,24 @@ pub(super) fn login(
     }
 }
 
+/// The saved billing a RedPill sign-in may default to. Another provider's
+/// billing was never chosen for RedPill, so it is asked for again.
+fn redpill_auth(existing: Option<&ConfidentialProfile>) -> Option<&ProfileAuth> {
+    existing
+        .filter(|profile| profile.provider == ServiceProvider::Redpill)
+        .map(|profile| &profile.auth)
+}
+
 fn requested_funding(
     explicit: Option<FundingChoice>,
     existing: Option<&ConfidentialProfile>,
 ) -> Option<AccountFunding> {
-    explicit.map(Into::into).or_else(|| match &existing?.auth {
-        ProfileAuth::OAuth { funding, .. } => *funding,
-        ProfileAuth::ApiKey => None,
-    })
+    explicit
+        .map(Into::into)
+        .or_else(|| match redpill_auth(existing)? {
+            ProfileAuth::OAuth { funding, .. } => *funding,
+            ProfileAuth::ApiKey => None,
+        })
 }
 
 fn choose_funding(
@@ -211,43 +218,19 @@ fn choose_funding(
     }
 }
 
-/// Phala's approval page chose the key's billing; the CLI only reports it.
-fn show_phala_billing(client: &Client, login_id: &str, auth: &ProfileAuth) {
-    let ProfileAuth::OAuth {
+/// Phala's approval page chose the key's billing; the CLI only reports it, from
+/// what the sign-in already read.
+fn show_phala_billing(auth: &ProfileAuth) {
+    if let ProfileAuth::OAuth {
         funding: Some(funding),
         overflow_to_credits,
         ..
     } = auth
-    else {
-        return;
-    };
-    eprintln!(
-        "{} Sign in again to change it.",
-        billing_method_line(*funding, *overflow_to_credits)
-    );
-    if *funding != AccountFunding::Subscription {
-        return;
-    }
-    let Some(balance) = client
-        .call(rpc::GetAccountBalance {
-            target: AccountBalanceTarget::Login {
-                id: login_id.into(),
-            },
-        })
-        .ok()
-        .flatten()
-    else {
-        return;
-    };
-    if balance.subscription_inactive {
+    {
         eprintln!(
-            "Subscription inactive. Renew it in Phala Cloud, or sign in again and choose Balance."
+            "{} Sign in again to change it.",
+            billing_method_line(*funding, *overflow_to_credits)
         );
-    } else if let Some(used) = balance.used_percent {
-        eprintln!("{}", weekly_usage_line(balance.plan_name.as_deref(), used));
-        if let Some(reset) = balance.resets_at.as_deref() {
-            eprintln!("Resets at {}.", crate::safe(reset));
-        }
     }
 }
 
@@ -273,12 +256,12 @@ pub(super) fn weekly_usage_line(plan_name: Option<&str>, used: u8) -> String {
     format!("{plan}Weekly subscription usage · {used}% used")
 }
 
-/// The explicit flag, or the saved choice of a subscription profile.
+/// The explicit flag, or the saved choice of a RedPill subscription profile.
 fn requested_balance_use(
     explicit: Option<bool>,
     existing: Option<&ConfidentialProfile>,
 ) -> Option<bool> {
-    explicit.or_else(|| match &existing?.auth {
+    explicit.or_else(|| match redpill_auth(existing)? {
         ProfileAuth::OAuth {
             funding: Some(AccountFunding::Subscription),
             overflow_to_credits,
@@ -430,6 +413,22 @@ mod tests {
             Some(false)
         );
         assert_eq!(requested_balance_use(None, Some(&profile("credits"))), None);
+    }
+
+    #[test]
+    fn switching_a_phala_profile_to_redpill_does_not_reuse_its_billing() {
+        let phala: ConfidentialProfile = serde_json::from_value(serde_json::json!({
+            "id": "work",
+            "name": "Work",
+            "provider": "phala",
+            "remoteUrl": "https://rapid.inference.phala.com",
+            "auth": {"kind": "oauth", "accountId": "test", "funding": "subscription", "overflowToCredits": true},
+            "credentialSaved": true
+        }))
+        .unwrap();
+        assert_eq!(requested_funding(None, Some(&phala)), None);
+        assert_eq!(requested_balance_use(None, Some(&phala)), None);
+        assert_eq!(requested_balance_use(Some(true), Some(&phala)), Some(true));
     }
 
     #[test]
