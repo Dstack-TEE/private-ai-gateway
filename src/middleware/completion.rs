@@ -1500,6 +1500,39 @@ fn graceful_body(body: ServiceResponseStream, request_id: String) -> Body {
     }))
 }
 
+/// Shape the JSON events of an event stream whose upstream declared another
+/// content type. `None` when the body holds no such event.
+fn shape_undeclared_sse(
+    bytes: &[u8],
+    protocol: SseProtocol,
+    shape: impl Fn(&mut Value),
+) -> Result<Option<Vec<u8>>, ServiceError> {
+    let Ok(mut records) =
+        crate::sse::decode_buffered(Bytes::copy_from_slice(bytes), Some(protocol))
+    else {
+        return Ok(None);
+    };
+    let mut shaped = false;
+    for record in &mut records {
+        record.edit_json(|value| {
+            let object = value.is_object();
+            if object {
+                shape(value);
+            }
+            shaped |= object;
+            object
+        });
+    }
+    if !shaped {
+        return Ok(None);
+    }
+    let mut out = Vec::with_capacity(bytes.len());
+    for record in &records {
+        out.extend(crate::sse::serialize(record)?);
+    }
+    Ok(Some(out))
+}
+
 fn json_stream(
     mut body: ServiceResponseStream,
     accounting: AccountingHandle,
@@ -1515,28 +1548,38 @@ fn json_stream(
             }
             bytes.extend_from_slice(&chunk);
         }
+        let shape = |value: &mut Value| {
+            if inputs.exclude_reasoning {
+                response_transform::exclude_reasoning(value);
+            }
+            response_transform::rewrite_identity(value, &inputs.identity);
+            response_transform::canonicalize(
+                value,
+                inputs.endpoint,
+                Some(&inputs.identity.request_id),
+            );
+            if accounting.omit_usage_cost() {
+                response_transform::omit_usage_cost(value);
+            }
+            accounting.name_provider(value);
+        };
         // Observe source usage before sanitation. Opaque and non-object bodies
-        // pass through; only valid JSON objects receive identity/sanitation.
-        if let Ok(mut value) = serde_json::from_slice::<Value>(&bytes) {
-            if value.is_object() {
+        // pass through; only valid JSON objects receive identity/sanitation,
+        // whether they are the body or the events of a mislabeled stream.
+        match serde_json::from_slice::<Value>(&bytes) {
+            Ok(mut value) if value.is_object() => {
                 accounting.observe_payload(&value, protocol);
-                if inputs.exclude_reasoning {
-                    response_transform::exclude_reasoning(&mut value);
-                }
-                response_transform::rewrite_identity(&mut value, &inputs.identity);
-                response_transform::canonicalize(
-                    &mut value,
-                    inputs.endpoint,
-                    Some(&inputs.identity.request_id),
-                );
-                if accounting.omit_usage_cost() {
-                    response_transform::omit_usage_cost(&mut value);
-                }
-                accounting.name_provider(&mut value);
+                shape(&mut value);
                 bytes = serde_json::to_vec(&value)
                     .map_err(|_| {
                         ServiceError::AdmissionInvariant("JSON response encoding failed")
                     })?;
+            }
+            Ok(_) => {}
+            Err(_) => {
+                if let Some(events) = shape_undeclared_sse(&bytes, protocol, shape)? {
+                    bytes = events;
+                }
             }
         }
         accounting.first_byte();

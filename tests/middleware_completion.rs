@@ -2701,6 +2701,52 @@ async fn an_upstream_provider_field_never_reaches_the_client() {
 }
 
 #[tokio::test]
+async fn a_stream_declared_as_json_is_shaped_event_by_event() {
+    // With the early commit, the body follows a heartbeat on the same path.
+    for early in [false, true] {
+        for name in [None, Some("alpha")] {
+            let mut candidate = json!({ "routeId": "compatible:gpt-test", "format": "openai" });
+            if let Some(name) = name {
+                candidate["providerName"] = json!(name);
+            }
+            let control_url =
+                spawn_control(200, json!({ "allow": true, "candidates": [candidate] })).await;
+            let wire = chat_wire_with_provider(true).0;
+            let service = if early {
+                build_service_with_backend(Arc::new(SequencedUpstream {
+                    script: Mutex::new([Step::Slow(Duration::from_millis(200), 200)].into()),
+                    stream_body: Some(wire),
+                    stream_content_type: Some("application/json"),
+                    ..Default::default()
+                }))
+            } else {
+                build_recording_service(200, wire, "application/json").0
+            };
+            let mut input = chat_input();
+            input.stream = true;
+            input.params["stream"] = json!(true);
+            let response = middleware_with_keepalive(control_url, if early { 50 } else { 0 })
+                .handle_completion(&service, input)
+                .await;
+            let (headers, body) = raw_body(response).await;
+            assert_eq!(body.starts_with(": PROCESSING"), early, "{body}");
+            assert!(!body.contains("UpstreamInc"), "{body}");
+            assert!(!body.contains("internal"), "{body}");
+            assert!(body.ends_with("data: [DONE]\n\n"), "{body}");
+            let events = sse_events(&body);
+            assert_eq!(events.len(), 2, "{body}");
+            assert_eq!(events[0]["model"], "gpt-test");
+            assert!(events
+                .iter()
+                .all(|e| e.get("provider") == name.map(|n| json!(n)).as_ref()));
+            if !early {
+                assert_receipt_covers(&service, &headers, &body);
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn only_chat_completions_name_the_provider() {
     let completions = |stream: bool| {
         let mut input = chat_input();
@@ -4170,6 +4216,7 @@ struct SequencedUpstream {
     script: Mutex<std::collections::VecDeque<Step>>,
     withhold: bool,
     stream_body: Option<Vec<u8>>,
+    stream_content_type: Option<&'static str>,
 }
 
 #[async_trait]
@@ -4256,8 +4303,8 @@ impl UpstreamBackend for SequencedUpstream {
     ) -> Result<UpstreamStreamResponse, UpstreamError> {
         let mut response = self.forward_prepared(req).await?;
         if response.status_code == 200 {
-            response.headers =
-                [("content-type".to_string(), "text/event-stream".to_string())].into();
+            let content_type = self.stream_content_type.unwrap_or("text/event-stream");
+            response.headers = [("content-type".to_string(), content_type.to_string())].into();
             response.body = self.stream_body.clone().unwrap_or_else(|| {
                 b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n"
                     .to_vec()

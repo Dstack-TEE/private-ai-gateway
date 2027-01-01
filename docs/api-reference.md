@@ -350,9 +350,9 @@ In middleware mode, a `/v1/chat/completions` response has a top-level
 `provider` string when the control plane sets
 [`candidates[].providerName`](control-plane-contract.md#post-consultpre) for the
 route that served it, also after a failover. A buffered body carries it once; in
-a stream, every chunk with `choices` does. Error bodies, error events without
-`choices`, and every other endpoint omit it. An upstream's own `provider` value
-in a chat response is always removed.
+a stream, every chunk with `choices` does, including one that reports an error.
+Error bodies, error events without `choices`, and every other endpoint omit it. An upstream's own `provider` value
+is removed from every chat payload the gateway can parse as a JSON object.
 
 The name is the control plane's statement, not attested evidence. It is part of
 the bytes hashed as `response.returned`, which shows that the gateway sent it,
@@ -444,8 +444,10 @@ Messages and Responses receive no fabricated success terminal. Legacy Anthropic
 completion conversion emits exactly one typed `data: [DONE]` marker. A body that
 explicitly declares a non-SSE content type follows a byte path: valid
 JSON objects report filtered source usage before identity rewriting and sanitization,
-without adding cost to the client body, while invalid JSON and
-non-object bodies pass through. It gets no SSE blank-line suffix or sentinel.
+without adding cost to the client body. If the body is an event stream despite
+its content type, each event that is a JSON object gets the same identity
+rewriting and sanitization, but its usage is not reported. Any other body passes
+through. The gateway adds no SSE blank-line suffix or sentinel.
 This path retains the 16 MiB buffering bound. Overflow ends the body and records
 an upstream `502` with `upstream_transport` and no usage.
 If early commit already emitted a heartbeat before upstream headers arrived,
