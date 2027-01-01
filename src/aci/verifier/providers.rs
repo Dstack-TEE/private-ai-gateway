@@ -22,6 +22,7 @@ pub struct ChutesProviderVerifier {
 
 impl ChutesProviderVerifier {
     pub(crate) const VERIFIER_ID: &'static str = "private-ai-verifier/chutes/v1";
+    pub(super) const EVIDENCE_UNAVAILABLE_TTL: Duration = Duration::from_secs(60);
 
     pub fn new(timeout_seconds: u64) -> Self {
         Self::new_with_cache(timeout_seconds, 0)
@@ -34,7 +35,8 @@ impl ChutesProviderVerifier {
                 UpstreamProvider::Chutes.attestation_scope(),
                 timeout_seconds,
                 cache_ttl_seconds,
-            ),
+            )
+            .with_unavailable_ttl(Self::EVIDENCE_UNAVAILABLE_TTL),
         }
     }
 
@@ -43,15 +45,16 @@ impl ChutesProviderVerifier {
         cache_ttl_seconds: u64,
         session_store: Arc<ChutesSessionStore>,
     ) -> Self {
-        Self {
-            verifier: ExternalProviderVerifier::private_inference(
-                "chutes",
-                UpstreamProvider::Chutes.attestation_scope(),
-                timeout_seconds,
-                cache_ttl_seconds,
-            )
-            .with_chutes_session_store(session_store),
-        }
+        let mut verifier = Self::new_with_cache(timeout_seconds, cache_ttl_seconds);
+        verifier.verifier = verifier.verifier.with_chutes_session_store(session_store);
+        verifier
+    }
+
+    pub(crate) fn with_refresh_lead(mut self, lead: Duration) -> Self {
+        self.verifier = self
+            .verifier
+            .with_unavailable_ttl(Self::EVIDENCE_UNAVAILABLE_TTL.min(lead));
+        self
     }
 
     pub fn with_api_key(mut self, api_key: impl Into<String>) -> Self {
@@ -149,6 +152,22 @@ impl UpstreamVerifier for ChutesProviderVerifier {
     fn invalidate(&self, request: &UpstreamVerificationRequest) {
         self.verifier.invalidate(request);
     }
+
+    fn invalidate_mismatch(
+        &self,
+        request: &UpstreamVerificationRequest,
+        previous: &UpstreamVerifiedEvent,
+    ) {
+        self.verifier.invalidate_mismatch(request, previous);
+    }
+
+    async fn reverify_mismatch(
+        &self,
+        request: UpstreamVerificationRequest,
+        previous: &UpstreamVerifiedEvent,
+    ) -> UpstreamVerifiedEvent {
+        self.verifier.reverify_mismatch(request, previous).await
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -236,6 +255,7 @@ pub struct NearAiProviderVerifier {
 
 impl NearAiProviderVerifier {
     pub(crate) const VERIFIER_ID: &'static str = "private-ai-verifier/near-ai-gateway/v1";
+    pub(super) const EVIDENCE_UNAVAILABLE_TTL: Duration = Duration::from_secs(10);
 
     pub fn new(timeout_seconds: u64) -> Self {
         Self::new_with_cache(timeout_seconds, 0)
@@ -248,7 +268,8 @@ impl NearAiProviderVerifier {
                 UpstreamProvider::NearAi.attestation_scope(),
                 timeout_seconds,
                 cache_ttl_seconds,
-            ),
+            )
+            .with_unavailable_ttl(Self::EVIDENCE_UNAVAILABLE_TTL),
         }
     }
 
@@ -258,7 +279,9 @@ impl NearAiProviderVerifier {
     }
 
     pub(crate) fn with_refresh_lead(mut self, lead: Duration) -> Self {
-        self.verifier = self.verifier.with_near_ai_refresh_lead(lead);
+        self.verifier = self
+            .verifier
+            .with_unavailable_ttl(Self::EVIDENCE_UNAVAILABLE_TTL.min(lead));
         self
     }
 
@@ -273,7 +296,8 @@ impl NearAiProviderVerifier {
                 UpstreamProvider::NearAi.attestation_scope(),
                 command,
                 timeout_seconds,
-            )?,
+            )?
+            .with_unavailable_ttl(Self::EVIDENCE_UNAVAILABLE_TTL),
         })
     }
 }
@@ -743,6 +767,27 @@ impl UpstreamVerifier for RoutingUpstreamVerifier {
     fn invalidate(&self, request: &UpstreamVerificationRequest) {
         if let Ok(verifier) = self.verifier_for(request) {
             verifier.invalidate(request);
+        }
+    }
+
+    fn invalidate_mismatch(
+        &self,
+        request: &UpstreamVerificationRequest,
+        previous: &UpstreamVerifiedEvent,
+    ) {
+        if let Ok(verifier) = self.verifier_for(request) {
+            verifier.invalidate_mismatch(request, previous);
+        }
+    }
+
+    async fn reverify_mismatch(
+        &self,
+        request: UpstreamVerificationRequest,
+        previous: &UpstreamVerifiedEvent,
+    ) -> UpstreamVerifiedEvent {
+        match self.verifier_for(&request) {
+            Ok(verifier) => verifier.reverify_mismatch(request, previous).await,
+            Err(reason) => Self::failed_event(request, reason),
         }
     }
 }

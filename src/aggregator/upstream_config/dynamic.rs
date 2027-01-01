@@ -266,4 +266,46 @@ impl UpstreamVerifier for DynamicUpstreamVerifier {
             verifier.invalidate(request);
         }
     }
+
+    fn invalidate_mismatch(
+        &self,
+        request: &UpstreamVerificationRequest,
+        previous: &UpstreamVerifiedEvent,
+    ) {
+        let verifier = self
+            .state
+            .read()
+            .expect("upstream config manager state poisoned")
+            .verifier
+            .clone();
+        if let Some(verifier) = verifier {
+            verifier.invalidate_mismatch(request, previous);
+        }
+    }
+
+    async fn reverify_mismatch(
+        &self,
+        request: UpstreamVerificationRequest,
+        previous: &UpstreamVerifiedEvent,
+    ) -> UpstreamVerifiedEvent {
+        let verifier = self
+            .state
+            .read()
+            .expect("upstream config manager state poisoned")
+            .verifier
+            .clone();
+        match verifier {
+            Some(verifier) => verifier.reverify_mismatch(request, previous).await,
+            None => UpstreamVerifiedEvent {
+                upstream_name: request.upstream_name,
+                model_id: request.model_id,
+                url_origin: request.url_origin,
+                verifier_id: "none".to_string(),
+                result: VerificationResult::Failed,
+                required: request.required,
+                failure: VerificationFailure::NoVerifier,
+                ..Default::default()
+            },
+        }
+    }
 }

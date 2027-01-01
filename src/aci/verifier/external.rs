@@ -30,7 +30,6 @@ use crate::aggregator::session::EvidenceRef;
 use crate::aggregator::upstream_config::AttestationScope;
 
 const NEAR_AI_MODEL_MISMATCH_TTL: Duration = Duration::from_secs(60);
-const NEAR_AI_EVIDENCE_UNAVAILABLE_TTL: Duration = Duration::from_secs(10);
 
 /// Sample the monotonic clock first so conversion never extends validity.
 fn freshness_deadline(unix_seconds: u64) -> Option<Instant> {
@@ -147,7 +146,7 @@ pub(super) struct ExternalProviderVerifier {
     options: HashMap<String, String>,
     timeout_seconds: u64,
     cache_ttl_seconds: u64,
-    near_ai_unavailable_ttl: Duration,
+    unavailable_ttl: Duration,
     cache: Arc<RwLock<HashMap<ExternalProviderVerifierCacheKey, CachedProviderEvent>>>,
     verify_locks: Arc<Mutex<VerifyLocks>>,
     chutes_session_store: Option<Arc<ChutesSessionStore>>,
@@ -187,7 +186,7 @@ impl ExternalProviderVerifier {
             options: HashMap::new(),
             timeout_seconds,
             cache_ttl_seconds,
-            near_ai_unavailable_ttl: NEAR_AI_EVIDENCE_UNAVAILABLE_TTL,
+            unavailable_ttl: Duration::ZERO,
             cache: Arc::new(RwLock::new(HashMap::new())),
             verify_locks: Default::default(),
             chutes_session_store: None,
@@ -215,7 +214,7 @@ impl ExternalProviderVerifier {
             options: HashMap::new(),
             timeout_seconds,
             cache_ttl_seconds: 0,
-            near_ai_unavailable_ttl: NEAR_AI_EVIDENCE_UNAVAILABLE_TTL,
+            unavailable_ttl: Duration::ZERO,
             cache: Arc::new(RwLock::new(HashMap::new())),
             verify_locks: Default::default(),
             chutes_session_store: None,
@@ -250,8 +249,8 @@ impl ExternalProviderVerifier {
         self
     }
 
-    pub(super) fn with_near_ai_refresh_lead(mut self, lead: Duration) -> Self {
-        self.near_ai_unavailable_ttl = NEAR_AI_EVIDENCE_UNAVAILABLE_TTL.min(lead);
+    pub(super) fn with_unavailable_ttl(mut self, ttl: Duration) -> Self {
+        self.unavailable_ttl = ttl;
         self
     }
 
@@ -352,6 +351,16 @@ impl ExternalProviderVerifier {
     ) -> UpstreamVerifiedEvent {
         let lock = self.verify_lock(&request);
         let _verify_guard = lock.lock().await;
+        // A Chutes background refresh can queue behind a cold request. Reuse its
+        // cached failure while still allowing a refresh of a verified entry.
+        if self.provider == "chutes" {
+            if let Some(event) = self.cached_event(&request).filter(|event| {
+                event.result == VerificationResult::Failed
+                    && event.failure == VerificationFailure::EvidenceUnavailable
+            }) {
+                return event;
+            }
+        }
         self.verify_uncached(request).await
     }
 
@@ -440,9 +449,9 @@ impl ExternalProviderVerifier {
                 now + NEAR_AI_MODEL_MISMATCH_TTL
             }
             (VerificationResult::Failed, VerificationFailure::EvidenceUnavailable)
-                if self.provider == "near-ai" && !self.near_ai_unavailable_ttl.is_zero() =>
+                if !self.unavailable_ttl.is_zero() =>
             {
-                now + self.near_ai_unavailable_ttl
+                now + self.unavailable_ttl
             }
             _ => return,
         };
@@ -472,6 +481,65 @@ impl ExternalProviderVerifier {
             .write()
             .expect("external provider verifier cache poisoned")
             .remove(&self.cache_key(request));
+    }
+
+    /// Drop only the bindings `previous` used, and only from the verification
+    /// that produced them. Sibling instances, a newer verification and a cached
+    /// failure stay. Returns whether anything was dropped.
+    pub(super) fn invalidate_mismatch(
+        &self,
+        request: &UpstreamVerificationRequest,
+        previous: &UpstreamVerifiedEvent,
+    ) -> bool {
+        // Each run's evidence answers a fresh nonce, so its digest names the run.
+        fn digest(event: &UpstreamVerifiedEvent) -> Option<&str> {
+            event.evidence.as_ref()?["digest"].as_str()
+        }
+        let cache_key = self.cache_key(request);
+        let mut cache = self
+            .cache
+            .write()
+            .expect("external provider verifier cache poisoned");
+        let Some(entry) = cache.get_mut(&cache_key) else {
+            return false;
+        };
+        if entry.event.result != VerificationResult::Verified
+            || digest(&entry.event) != digest(previous)
+        {
+            return false;
+        }
+        let bindings = &mut entry.event.channel_bindings;
+        let before = bindings.len();
+        bindings.retain(|binding| !previous.channel_bindings.contains(binding));
+        let dropped = bindings.len() < before;
+        if bindings.is_empty() {
+            cache.remove(&cache_key);
+        }
+        dropped
+    }
+
+    pub(super) async fn reverify_mismatch(
+        &self,
+        request: UpstreamVerificationRequest,
+        previous: &UpstreamVerifiedEvent,
+    ) -> UpstreamVerifiedEvent {
+        let lock = self.verify_lock(&request);
+        let _verify_guard = lock.lock().await;
+        if !self.invalidate_mismatch(&request, previous) {
+            // Another caller already handled this mismatch.
+            if let Some(event) = self.cached_event(&request) {
+                return event;
+            }
+        }
+        let event = self.verify_uncached(request.clone()).await;
+        // Siblings outlive evidence that could not be fetched, not evidence
+        // that was fetched and rejected.
+        if event.result != VerificationResult::Verified
+            && event.failure != VerificationFailure::EvidenceUnavailable
+        {
+            self.invalidate(&request);
+        }
+        event
     }
 
     async fn run(&self, input: Vec<u8>) -> Result<Vec<u8>, String> {

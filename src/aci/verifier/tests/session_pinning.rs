@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -6,6 +7,7 @@ use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{json, Value};
+use tokio::sync::Notify;
 use tower::ServiceExt;
 
 use super::{counting_provider_script, ExternalProviderVerifier};
@@ -92,6 +94,22 @@ impl UpstreamVerifier for ProcessVerifier {
 
     fn cached(&self, request: &UpstreamVerificationRequest) -> Option<UpstreamVerifiedEvent> {
         self.0.cached(request)
+    }
+
+    fn invalidate_mismatch(
+        &self,
+        request: &UpstreamVerificationRequest,
+        previous: &UpstreamVerifiedEvent,
+    ) {
+        self.0.invalidate_mismatch(request, previous);
+    }
+
+    async fn reverify_mismatch(
+        &self,
+        request: UpstreamVerificationRequest,
+        previous: &UpstreamVerifiedEvent,
+    ) -> UpstreamVerifiedEvent {
+        self.0.reverify_mismatch(request, previous).await
     }
 }
 
@@ -367,6 +385,203 @@ async fn session_listing_matches_pin_gate_across_routes() {
     assert_eq!(*b.1.lock().unwrap(), ["z"]);
     server.abort();
     assert!(server.await.unwrap_err().is_cancelled());
+}
+
+/// Chutes discovery that samples only instance `b`. The first attempt for `a`
+/// waits for `release` before it reports its mismatch.
+struct SampledBackend {
+    attempts_for_a: AtomicUsize,
+    release: Notify,
+}
+
+#[async_trait]
+impl UpstreamBackend for SampledBackend {
+    fn response_protocol(
+        &self,
+        _req: &PreparedUpstreamRequest,
+        _operation: crate::middleware::request_transform::Endpoint,
+    ) -> Option<crate::aci::upstream::SseProtocol> {
+        None
+    }
+
+    fn name(&self) -> &str {
+        "chutes"
+    }
+
+    fn url_origin(&self) -> Option<&str> {
+        Some("https://provider.example")
+    }
+
+    async fn forward(&self, _request: UpstreamRequest) -> Result<UpstreamResponse, UpstreamError> {
+        panic!("Chutes must forward over a verified binding");
+    }
+
+    async fn forward_verified_prepared(
+        &self,
+        _request: PreparedUpstreamRequest,
+        event: &UpstreamVerifiedEvent,
+    ) -> Result<UpstreamResponse, UpstreamError> {
+        if event.channel_bindings.contains(&chutes_binding("b")) {
+            return Ok(UpstreamResponse {
+                status_code: 200,
+                body: br#"{"id":"chat-b","choices":[]}"#.to_vec(),
+                headers: HashMap::new(),
+                served_instance_id: Some("b".to_string()),
+                response_attestation: None,
+            });
+        }
+        if self.attempts_for_a.fetch_add(1, Ordering::SeqCst) == 0 {
+            self.release.notified().await;
+        }
+        Err(UpstreamError::ChannelBindingMismatch(
+            "instance a was not sampled".to_string(),
+        ))
+    }
+}
+
+fn chutes_binding(instance: &str) -> ChannelBinding {
+    ChannelBinding::E2eePublicKeySha256 {
+        provider: "chutes".to_string(),
+        key_id: Some(instance.to_string()),
+        algorithm: "chutes-ml-kem-768".to_string(),
+        public_key_sha256: "aa".repeat(32),
+    }
+}
+
+/// The bridge verifies `instances` once, then cannot fetch evidence again.
+fn sampled_chutes(
+    instances: &[&str],
+) -> (
+    tempfile::TempDir,
+    axum::Router,
+    Arc<SampledBackend>,
+    std::path::PathBuf,
+) {
+    let (directory, manager) = manager(json!([{
+        "name": "chutes", "provider": "chutes",
+        "base_url": "https://provider.example", "models": {"model": "model"},
+    }]));
+    let runs = directory.path().join("runs");
+    let verified = json!({
+        "result": "verified",
+        "attested_scope": "instance",
+        "evidence": EvidenceRef::from_bytes("text/plain", b"evidence"),
+        "channel_bindings": instances.iter().map(|id| chutes_binding(id)).collect::<Vec<_>>(),
+    });
+    let script = r#"cat >/dev/null
+printf '1' >> "$1"
+if [ "$(cat "$1")" = 1 ]; then
+    printf '%s' "$2"
+else
+    printf '%s' '{"result":"failed","failure":"evidence_unavailable"}'
+fi"#;
+    let verifier = ExternalProviderVerifier::with_command_and_cache(
+        "chutes",
+        AttestationScope::PerInstance,
+        vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            script.into(),
+            "chutes-mismatch-test".into(),
+            runs.display().to_string(),
+            verified.to_string(),
+        ],
+        5,
+        300,
+    )
+    .unwrap()
+    .with_unavailable_ttl(std::time::Duration::from_secs(60));
+    let upstream = Arc::new(SampledBackend {
+        attempts_for_a: AtomicUsize::new(0),
+        release: Notify::new(),
+    });
+    let mut backend = ModelRouterBackend::new("fixture");
+    backend
+        .add_route(
+            ModelRoute::new("model", "model", upstream.clone(), "chutes:model")
+                .unwrap()
+                .with_is_tee(Some(true)),
+        )
+        .unwrap();
+    let service = service(
+        backend,
+        RoutingUpstreamVerifier::new().add_route(
+            "chutes",
+            "https://provider.example",
+            Arc::new(ProcessVerifier(verifier)),
+        ),
+    );
+    let app = build_router_with_admin(service, manager, None);
+    (directory, app, upstream, runs)
+}
+
+async fn chat(app: axum::Router, provider: Value) -> (StatusCode, Value) {
+    let body = json!({"model": "model", "messages": [], "provider": provider});
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/chat/completions")
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    (status, serde_json::from_slice(&body).unwrap())
+}
+
+#[tokio::test]
+async fn chutes_mismatch_on_one_instance_keeps_its_verified_sibling() {
+    let (_directory, app, upstream, runs) = sampled_chutes(&["a", "b"]);
+    upstream.release.notify_one();
+    assert_eq!(
+        chat(app.clone(), json!({"aci_verified": true})).await.0,
+        StatusCode::OK
+    );
+    let sessions = list(app.clone(), "model=model").await;
+    let pin_to_a = sessions
+        .iter()
+        .find(|session| session["channel_binding"][0]["key_id"] == "a")
+        .map(|session| json!({"aci_session_ids": [session["session_id"]]}))
+        .unwrap();
+
+    let (status, body) = chat(app.clone(), pin_to_a.clone()).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["error"]["code"], "evidence_unavailable");
+
+    // B stays verified, and A is refused without another bridge run.
+    let (status, body) = chat(app.clone(), json!({"aci_verified": true})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(chat(app, pin_to_a).await.0, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(std::fs::read_to_string(runs).unwrap(), "11");
+}
+
+#[tokio::test]
+async fn delayed_chutes_mismatch_keeps_the_cached_failure() {
+    let (_directory, app, upstream, runs) = sampled_chutes(&["a"]);
+    let request = json!({"aci_verified": true});
+    let mut delayed = Box::pin(chat(app.clone(), request.clone()));
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while upstream.attempts_for_a.load(Ordering::SeqCst) == 0 {
+            assert!(futures_util::poll!(&mut delayed).is_pending());
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the first request must reach the backend");
+
+    // This mismatch runs the bridge, which caches the failure.
+    assert_eq!(chat(app, request).await.0, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(std::fs::read_to_string(&runs).unwrap(), "11");
+
+    upstream.release.notify_one();
+    let (status, body) = delayed.await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["error"]["code"], "evidence_unavailable");
+    assert_eq!(std::fs::read_to_string(runs).unwrap(), "11");
 }
 
 /// Exercise production projection, sealing and store reuse with native events.
