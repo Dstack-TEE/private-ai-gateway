@@ -182,6 +182,7 @@ task. Start from the row that matches yours:
 | `src/aggregator/` | Routing, receipt, session, and metrics services |
 | `src/http/app/` | HTTP routes, handlers, and error envelopes |
 | `src/middleware/` | Control-plane client, transforms, failover, and pricing |
+| `crates/aci-ohttp/` | Service side of OHTTP E2EE: gateway key, sealed requests and responses |
 | `crates/aci-protocol/` | Shared ACI wire types and deterministic encoding rules |
 | `crates/aci-verify/` | Policy-neutral ACI verification mechanisms shared by the gateway and `pap` |
 | [`apps/desktop/`](apps/desktop/README.md) | Private AI Proxy: the `pap` CLI, the desktop app, and the per-user backend service |

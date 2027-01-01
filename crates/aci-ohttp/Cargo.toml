@@ -1,0 +1,33 @@
+[package]
+name = "aci-ohttp"
+version = "0.1.0"
+description = "Service side of OHTTP E2EE for Attested Confidential Inference"
+license = "Apache-2.0"
+edition = "2021"
+rust-version = "1.89"
+publish = false
+
+[dependencies]
+aci-protocol = { path = "../aci-protocol" }
+async-stream = "0.3"
+bhttp = "0.8"
+bytes = "1"
+futures-util = { version = "0.3", features = ["io"] }
+hex = "0.4"
+http = "1"
+http-body = "1"
+http-body-util = "0.1"
+httpdate = "1"
+# Oblivious HTTP (RFC 9458, chunked OHTTP) for the E2EE v3 gateway, with
+# X-Wing / HKDF-SHA256 / AES-256-GCM. Pinned to a commit because the 0.8.0
+# release's rust-hpke backend has no AES-256-GCM.
+ohttp = { git = "https://github.com/martinthomson/ohttp", rev = "a5c6e6248339be8513479dc81b36d609d65fcc94", default-features = false, features = ["server", "rust-hpke", "stream"] }
+sha2 = "0.10"
+thiserror = "1"
+
+[dev-dependencies]
+ohttp = { git = "https://github.com/martinthomson/ohttp", rev = "a5c6e6248339be8513479dc81b36d609d65fcc94", default-features = false, features = ["client", "server", "rust-hpke", "stream"] }
+tokio = { version = "1", features = ["macros", "rt"] }
+
+[lints.rust]
+unused_must_use = "deny"

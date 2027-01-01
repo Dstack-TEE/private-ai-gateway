@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/aci-protocol", "crates/aci-verify"]
+members = ["crates/aci-ohttp", "crates/aci-protocol", "crates/aci-verify"]
 default-members = ["."]
 resolver = "2"
 
@@ -19,6 +19,7 @@ name = "private-ai-gateway"
 path = "src/main.rs"
 
 [dependencies]
+aci-ohttp = { path = "crates/aci-ohttp" }
 aci-protocol = { path = "crates/aci-protocol" }
 aci-verify = { path = "crates/aci-verify" }
 # Canonical-JSON, types, and serialization.
@@ -55,7 +56,6 @@ ml-kem = { version = "0.3", features = ["getrandom"] }
 # X-Wing / HKDF-SHA256 / AES-256-GCM. Pinned to a commit because the 0.8.0
 # release's rust-hpke backend has no AES-256-GCM.
 ohttp = { git = "https://github.com/martinthomson/ohttp", rev = "a5c6e6248339be8513479dc81b36d609d65fcc94", default-features = false, features = ["server", "rust-hpke", "stream"] }
-bhttp = "0.8"
 httpdate = "1"
 rand = "0.8"
 rand_core = "0.6"
@@ -107,6 +107,7 @@ dcap-qvl = { version = "0.7.1", default-features = false, features = ["std", "re
 libc = "0.2"
 
 [dev-dependencies]
+bhttp = "0.8"
 tempfile = "3"
 ohttp = { git = "https://github.com/martinthomson/ohttp", rev = "a5c6e6248339be8513479dc81b36d609d65fcc94", default-features = false, features = ["client", "server", "rust-hpke", "stream"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }

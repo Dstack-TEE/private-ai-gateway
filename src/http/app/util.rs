@@ -6,6 +6,9 @@ use axum::{
     response::Response,
 };
 
+pub(super) use aci_ohttp::has_e2ee_headers;
+use aci_ohttp::normalize_host_domain;
+
 use crate::aci::e2ee::E2EE_VERSION_V2_1;
 use crate::aggregator::service::{E2eeError, E2eeRequestParts, ReceiptOwner};
 
@@ -32,29 +35,6 @@ pub(super) fn request_host_domain(headers: &HeaderMap) -> Option<String> {
     normalize_host_domain(header_str(headers, "host")?)
 }
 
-pub(super) fn normalize_host_domain(raw: &str) -> Option<String> {
-    let raw = raw.trim();
-    if raw.is_empty() {
-        return None;
-    }
-    let host = if let Some(rest) = raw.strip_prefix('[') {
-        let end = rest.find(']')?;
-        &rest[..end]
-    } else {
-        raw.split_once(':').map_or(raw, |(host, _)| host)
-    };
-    let domain = host.trim().trim_end_matches('.').to_ascii_lowercase();
-    if domain.is_empty()
-        || domain.contains('/')
-        || domain.contains('=')
-        || domain.contains(',')
-        || domain.chars().any(char::is_whitespace)
-    {
-        return None;
-    }
-    Some(domain)
-}
-
 /// Force `tee=true` onto a relayed catalog query string, dropping any
 /// client-supplied `tee` value and preserving every other param (e.g. `zdr`).
 /// Forcing rather than appending is deliberate: on a TEE-only host a client
@@ -71,20 +51,6 @@ pub(super) fn force_tee_true(query: Option<String>) -> String {
         .collect();
     params.push("tee=true".to_string());
     params.join("&")
-}
-
-pub(super) fn has_e2ee_headers(headers: &HeaderMap) -> bool {
-    [
-        "x-signing-algo",
-        "x-client-pub-key",
-        "x-model-pub-key",
-        "x-e2ee-version",
-        "x-e2ee-nonce",
-        "x-e2ee-timestamp",
-        "x-e2ee-request-key",
-    ]
-    .into_iter()
-    .any(|name| headers.contains_key(name))
 }
 
 /// Read the E2EE request headers once, into the value both the
