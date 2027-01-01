@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { X509Certificate, createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import type { RequestListener } from 'node:http';
 import https from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -63,22 +64,25 @@ openssl([
   'ext.cnf',
 ]);
 
-const ca = readFileSync(join(certDir, 'ca.crt'), 'utf8');
+export const pinnedTestCa = readFileSync(join(certDir, 'ca.crt'), 'utf8');
 const cert = readFileSync(join(certDir, 'leaf.crt'), 'utf8');
 const key = readFileSync(join(certDir, 'leaf.key'), 'utf8');
-const spki = createHash('sha256')
+export const pinnedTestSpki = createHash('sha256')
   .update(new X509Certificate(cert).publicKey.export({ type: 'spki', format: 'der' }))
   .digest('hex');
 
-async function startServer(body: string): Promise<{
+const ca = pinnedTestCa;
+const spki = pinnedTestSpki;
+
+export async function startPinnedTestServer(
+  handler: RequestListener,
+): Promise<{
   origin: string;
+  port: number;
   url: string;
   close(): Promise<void>;
 }> {
-  const server = https.createServer({ cert, key }, (_request, response) => {
-    response.writeHead(200, { 'content-type': 'text/plain' });
-    response.end(body);
-  });
+  const server = https.createServer({ cert, key }, handler);
   server.listen(0, '127.0.0.1');
   await new Promise<void>((resolve) => server.once('listening', resolve));
   const address = server.address();
@@ -86,9 +90,21 @@ async function startServer(body: string): Promise<{
   const origin = `https://127.0.0.1:${address.port}`;
   return {
     origin,
+    port: address.port,
     url: `${origin}/v1/models`,
-    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
   };
+}
+
+async function startServer(body: string) {
+  return startPinnedTestServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'text/plain' });
+    response.end(body);
+  });
 }
 
 export function cleanupPinnedTransportFixture(): void {
@@ -132,10 +148,75 @@ export async function assertPinnedTransport(factory: PinnedTransportFactory): Pr
     ca,
   });
   try {
-    await assert.rejects(mismatched.fetch(mismatchServer.url), /SPKI pin mismatch/);
+    await assert.rejects(
+      mismatched.fetch(mismatchServer.url),
+      (error: unknown) =>
+        error instanceof AciConnectionError &&
+        error.code === 'channel_binding' &&
+        /SPKI pin mismatch/.test(error.message),
+    );
     assert.equal(mismatched.observedSpkiSha256(), undefined);
   } finally {
     await mismatched.close();
     await mismatchServer.close();
+  }
+
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  const slowServer = await startPinnedTestServer((_request, response) => {
+    const timer = setTimeout(() => {
+      timers.delete(timer);
+      if (!response.writableEnded) {
+        response.writeHead(200, { 'content-type': 'text/plain' });
+        response.end('late');
+      }
+    }, 5_000);
+    timers.add(timer);
+    response.on('close', () => {
+      clearTimeout(timer);
+      timers.delete(timer);
+    });
+  });
+  const abortable = factory({
+    origin: slowServer.origin,
+    hostname: '127.0.0.1',
+    spkiPins: [spki],
+    ca,
+  });
+  try {
+    const defaultAbort = new AbortController();
+    const defaultPromise = abortable.fetch(slowServer.url, { signal: defaultAbort.signal });
+    setTimeout(() => defaultAbort.abort(), 30);
+    await assert.rejects(
+      defaultPromise,
+      (error: unknown) =>
+        !(error instanceof AciConnectionError) &&
+        error instanceof Error &&
+        error.name === 'AbortError',
+    );
+
+    const customReason = new Error('user cancelled');
+    const customAbort = new AbortController();
+    const customPromise = abortable.fetch(
+      new Request(slowServer.url, { signal: customAbort.signal }),
+    );
+    setTimeout(() => customAbort.abort(customReason), 30);
+    await assert.rejects(
+      customPromise,
+      (error: unknown) =>
+        !(error instanceof AciConnectionError) && error === customReason,
+    );
+
+    const timeoutSignal = AbortSignal.timeout(50);
+    await assert.rejects(
+      abortable.fetch(slowServer.url, { signal: timeoutSignal }),
+      (error: unknown) =>
+        !(error instanceof AciConnectionError) &&
+        error instanceof Error &&
+        error.name === 'TimeoutError',
+    );
+  } finally {
+    for (const timer of timers) clearTimeout(timer);
+    await abortable.close();
+    await slowServer.close();
   }
 }

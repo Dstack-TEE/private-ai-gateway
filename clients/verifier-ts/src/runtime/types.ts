@@ -72,6 +72,20 @@ export interface ConnectAciOptions {
   serving?: AciServingPolicy;
   /** Artifact request timeout, including bodies. Defaults to 30 seconds for attestation/session fetches and 10 seconds for receipts. */
   timeoutMs?: number;
+  /**
+   * Undici `headersTimeout` in milliseconds for the pinned Node transport
+   * (time allowed to receive complete response headers). Defaults to undici's
+   * 300000 ms (5 minutes). Set to `0` to disable. No effect on the Bun
+   * transport.
+   */
+  headersTimeoutMs?: number;
+  /**
+   * Undici `bodyTimeout` in milliseconds for the pinned Node transport
+   * (maximum idle gap between response body chunks). Defaults to undici's
+   * 300000 ms (5 minutes). Set to `0` to disable. No effect on the Bun
+   * transport.
+   */
+  bodyTimeoutMs?: number;
   pccsUrl?: string;
   /** Fetch used only to bootstrap attestation over normal CA-validated TLS. */
   bootstrapFetch?: AciFetch;
