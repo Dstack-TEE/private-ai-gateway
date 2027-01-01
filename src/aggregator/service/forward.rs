@@ -928,8 +928,13 @@ impl AciService {
                             )
                             .await
                         } else {
-                            self.refresh_upstream_event(prepared, verification_required, user_model)
-                                .await
+                            self.refresh_upstream_event(
+                                prepared,
+                                verification_required,
+                                user_model,
+                                &previous,
+                            )
+                            .await
                         };
                     match refreshed {
                         Ok(event) => {
@@ -960,7 +965,11 @@ impl AciService {
                     if matches!(err, UpstreamError::ChannelBindingMismatch(_))
                         && (always_invalidate_on_mismatch || !caller_supplied_event)
                     {
-                        self.invalidate_upstream_event(prepared, verification_required);
+                        if let Some(verifier) = &self.upstream_verifier {
+                            let request =
+                                self.upstream_verification_request(prepared, verification_required);
+                            verifier.invalidate_mismatch(&request, &admission.event);
+                        }
                     }
                     return ReverifyOutcome::Failed(err);
                 }
@@ -973,22 +982,17 @@ impl AciService {
         prepared: &PreparedUpstreamRequest,
         verification_required: bool,
         user_model: Option<&str>,
+        previous: &UpstreamVerifiedEvent,
     ) -> Result<UpstreamVerifiedEvent, ServiceError> {
-        self.invalidate_upstream_event(prepared, verification_required);
-        self.recorded_upstream_event(prepared, verification_required, user_model, None)
-            .await
-    }
-
-    pub(super) fn invalidate_upstream_event(
-        &self,
-        prepared: &PreparedUpstreamRequest,
-        verification_required: bool,
-    ) {
-        let Some(verifier) = &self.upstream_verifier else {
-            return;
+        let event = match &self.upstream_verifier {
+            Some(verifier) => {
+                let request = self.upstream_verification_request(prepared, verification_required);
+                Some(verifier.reverify_mismatch(request, previous).await)
+            }
+            None => None,
         };
-        let request = self.upstream_verification_request(prepared, verification_required);
-        verifier.invalidate(&request);
+        self.recorded_upstream_event(prepared, verification_required, user_model, event)
+            .await
     }
 
     pub(super) fn upstream_verification_request(

@@ -592,4 +592,23 @@ pub trait UpstreamVerifier: Send + Sync {
     }
 
     fn invalidate(&self, _request: &UpstreamVerificationRequest) {}
+
+    /// Drop what `previous` verified after a forward found its channel bindings unusable.
+    fn invalidate_mismatch(
+        &self,
+        request: &UpstreamVerificationRequest,
+        _previous: &UpstreamVerifiedEvent,
+    ) {
+        self.invalidate(request);
+    }
+
+    /// Verify again after a forward found the bindings of `previous` unusable.
+    async fn reverify_mismatch(
+        &self,
+        request: UpstreamVerificationRequest,
+        previous: &UpstreamVerifiedEvent,
+    ) -> UpstreamVerifiedEvent {
+        self.invalidate_mismatch(&request, previous);
+        self.verify(request).await
+    }
 }

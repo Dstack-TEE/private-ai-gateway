@@ -152,6 +152,22 @@ impl UpstreamVerifier for ChutesProviderVerifier {
     fn invalidate(&self, request: &UpstreamVerificationRequest) {
         self.verifier.invalidate(request);
     }
+
+    fn invalidate_mismatch(
+        &self,
+        request: &UpstreamVerificationRequest,
+        previous: &UpstreamVerifiedEvent,
+    ) {
+        self.verifier.invalidate_mismatch(request, previous);
+    }
+
+    async fn reverify_mismatch(
+        &self,
+        request: UpstreamVerificationRequest,
+        previous: &UpstreamVerifiedEvent,
+    ) -> UpstreamVerifiedEvent {
+        self.verifier.reverify_mismatch(request, previous).await
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -751,6 +767,27 @@ impl UpstreamVerifier for RoutingUpstreamVerifier {
     fn invalidate(&self, request: &UpstreamVerificationRequest) {
         if let Ok(verifier) = self.verifier_for(request) {
             verifier.invalidate(request);
+        }
+    }
+
+    fn invalidate_mismatch(
+        &self,
+        request: &UpstreamVerificationRequest,
+        previous: &UpstreamVerifiedEvent,
+    ) {
+        if let Ok(verifier) = self.verifier_for(request) {
+            verifier.invalidate_mismatch(request, previous);
+        }
+    }
+
+    async fn reverify_mismatch(
+        &self,
+        request: UpstreamVerificationRequest,
+        previous: &UpstreamVerifiedEvent,
+    ) -> UpstreamVerifiedEvent {
+        match self.verifier_for(&request) {
+            Ok(verifier) => verifier.reverify_mismatch(request, previous).await,
+            Err(reason) => Self::failed_event(request, reason),
         }
     }
 }

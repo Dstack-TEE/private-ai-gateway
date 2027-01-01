@@ -483,6 +483,65 @@ impl ExternalProviderVerifier {
             .remove(&self.cache_key(request));
     }
 
+    /// Drop only the bindings `previous` used, and only from the verification
+    /// that produced them. Sibling instances, a newer verification and a cached
+    /// failure stay. Returns whether anything was dropped.
+    pub(super) fn invalidate_mismatch(
+        &self,
+        request: &UpstreamVerificationRequest,
+        previous: &UpstreamVerifiedEvent,
+    ) -> bool {
+        // Each run's evidence answers a fresh nonce, so its digest names the run.
+        fn digest(event: &UpstreamVerifiedEvent) -> Option<&str> {
+            event.evidence.as_ref()?["digest"].as_str()
+        }
+        let cache_key = self.cache_key(request);
+        let mut cache = self
+            .cache
+            .write()
+            .expect("external provider verifier cache poisoned");
+        let Some(entry) = cache.get_mut(&cache_key) else {
+            return false;
+        };
+        if entry.event.result != VerificationResult::Verified
+            || digest(&entry.event) != digest(previous)
+        {
+            return false;
+        }
+        let bindings = &mut entry.event.channel_bindings;
+        let before = bindings.len();
+        bindings.retain(|binding| !previous.channel_bindings.contains(binding));
+        let dropped = bindings.len() < before;
+        if bindings.is_empty() {
+            cache.remove(&cache_key);
+        }
+        dropped
+    }
+
+    pub(super) async fn reverify_mismatch(
+        &self,
+        request: UpstreamVerificationRequest,
+        previous: &UpstreamVerifiedEvent,
+    ) -> UpstreamVerifiedEvent {
+        let lock = self.verify_lock(&request);
+        let _verify_guard = lock.lock().await;
+        if !self.invalidate_mismatch(&request, previous) {
+            // Another caller already handled this mismatch.
+            if let Some(event) = self.cached_event(&request) {
+                return event;
+            }
+        }
+        let event = self.verify_uncached(request.clone()).await;
+        // Siblings outlive evidence that could not be fetched, not evidence
+        // that was fetched and rejected.
+        if event.result != VerificationResult::Verified
+            && event.failure != VerificationFailure::EvidenceUnavailable
+        {
+            self.invalidate(&request);
+        }
+        event
+    }
+
     async fn run(&self, input: Vec<u8>) -> Result<Vec<u8>, String> {
         let Some((program, args)) = self.command.split_first() else {
             return Err("provider verifier command must not be empty".to_string());

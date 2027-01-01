@@ -91,8 +91,10 @@ mismatch for 60 seconds per verification key. NEAR AI and Chutes cache
 unavailable evidence for up to 10 and 60 seconds respectively, capped by the
 refresh lead when background refresh is enabled. Chutes requests and background
 refreshes reuse the same unavailable-evidence event, including callers queued
-behind an in-flight verification. A required request with that failure receives
-HTTP 503 `upstream_verification_failed` without forwarding the prompt.
+behind an in-flight verification. A required request never forwards its prompt
+to a route with that failure. With the middleware, it continues to the next
+eligible fallback route. It receives HTTP 503 `upstream_verification_failed`
+when no route serves it.
 
 ## Cache and background refresh
 
@@ -189,7 +191,7 @@ TLS SPKI bindings are enforced by the pinned TLS client. Chutes and 0G E2EE publ
 
 ## Binding mismatch and reverification
 
-A channel-binding mismatch can indicate normal rotation or an attack. The gateway treats it as a state change that must be verified again. Invalidation works the same way for every provider verifier, including `aci-service`.
+A channel-binding mismatch can indicate normal rotation or an attack. The gateway treats it as a state change that must be verified again. Invalidation covers the whole cached event for every provider verifier, including `aci-service`, except Chutes.
 
 1. Invalidate the cached verifier event owned by the gateway.
 2. Run a fresh verification that bypasses the cache.
@@ -198,6 +200,15 @@ A channel-binding mismatch can indicate normal rotation or an attack. The gatewa
    the receipt uses the successful retry's admission.
 4. Repeat for a later mismatch, up to two fresh verifications per candidate.
 5. Treat a mismatch after the second fresh verification as terminal for that candidate, and leave the cache entry invalidated.
+
+Chutes invalidates only the instances the failed attempt was admitted to, and
+only in the verification that admitted them. Verified sibling instances keep
+serving if the fresh verification cannot obtain evidence. Evidence that is
+obtained and rejected invalidates them too. A mismatch that arrives after a
+newer verification, or after a cached unavailable-evidence failure, reuses that
+result instead of verifying again. An invalidated instance returns with the next
+successful verification; until then a request pinned to it gets HTTP 412 while
+siblings remain verified.
 
 Caller-supplied verification events are not placed in the gateway cache, so the gateway does not invalidate or silently replace them.
 

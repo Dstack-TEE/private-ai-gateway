@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 struct CountingVerifier {
     verifications: Arc<AtomicUsize>,
     invalidations: Arc<AtomicUsize>,
+    mismatches: Arc<AtomicUsize>,
 }
 
 fn test_upstream_config(
@@ -701,6 +702,19 @@ impl UpstreamVerifier for CountingVerifier {
     fn invalidate(&self, _request: &UpstreamVerificationRequest) {
         self.invalidations.fetch_add(1, Ordering::SeqCst);
     }
+
+    fn invalidate_mismatch(&self, _: &UpstreamVerificationRequest, _: &UpstreamVerifiedEvent) {
+        self.mismatches.fetch_add(1, Ordering::SeqCst);
+    }
+
+    async fn reverify_mismatch(
+        &self,
+        request: UpstreamVerificationRequest,
+        _: &UpstreamVerifiedEvent,
+    ) -> UpstreamVerifiedEvent {
+        self.mismatches.fetch_add(1, Ordering::SeqCst);
+        self.verify(request).await
+    }
 }
 
 #[test]
@@ -947,6 +961,7 @@ fn unchanged_chutes_reuse_the_session_store() {
 async fn dynamic_verifier_forwards_invalidation_to_current_verifier() {
     let verifications = Arc::new(AtomicUsize::new(0));
     let invalidations = Arc::new(AtomicUsize::new(0));
+    let mismatches = Arc::new(AtomicUsize::new(0));
     let state = Arc::new(RwLock::new(Arc::new(ConfiguredUpstreams {
         config: Vec::new(),
         config_digest: "fixture".to_string(),
@@ -954,6 +969,7 @@ async fn dynamic_verifier_forwards_invalidation_to_current_verifier() {
         verifier: Some(Arc::new(CountingVerifier {
             verifications,
             invalidations: invalidations.clone(),
+            mismatches: mismatches.clone(),
         })),
         sessions: Arc::new(ProviderSessionRegistry::default()),
         verifiers: HashMap::new(),
@@ -968,8 +984,12 @@ async fn dynamic_verifier_forwards_invalidation_to_current_verifier() {
     };
 
     verifier.invalidate(&request);
+    let previous = UpstreamVerifiedEvent::default();
+    verifier.invalidate_mismatch(&request, &previous);
+    verifier.reverify_mismatch(request, &previous).await;
 
     assert_eq!(invalidations.load(Ordering::SeqCst), 1);
+    assert_eq!(mismatches.load(Ordering::SeqCst), 2);
 }
 
 #[derive(Default)]
