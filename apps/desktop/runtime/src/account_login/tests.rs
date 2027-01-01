@@ -769,7 +769,7 @@ async fn phala_login_saves_the_billing_method_chosen_on_the_approval_page() {
 
 // Cloud spends the approval when it returns the key, so only the metadata read
 // may repeat. The paused clock can also fire the request timeout early, which is
-// one more transient failure.
+// one more transient failure; `phala_at` has no expiry that could fire instead.
 #[tokio::test(start_paused = true)]
 async fn phala_keeps_the_issued_key_while_its_metadata_is_late_or_has_no_slug() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -799,7 +799,7 @@ async fn phala_keeps_the_issued_key_while_its_metadata_is_late_or_has_no_slug() 
             }),
         )
         .await;
-        let credential = phala(Client::new(), "test-device".into(), 1, 900, &base)
+        let credential = phala_at(Client::new(), "test-device".into(), 1, &base)
             .await
             .unwrap();
         assert_eq!(credential.key, "sk-test-credential");
@@ -1014,28 +1014,33 @@ async fn phala_signs_in_after_cloud_could_not_confirm_the_key() {
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
 }
 
-#[tokio::test(start_paused = true)]
+// Real time: a paused clock may jump to the expiry while a poll is in flight.
+#[tokio::test]
 async fn phala_backoff_stops_when_the_sign_in_expires_or_is_cancelled() {
     use std::sync::atomic::Ordering;
-    const UNCONFIRMED: &[&str] = &["temporarily_unavailable"; 64];
+    const UNCONFIRMED: &[&str] = &["temporarily_unavailable"; 8];
     let (base, calls, _server) = phala_mock(UNCONFIRMED, phala_self(json!({}))).await;
-    let error = phala(Client::new(), "test-device".into(), 0, 60, &base)
+    let error = phala(Client::new(), "test-device".into(), 0, 2, &base)
         .await
         .err()
         .unwrap();
     assert!(error.to_string().contains("Authorization expired"));
-    // Polls at 0, 5, 15, 30 and 50 seconds.
-    assert!((2..=5).contains(&calls.load(Ordering::SeqCst)));
+    // The second poll would have come after 5 seconds.
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
 
     let (mut pending, _, calls, _server) = phala_pending(UNCONFIRMED, phala_self(json!({}))).await;
-    while calls.load(Ordering::SeqCst) < 2 {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+    while calls.load(Ordering::SeqCst) == 0 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    tokio::time::sleep(Duration::from_millis(200)).await;
     pending.cancel().await.unwrap();
     drop(pending);
-    let polled = calls.load(Ordering::SeqCst);
-    tokio::time::sleep(Duration::from_secs(60)).await;
-    assert_eq!(calls.load(Ordering::SeqCst), polled);
+    // Nothing is in flight now, so the clock can skip the backoff.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(30)).await;
+    tokio::time::resume();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
 #[test]
