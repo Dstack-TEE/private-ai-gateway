@@ -88,6 +88,8 @@ assert.equal(readFileSync(signature, "utf8"), "fixture signature");
     assert.deepEqual((await readdir(directory)).sort(), [
       `${id}.installer.yaml`, `${id}.locale.en-US.yaml`, `${id}.yaml`,
     ]);
+    const localeManifest = load(await readFile(path.join(directory, `${id}.locale.en-US.yaml`), "utf8"));
+    assert.equal(localeManifest.PrivacyUrl, "https://phala.com/privacy");
     const manifest = load(await readFile(path.join(directory, `${id}.installer.yaml`), "utf8"));
     assert.equal(manifest.Scope, id.endsWith(".CLI") ? undefined : "user");
     assert.equal(manifest.ArchiveBinariesDependOnPath, id.endsWith(".CLI") ? true : undefined);
