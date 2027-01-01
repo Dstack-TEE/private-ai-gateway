@@ -292,7 +292,8 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
     return saved?.accountId === current.accountId && saved.scope?.organizationId === current.scope.organizationId ? saved : undefined;
   };
   const chosenFunding = () => {
-    if (!redpillLogin()) return savedCredentialApplies() ? savedAuth()?.funding : undefined;
+    // What the account reports now wins over the billing method saved with the profile.
+    if (!redpillLogin()) return balance()?.funding ?? accountAuth()?.funding;
     return eligible() ? funding() ?? previousBilling()?.funding ?? "subscription" : "credits";
   };
   const balanceUnavailable = () => {
@@ -501,6 +502,17 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
       const current = balance();
       return current ? weeklyUsage(current) : undefined;
     };
+    // Phala Cloud's approval page chose the key's billing; it cannot change here.
+    const phalaFunding = () => draft().provider === "phala" ? chosenFunding() : undefined;
+    const fixedBilling = () => {
+      if (chosenFunding() !== "subscription") return "Balance";
+      const balanceUse = balance()?.overflowToCredits ?? accountAuth()?.overflowToCredits;
+      if (balanceUse) return "Subscription · Balance use on";
+      return phalaFunding() && balanceUse === false ? "Subscription · Balance use off" : "Subscription";
+    };
+    const billingDescription = () => phalaFunding()
+      ? [chosenFunding() === "subscription" ? usage() : undefined, "Chosen in Phala Cloud. Sign in again to change it."].filter(Boolean).join("\n")
+      : usage();
     return <If when={accountName()} else={
       <Button label={`Sign In to ${provider().label}`} mark={providerMark(draft().provider)} variant="primary" disabled={working() || frozen() || !draft().name.trim()} onPress={() => void signIn()} />
     }>
@@ -542,10 +554,10 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
         </If>
         <If when={balance() === undefined} else={
           <List>
-            <If when={eligible() || chosenFunding() === "subscription"}>
-              <Row title="Billing method" description={usage()}>
+            <If when={eligible() || chosenFunding() === "subscription" || phalaFunding()}>
+              <Row title="Billing method" description={billingDescription()}>
                 <If when={eligible()} else={
-                  <Text class="text-sm text-foreground">{savedAuth()?.overflowToCredits ? "Subscription · Balance use on" : "Subscription"}</Text>
+                  <Text class="text-sm text-foreground">{fixedBilling()}</Text>
                 }>
                   <Segmented label="Billing method" value={chosenFunding()} options={[{ value: "subscription", label: "Subscription" }, { value: "credits", label: "Balance" }]} disabled={working() || frozen()} onChange={(next) => { ops.clear(); funding.set(next); }} />
                 </If>

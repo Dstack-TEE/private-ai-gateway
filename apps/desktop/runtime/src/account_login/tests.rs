@@ -866,6 +866,39 @@ fn phala_errors_say_what_to_do_in_phala_cloud() {
     );
     assert!(message(StatusCode::FORBIDDEN, json!({})).contains("Private AI is disabled"));
     assert_eq!(
+        message(StatusCode::BAD_REQUEST, json!({"error_code": "ERR-05-002"})),
+        "Account: This Phala Cloud workspace created too many keys in a short time. Wait an hour, then sign in again."
+    );
+    // Phala Cloud's device sign-in refusals. `temporarily_unavailable` is retried instead.
+    for (code, expected) in [
+        (
+            "private_ai_plans_unavailable",
+            "New subscription keys are unavailable",
+        ),
+        (
+            "subscription_key_limit_reached",
+            "has reached its key limit",
+        ),
+        ("subscription_not_active", "not confirmed or is past due"),
+        (
+            "subscription_state_unavailable",
+            "could not check your Private AI plan",
+        ),
+        ("no_active_subscription", "no active Private AI plan"),
+        ("private_ai_disabled", "Private AI is turned off"),
+        (
+            "subscription_owner_required",
+            "Only the owner of a personal workspace",
+        ),
+    ] {
+        let shown = message(
+            StatusCode::BAD_REQUEST,
+            json!({"detail": {"error": code, "error_description": "server text"}}),
+        );
+        assert!(shown.contains(expected), "{code}: {shown}");
+        assert!(!shown.contains("server text"), "{code}: {shown}");
+    }
+    assert_eq!(
         message(
             StatusCode::BAD_REQUEST,
             json!({"error_code": "ERR-05-001", "message": "internal text not shown"})
@@ -883,9 +916,13 @@ fn phala_errors_say_what_to_do_in_phala_cloud() {
 // The paused clock skips the polling sleeps. Polling ends before the metadata
 // request and the client has no timeouts, so no timer can fire during I/O.
 #[tokio::test(start_paused = true)]
-async fn phala_slow_down_adds_five_seconds_to_later_polls() {
-    let (base, calls, _server) =
-        phala_mock(&["slow_down", "access_denied"], phala_self(json!({}))).await;
+async fn phala_retries_the_same_device_code_more_slowly_when_asked() {
+    // The mock checks that every poll sends the same device code.
+    let (base, calls, _server) = phala_mock(
+        &["slow_down", "temporarily_unavailable", "access_denied"],
+        phala_self(json!({})),
+    )
+    .await;
     let started = Instant::now();
     let error = phala_at(Client::new(), "test-device".into(), 0, &base)
         .await
@@ -894,9 +931,9 @@ async fn phala_slow_down_adds_five_seconds_to_later_polls() {
     assert!(error
         .to_string()
         .contains("Phala Cloud did not approve this sign-in"));
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
-    // RFC 8628 §3.5.
-    assert!(started.elapsed() >= Duration::from_secs(5));
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+    // RFC 8628 §3.5: 5 seconds, then 10.
+    assert!(started.elapsed() >= Duration::from_secs(15));
 }
 
 #[test]

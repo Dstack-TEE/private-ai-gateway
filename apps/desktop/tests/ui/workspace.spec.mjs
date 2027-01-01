@@ -856,6 +856,45 @@ test("RedPill accounts show the reset time and can manage the saved organization
   expect((await request).postDataJSON()).toEqual({ organizationSlug: "team" });
 });
 
+for (const { name, saved = {}, reported, overview, billing, details = [], hidden = [] } of [
+  {
+    name: "a plan key over stale saved billing",
+    saved: { funding: "credits" },
+    reported: { funding: "subscription", overflowToCredits: true, planName: "Pro", usedPercent: 42, resetsAt: "2027-01-04T12:00:00Z" },
+    overview: /Pro · Weekly usage · 42% used.*Resets/s, billing: "Subscription · Balance use on", details: [/Pro · Weekly usage · 42% used.*Resets/s], hidden: ["$12.50"],
+  },
+  {
+    name: "an inactive plan",
+    reported: { funding: "subscription", overflowToCredits: false, planName: "Pro", subscriptionInactive: true },
+    overview: "Subscription inactive", billing: "Subscription · Balance use off", details: ["Subscription inactive"], hidden: ["$12.50"],
+  },
+  { name: "a Balance key", reported: { funding: "credits" }, overview: "$12.50", billing: "Balance", details: ["$12.50"] },
+  { name: "the saved billing when Cloud reports none", saved: { funding: "subscription" }, reported: {}, billing: "Subscription", hidden: ["$12.50", "Balance use"] },
+  { name: "no billing method when it is unknown", reported: {}, overview: "$12.50", details: ["$12.50"], hidden: ["Billing method", "Chosen in Phala Cloud"] },
+]) {
+  test(`Phala shows ${name}`, async ({ page }) => {
+    const scope = { workspace: "Research", workspaceSlug: "research" };
+    const profile = { id: "work", name: "Work", provider: "phala", remoteUrl: "https://example.test", credentialSaved: true, auth: { kind: "oauth", accountId: "alice", scope, ...saved } };
+    const protection = { ...LOADING_STATE.protection, phase: "protected", title: "Protected", action: { operation: "stop", label: "Stop Protection", enabled: true } };
+    await serveApp(page, { profiles: [profile], activeProfileId: profile.id, protection });
+    await page.route("**/api/rpc/get_account_balance", (route) => route.fulfill({ json: { result: { scope, canTopUp: true, balanceUsd: "12.5", ...reported } } }));
+    await page.goto("https://pap.test/");
+    const status = page.getByRole("region", { name: "Protection status" });
+    if (overview) await expect(status).toContainText(overview);
+    await page.goto("https://pap.test/settings?section=profiles");
+    const sheet = page.getByRole("dialog");
+    await sheet.getByRole("button", { name: "Edit Work", exact: true }).click();
+    await expect(sheet.getByText("Loading billing details…")).toHaveCount(0);
+    if (billing) {
+      await expect(sheet.getByText(billing, { exact: true }).first()).toBeVisible();
+      await expect(sheet).toContainText("Chosen in Phala Cloud. Sign in again to change it.");
+    }
+    for (const text of details) await expect(sheet).toContainText(text);
+    for (const text of hidden) await expect(sheet).not.toContainText(text);
+    await expect(sheet.getByRole("radio", { name: "Subscription" })).toHaveCount(0);
+  });
+}
+
 test("a delayed profile switch cannot close the next sheet", async ({ page }) => {
   const profiles = ["Work", "Home"].map((name) => ({
     id: name, name, provider: "phala", remoteUrl: "https://example.test", auth: { kind: "apiKey" }, credentialSaved: true,

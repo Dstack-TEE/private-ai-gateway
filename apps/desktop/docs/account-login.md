@@ -19,7 +19,9 @@ receives presentation and non-secret account metadata.
 Phala uses device authorization at `cloud-api.phala.com`, with
 `client_id=private-ai-proxy` and `scope=redpill:api-key`.
 Polling honors pending, slowdown (five more seconds for every later request,
-RFC 8628 §3.5) and expiry. The endpoints take JSON bodies and nest errors under
+RFC 8628 §3.5) and expiry. `temporarily_unavailable` means Cloud could not
+confirm that it created the key: the approval stands, so polling goes on with the
+same device code, slowed down in the same way. The endpoints take JSON bodies and nest errors under
 `detail`, as Phala's own CLI expects, so this polling is not the `oauth2`
 crate's form-encoded RFC 8628 client. Its returned token is an inference
 key, used as issued. Account metadata must load successfully before the
@@ -155,11 +157,16 @@ malformed field stays unknown. Plan fields count only for a subscription key.
 The current report takes precedence over the billing method saved with the
 profile, so a stale profile shows the key's actual billing. Phala's presentation
 reuses RedPill's: weekly usage and reset for Subscription, the balance button
-for Balance, and **Subscription inactive** when the plan has lapsed.
+for Balance, and **Subscription inactive** when the plan has lapsed. The profile
+editor shows the billing method and balance use as text, with a line saying that
+they were chosen in Phala Cloud and that signing in again changes them.
 
 Phala refusals name what to do in Phala Cloud. A declined approval, which Cloud
 also returns when it cannot issue the chosen key, asks the user to check the
-Private AI plan and sign in again; 401 means the key is no longer accepted and
+Private AI plan and sign in again. Each of Cloud's own refusals has a fixed message:
+plan keys unavailable, plan key limit reached, payment pending or past due, plan
+state unknown, no active plan, Private AI turned off, not the workspace owner, and
+too many new keys (`ERR-05-002`). 401 means the key is no longer accepted and
 403 that Private AI is disabled for the workspace. Other refusals show only the
 HTTP status and Phala's `ERR-NN-NNN` support code, never response text.
 

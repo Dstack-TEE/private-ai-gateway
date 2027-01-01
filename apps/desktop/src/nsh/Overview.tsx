@@ -211,7 +211,8 @@ function AccountBalanceValue(props: { profile: ConfidentialProfile; enabled: boo
   }));
   const balance = () => balances()?.key === identity() ? balances()?.value : undefined;
   followBalance(() => props.enabled, balances);
-  const funding = () => props.profile.auth.kind === "oauth" ? props.profile.auth.funding : undefined;
+  // What the account reports now wins over the billing method saved with the profile.
+  const funding = (value: AccountBalance) => value.funding ?? (props.profile.auth.kind === "oauth" ? props.profile.auth.funding : undefined);
   const scopeSlug = (value: AccountBalance) => props.profile.provider === "phala" ? value.scope.workspaceSlug : value.scope.organizationSlug;
   const openBilling = async (value: AccountBalance) => {
     const slug = scopeSlug(value);
@@ -225,7 +226,7 @@ function AccountBalanceValue(props: { profile: ConfidentialProfile; enabled: boo
   return (
     <If when={balance()}>
       {(value) => (
-        <If when={value().subscriptionInactive || funding() === "subscription" || value().balanceUsd == null} else={
+        <If when={value().subscriptionInactive || funding(value()) === "subscription" || value().balanceUsd == null} else={
           <View tooltip={value().grantedUsd != null && Number(value().grantedUsd) > 0 ? `${formatMoney(Number(value().grantedUsd))} promo credits` : undefined}>
             <If when={capabilities.accountPortalLinks && value().canTopUp && scopeSlug(value())} else={
               <Text class="text-sm text-muted-foreground">{`Balance ${formatMoney(Number(value().balanceUsd))}`}</Text>
