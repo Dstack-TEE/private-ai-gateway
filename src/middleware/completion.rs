@@ -1500,16 +1500,16 @@ fn graceful_body(body: ServiceResponseStream, request_id: String) -> Body {
     }))
 }
 
-/// Shape the JSON events of an event stream whose upstream declared another
-/// content type. `None` when the body holds no such event.
-fn shape_undeclared_sse(
+/// Shape the JSON events of a Chat Completions stream whose upstream declared
+/// another content type. `None` when the body holds no such event.
+fn shape_undeclared_chat_stream(
     bytes: &[u8],
-    protocol: SseProtocol,
     shape: impl Fn(&mut Value),
 ) -> Result<Option<Vec<u8>>, ServiceError> {
-    let Ok(mut records) =
-        crate::sse::decode_buffered(Bytes::copy_from_slice(bytes), Some(protocol))
-    else {
+    // The decoder drops an unterminated last line, which passing the body
+    // through would have delivered.
+    let source = Bytes::from([bytes, b"\n"].concat());
+    let Ok(mut records) = crate::sse::decode_buffered(source, Some(SseProtocol::OpenaiChat)) else {
         return Ok(None);
     };
     let mut shaped = false;
@@ -1564,8 +1564,7 @@ fn json_stream(
             accounting.name_provider(value);
         };
         // Observe source usage before sanitation. Opaque and non-object bodies
-        // pass through; only valid JSON objects receive identity/sanitation,
-        // whether they are the body or the events of a mislabeled stream.
+        // pass through; only valid JSON objects receive identity/sanitation.
         match serde_json::from_slice::<Value>(&bytes) {
             Ok(mut value) if value.is_object() => {
                 accounting.observe_payload(&value, protocol);
@@ -1575,12 +1574,17 @@ fn json_stream(
                         ServiceError::AdmissionInvariant("JSON response encoding failed")
                     })?;
             }
-            Ok(_) => {}
-            Err(_) => {
-                if let Some(events) = shape_undeclared_sse(&bytes, protocol, shape)? {
+            // A mislabeled event stream. This path converts no formats, so its
+            // events fit the client's schema only when both sides speak chat.
+            Err(_)
+                if inputs.endpoint == Endpoint::ChatComplete
+                    && protocol == SseProtocol::OpenaiChat =>
+            {
+                if let Some(events) = shape_undeclared_chat_stream(&bytes, shape)? {
                     bytes = events;
                 }
             }
+            _ => {}
         }
         accounting.first_byte();
         yield Bytes::from(bytes);

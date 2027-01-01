@@ -2736,6 +2736,7 @@ async fn a_stream_declared_as_json_is_shaped_event_by_event() {
             let events = sse_events(&body);
             assert_eq!(events.len(), 2, "{body}");
             assert_eq!(events[0]["model"], "gpt-test");
+            assert_eq!(events[0]["choices"][0]["delta"]["content"], "hi");
             assert!(events
                 .iter()
                 .all(|e| e.get("provider") == name.map(|n| json!(n)).as_ref()));
@@ -2743,6 +2744,137 @@ async fn a_stream_declared_as_json_is_shaped_event_by_event() {
                 assert_receipt_covers(&service, &headers, &body);
             }
         }
+    }
+}
+
+#[tokio::test]
+async fn a_chat_stream_declared_as_json_keeps_an_unterminated_last_event() {
+    let control_url = spawn_control(
+        200,
+        json!({
+            "allow": true,
+            "candidates": [{
+                "routeId": "compatible:gpt-test", "format": "openai", "providerName": "alpha"
+            }]
+        }),
+    )
+    .await;
+    let wire = br#"data: {"choices":[{"index":0,"delta":{"content":"hi"}}]}"#;
+    let (service, _) = build_recording_service(200, wire.to_vec(), "application/json");
+    let mut input = chat_input();
+    input.stream = true;
+    input.params["stream"] = json!(true);
+    let response = middleware(control_url)
+        .handle_completion(&service, input)
+        .await;
+    let (_, body) = raw_body(response).await;
+    let events = sse_events(&body);
+    assert_eq!(events.len(), 1, "{body}");
+    assert_eq!(events[0]["choices"][0]["delta"]["content"], "hi");
+    assert_eq!(events[0]["provider"], "alpha");
+}
+
+/// The byte path converts no formats, so a mislabeled stream is relayed as it
+/// is unless the upstream and the client both speak chat.
+async fn assert_mislabeled_stream_is_untouched(
+    input: &dyn Fn() -> CompletionInput,
+    format: ProviderFormat,
+    native: bool,
+    wire: &str,
+) {
+    for name in [None, Some("alpha")] {
+        let path = input().endpoint_path;
+        let mut candidate = json!({ "routeId": "compatible:gpt-test", "format": format });
+        if native {
+            candidate["supportedEndpoints"] = json!([path]);
+        }
+        if let Some(name) = name {
+            candidate["providerName"] = json!(name);
+        }
+        let control_url =
+            spawn_control(200, json!({ "allow": true, "candidates": [candidate] })).await;
+        let (service, requests) = build_recording_service_with_format(
+            200,
+            wire.as_bytes().to_vec(),
+            "application/json",
+            format,
+        );
+        let response = middleware(control_url)
+            .handle_completion(&service, input())
+            .await;
+        assert_eq!(response.status(), 200);
+        let (_, body) = raw_body(response).await;
+        assert_eq!(requests.lock().unwrap().len(), 1);
+        assert_eq!(body, wire, "{path} {format:?} native={native} {name:?}");
+    }
+}
+
+const ANTHROPIC_WIRE: &str = concat!(
+    "event: message_start\n",
+    "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"internal\",\"usage\":{\"input_tokens\":3,\"output_tokens\":0}}}\n\n",
+    "event: content_block_delta\n",
+    "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\n",
+    "event: message_stop\n",
+    "data: {\"type\":\"message_stop\"}\n\n",
+);
+
+fn streamed_chat_input() -> CompletionInput {
+    let mut input = chat_input();
+    input.stream = true;
+    input.params["stream"] = json!(true);
+    input
+}
+
+#[tokio::test]
+async fn an_anthropic_stream_declared_as_json_reaches_a_chat_client_untouched() {
+    assert_mislabeled_stream_is_untouched(
+        &streamed_chat_input,
+        ProviderFormat::Anthropic,
+        false,
+        ANTHROPIC_WIRE,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_chat_stream_declared_as_json_reaches_a_responses_client_untouched() {
+    let wire = String::from_utf8(chat_wire_with_provider(true).0).unwrap();
+    assert_mislabeled_stream_is_untouched(
+        &|| responses_input(true),
+        ProviderFormat::Openai,
+        false,
+        &wire,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn every_other_stream_declared_as_json_is_untouched() {
+    let chat = String::from_utf8(chat_wire_with_provider(true).0).unwrap();
+    let responses = concat!(
+        "event: response.completed\n",
+        "data: {\"type\":\"response.completed\",\"sequence_number\":0,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"model\":\"internal\",\"status\":\"completed\",\"output\":[]}}\n\n",
+    );
+    let completions = || {
+        let mut input = streamed_chat_input();
+        input.endpoint = Endpoint::Complete;
+        input.endpoint_path = "/v1/completions";
+        input.params =
+            json!({ "model": "gpt-test", "prompt": "hi", "stream": true, "max_tokens": 8 });
+        input
+    };
+    let messages = || messages_input(true);
+    let native_responses = || responses_input(true);
+    use ProviderFormat::{Anthropic, Openai};
+    let cases: [(&dyn Fn() -> CompletionInput, ProviderFormat, bool, &str); 5] = [
+        (&completions, Openai, false, &chat),
+        (&completions, Anthropic, false, ANTHROPIC_WIRE),
+        (&messages, Openai, false, &chat),
+        (&messages, Anthropic, false, ANTHROPIC_WIRE),
+        (&native_responses, Openai, true, responses),
+    ];
+    for (input, format, native, wire) in cases {
+        assert_mislabeled_stream_is_untouched(input, format, native, wire).await;
     }
 }
 
