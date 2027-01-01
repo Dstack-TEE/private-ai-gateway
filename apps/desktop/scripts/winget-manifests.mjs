@@ -32,7 +32,8 @@ export async function writeWingetManifests(output, { version, repository, revisi
     await write("version", "", { DefaultLocale: locale });
     await write("defaultLocale", `.locale.${locale}`, {
       PackageLocale: locale, Publisher: publisher, PublisherUrl: homepage,
-      PublisherSupportUrl: `${web}/issues`, PackageName: cli ? `${productName} CLI` : productName,
+      PublisherSupportUrl: `${web}/issues`, PrivacyUrl: "https://phala.com/privacy",
+      PackageName: cli ? `${productName} CLI` : productName,
       PackageUrl: web, License: license, LicenseUrl: `${web}/blob/${revision}/LICENSE`,
       ShortDescription: cli ? `${productName} command-line client` : shortDescription,
       Description: longDescription, ReleaseNotesUrl: releaseNotesUrl,
