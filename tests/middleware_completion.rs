@@ -14,6 +14,11 @@ use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::{body::to_bytes, routing::post, Json, Router};
 use futures_util::StreamExt;
+use private_ai_gateway::aci::digest::jcs_bytes;
+use private_ai_gateway::aci::e2ee::{
+    encrypt_x25519_for_public_key, x25519_public_key_hex, x25519_secret_key_from_bytes,
+    E2EE_ALGO_X25519_AESGCM, E2EE_VERSION_V2,
+};
 use private_ai_gateway::aci::receipt::{ChannelBinding, UpstreamVerifiedEvent, VerificationResult};
 use private_ai_gateway::aci::upstream::{
     CacheSaltField, ModelRoute, ModelRouterBackend, OpenAICompatibleBackend,
@@ -21,10 +26,10 @@ use private_ai_gateway::aci::upstream::{
     UpstreamResponse, UpstreamStreamResponse, MAX_BUFFERED_UPSTREAM_RESPONSE_BYTES,
 };
 use private_ai_gateway::aggregator::service::{
-    AciService, AciServiceConfig, ChatCompletionRequest, FailedAttempt, FixedClock,
-    ForwardCandidate, GatewayRequestContext, InMemoryReceiptStore, MiddlewareForwardResult,
-    MiddlewareReceiptJournal, ServiceError, UpstreamVerificationError, UpstreamVerificationRequest,
-    UpstreamVerifier, TEST_NON_TEE_HOST,
+    AciService, AciServiceConfig, ChatCompletionRequest, E2eeRequestParts, FailedAttempt,
+    FixedClock, ForwardCandidate, GatewayRequestContext, InMemoryReceiptStore,
+    MiddlewareForwardResult, MiddlewareReceiptJournal, ServiceError, UpstreamVerificationError,
+    UpstreamVerificationRequest, UpstreamVerifier, TEST_NON_TEE_HOST,
 };
 use private_ai_gateway::aggregator::upstream_config::{
     UpstreamConfigManager, UpstreamRuntimeOptions, UpstreamVerifierMode,
@@ -1960,8 +1965,245 @@ async fn rate_limit_denial_sets_headers_and_code() {
     assert_eq!(status, 429);
     assert_eq!(headers.get("x-ratelimit-limit").unwrap(), "5");
     assert_eq!(headers.get("x-ratelimit-remaining").unwrap(), "0");
+    assert_eq!(headers.get("x-ratelimit-reset").unwrap(), "4000000000");
     assert!(headers.get("retry-after").is_some());
+    assert_eq!(body["error"]["type"], json!("rate_limit_error"));
     assert_eq!(body["error"]["code"], json!("rate_limit_exceeded"));
+}
+
+#[tokio::test]
+async fn subscription_allowance_exhausted_denial_sets_openai_code_and_headers() {
+    let message = "Subscription usage limit reached. Resets at 2026-11-27T09:00:00.000Z.";
+    let control_url = spawn_control(
+        200,
+        json!({
+            "allow": false,
+            "status": 429,
+            "message": message,
+            "code": "subscription_allowance_exhausted",
+            "rateLimit": { "limit": 50, "resetAt": 4_000_000_000_i64 }
+        }),
+    )
+    .await;
+    let mw = middleware(control_url);
+    let service = build_service();
+
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let (status, headers, body) =
+        response_parts(mw.handle_completion(&service, chat_input()).await).await;
+    let after = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+
+    assert_eq!(status, 429);
+    assert_eq!(headers.get("x-ratelimit-limit").unwrap(), "50");
+    assert_eq!(headers.get("x-ratelimit-remaining").unwrap(), "0");
+    assert_eq!(headers.get("x-ratelimit-reset").unwrap(), "4000000000");
+    let retry_after: i64 = headers
+        .get("retry-after")
+        .expect("retry-after header")
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((4_000_000_000 - after..=4_000_000_000 - before).contains(&retry_after));
+
+    assert_eq!(body["error"]["type"], json!("rate_limit_error"));
+    assert_eq!(
+        body["error"]["code"],
+        json!("subscription_allowance_exhausted")
+    );
+    assert_eq!(body["error"]["message"], json!(message));
+}
+
+#[tokio::test]
+async fn other_denial_code_on_429_keeps_rate_limit_exceeded() {
+    let control_url = spawn_control(
+        200,
+        json!({
+            "allow": false,
+            "status": 429,
+            "message": "Too many concurrent requests for this subscription. Please retry shortly.",
+            "code": "concurrency_limit_exceeded",
+            "rateLimit": { "limit": 5, "resetAt": 4_000_000_000_i64 }
+        }),
+    )
+    .await;
+    let mw = middleware(control_url);
+    let service = build_service();
+
+    let (status, headers, body) =
+        response_parts(mw.handle_completion(&service, chat_input()).await).await;
+    assert_eq!(status, 429);
+    assert_eq!(headers.get("x-ratelimit-limit").unwrap(), "5");
+    assert!(headers.get("retry-after").is_some());
+    assert_eq!(body["error"]["type"], json!("rate_limit_error"));
+    assert_eq!(body["error"]["code"], json!("rate_limit_exceeded"));
+}
+
+#[tokio::test]
+async fn subscription_allowance_e2ee_denial_finalizes_with_allowance_code() {
+    let message = "Subscription usage limit reached.";
+    let control_url = spawn_control(
+        200,
+        json!({
+            "allow": false,
+            "status": 429,
+            "message": message,
+            "code": "subscription_allowance_exhausted",
+            "rateLimit": { "limit": 50, "resetAt": 4_000_000_000_i64 }
+        }),
+    )
+    .await;
+    let mw = middleware(control_url);
+    let service = build_service();
+
+    // Build a valid E2EE v2 request against the service keyset so the denial
+    // path runs with a real `E2eeRequestContext` (`e2ee.is_some()`).
+    let model_key = service
+        .keyset()
+        .e2ee_public_keys
+        .into_iter()
+        .find(|key| key.algo == E2EE_ALGO_X25519_AESGCM)
+        .expect("x25519 e2ee key is published");
+    let client_secret = x25519_secret_key_from_bytes(&[0x77; 32]).unwrap();
+    let client_public_key = x25519_public_key_hex(&client_secret);
+    let nonce = "ab".repeat(32);
+    let timestamp = 1_700_000_000_u64;
+    let timestamp_str = timestamp.to_string();
+    let aad = jcs_bytes(&json!({
+        "purpose": "aci.e2ee.request.v2",
+        "algo": model_key.algo,
+        "model": "gpt-test",
+        "field": "messages.0.content",
+        "nonce": nonce,
+        "ts": timestamp,
+    }))
+    .unwrap();
+    let encrypted_content =
+        encrypt_x25519_for_public_key(&model_key.public_key_hex, b"hi", &aad).unwrap();
+    let encrypted_body = serde_json::to_vec(&json!({
+        "model": "gpt-test",
+        "stream": false,
+        "messages": [{ "role": "user", "content": encrypted_content }]
+    }))
+    .unwrap();
+
+    let prepared = service
+        .prepare_e2ee_v2_request(
+            E2eeRequestParts {
+                signing_algo: None,
+                client_public_key: Some(&client_public_key),
+                model_public_key: Some(&model_key.public_key_hex),
+                version: Some(E2EE_VERSION_V2),
+                nonce: Some(&nonce),
+                timestamp: Some(&timestamp_str),
+                request_key: None,
+            },
+            &encrypted_body,
+            "/v1/chat/completions",
+        )
+        .unwrap();
+
+    let mut input = chat_input();
+    input.params = serde_json::from_slice(&prepared.decrypted_body).unwrap();
+    input.received_body = prepared.decrypted_body.into();
+    input.e2ee = Some(prepared.context);
+
+    let (status, headers, body) = response_parts(mw.handle_completion(&service, input).await).await;
+    assert_eq!(status, 429);
+    assert_eq!(headers.get("x-e2ee-applied").unwrap(), "true");
+    assert_eq!(headers.get("x-e2ee-version").unwrap(), "2");
+    assert_eq!(headers.get("x-ratelimit-limit").unwrap(), "50");
+    assert_eq!(headers.get("x-ratelimit-reset").unwrap(), "4000000000");
+    assert!(headers.get("retry-after").is_some());
+    assert_eq!(body["error"]["type"], json!("rate_limit_error"));
+    assert_eq!(
+        body["error"]["code"],
+        json!("subscription_allowance_exhausted")
+    );
+    assert_eq!(body["error"]["message"], json!(message));
+}
+
+#[tokio::test]
+async fn subscription_allowance_429_without_ratelimit_sets_openai_code() {
+    // A pool without a finite reset window omits `rateLimit`; the OpenAI error
+    // code still distinguishes weekly allowance exhaustion, with no extra
+    // rate-limit headers.
+    let control_url = spawn_control(
+        200,
+        json!({
+            "allow": false,
+            "status": 429,
+            "message": "Subscription usage limit reached.",
+            "code": "subscription_allowance_exhausted"
+        }),
+    )
+    .await;
+    let mw = middleware(control_url);
+    let service = build_service();
+
+    let (status, headers, body) =
+        response_parts(mw.handle_completion(&service, chat_input()).await).await;
+    assert_eq!(status, 429);
+    assert!(headers.get("retry-after").is_none());
+    assert!(headers.get("x-ratelimit-limit").is_none());
+    assert!(headers.get("x-ratelimit-reset").is_none());
+    assert_eq!(body["error"]["type"], json!("rate_limit_error"));
+    assert_eq!(
+        body["error"]["code"],
+        json!("subscription_allowance_exhausted")
+    );
+    assert_eq!(
+        body["error"]["message"],
+        json!("Subscription usage limit reached.")
+    );
+
+    let (status, headers, body) =
+        response_parts(mw.handle_completion(&service, messages_input(false)).await).await;
+    assert_eq!(status, 429);
+    assert!(headers.get("retry-after").is_none());
+    assert!(headers.get("x-ratelimit-reset").is_none());
+    assert_eq!(body["type"], json!("error"));
+    assert_eq!(body["error"]["type"], json!("rate_limit_error"));
+    assert_eq!(
+        body["error"]["message"],
+        json!("Subscription usage limit reached.")
+    );
+    assert!(body["error"].get("code").is_none());
+}
+
+#[tokio::test]
+async fn subscription_allowance_exhausted_denial_on_anthropic_keeps_envelope_shape() {
+    let message = "Subscription usage limit reached.";
+    let control_url = spawn_control(
+        200,
+        json!({
+            "allow": false,
+            "status": 429,
+            "message": message,
+            "code": "subscription_allowance_exhausted",
+            "rateLimit": { "limit": 50, "resetAt": 4_000_000_000_i64 }
+        }),
+    )
+    .await;
+    let mw = middleware(control_url);
+    let service = build_service();
+
+    let (status, headers, body) =
+        response_parts(mw.handle_completion(&service, messages_input(false)).await).await;
+    assert_eq!(status, 429);
+    assert_eq!(headers.get("x-ratelimit-reset").unwrap(), "4000000000");
+    assert!(headers.get("retry-after").is_some());
+    assert_eq!(body["type"], json!("error"));
+    assert_eq!(body["error"]["type"], json!("rate_limit_error"));
+    assert_eq!(body["error"]["message"], json!(message));
+    assert!(body["error"].get("code").is_none());
+    assert_eq!(body["request_id"], json!("req-messages"));
 }
 
 #[tokio::test]

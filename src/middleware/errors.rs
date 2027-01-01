@@ -279,22 +279,30 @@ pub fn envelope_bytes(
     serde_json::to_vec(&envelope(surface, error_type, message, request_id)).unwrap_or_default()
 }
 
-fn rate_limit_envelope(surface: Surface, message: &str, request_id: Option<&str>) -> Value {
+fn rate_limit_envelope(
+    surface: Surface,
+    message: &str,
+    code: &str,
+    request_id: Option<&str>,
+) -> Value {
     let mut body = envelope(surface, "rate_limit_error", message, request_id);
-    // OpenAI clients expect a string error code on rate limits.
+    // OpenAI clients expect a string error code on rate limits; the Anthropic
+    // envelope has no `code` member.
     if surface == Surface::Openai {
-        body["error"]["code"] = json!("rate_limit_exceeded");
+        body["error"]["code"] = json!(code);
     }
     body
 }
 
 /// Serialize the rate-limit envelope to bytes (for the E2EE generated path).
+/// `code` sets the OpenAI `error.code`; Anthropic envelopes carry no code.
 pub fn rate_limit_envelope_bytes(
     surface: Surface,
     message: &str,
+    code: &str,
     request_id: Option<&str>,
 ) -> Vec<u8> {
-    serde_json::to_vec(&rate_limit_envelope(surface, message, request_id)).unwrap_or_default()
+    serde_json::to_vec(&rate_limit_envelope(surface, message, code, request_id)).unwrap_or_default()
 }
 
 /// The standard rate-limit response headers (`X-RateLimit-*`, `Retry-After`).
@@ -368,7 +376,7 @@ pub fn rate_limit_response(
     request_id: Option<&str>,
 ) -> Response {
     json_response(
-        &rate_limit_envelope(surface, message, request_id),
+        &rate_limit_envelope(surface, message, "rate_limit_exceeded", request_id),
         429,
         &rate_limit_headers(limit, reset_at),
     )
@@ -1363,6 +1371,55 @@ mod tests {
         );
         let (_, body) = response_json(response).await;
         assert_eq!(body["error"]["code"], json!("rate_limit_exceeded"));
+        assert_eq!(body["error"]["type"], json!("rate_limit_error"));
+    }
+
+    #[test]
+    fn rate_limit_envelope_bytes_supports_allowance_code_on_openai_only() {
+        let quota: Value = serde_json::from_slice(&rate_limit_envelope_bytes(
+            Surface::Openai,
+            "Subscription usage limit reached.",
+            "subscription_allowance_exhausted",
+            Some("req-1"),
+        ))
+        .unwrap();
+        assert_eq!(quota["error"]["type"], json!("rate_limit_error"));
+        assert_eq!(
+            quota["error"]["code"],
+            json!("subscription_allowance_exhausted")
+        );
+        assert_eq!(
+            quota["error"]["message"],
+            json!("Subscription usage limit reached.")
+        );
+
+        let rpm: Value = serde_json::from_slice(&rate_limit_envelope_bytes(
+            Surface::Openai,
+            "slow down",
+            "rate_limit_exceeded",
+            None,
+        ))
+        .unwrap();
+        assert_eq!(rpm["error"]["code"], json!("rate_limit_exceeded"));
+
+        let anthropic: Value = serde_json::from_slice(&rate_limit_envelope_bytes(
+            Surface::Anthropic,
+            "Subscription usage limit reached.",
+            "subscription_allowance_exhausted",
+            Some("req-1"),
+        ))
+        .unwrap();
+        assert_eq!(
+            anthropic,
+            json!({
+                "type": "error",
+                "error": {
+                    "type": "rate_limit_error",
+                    "message": "Subscription usage limit reached."
+                },
+                "request_id": "req-1"
+            })
+        );
     }
 
     #[test]

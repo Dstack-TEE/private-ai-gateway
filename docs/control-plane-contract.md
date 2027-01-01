@@ -130,6 +130,7 @@ An allow response:
 | `spendMode` | No | `regular`, `subscription`, or `subscription_overflow`. |
 | `userTier` | No | Sent to every upstream attempt as the `x-user-tier` header outside the [first pass](#first-pass). |
 | `rateLimit` | No | Used on a denied `429`; object fields are `limit` and Unix-seconds `resetAt`. |
+| `code` | No | Machine-readable denial reason. `subscription_allowance_exhausted` on a denied `429` sets the OpenAI `error.code` to `subscription_allowance_exhausted` instead of `rate_limit_exceeded`. |
 
 ### First pass
 
@@ -420,7 +421,12 @@ If `status` is absent, the gateway uses `403`. A denied `429` may include:
 ```
 
 The gateway turns that block into `Retry-After` and `X-RateLimit-*` response
-headers.
+headers. A denied `429` may also carry `"code": "subscription_allowance_exhausted"`
+for weekly subscription allowance exhaustion: the OpenAI error envelope then
+uses `error.code = "subscription_allowance_exhausted"` (still
+`error.type = "rate_limit_error"`). Other 429 denials with a `rateLimit` block
+keep `error.code = "rate_limit_exceeded"`, and 429 denials without `rateLimit`
+keep their existing fallback. Anthropic envelopes are unchanged.
 
 Any non-200 response other than the `409` of [sealed requests](#sealed-requests),
 timeout, transport error, or body from `/consult/pre` that does not parse under
