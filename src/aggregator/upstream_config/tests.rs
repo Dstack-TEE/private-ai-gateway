@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 struct CountingVerifier {
     verifications: Arc<AtomicUsize>,
     invalidations: Arc<AtomicUsize>,
+    mismatches: Arc<AtomicUsize>,
 }
 
 fn test_upstream_config(
@@ -701,6 +702,19 @@ impl UpstreamVerifier for CountingVerifier {
     fn invalidate(&self, _request: &UpstreamVerificationRequest) {
         self.invalidations.fetch_add(1, Ordering::SeqCst);
     }
+
+    fn invalidate_mismatch(&self, _: &UpstreamVerificationRequest, _: &UpstreamVerifiedEvent) {
+        self.mismatches.fetch_add(1, Ordering::SeqCst);
+    }
+
+    async fn reverify_mismatch(
+        &self,
+        request: UpstreamVerificationRequest,
+        _: &UpstreamVerifiedEvent,
+    ) -> UpstreamVerifiedEvent {
+        self.mismatches.fetch_add(1, Ordering::SeqCst);
+        self.verify(request).await
+    }
 }
 
 #[test]
@@ -947,6 +961,7 @@ fn unchanged_chutes_reuse_the_session_store() {
 async fn dynamic_verifier_forwards_invalidation_to_current_verifier() {
     let verifications = Arc::new(AtomicUsize::new(0));
     let invalidations = Arc::new(AtomicUsize::new(0));
+    let mismatches = Arc::new(AtomicUsize::new(0));
     let state = Arc::new(RwLock::new(Arc::new(ConfiguredUpstreams {
         config: Vec::new(),
         config_digest: "fixture".to_string(),
@@ -954,6 +969,7 @@ async fn dynamic_verifier_forwards_invalidation_to_current_verifier() {
         verifier: Some(Arc::new(CountingVerifier {
             verifications,
             invalidations: invalidations.clone(),
+            mismatches: mismatches.clone(),
         })),
         sessions: Arc::new(ProviderSessionRegistry::default()),
         verifiers: HashMap::new(),
@@ -968,8 +984,12 @@ async fn dynamic_verifier_forwards_invalidation_to_current_verifier() {
     };
 
     verifier.invalidate(&request);
+    let previous = UpstreamVerifiedEvent::default();
+    verifier.invalidate_mismatch(&request, &previous);
+    verifier.reverify_mismatch(request, &previous).await;
 
     assert_eq!(invalidations.load(Ordering::SeqCst), 1);
+    assert_eq!(mismatches.load(Ordering::SeqCst), 2);
 }
 
 #[derive(Default)]
@@ -1145,6 +1165,84 @@ fn refresh_test_manager(
         update_lock: Arc::new(Mutex::new(())),
         reload: watch::channel(()).0,
     })
+}
+
+struct SessionRefreshVerifier(Option<UpstreamVerifiedEvent>);
+
+#[async_trait]
+impl UpstreamVerifier for SessionRefreshVerifier {
+    async fn verify(&self, _: UpstreamVerificationRequest) -> UpstreamVerifiedEvent {
+        panic!("session tick must use the cached verification");
+    }
+
+    fn cached(&self, _: &UpstreamVerificationRequest) -> Option<UpstreamVerifiedEvent> {
+        self.0.clone()
+    }
+}
+
+#[tokio::test]
+async fn chutes_session_refresh_skips_cold_targets() {
+    let cfg = test_upstream_config("chutes", UpstreamProvider::Chutes, "public", "model");
+    let manager = refresh_test_manager(vec![cfg], Arc::new(SessionRefreshVerifier(None)));
+
+    let results = manager.refresh_provider_sessions().await;
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].model_id, "model");
+    assert_eq!(results[0].result, "failed");
+    assert_eq!(results[0].refreshed_nonces, 0);
+    assert_eq!(
+        results[0].reason.as_deref(),
+        Some("no current verification")
+    );
+}
+
+#[tokio::test]
+async fn chutes_session_refresh_replenishes_nonces_for_cached_binding() {
+    use crate::aci::receipt::ChannelBinding;
+    use axum::{routing::get, Json, Router};
+    use sha2::{Digest, Sha256};
+
+    const CHUTE_ID: &str = "00000000-0000-0000-0000-000000000001";
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new().route(
+        &format!("/e2e/instances/{CHUTE_ID}"),
+        get(|| async {
+            Json(serde_json::json!({
+                "instances": [{
+                    "instance_id": "instance-a",
+                    "e2e_pubkey": "cHVia2V5",
+                    "nonces": ["nonce-a", "nonce-b"],
+                }],
+                "nonce_expires_in": 60,
+            }))
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut cfg = test_upstream_config("chutes", UpstreamProvider::Chutes, "public", CHUTE_ID);
+    cfg.bearer_token = Some("fixture".into());
+    cfg.chutes_e2ee_api_base = Some(base_url);
+    let verifier = SessionRefreshVerifier(Some(UpstreamVerifiedEvent {
+        result: VerificationResult::Verified,
+        channel_bindings: vec![ChannelBinding::E2eePublicKeySha256 {
+            provider: "chutes".into(),
+            key_id: Some("instance-a".into()),
+            algorithm: "chutes-ml-kem-768".into(),
+            public_key_sha256: hex::encode(Sha256::digest(b"pubkey")),
+        }],
+        ..Default::default()
+    }));
+    let manager = refresh_test_manager(vec![cfg], Arc::new(verifier));
+
+    // The first tick adds two verified nonces. A second tick deduplicates them.
+    for expected in [2, 0] {
+        let results = manager.refresh_provider_sessions().await;
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].result, "refreshed", "{:?}", results[0].reason);
+        assert_eq!(results[0].refreshed_nonces, expected);
+    }
+    server.abort();
+    assert!(server.await.unwrap_err().is_cancelled());
 }
 
 async fn advance(seconds: u64) {
