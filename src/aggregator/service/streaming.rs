@@ -732,6 +732,11 @@ impl ResponseOwner {
 
     fn encode(&mut self, mut record: Record) -> Result<Bytes, ServiceError> {
         self.non_sse |= matches!(record, Record::NonSse(_) | Record::BeginNonSse);
+        // After every sanitizer, which removes an upstream's own `provider`,
+        // and before the bytes are encrypted and hashed.
+        if let Some(accounting) = self.mode.accounting() {
+            record.edit_json(|body| accounting.handle.name_provider(body));
+        }
         self.ids.observe(&record);
         if let Some(ctx) = &self.e2ee {
             encrypt_e2ee_record(&mut record, ctx, &self.endpoint)?;

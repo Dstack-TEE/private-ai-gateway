@@ -2569,6 +2569,387 @@ async fn omitted_cost_covers_an_early_committed_stream() {
     }
 }
 
+/// `body` must be the bytes the receipt signs as `response.returned`.
+fn assert_receipt_covers(service: &AciService, headers: &axum::http::HeaderMap, body: &str) {
+    let receipt = service
+        .get_receipt_by_receipt_id(headers["x-receipt-id"].to_str().unwrap())
+        .unwrap()
+        .document_json()
+        .unwrap();
+    let returned = receipt["event_log"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| event["type"] == "response.returned")
+        .unwrap();
+    assert_eq!(
+        returned["body_hash"],
+        private_ai_gateway::aci::digest::sha256_hex(body.as_bytes()),
+        "{body}"
+    );
+}
+
+/// The `provider` of a buffered body, or of every event of a stream.
+fn named_providers(body: &str, stream: bool) -> Vec<Value> {
+    let payloads = if stream {
+        sse_events(body)
+    } else {
+        vec![serde_json::from_str(body).unwrap()]
+    };
+    assert!(!payloads.is_empty(), "{body}");
+    payloads.iter().map(|p| p["provider"].clone()).collect()
+}
+
+/// A chat answer whose upstream names a provider of its own.
+fn chat_wire_with_provider(stream: bool) -> (Vec<u8>, &'static str) {
+    let mut payload = json!({
+        "id": "chatcmpl-1", "created": 1700000000, "model": "internal",
+        "provider": "UpstreamInc",
+        "choices": [{
+            "index": 0, "finish_reason": "stop", "text": "hi",
+            "message": { "role": "assistant", "content": "hi" }
+        }]
+    });
+    if !stream {
+        return (serde_json::to_vec(&payload).unwrap(), "application/json");
+    }
+    payload["choices"][0]["delta"] = json!({ "content": "hi" });
+    let usage = json!({
+        "provider": "UpstreamInc", "choices": [],
+        "usage": { "prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2 }
+    });
+    (
+        format!("data: {payload}\n\ndata: {usage}\n\ndata: [DONE]\n\n").into_bytes(),
+        "text/event-stream",
+    )
+}
+
+#[tokio::test]
+async fn chat_names_the_provider_that_served_after_a_failover() {
+    for stream in [false, true] {
+        let control_url = spawn_control(
+            200,
+            json!({
+                "allow": true,
+                "candidates": [
+                    { "routeId": "first:gpt-test", "format": "openai", "providerName": "alpha" },
+                    { "routeId": "second:gpt-test", "format": "openai", "providerName": "beta" }
+                ]
+            }),
+        )
+        .await;
+        let (service, requests) = cache_salt_service(
+            &[
+                ("first:gpt-test", None, 503),
+                ("second:gpt-test", None, 200),
+            ],
+            None,
+            stream,
+            ProviderFormat::Openai,
+        );
+        let mut input = chat_input();
+        input.stream = stream;
+        input.params["stream"] = json!(stream);
+        let response = middleware(control_url)
+            .handle_completion(&service, input)
+            .await;
+        let (headers, body) = raw_body(response).await;
+        assert_eq!(requests.lock().unwrap().len(), 2);
+        assert!(
+            named_providers(&body, stream).iter().all(|p| p == "beta"),
+            "stream={stream} {body}"
+        );
+        assert_receipt_covers(&service, &headers, &body);
+    }
+}
+
+#[tokio::test]
+async fn an_upstream_provider_field_never_reaches_the_client() {
+    for stream in [false, true] {
+        // A control plane that names none, and one that sends an empty name.
+        for (name, expected) in [
+            (None, Value::Null),
+            (Some(""), Value::Null),
+            (Some("alpha"), json!("alpha")),
+        ] {
+            let mut candidate = json!({ "routeId": "compatible:gpt-test", "format": "openai" });
+            if let Some(name) = name {
+                candidate["providerName"] = json!(name);
+            }
+            let control_url =
+                spawn_control(200, json!({ "allow": true, "candidates": [candidate] })).await;
+            let (wire, content_type) = chat_wire_with_provider(stream);
+            let (service, _) = build_recording_service(200, wire, content_type);
+            let mut input = chat_input();
+            input.stream = stream;
+            input.params["stream"] = json!(stream);
+            let response = middleware(control_url)
+                .handle_completion(&service, input)
+                .await;
+            let (headers, body) = raw_body(response).await;
+            assert!(!body.contains("UpstreamInc"), "{body}");
+            assert_eq!(body.contains("\"provider\""), !expected.is_null(), "{body}");
+            assert!(
+                named_providers(&body, stream)
+                    .iter()
+                    .all(|p| *p == expected),
+                "{body}"
+            );
+            assert_receipt_covers(&service, &headers, &body);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_stream_declared_as_json_is_shaped_event_by_event() {
+    // With the early commit, the body follows a heartbeat on the same path.
+    for early in [false, true] {
+        for name in [None, Some("alpha")] {
+            let mut candidate = json!({ "routeId": "compatible:gpt-test", "format": "openai" });
+            if let Some(name) = name {
+                candidate["providerName"] = json!(name);
+            }
+            let control_url =
+                spawn_control(200, json!({ "allow": true, "candidates": [candidate] })).await;
+            let wire = chat_wire_with_provider(true).0;
+            let service = if early {
+                build_service_with_backend(Arc::new(SequencedUpstream {
+                    script: Mutex::new([Step::Slow(Duration::from_millis(200), 200)].into()),
+                    stream_body: Some(wire),
+                    stream_content_type: Some("application/json"),
+                    ..Default::default()
+                }))
+            } else {
+                build_recording_service(200, wire, "application/json").0
+            };
+            let mut input = chat_input();
+            input.stream = true;
+            input.params["stream"] = json!(true);
+            let response = middleware_with_keepalive(control_url, if early { 50 } else { 0 })
+                .handle_completion(&service, input)
+                .await;
+            let (headers, body) = raw_body(response).await;
+            assert_eq!(body.starts_with(": PROCESSING"), early, "{body}");
+            assert!(!body.contains("UpstreamInc"), "{body}");
+            assert!(!body.contains("internal"), "{body}");
+            assert!(body.ends_with("data: [DONE]\n\n"), "{body}");
+            let events = sse_events(&body);
+            assert_eq!(events.len(), 2, "{body}");
+            assert_eq!(events[0]["model"], "gpt-test");
+            assert_eq!(events[0]["choices"][0]["delta"]["content"], "hi");
+            assert!(events
+                .iter()
+                .all(|e| e.get("provider") == name.map(|n| json!(n)).as_ref()));
+            if !early {
+                assert_receipt_covers(&service, &headers, &body);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_chat_stream_declared_as_json_keeps_an_unterminated_last_event() {
+    let control_url = spawn_control(
+        200,
+        json!({
+            "allow": true,
+            "candidates": [{
+                "routeId": "compatible:gpt-test", "format": "openai", "providerName": "alpha"
+            }]
+        }),
+    )
+    .await;
+    let wire = br#"data: {"choices":[{"index":0,"delta":{"content":"hi"}}]}"#;
+    let (service, _) = build_recording_service(200, wire.to_vec(), "application/json");
+    let mut input = chat_input();
+    input.stream = true;
+    input.params["stream"] = json!(true);
+    let response = middleware(control_url)
+        .handle_completion(&service, input)
+        .await;
+    let (_, body) = raw_body(response).await;
+    let events = sse_events(&body);
+    assert_eq!(events.len(), 1, "{body}");
+    assert_eq!(events[0]["choices"][0]["delta"]["content"], "hi");
+    assert_eq!(events[0]["provider"], "alpha");
+}
+
+/// The byte path converts no formats, so a mislabeled stream is relayed as it
+/// is unless the upstream and the client both speak chat.
+async fn assert_mislabeled_stream_is_untouched(
+    input: &dyn Fn() -> CompletionInput,
+    format: ProviderFormat,
+    native: bool,
+    wire: &str,
+) {
+    for name in [None, Some("alpha")] {
+        let path = input().endpoint_path;
+        let mut candidate = json!({ "routeId": "compatible:gpt-test", "format": format });
+        if native {
+            candidate["supportedEndpoints"] = json!([path]);
+        }
+        if let Some(name) = name {
+            candidate["providerName"] = json!(name);
+        }
+        let control_url =
+            spawn_control(200, json!({ "allow": true, "candidates": [candidate] })).await;
+        let (service, requests) = build_recording_service_with_format(
+            200,
+            wire.as_bytes().to_vec(),
+            "application/json",
+            format,
+        );
+        let response = middleware(control_url)
+            .handle_completion(&service, input())
+            .await;
+        assert_eq!(response.status(), 200);
+        let (_, body) = raw_body(response).await;
+        assert_eq!(requests.lock().unwrap().len(), 1);
+        assert_eq!(body, wire, "{path} {format:?} native={native} {name:?}");
+    }
+}
+
+const ANTHROPIC_WIRE: &str = concat!(
+    "event: message_start\n",
+    "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"internal\",\"usage\":{\"input_tokens\":3,\"output_tokens\":0}}}\n\n",
+    "event: content_block_delta\n",
+    "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\n",
+    "event: message_stop\n",
+    "data: {\"type\":\"message_stop\"}\n\n",
+);
+
+fn streamed_chat_input() -> CompletionInput {
+    let mut input = chat_input();
+    input.stream = true;
+    input.params["stream"] = json!(true);
+    input
+}
+
+#[tokio::test]
+async fn an_anthropic_stream_declared_as_json_reaches_a_chat_client_untouched() {
+    assert_mislabeled_stream_is_untouched(
+        &streamed_chat_input,
+        ProviderFormat::Anthropic,
+        false,
+        ANTHROPIC_WIRE,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_chat_stream_declared_as_json_reaches_a_responses_client_untouched() {
+    let wire = String::from_utf8(chat_wire_with_provider(true).0).unwrap();
+    assert_mislabeled_stream_is_untouched(
+        &|| responses_input(true),
+        ProviderFormat::Openai,
+        false,
+        &wire,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn every_other_stream_declared_as_json_is_untouched() {
+    let chat = String::from_utf8(chat_wire_with_provider(true).0).unwrap();
+    let responses = concat!(
+        "event: response.completed\n",
+        "data: {\"type\":\"response.completed\",\"sequence_number\":0,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"model\":\"internal\",\"status\":\"completed\",\"output\":[]}}\n\n",
+    );
+    let completions = || {
+        let mut input = streamed_chat_input();
+        input.endpoint = Endpoint::Complete;
+        input.endpoint_path = "/v1/completions";
+        input.params =
+            json!({ "model": "gpt-test", "prompt": "hi", "stream": true, "max_tokens": 8 });
+        input
+    };
+    let messages = || messages_input(true);
+    let native_responses = || responses_input(true);
+    use ProviderFormat::{Anthropic, Openai};
+    let cases: [(&dyn Fn() -> CompletionInput, ProviderFormat, bool, &str); 5] = [
+        (&completions, Openai, false, &chat),
+        (&completions, Anthropic, false, ANTHROPIC_WIRE),
+        (&messages, Openai, false, &chat),
+        (&messages, Anthropic, false, ANTHROPIC_WIRE),
+        (&native_responses, Openai, true, responses),
+    ];
+    for (input, format, native, wire) in cases {
+        assert_mislabeled_stream_is_untouched(input, format, native, wire).await;
+    }
+}
+
+#[tokio::test]
+async fn only_chat_completions_name_the_provider() {
+    let completions = |stream: bool| {
+        let mut input = chat_input();
+        input.endpoint = Endpoint::Complete;
+        input.endpoint_path = "/v1/completions";
+        input.params = json!({ "model": "gpt-test", "prompt": "hi", "stream": stream });
+        input.stream = stream;
+        input
+    };
+    let inputs: [&dyn Fn(bool) -> CompletionInput; 3] =
+        [&completions, &messages_input, &responses_input];
+    for input in inputs {
+        for stream in [false, true] {
+            let control_url = spawn_control(
+                200,
+                json!({
+                    "allow": true,
+                    "candidates": [{
+                        "routeId": "compatible:gpt-test", "format": "openai",
+                        "providerName": "alpha"
+                    }]
+                }),
+            )
+            .await;
+            let (wire, content_type) = chat_wire_with_provider(stream);
+            let (service, _) = build_recording_service(200, wire, content_type);
+            let response = middleware(control_url)
+                .handle_completion(&service, input(stream))
+                .await;
+            assert_eq!(response.status(), 200);
+            let (_, body) = raw_body(response).await;
+            assert!(!body.contains("\"provider\""), "{body}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_stream_request_names_the_provider_on_the_early_and_json_paths() {
+    let candidate = json!({
+        "routeId": "compatible:gpt-test", "format": "openai", "providerName": "alpha"
+    });
+    let consult = json!({ "allow": true, "candidates": [candidate] });
+    let mut input = chat_input();
+    input.stream = true;
+    input.params["stream"] = json!(true);
+    let (wire, content_type) = chat_wire_with_provider(false);
+    let (service, _) = build_recording_service(200, wire, content_type);
+    let response = middleware(spawn_control(200, consult.clone()).await)
+        .handle_completion(&service, input)
+        .await;
+    let (_, body) = raw_body(response).await;
+    assert_eq!(named_providers(&body, false), ["alpha"], "{body}");
+
+    let service = build_service_with_backend(Arc::new(SequencedUpstream {
+        script: Mutex::new([Step::Slow(Duration::from_millis(200), 200)].into()),
+        stream_body: Some(chat_wire_with_provider(true).0),
+        ..Default::default()
+    }));
+    let mut input = chat_input();
+    input.stream = true;
+    let response = middleware_with_keepalive(spawn_control(200, consult).await, 50)
+        .handle_completion(&service, input)
+        .await;
+    let (_, body) = raw_body(response).await;
+    assert!(body.starts_with(": PROCESSING"), "{body}");
+    assert!(
+        named_providers(&body, true).iter().all(|p| p == "alpha"),
+        "{body}"
+    );
+}
+
 #[tokio::test]
 async fn responses_tool_arguments_are_delivered_or_marked_incomplete() {
     // A malformed call from a model that finished reaches the client as the
@@ -3967,6 +4348,7 @@ struct SequencedUpstream {
     script: Mutex<std::collections::VecDeque<Step>>,
     withhold: bool,
     stream_body: Option<Vec<u8>>,
+    stream_content_type: Option<&'static str>,
 }
 
 #[async_trait]
@@ -4053,8 +4435,8 @@ impl UpstreamBackend for SequencedUpstream {
     ) -> Result<UpstreamStreamResponse, UpstreamError> {
         let mut response = self.forward_prepared(req).await?;
         if response.status_code == 200 {
-            response.headers =
-                [("content-type".to_string(), "text/event-stream".to_string())].into();
+            let content_type = self.stream_content_type.unwrap_or("text/event-stream");
+            response.headers = [("content-type".to_string(), content_type.to_string())].into();
             response.body = self.stream_body.clone().unwrap_or_else(|| {
                 b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n"
                     .to_vec()

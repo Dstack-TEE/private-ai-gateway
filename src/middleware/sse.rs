@@ -1,6 +1,7 @@
 //! Typed accounting and gateway heartbeat scheduling. Only the response owner
 //! holds the cancellation guard and settles the request.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -84,6 +85,8 @@ pub(crate) struct StreamReport {
     pub request_model: String,
     pub pricing: Option<Value>,
     pub omit_usage_cost: bool,
+    /// See `Meter::chat_providers`.
+    pub chat_providers: Arc<HashMap<String, String>>,
     pub spend_mode: Option<SpendMode>,
     pub tenant: TenantIdentity,
     pub virtual_key_id: Option<i64>,
@@ -364,6 +367,16 @@ impl AccountingHandle {
             .unwrap_or_else(PoisonError::into_inner)
             .report
             .omit_usage_cost
+    }
+    /// Name the provider of the committed route in a chat payload.
+    pub(crate) fn name_provider(&self, body: &mut Value) -> bool {
+        let state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let report = &state.report;
+        report
+            .selected_route_id
+            .as_ref()
+            .and_then(|route| report.chat_providers.get(route))
+            .is_some_and(|name| response_transform::name_provider(body, name))
     }
     /// Client usage is a projection only; it never feeds accounting.
     pub(crate) fn decorate(&self, record: &mut Record, failure: bool) -> Option<Value> {

@@ -344,6 +344,23 @@ response before `response.returned` is hashed, while billing and usage reports
 remain unchanged. It changes only the usage fields of JSON objects the gateway
 can parse.
 
+### Serving provider
+
+In middleware mode, a `/v1/chat/completions` response has a top-level
+`provider` string when the control plane sets
+[`candidates[].providerName`](control-plane-contract.md#post-consultpre) for the
+route that served it, also after a failover. A buffered body carries it once; in
+a stream, every chunk with `choices` does, including one that reports an error.
+Error bodies, error events without `choices`, and every other endpoint omit it.
+An upstream's own `provider` value is removed from a chat response, except from a
+body that the [byte path](#event-stream-framing) passes through.
+
+The name is the control plane's statement, not attested evidence. It is part of
+the bytes hashed as `response.returned`, which shows that the gateway sent it,
+not that it is true. To establish which upstream served a request, use the
+receipt's `upstream.verified` event and its session. Under E2EE v2 and v2.1 the
+field stays readable, like `model`; the v2.1 response MAC covers it.
+
 ### Event-stream framing
 
 SSE fields use WHATWG parsing with LF, CRLF or bare CR line endings and an optional
@@ -430,6 +447,11 @@ explicitly declares a non-SSE content type follows a byte path: valid
 JSON objects report filtered source usage before identity rewriting and sanitization,
 without adding cost to the client body, while invalid JSON and
 non-object bodies pass through. It gets no SSE blank-line suffix or sentinel.
+One such body is rewritten: an event stream with another content type, when a
+Chat Completions upstream answers a Chat Completions client. Each of its events
+that is a JSON object gets the same identity rewriting and sanitization. This
+path converts no formats, so between any other pair of formats such a stream
+passes through. Its usage is not reported for any pair.
 This path retains the 16 MiB buffering bound. Overflow ends the body and records
 an upstream `502` with `upstream_transport` and no usage.
 If early commit already emitted a heartbeat before upstream headers arrived,
