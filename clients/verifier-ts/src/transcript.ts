@@ -100,8 +100,9 @@ export interface TranscriptOptions {
   /**
    * `measurements.json` objects of the reviewed releases this verifier accepts.
    * The compose hash, boot measurements, OS image, VM shape, app ID, KMS CA key,
-   * and TLS keys must all match one release. When set with `acceptedComposeHashes`,
-   * both must accept the report.
+   * and TLS keys must all match one release. A `sealed-service-measurements/v1`
+   * release has no TLS keys and matches only a keyset without any. When set with
+   * `acceptedComposeHashes`, both must accept the report.
    */
   acceptedReleases?: readonly GatewayMeasurements[];
   /**
@@ -361,13 +362,15 @@ export async function reportTranscript(
         );
       } else if (options.acceptedReleases !== undefined && composeHash !== undefined) {
         const match = matchRelease(report, composeHash, options.acceptedReleases);
+        // A sealed service has no TLS keys (docs/gateway-measurements.md).
+        const compared = verification.keyset?.tls_public_keys?.length ? 'app, KMS CA, and TLS keys' : 'app, and KMS CA';
         lines.push(
           'release' in match
             ? line(
                 ID_TITLES,
                 'id-4',
                 'pass',
-                `compose-hash=${composeHash}, boot measurements, app, KMS CA, and TLS keys match ${match.release}`,
+                `compose-hash=${composeHash}, boot measurements, ${compared} match ${match.release}`,
               )
             : line(ID_TITLES, 'id-4', 'fail', match.mismatch),
         );

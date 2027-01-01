@@ -155,6 +155,11 @@ Check id-4 then passes only if one listed release matches on all of these:
 | `kms.ca_public_key` (`kms.root_key` in v1) | `id` in the `key-provider` event in RTMR3, whose `name` must be `kms` |
 | `tls` | The attested keyset: every listed hostname must have exactly the listed key |
 
+A gateway release must list its TLS keys. Only a release with the schema
+`sealed-service-measurements/v1`, a
+[service that requests are sealed to](../../docs/gateway-measurements.md#services-that-requests-are-sealed-to),
+has no `tls`; it matches only a keyset with an OHTTP key and no TLS key.
+
 MRTD and RTMR0-2 matching the release prove which OS image runs, not the
 `os.image` name. RTMR0 also covers the vCPU count and memory size. Hostnames the
 release does not list rely on the attested keyset alone.

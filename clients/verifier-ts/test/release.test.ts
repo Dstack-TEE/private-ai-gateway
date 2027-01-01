@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import { test, type TestContext } from 'node:test';
 import { AciFormatError, reportTranscript, type GatewayMeasurements, type TranscriptOptions } from '../src/index.js';
 import { connectAci } from '../src/node/index.js';
+import { OHTTP_KEY_ALGO } from '../src/ohttp/algo.js';
 import { createOhttpFetch } from '../src/ohttp.js';
 import { matchRelease } from '../src/release.js';
 import { replayCollateral, type RecordedAttestation } from './recorded-attestation.js';
@@ -69,7 +70,7 @@ const wrong: [string, GatewayMeasurements, RegExp][] = [
   ['app ID', { ...published, app: { ...published.app, app_id: flip(published.app.app_id) } }, /\(app\.app_id\)/],
   ['KMS CA key', { ...published, kms: { ...published.kms, ca_public_key: flip(ca) } }, /\(kms\.ca_public_key\)/],
   ['v1 KMS CA key', { ...v1, kms: { root_key: flip(ca) } }, /\(kms\.root_key\)/],
-  ['TLS key', { ...published, tls: { ...published.tls, [host]: flip(published.tls[host]!) } }, /\(tls\.tee\.redpill\.ai\)/],
+  ['TLS key', { ...published, tls: { ...published.tls, [host]: flip(published.tls![host]!) } }, /\(tls\.tee\.redpill\.ai\)/],
   ['TLS hostname', { ...published, tls: { ...published.tls, 'other.example': '11'.repeat(32) } }, /\(tls\.other\.example\)/],
 ];
 for (const [name, accepted, detail] of wrong) {
@@ -125,6 +126,49 @@ test('release: a TLS key without a domain applies to every hostname', () => {
   const keyset = report.attestation.workload_keyset as { tls_public_keys: object[] };
   keyset.tls_public_keys.push({ spki_sha256: '11'.repeat(32) });
   assert.ok('mismatch' in matchRelease(report, published.app.compose_hash, [published]));
+});
+
+test('release: a sealed service and a gateway never match each other', () => {
+  const { tls: _tls, ...noTls } = published;
+  const sealed: GatewayMeasurements = { ...noTls, schema: 'sealed-service-measurements/v1' };
+  const hash = published.app.compose_hash;
+  const { workload_keyset: recordedKeyset } = recorded.report.attestation;
+  const withKeyset = (keys: object) => {
+    const report = structuredClone(recorded.report);
+    report.attestation.workload_keyset = { ...(recordedKeyset as object), ...keys } as typeof recordedKeyset;
+    return report;
+  };
+  const ohttp = [{ algo: OHTTP_KEY_ALGO, public_key: 'ab' }];
+  const other = [{ algo: 'x25519-aes-256-gcm-hkdf-sha256', public_key: 'ab' }];
+  const service = withKeyset({ tls_public_keys: [], e2ee_public_keys: ohttp });
+
+  for (const report of [service, withKeyset({ tls_public_keys: undefined, e2ee_public_keys: ohttp })]) {
+    assert.deepEqual(matchRelease(report, hash, [sealed]), { release: published.release });
+  }
+  const otherBoot = { ...sealed, os: { ...sealed.os, rtmr1: flip(sealed.os.rtmr1) } };
+  assert.match(JSON.stringify(matchRelease(service, hash, [otherBoot])), /\(os\.rtmr1\)/);
+  assert.match(JSON.stringify(matchRelease(service, hash, [published])), /tls\.tee\.redpill\.ai/);
+
+  assert.match(JSON.stringify(matchRelease(recorded.report, hash, [noTls as GatewayMeasurements])), /\(tls\)/);
+  for (const report of [
+    recorded.report,
+    withKeyset({ e2ee_public_keys: ohttp }),
+    withKeyset({ tls_public_keys: [], e2ee_public_keys: other }),
+    withKeyset({ tls_public_keys: [], e2ee_public_keys: [] }),
+  ]) {
+    assert.match(JSON.stringify(matchRelease(report, hash, [sealed])), /\(tls\)/);
+  }
+});
+
+test('release: only a sealed service may leave out its TLS keys', () => {
+  const { tls, ...noTls } = published;
+  const sealed = { ...noTls, schema: 'sealed-service-measurements/v1' };
+  const accept = (entry: object) =>
+    createOhttpFetch({ gateway: 'https://service.example', acceptedReleases: [entry as GatewayMeasurements] });
+  accept(sealed);
+  for (const entry of [noTls, { ...v1, tls: undefined }, { ...sealed, tls }, { ...sealed, tls: {} }]) {
+    assert.throws(() => accept(entry), /invalid tls/);
+  }
 });
 
 test('release: values from two releases do not combine', async (t) => {
