@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.18.0-beta.1](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.17.0...desktop-v0.18.0-beta.1) (2027-01-01)
+
+
+### Features
+
+* **desktop:** install updates from the web UI ([#946](https://github.com/Dstack-TEE/private-ai-gateway/issues/946)) ([82cde71](https://github.com/Dstack-TEE/private-ai-gateway/commit/82cde714443c5472eda53822850b78eb1b4299a8))
+
+
+### Bug Fixes
+
+* **desktop:** add the privacy policy URL to WinGet manifests ([#966](https://github.com/Dstack-TEE/private-ai-gateway/issues/966)) ([18d1585](https://github.com/Dstack-TEE/private-ai-gateway/commit/18d158597a568b42f764ce59eda94fd7282184a5))
+* **desktop:** keep the loaded API key when protection is started twice ([#942](https://github.com/Dstack-TEE/private-ai-gateway/issues/942)) ([74756b7](https://github.com/Dstack-TEE/private-ai-gateway/commit/74756b760b8432ff5d636ed3049e948da75654ae))
+* **desktop:** keep web UI sign-in across service restarts and upgrades ([#943](https://github.com/Dstack-TEE/private-ai-gateway/issues/943)) ([9a1dca9](https://github.com/Dstack-TEE/private-ai-gateway/commit/9a1dca9ef616e09e6eb76ad1eb4b7c2e6b6d774c))
+
 ## [0.17.0](https://github.com/Dstack-TEE/private-ai-gateway/compare/desktop-v0.16.0...desktop-v0.17.0) (2026-12-28)
 
 This release covers every change since 0.16.0.
