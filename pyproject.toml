@@ -16,7 +16,7 @@ dependencies = [
   "dcap-qvl==0.7.1",
   "pydantic>=2.14.4",
   "pyyaml>=6.0.5",
-  "python-dotenv>=1.2.4",
+  "python-dotenv>=1.2.5",
   "PyJWT>=2.10.1",
   # accepted_releases.py verifies signed release lists directly.
   "sigstore==4.6.0",
