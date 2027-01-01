@@ -152,6 +152,10 @@ pub struct RouteCandidate {
     /// with this value as `x-user-tier`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_pass_user_tier: Option<String>,
+    /// Public name of the provider behind this route, for the `provider` of a
+    /// chat response it serves. Absent or empty: the response names none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_name: Option<String>,
 }
 
 impl RouteCandidate {

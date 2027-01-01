@@ -62,6 +62,7 @@ impl Control {
             request_model: "fixture".into(),
             pricing: Some(json!({"inputCostPerToken":"1", "outputCostPerToken":"2"})),
             omit_usage_cost: false,
+            chat_providers: Default::default(),
             spend_mode: None,
             tenant: TenantIdentity {
                 user_id: Some(9),
@@ -894,6 +895,49 @@ async fn owner_e2ee_failure_observes_later_usage_until_eof_or_disconnect() {
         );
         assert_eq!(control.reports.lock().unwrap().len(), 1);
     }
+}
+
+/// E2EE v2.1 authenticates every readable member, so the provider name has to
+/// be in the payload before it is sealed.
+#[tokio::test]
+async fn the_provider_name_is_sealed_with_an_e2ee_chunk() {
+    let control = Control::new().await;
+    let source = Box::pin(futures_util::stream::iter([Ok(Bytes::from_static(
+        b"data: {\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n",
+    ))]));
+    let mut report = control.report();
+    report.chat_providers = Arc::new([("fixture:route".to_string(), "alpha".to_string())].into());
+    let mut stream = owner(source, report);
+    let secret = [7; 32];
+    stream.e2ee = Some(E2eeRequestContext {
+        version: "2.1".into(),
+        algo: crate::aci::e2ee::E2EE_ALGO_X25519_AESGCM_V2_1.into(),
+        aad_mode: E2eeAadMode::AciV2_1,
+        request_model: "fixture".into(),
+        client_public_key_hex: crate::aci::e2ee::x25519_public_key_hex(
+            &crate::aci::e2ee::x25519_secret_key_from_bytes(&[0x37; 32]).unwrap(),
+        ),
+        nonce: Some("01".repeat(32)),
+        timestamp: Some(1_700_000_000),
+        request_secret: Some(crate::aggregator::service::wire::RequestSecret(secret)),
+    });
+    let bytes: Vec<u8> = stream
+        .collect::<Vec<_>>()
+        .await
+        .into_iter()
+        .flat_map(Result::unwrap)
+        .collect();
+    let text = String::from_utf8(bytes).unwrap();
+    let mut chunk: Value =
+        serde_json::from_str(text.lines().next().unwrap().strip_prefix("data: ").unwrap()).unwrap();
+    assert_eq!(chunk["provider"], "alpha");
+    assert_ne!(chunk["choices"][0]["delta"]["content"], "hi");
+    let mac = chunk.as_object_mut().unwrap().remove("e2ee_mac").unwrap();
+    let expected = crate::aci::e2ee::v2_1_response_mac(
+        &secret,
+        &serde_json_canonicalizer::to_vec(&chunk).unwrap(),
+    );
+    assert_eq!(mac, hex::encode(expected));
 }
 
 #[tokio::test]

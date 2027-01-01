@@ -344,6 +344,22 @@ response before `response.returned` is hashed, while billing and usage reports
 remain unchanged. It changes only the usage fields of JSON objects the gateway
 can parse.
 
+### Serving provider
+
+In middleware mode, a `/v1/chat/completions` response has a top-level
+`provider` string when the control plane sets
+[`candidates[].providerName`](control-plane-contract.md#post-consultpre) for the
+route that served it, also after a failover. A buffered body carries it once; in
+a stream, every chunk with `choices` does. Error bodies, error events without
+`choices`, and every other endpoint omit it. An upstream's own `provider` value
+in a chat response is always removed.
+
+The name is the control plane's statement, not attested evidence. It is part of
+the bytes hashed as `response.returned`, which shows that the gateway sent it,
+not that it is true. To establish which upstream served a request, use the
+receipt's `upstream.verified` event and its session. Under E2EE v2 and v2.1 the
+field stays readable, like `model`; the v2.1 response MAC covers it.
+
 ### Event-stream framing
 
 SSE fields use WHATWG parsing with LF, CRLF or bare CR line endings and an optional

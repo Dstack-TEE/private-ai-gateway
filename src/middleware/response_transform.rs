@@ -224,9 +224,10 @@ fn rewrite_id_and_model(
 // a *value*, not a field (`id`/`model`), is still rewritten there; the allowlist
 // only decides which fields survive.
 //
-// Deliberately *not* included: `provider` (an aggregator that publishes which
-// backend served a request emits this; we do not) and `system_fingerprint` (its
-// whole purpose is to identify the serving backend configuration).
+// Deliberately *not* included: `provider`, whose upstream value never reaches the
+// client (`name_provider` adds the control plane's public name afterwards), and
+// `system_fingerprint` (its whole purpose is to identify the serving backend
+// configuration).
 
 /// Every field the OpenAI chat-completion surface emits, by level. Cross-checked
 /// against the documented OpenAI response and the common OpenAI-compatible
@@ -957,6 +958,20 @@ fn retain_allowed(object: &mut serde_json::Map<String, Value>, allowed: &[&str])
     let before = object.len();
     object.retain(|key, _| allowed.contains(&key.as_str()));
     object.len() != before
+}
+
+/// Set the top-level `provider` of a chat completion or chunk, the field
+/// OpenRouter names the serving provider in. A payload without `choices`, such
+/// as a bare error, is neither. Runs after `canonicalize`.
+pub(crate) fn name_provider(body: &mut Value, name: &str) -> bool {
+    let Some(object) = body
+        .as_object_mut()
+        .filter(|object| object.get("choices").is_some_and(Value::is_array))
+    else {
+        return false;
+    };
+    object.insert("provider".into(), name.into());
+    true
 }
 
 /// Remove the cost members from every usage of a client payload, whoever

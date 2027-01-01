@@ -6,7 +6,7 @@
 //! response, inject cost, post the usage report, and finalize through the
 //! existing receipt/E2EE finalizers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -303,6 +303,9 @@ async fn run_inner(
         }
     };
 
+    let mut candidates =
+        drop_conflicting_route_twins(consult.candidates.clone().unwrap_or_default());
+
     let mut meter = Meter {
         control: control.clone(),
         request_id: request_id.clone(),
@@ -310,6 +313,11 @@ async fn run_inner(
         request_model: model.unwrap_or("").to_string(),
         pricing: consult.pricing.clone(),
         omit_usage_cost: consult.omit_usage_cost,
+        chat_providers: Arc::new(if client_endpoint == Endpoint::ChatComplete {
+            provider_names_by_route(&candidates)
+        } else {
+            HashMap::new()
+        }),
         spend_mode: consult.spend_mode,
         tenant: consult.tenant,
         virtual_key_id: consult.virtual_key_id,
@@ -362,8 +370,6 @@ async fn run_inner(
         return finalize_generated(status, body, &[], e2ee, outcome_ctx);
     }
 
-    let mut candidates =
-        drop_conflicting_route_twins(consult.candidates.clone().unwrap_or_default());
     // None left takes the `model_not_found` exit below.
     let route_provider = |route_id: &str| service.upstream().route_provider(route_id);
     hold_provider_block(&mut candidates, provider_names, provider, route_provider);
@@ -806,6 +812,9 @@ async fn run_inner(
                     client_endpoint,
                     Some(request_id.as_str()),
                 );
+                if let Some(name) = meter.chat_providers.get(&forward.selected_route) {
+                    response_transform::name_provider(&mut transformed, name);
+                }
                 // A valid Responses envelope can carry a failed operation over
                 // HTTP 200. Record its outcome after conversion and scrubbing,
                 // while retaining the upstream usage for billing.
@@ -1128,6 +1137,16 @@ fn drop_conflicting_route_twins(candidates: Vec<RouteCandidate>) -> Vec<RouteCan
     kept
 }
 
+fn provider_names_by_route(candidates: &[RouteCandidate]) -> HashMap<String, String> {
+    candidates
+        .iter()
+        .filter_map(|candidate| {
+            let name = candidate.provider_name.as_deref()?;
+            (!name.is_empty()).then(|| (candidate.route_id.clone(), name.to_string()))
+        })
+        .collect()
+}
+
 // Posts usage reports to the control plane (fire-and-forget). Buffered reports
 // have no TTFT and `is_streaming = false`; the status recorded is the raw upstream
 // status, distinct from the client-facing mapped status.
@@ -1147,6 +1166,9 @@ pub(super) struct Meter {
     request_model: String,
     pricing: Option<Value>,
     omit_usage_cost: bool,
+    /// Public provider name by route id, for the `provider` of a chat
+    /// response. Empty on every other surface.
+    chat_providers: Arc<HashMap<String, String>>,
     spend_mode: Option<SpendMode>,
     tenant: TenantIdentity,
     virtual_key_id: Option<i64>,
@@ -1510,6 +1532,7 @@ fn json_stream(
                 if accounting.omit_usage_cost() {
                     response_transform::omit_usage_cost(&mut value);
                 }
+                accounting.name_provider(&mut value);
                 bytes = serde_json::to_vec(&value)
                     .map_err(|_| {
                         ServiceError::AdmissionInvariant("JSON response encoding failed")
@@ -1575,6 +1598,7 @@ impl Meter {
             request_model: self.request_model.clone(),
             pricing: self.pricing.clone(),
             omit_usage_cost: self.omit_usage_cost,
+            chat_providers: self.chat_providers.clone(),
             spend_mode: self.spend_mode,
             tenant: self.tenant,
             virtual_key_id: self.virtual_key_id,
@@ -2034,6 +2058,7 @@ mod tests {
             reasoning_format: None,
             reasoning_policy: None,
             first_pass_user_tier: None,
+            provider_name: None,
         }
     }
 
