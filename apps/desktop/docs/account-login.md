@@ -28,7 +28,12 @@ crate's form-encoded RFC 8628 client. Its returned token is an inference
 key, used as issued. Account metadata must load successfully before the
 authorization is ready. The approval is spent once Cloud returns the key, so the
 runtime keeps the key and repeats only the metadata read after a timeout, a
-connection failure, 429 or a server error, until the authorization expires. A
+connection failure, 429 or a server error, until the authorization expires. Any
+other refusal ends the sign-in, even when its body cannot be read. Cloud can hold
+a poll for 25 seconds and then create the key, which it returns only once, so that
+request may take up to two minutes. A Phala sign-in still waiting after 30 seconds
+says, in the app and the CLI, that Phala Cloud may not have finished yet; it can
+be cancelled at any time, and an expired one says so. A
 workspace without a slug is accepted; its billing link is then hidden.
 
 RedPill uses public OAuth client `cGrHCOWG3S91oa0A` on `clerk.redpill.ai` with

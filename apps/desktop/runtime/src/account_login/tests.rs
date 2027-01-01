@@ -617,14 +617,14 @@ async fn phala_mock(
     Arc<std::sync::atomic::AtomicUsize>,
     AbortOnDropHandle<std::io::Result<()>>,
 ) {
-    phala_server(
-        errors,
-        get(move |headers: HeaderMap| async move {
-            assert_eq!(headers["authorization"], "Bearer sk-test-credential");
-            Json(key_self)
-        }),
-    )
-    .await
+    phala_server(errors, phala_self_route(key_self)).await
+}
+
+pub(crate) fn phala_self_route(key_self: Value) -> axum::routing::MethodRouter {
+    get(move |headers: HeaderMap| async move {
+        assert_eq!(headers["authorization"], "Bearer sk-test-credential");
+        Json(key_self)
+    })
 }
 
 async fn phala_server(
@@ -669,18 +669,24 @@ async fn phala_server(
     (base, calls, server)
 }
 
-/// A Phala sign-in waiting on [`phala_mock`], as `begin` starts it, and the
+/// Ends the whole sign-in, as 15 minutes would.
+pub(crate) fn expire(pending: &mut PendingLogin) {
+    pending.deadline = Instant::now();
+}
+
+/// A Phala sign-in waiting on [`phala_server`], as `begin` starts it, and the
 /// number of times the token endpoint was asked.
 pub(crate) async fn phala_pending(
     errors: &'static [&'static str],
-    key_self: Value,
+    key_self: axum::routing::MethodRouter,
+    expires: u64,
 ) -> (
     PendingLogin,
     ConfidentialProfileInput,
     Arc<std::sync::atomic::AtomicUsize>,
     AbortOnDropHandle<std::io::Result<()>>,
 ) {
-    let (base, calls, server) = phala_mock(errors, key_self).await;
+    let (base, calls, server) = phala_server(errors, key_self).await;
     let profile = ConfidentialProfileInput {
         id: "profile-test".into(),
         name: "Phala".into(),
@@ -693,7 +699,7 @@ pub(crate) async fn phala_pending(
         user_code: None,
     };
     let worker = tokio::spawn(async move {
-        phala(Client::new(), "test-device".into(), 0, 60, &base)
+        phala(Client::new(), "test-device".into(), 1, expires, &base)
             .await
             .map(Authorization::Inference)
     });
@@ -1024,11 +1030,12 @@ async fn phala_backoff_stops_when_the_sign_in_expires_or_is_cancelled() {
         .await
         .err()
         .unwrap();
-    assert!(error.to_string().contains("Authorization expired"));
+    assert!(error.to_string().contains("expired before it finished"));
     // The second poll would have come after 5 seconds.
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
-    let (mut pending, _, calls, _server) = phala_pending(UNCONFIRMED, phala_self(json!({}))).await;
+    let (mut pending, _, calls, _server) =
+        phala_pending(UNCONFIRMED, phala_self_route(phala_self(json!({}))), 60).await;
     while calls.load(Ordering::SeqCst) == 0 {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
@@ -1041,6 +1048,121 @@ async fn phala_backoff_stops_when_the_sign_in_expires_or_is_cancelled() {
     tokio::time::resume();
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+/// Cloud may answer the token request long after the usual client timeout, and
+/// returns the key only once.
+#[tokio::test]
+async fn phala_waits_for_a_key_that_cloud_is_slow_to_create() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::sync::Notify;
+    let mints = Arc::new(AtomicUsize::new(0));
+    let (asked, created) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let (count, arrived, ready) = (mints.clone(), asked.clone(), created.clone());
+    let app = Router::new()
+        .route(
+            "/api/v1/auth/device/token",
+            post(move || async move {
+                count.fetch_add(1, Ordering::SeqCst);
+                arrived.notify_one();
+                ready.notified().await;
+                Json(json!({"access_token": "sk-test-credential"}))
+            }),
+        )
+        .route(
+            "/api/v1/private_ai/self",
+            phala_self_route(phala_self(json!({}))),
+        );
+    let (base, _server) = serve_test_app(app).await;
+    // The client `begin` uses, with its own shorter timeout.
+    let login =
+        tokio::spawn(
+            async move { phala(client().unwrap(), "test-device".into(), 0, 900, &base).await },
+        );
+    asked.notified().await;
+    // The request is waiting for its answer, so the clock can move on safely.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(80)).await;
+    tokio::time::resume();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    created.notify_one();
+    let credential = timeout(Duration::from_secs(5), login)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(credential.key, "sk-test-credential");
+    assert_eq!(mints.load(Ordering::SeqCst), 1);
+}
+
+/// A server that sends `response` as it is to every request and then hangs up.
+async fn raw_server(
+    response: String,
+) -> (
+    String,
+    Arc<std::sync::atomic::AtomicUsize>,
+    AbortOnDropHandle<()>,
+) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let requests = Arc::new(AtomicUsize::new(0));
+    let counted = requests.clone();
+    let server = AbortOnDropHandle::new(tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            counted.fetch_add(1, Ordering::SeqCst);
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(stream.read_u8().await.unwrap());
+            }
+            // The client may stop reading an oversized body.
+            let _ = stream.write_all(response.as_bytes()).await;
+            let _ = stream.shutdown().await;
+        }
+    }));
+    (base, requests, server)
+}
+
+#[tokio::test]
+async fn refusals_with_an_unreadable_body_keep_their_status_and_end() {
+    let truncated = |status: &str| {
+        format!(
+            "HTTP/1.1 {status}\r\ncontent-length: 500\r\nconnection: close\r\n\r\n{{\"detail\":"
+        )
+    };
+    let oversized = |status: &str| {
+        format!(
+            "HTTP/1.1 {status}\r\ncontent-length: 70000\r\nconnection: close\r\n\r\n{}",
+            "x".repeat(70_000)
+        )
+    };
+    for (response, message) in [
+        (truncated("401 Unauthorized"), "no longer accepts this key"),
+        (oversized("401 Unauthorized"), "no longer accepts this key"),
+        (truncated("403 Forbidden"), "HTTP 403"),
+        (oversized("404 Not Found"), "HTTP 404"),
+    ] {
+        let (base, requests, _server) = raw_server(response).await;
+        let error = timeout(
+            Duration::from_secs(5),
+            key_self(&Client::new(), "sk-test-credential", 1, &base),
+        )
+        .await
+        .expect("a refusal must not be retried")
+        .unwrap_err();
+        assert!(error.to_string().contains(message), "{error}");
+        assert_eq!(
+            error.code(),
+            desktop_core::protocol::ErrorCode::AccountError
+        );
+        assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // Other account requests keep the status too.
+        let error = request_json(Client::new().get(&base)).await.unwrap_err();
+        assert!(error.to_string().contains("rejected the request (HTTP 40"));
+    }
 }
 
 #[test]

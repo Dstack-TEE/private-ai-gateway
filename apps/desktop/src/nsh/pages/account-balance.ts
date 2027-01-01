@@ -1,11 +1,13 @@
 import { computed, effect, lifecycle, type ResourceControls } from "nsh";
-import type { AccountBalance, AccountFunding } from "../../shared/contracts";
+import type { AccountBalance, AccountFunding, ServiceProvider } from "../../shared/contracts";
 
 const resetDate = new Intl.DateTimeFormat(undefined, {
   month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
 });
 
-export function weeklyUsage(balance: AccountBalance): string | undefined {
+/** Phala can report a plan or its reset time without usage; other providers' usage line needs the figure. */
+export function weeklyUsage(balance: AccountBalance, provider: ServiceProvider): string | undefined {
+  if (provider !== "phala" && !balance.subscriptionInactive && balance.usedPercent == null) return balance.planName ?? undefined;
   const used = balance.usedPercent == null ? undefined : `Weekly usage · ${balance.usedPercent}% used`;
   const usage = balance.subscriptionInactive ? "Subscription inactive" : [balance.planName, used].filter(Boolean).join(" · ");
   const reset = balance.resetsAt ? Date.parse(balance.resetsAt) : NaN;

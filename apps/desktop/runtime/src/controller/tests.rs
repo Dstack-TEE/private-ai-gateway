@@ -320,12 +320,97 @@ fn completed_authorization_is_staged_until_explicit_save_and_bound_to_its_provid
     });
 }
 
+/// The key is issued, but Cloud cannot say what it is for: waiting ends with a
+/// message the app and the CLI can show, or at once when the user cancels.
+#[test]
+fn an_approved_phala_sign_in_that_cannot_finish_expires_clearly_and_can_be_cancelled() {
+    use crate::account_login::tests::{expire, phala_pending};
+    use axum::{http::StatusCode, routing::get};
+    use desktop_core::protocol::{Command, ErrorCode};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = test_runtime(&executor, directory.path());
+    let poll = || {
+        crate::dispatch::dispatch(
+            &runtime,
+            Command::PollAccountLogin {
+                id: "login-test".into(),
+            },
+        )
+    };
+    executor.block_on(async {
+        // The authorization's own expiry, the whole sign-in's, and Cancel.
+        for case in ["authorization", "sign-in", "cancel"] {
+            let reads = Arc::new(AtomicUsize::new(0));
+            let counted = reads.clone();
+            let unavailable = get(move || async move {
+                counted.fetch_add(1, Ordering::SeqCst);
+                StatusCode::BAD_GATEWAY
+            });
+            let expires = if case == "authorization" { 4 } else { 60 };
+            let (pending, _, mints, _server) = phala_pending(&[], unavailable, expires).await;
+            *runtime.account_login.lock().await = Some(pending);
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while reads.load(Ordering::SeqCst) < 2 {
+                    assert!(poll().await.unwrap().is_null());
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap();
+            match case {
+                "cancel" => {
+                    crate::dispatch::dispatch(
+                        &runtime,
+                        Command::CancelAccountLogin {
+                            id: "login-test".into(),
+                        },
+                    )
+                    .await
+                    .unwrap();
+                    assert!(runtime.account_login.lock().await.is_none());
+                }
+                _ => {
+                    if case == "sign-in" {
+                        expire(runtime.account_login.lock().await.as_mut().unwrap());
+                    }
+                    let error = tokio::time::timeout(Duration::from_secs(10), async {
+                        loop {
+                            match poll().await {
+                                Ok(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+                                Err(error) => break error,
+                            }
+                        }
+                    })
+                    .await
+                    .unwrap();
+                    assert_eq!(error.code, ErrorCode::AccountError, "{case}");
+                    assert_eq!(
+                        error.message,
+                        "Account: The sign-in expired before it finished. Sign in again."
+                    );
+                }
+            }
+            if case != "sign-in" {
+                // The worker is gone: nothing asks Cloud again.
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let stopped = reads.load(Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                assert_eq!(reads.load(Ordering::SeqCst), stopped, "{case}");
+            }
+            assert_eq!(mints.load(Ordering::SeqCst), 1, "{case}");
+        }
+    });
+}
+
 /// The desktop's automatic save can fail after the key is issued, for example
 /// while writing credentials; Retry must save the same key. Phala's approval
 /// page chose its billing, so neither attempt sends one.
 #[test]
 fn phala_save_retry_reuses_the_issued_key_for_either_billing() {
-    use crate::account_login::tests::{phala_pending, phala_self};
+    use crate::account_login::tests::{phala_pending, phala_self, phala_self_route};
     use desktop_core::contracts::{AccountFunding, ProfileAuth};
     use serde_json::json;
     for (name, funding) in [
@@ -337,8 +422,12 @@ fn phala_save_retry_reuses_the_issued_key_for_either_billing() {
         let runtime = test_runtime(&executor, directory.path());
         let credentials = directory.path().join("settings/credentials.toml");
         executor.block_on(async {
-            let (pending, profile, mints, _server) =
-                phala_pending(&[], phala_self(json!({"funding": name}))).await;
+            let (pending, profile, mints, _server) = phala_pending(
+                &[],
+                phala_self_route(phala_self(json!({"funding": name}))),
+                60,
+            )
+            .await;
             *runtime.account_login.lock().await = Some(pending);
             tokio::time::timeout(std::time::Duration::from_secs(5), async {
                 while runtime

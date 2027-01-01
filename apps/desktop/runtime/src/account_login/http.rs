@@ -13,18 +13,23 @@ pub(super) async fn request_json(
     request: reqwest::RequestBuilder,
 ) -> Result<(StatusCode, Value), Error> {
     let (status, bytes) = request_bytes(request).await?;
-    Ok((status, parse_json(status, &bytes)?))
+    match bytes {
+        Ok(bytes) => Ok((status, parse_json(status, &bytes)?)),
+        Err(error) if status.is_success() => Err(error),
+        Err(_) => Err(rejected(status)),
+    }
 }
 
+/// The status, which stands even when the body cannot be read.
 pub(super) async fn request_bytes(
     request: reqwest::RequestBuilder,
-) -> Result<(StatusCode, Vec<u8>), Error> {
+) -> Result<(StatusCode, Result<Vec<u8>, Error>), Error> {
     let result = request
         .send()
         .await
         .map_err(|_| "Account service could not be reached")?;
     let status = result.status();
-    Ok((status, body(result).await?))
+    Ok((status, body(result).await))
 }
 
 pub(super) fn parse_json(status: StatusCode, bytes: &[u8]) -> Result<Value, Error> {

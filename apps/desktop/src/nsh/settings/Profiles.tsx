@@ -1,4 +1,4 @@
-import { cleanup, computed, linkedSignal, resource, signal, Text, untracked, View } from "nsh";
+import { cleanup, computed, effect, linkedSignal, resource, signal, Text, untracked, View } from "nsh";
 import type { JSX } from "nsh";
 import { Avatar } from "nsh/base";
 import { api, applyState, capabilities, isWeb, notify, refresh, report, section, state } from "../session";
@@ -241,27 +241,38 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
   const overflow = signal<boolean | undefined>(undefined);
   const ops = operation();
   const account = accountLogin((error) => ops.error.set(failure("Could not cancel the sign-in.", error)));
+  /** A Phala sign-in still waiting after 30 seconds: it may be approved, with Phala Cloud not done yet. */
+  const slowLogin = signal(false);
+  effect(() => {
+    slowLogin.set(false);
+    if (!account.login() || account.details() || draft().provider !== "phala") return;
+    const timer = setTimeout(() => slowLogin.set(true), 30_000);
+    return () => clearTimeout(timer);
+  });
 
   const provider = () => SERVICE_PROVIDERS[draft().provider];
   const running = () => state().protection.action.operation === "stop";
   const frozen = () => state().status === "verifying";
   const working = () => ops.busy() || Boolean(account.login() && !account.details());
+  // The live profile: another window or the CLI can replace its credential while this is open.
   const savedCredentialApplies = () => {
-    const profile = original;
+    const profile = props.profile;
     if (!profile?.credentialSaved) return false;
     const unchanged = profile.provider === draft().provider && profile.remoteUrl.replace(/\/$/, "") === draft().remoteUrl.trim().replace(/\/$/, "");
     return unchanged && profile.auth.kind === (method() === "account" ? "oauth" : "apiKey");
   };
-  const savedAuth = () => original?.auth.kind === "oauth" ? original.auth : undefined;
+  const savedAuth = () => props.profile?.auth.kind === "oauth" ? props.profile.auth : undefined;
   const authorized = () => account.details()?.auth.kind === "oauth" ? account.details() : undefined;
   const hasCredential = () => Boolean(authorized() || savedCredentialApplies() || (method() === "apiKey" && apiKey().trim()));
   const redpillLogin = () => draft().provider === "redpill" && Boolean(authorized());
   /** The saved account's workspaces, to choose another one, which needs a new sign-in. */
-  const savedDetails = signal<AccountLoginDetails | undefined>(undefined);
-  const savedDetailsError = signal<string | undefined>(undefined);
-  if (original && savedAuth() && original.credentialSaved && initialProvider.workspaces) {
-    void api.getAccountDetails(original.id).then((next) => savedDetails.set(next), (error: unknown) => savedDetailsError.set(failure("Could not load account workspaces.", error)));
-  }
+  const detailsTarget = computed(() => {
+    const profile = props.profile;
+    return profile && savedAuth() && profile.credentialSaved && initialProvider.workspaces ? JSON.stringify([profile.id, profile.credentialRef]) : undefined;
+  });
+  const loadedDetails = resource(detailsTarget, async (target) => ({ target, details: await api.getAccountDetails(draft().id) }));
+  const savedDetails = () => loadedDetails()?.target === detailsTarget() ? loadedDetails()?.details : undefined;
+  const savedDetailsError = () => loadedDetails.error() ? failure("Could not load account workspaces.", loadedDetails.error()) : undefined;
   const savedWorkspaceId = () => savedAuth()?.scope?.workspaceId ?? undefined;
   const workspaces = () => account.details()?.workspaces ?? (savedCredentialApplies() ? savedDetails()?.workspaces : undefined) ?? [];
   const chosenWorkspace = () => workspaceId() ?? (authorized()
@@ -269,14 +280,16 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
     : savedWorkspaceId());
   const needsWorkspace = () => Boolean(authorized() && provider().workspaces && workspaces().length && chosenWorkspace() === undefined);
 
-  const balanceTarget = computed((): AccountBalanceTarget | undefined => {
+  /** What to read a balance for, and the saved credential it belongs to. */
+  const balanceTarget = computed((): { account: AccountBalanceTarget; credentialRef?: string } | undefined => {
     const login = account.login();
-    if (authorized() && login) return { kind: "login", id: login.id };
-    if (savedAuth() && savedCredentialApplies() && original) return { kind: "profile", profileId: original.id };
+    if (authorized() && login) return { account: { kind: "login", id: login.id } };
+    const profile = props.profile;
+    if (profile && savedAuth() && savedCredentialApplies()) return { account: { kind: "profile", profileId: profile.id }, credentialRef: profile.credentialRef };
     return undefined;
   }, { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
   const balances = resource(balanceTarget, async (target) => ({
-    target, result: await api.getAccountBalance(target),
+    target, result: await api.getAccountBalance(target.account),
   }));
   const balance = () => {
     if (balances.error()) return null;
@@ -469,6 +482,7 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
         <If when={account.login() && !account.details() ? account.login() : undefined} else={<AccountSummary />}>
           {(login) => <View class="gap-3 rounded-(--radius-group) bg-muted p-4" role="status">
             <Text class="text-sm text-foreground">Continue in your browser</Text>
+            <If when={slowLogin()}><Muted text="Already approved? Phala Cloud can take a few minutes to finish. Keep waiting, or cancel and sign in again." /></If>
             <If when={login().userCode}>{(code) => <Text class="select-text font-mono text-sm text-muted-foreground">{code()}</Text>}</If>
             <View class="flex-row flex-wrap gap-2">
               <If when={isWeb && login().url.startsWith("https://")}>
@@ -501,7 +515,7 @@ function ProfileEditor(props: { profile: ConfidentialProfile | undefined; isNew:
     };
     const usage = () => {
       const current = balance();
-      return current ? weeklyUsage(current) : undefined;
+      return current ? weeklyUsage(current, draft().provider) : undefined;
     };
     // Phala Cloud's approval page chose the key's billing; it cannot change here.
     const phalaFunding = () => draft().provider === "phala" ? chosenFunding() : undefined;

@@ -1,6 +1,10 @@
 use super::billing::phala_key_billing;
 use super::*;
 
+/// Cloud holds a poll for up to 25 seconds, then may connect the workspace (10),
+/// check its plan (30) and create the key (10), which it returns only once.
+const TOKEN_TIMEOUT: Duration = Duration::from_secs(120);
+
 /// Cloud asks RedPill about the key (up to 10 seconds) and its plan (up to 30)
 /// before it answers `/private_ai/self`.
 const KEY_SELF_TIMEOUT: Duration = Duration::from_secs(45);
@@ -18,7 +22,7 @@ pub(super) async fn phala(
         phala_at(client, device, interval, base),
     )
     .await
-    .map_err(|_| "Authorization expired; sign in again.".to_string())?
+    .map_err(|_| expired())?
 }
 
 /// Polls Phala's device authorization (RFC 8628). Its endpoints take JSON and
@@ -36,6 +40,7 @@ pub(super) async fn phala_at(
     loop {
         tokio::time::sleep(Duration::from_secs(interval)).await;
         let (status, data) = request_json(client.post(desktop_core::endpoint(base, &["api", "v1", "auth", "device", "token"])?)
+            .timeout(TOKEN_TIMEOUT)
             .json(&json!({"device_code":device,"client_id":"private-ai-proxy","grant_type":"urn:ietf:params:oauth:grant-type:device_code"}))).await?;
         if !status.is_success() {
             match protocol_error(&data) {
@@ -83,7 +88,12 @@ pub(super) async fn phala_at(
 
 /// Reads what the issued key is for. The approval is spent once Cloud returns
 /// the key, so a transient failure repeats only this read, never the sign-in.
-async fn key_self(client: &Client, key: &str, interval: u64, base: &str) -> Result<Value, Error> {
+pub(super) async fn key_self(
+    client: &Client,
+    key: &str,
+    interval: u64,
+    base: &str,
+) -> Result<Value, Error> {
     let url = desktop_core::endpoint(base, &["api", "v1", "private_ai", "self"])?;
     loop {
         let request = client
@@ -91,15 +101,15 @@ async fn key_self(client: &Client, key: &str, interval: u64, base: &str) -> Resu
             .timeout(KEY_SELF_TIMEOUT)
             .bearer_auth(key);
         match request_bytes(request).await {
+            Ok((status, Ok(bytes))) if status.is_success() => return parse_json(status, &bytes),
+            // A refusal is final even when its body is cut off or not JSON.
             Ok((status, bytes))
-                if !status.is_server_error() && status != StatusCode::TOO_MANY_REQUESTS =>
+                if !status.is_success()
+                    && !status.is_server_error()
+                    && status != StatusCode::TOO_MANY_REQUESTS =>
             {
-                let data = parse_json(status, &bytes)?;
-                return if status.is_success() {
-                    Ok(data)
-                } else {
-                    Err(phala_error(status, &data))
-                };
+                let data = bytes.and_then(|bytes| parse_json(status, &bytes));
+                return Err(phala_error(status, &data.unwrap_or_default()));
             }
             _ => tokio::time::sleep(Duration::from_secs(interval)).await,
         }

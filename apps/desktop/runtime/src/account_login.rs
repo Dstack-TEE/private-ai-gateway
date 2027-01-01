@@ -44,6 +44,10 @@ const ACCOUNT_URL: &str = "https://service.redpill.ai/api/oauth/account";
 const PHALA_API: &str = "https://cloud-api.phala.com";
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(900);
 
+fn expired() -> Error {
+    Error::account("Account: The sign-in expired before it finished. Sign in again.")
+}
+
 #[derive(Clone)]
 pub(crate) struct Credential {
     pub key: String,
@@ -220,7 +224,7 @@ impl PendingLogin {
             return Err("Account sign-in is no longer active.".into());
         }
         if self.deadline <= Instant::now() {
-            return Err("Account authorization expired; sign in again.".into());
+            return Err(expired());
         }
         Ok(())
     }
@@ -410,7 +414,7 @@ pub(crate) async fn begin(mut profile: ConfidentialProfileInput) -> Result<Pendi
                     redpill(&client, &oauth, &device, userinfo.as_str(), ACCOUNT_URL).await
                 })
                 .await
-                .map_err(|_| "Authorization expired; sign in again.".to_string())?
+                .map_err(|_| expired())?
             });
             (url, Some(code), worker)
         }

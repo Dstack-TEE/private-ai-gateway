@@ -90,7 +90,9 @@ pub(super) fn login(
     if !options.no_browser && graphical_session() && open_browser(&login.url).is_err() {
         eprintln!("Browser did not open. Open the URL above manually.");
     }
-    let deadline = Instant::now() + Duration::from_secs(options.timeout);
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(options.timeout);
+    let mut hinted = false;
     let details: AccountLoginDetails = loop {
         if Instant::now() >= deadline {
             return Err("Account login timed out; retry profiles login.".into());
@@ -99,6 +101,10 @@ pub(super) fn login(
             id: login.id.clone(),
         })? {
             break details;
+        }
+        if let Some(hint) = waiting_hint(provider, started.elapsed()).filter(|_| !hinted) {
+            eprintln!("{hint}");
+            hinted = true;
         }
         std::thread::sleep(Duration::from_millis(500));
     };
@@ -152,6 +158,14 @@ pub(super) fn login(
             }
         }
     }
+}
+
+/// A Phala sign-in still waiting after 30 seconds may already be approved, with
+/// Phala Cloud not done yet.
+fn waiting_hint(provider: ServiceProvider, waited: Duration) -> Option<&'static str> {
+    (provider == ServiceProvider::Phala && waited >= Duration::from_secs(30)).then_some(
+        "Already approved? Phala Cloud can take a few minutes to finish. Keep waiting, or press Ctrl+C and sign in again.",
+    )
 }
 
 /// The saved billing a RedPill sign-in may default to. Another provider's
@@ -413,6 +427,16 @@ mod tests {
             Some(false)
         );
         assert_eq!(requested_balance_use(None, Some(&profile("credits"))), None);
+    }
+
+    #[test]
+    fn only_a_slow_phala_login_mentions_waiting_for_phala_cloud() {
+        let after = Duration::from_secs;
+        assert!(waiting_hint(ServiceProvider::Phala, after(29)).is_none());
+        assert!(waiting_hint(ServiceProvider::Phala, after(30))
+            .unwrap()
+            .contains("Phala Cloud can take a few minutes"));
+        assert!(waiting_hint(ServiceProvider::Redpill, after(600)).is_none());
     }
 
     #[test]

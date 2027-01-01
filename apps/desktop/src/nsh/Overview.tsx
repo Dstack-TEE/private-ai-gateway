@@ -236,7 +236,7 @@ function AccountBalanceValue(props: { profile: ConfidentialProfile; enabled: boo
             </If>
           </View>
         }>
-          <If when={weeklyUsage(value())}>
+          <If when={props.profile.provider === "phala" || value().subscriptionInactive || value().usedPercent != null ? weeklyUsage(value(), props.profile.provider) : undefined}>
             {(usage) => <Text class="min-w-32 flex-1 text-xs text-muted-foreground">{usage()}</Text>}
           </If>
         </If>
