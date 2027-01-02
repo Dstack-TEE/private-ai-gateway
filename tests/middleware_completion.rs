@@ -671,7 +671,9 @@ async fn wait_for_post(posts: &Arc<Mutex<Vec<Value>>>, pred: impl Fn(&Value) -> 
 }
 
 async fn assert_post_sequence(posts: &Arc<Mutex<Vec<Value>>>, statuses: &[u16]) {
-    wait_for_post(posts, |r| r["terminal"] == true).await;
+    if !statuses.is_empty() {
+        wait_for_post(posts, |r| r["terminal"] == true).await;
+    }
     // Give any duplicate or incorrectly scheduled late report time to arrive.
     tokio::time::sleep(Duration::from_millis(50)).await;
     let posts = posts.lock().unwrap();
@@ -4750,10 +4752,9 @@ async fn consult_pre_carries_request_features_and_post_echoes_prefix_hash() {
 
     // The post report echoes the key and its kind — billing keys cache
     // affinity on them.
-    let report = wait_for_post(&posts, |r| r["selectedRouteId"].is_string()).await;
-    mw.drain_control_requests().await;
-    assert_eq!(posts.lock().unwrap().len(), 1);
-    assert_eq!(report["terminal"], true);
+    assert_post_sequence(&posts, &[200]).await;
+    let report = &posts.lock().unwrap()[0];
+    assert!(report["selectedRouteId"].is_string());
     assert_eq!(report["requestId"], pre["requestId"]);
     assert_eq!(report["prefixHash"].as_str(), Some(hash.as_str()));
     assert_eq!(report["sessionKind"], json!("inferred"));
@@ -4950,7 +4951,7 @@ fn build_service_with_backend(backend: Arc<dyn UpstreamBackend>) -> Arc<AciServi
 }
 
 #[tokio::test]
-async fn disconnect_during_consult_drains_one_scoped_report_only_on_allow() {
+async fn disconnect_during_consult_sends_one_scoped_report_only_on_allow() {
     use tokio::sync::Notify;
 
     let mut streaming = chat_input();
@@ -5006,21 +5007,13 @@ async fn disconnect_during_consult_drains_one_scoped_report_only_on_allow() {
             _ = mw.handle_completion(&service, input) => panic!("consult returned early"),
             _ = started.notified() => {}
         }
-        let mut drain = std::pin::pin!(mw.drain_control_requests());
-        assert!(futures_util::poll!(&mut drain).is_pending());
         release.notify_one();
-        tokio::time::timeout(Duration::from_secs(2), drain)
-            .await
-            .unwrap();
+        assert_post_sequence(&posts, if allow { &[499] } else { &[] }).await;
         server.abort();
         assert!(requests.lock().unwrap().is_empty());
-        let reports = posts.lock().unwrap();
-        assert_eq!(reports.len(), usize::from(allow), "{reports:?}");
         if allow {
-            let report = &reports[0];
+            let report = &posts.lock().unwrap()[0];
             assert_eq!(report["requestId"], request_id);
-            assert_eq!(report["status"], 499);
-            assert_eq!(report["terminal"], true);
             assert_eq!(report["errorMessage"], "client_disconnected");
             assert_eq!(report["isStreaming"], stream);
             assert!(report["selectedRouteId"].is_null());

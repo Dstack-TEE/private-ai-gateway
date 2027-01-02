@@ -57,7 +57,7 @@ The request uses camelCase:
 
 | Field | Required | Meaning |
 | --- | --- | --- |
-| `requestId` | Yes | Gateway-generated ID shared with all reports for this request. A resend uses the same ID. Client headers, body fields and the sealed replay ID cannot set it. |
+| `requestId` | No | Older gateways omit this field. When present, it is the gateway-generated ID shared with all reports for this request. A resend uses the same ID. Client headers, body fields and the sealed replay ID cannot set it. |
 | `endpoint` | Yes | Public inference path, present for every endpoint. |
 | `apiKeyHash` | No | Lowercase SHA-256 hex of the client's bearer token. Omitted for anonymous requests. |
 | `model` | No at the wire level | Public model ID from the client body. A control plane should reject a missing model for model inference. |
@@ -608,10 +608,6 @@ request and attempt identity used by your billing model.
 
 The gateway ignores a post-consult timeout or transport failure after logging
 it. A failed usage report does not change the already selected client response.
-
-After draining client connections, send SIGTERM and allow time for outstanding
-consults and reports to finish. The gateway bounds this wait at twice the sum
-of `control_timeout_ms` and `control_post_timeout_ms` to cover a resend of each.
 
 ## `POST /seen-requests`
 

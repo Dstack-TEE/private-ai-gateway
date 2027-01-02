@@ -14,7 +14,6 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use super::config::MiddlewareConfig;
@@ -71,8 +70,6 @@ pub struct ControlClient {
     token: Option<String>,
     pre_timeout: Duration,
     post_timeout: Duration,
-    // Shutdown waits for the last consult or report to drop its receiver.
-    pub(super) pending: watch::Sender<()>,
 }
 
 impl ControlClient {
@@ -91,7 +88,6 @@ impl ControlClient {
             .map_err(|err| format!("failed to build control HTTP client: {err}"))?;
         Ok(Self {
             client,
-            pending: watch::channel(()).0,
             base_url: control_url.trim_end_matches('/').to_string(),
             token: config
                 .control_token
@@ -109,17 +105,6 @@ impl ControlClient {
                     .unwrap_or(DEFAULT_CONTROL_POST_TIMEOUT_MS),
             ),
         })
-    }
-
-    pub(super) async fn drain(&self) {
-        // Allow one retry each for the consult and its terminal report.
-        let budget = (self.pre_timeout + self.post_timeout) * 2;
-        if tokio::time::timeout(budget, self.pending.closed())
-            .await
-            .is_err()
-        {
-            tracing::warn!("timed out draining control requests");
-        }
     }
 
     fn url(&self, path: &str) -> String {
@@ -307,9 +292,7 @@ impl ControlClient {
     ) -> Option<JoinHandle<()>> {
         let handle = tokio::runtime::Handle::try_current().ok()?;
         let control = self.clone();
-        let pending = self.pending.subscribe();
         Some(handle.spawn(async move {
-            let _pending = pending;
             if let Some(preceding) = preceding {
                 // The terminal is still needed if an earlier delivery task failed.
                 let _ = preceding.await;

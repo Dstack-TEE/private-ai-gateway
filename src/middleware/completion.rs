@@ -288,7 +288,6 @@ async fn run_inner(
     // meter, so even a disconnect racing the handoff reports exactly once.
     // Only the handler can start a forward.
     let control = control.clone();
-    let pending = control.pending.subscribe();
     let consult_id = request_id.clone();
     let consult_model = model.map(str::to_owned);
     let consult_provider = provider.cloned();
@@ -308,7 +307,6 @@ async fn run_inner(
         let journal = MiddlewareReceiptJournal::default();
         let meter = Meter {
             control,
-            _pending: pending,
             request_id: consult_id,
             endpoint_path,
             request_model: consult_model.unwrap_or_default(),
@@ -1155,8 +1153,6 @@ pub(super) struct Meter {
     images: Option<super::images::ImageUsage>,
     audio: Option<super::audio::AudioUsage>,
     control: ControlClient,
-    // Keep shutdown waiting through Drop, until spawn_posts takes over.
-    _pending: tokio::sync::watch::Receiver<()>,
     request_id: String,
     endpoint_path: &'static str,
     request_model: String,

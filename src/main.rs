@@ -861,7 +861,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         spawn_accepted_releases_refresh(puller, initial_refresh_succeeded);
     }
 
-    let (app, middleware) = if let Some(middleware_config) = middleware_config {
+    let app = if let Some(middleware_config) = middleware_config {
         let prefix_hash_key = PrefixHashKey::new(provider.prefix_hash_key().await?);
         let cache_salt_key =
             private_ai_gateway::middleware::CacheSaltKey::new(provider.cache_salt_key().await?);
@@ -873,42 +873,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             control_url = %middleware_config.control_url,
             "private-ai-gateway middleware enabled"
         );
-        let app = build_router_with_admin_and_middleware(
-            service,
-            upstream_config,
-            admin_token,
-            middleware.clone(),
-        );
-        (app, Some(middleware))
+        build_router_with_admin_and_middleware(service, upstream_config, admin_token, middleware)
     } else {
-        (
-            build_router_with_admin(service, upstream_config, admin_token),
-            None,
-        )
+        build_router_with_admin(service, upstream_config, admin_token)
     };
 
     tracing::info!(%bind, "private-ai-gateway listening");
     let listener = tokio::net::TcpListener::bind(&bind).await?;
-    let serve = private_ai_gateway::http::app::serve_with_write_idle_timeout(listener, app);
-    let Some(middleware) = middleware else {
-        return Ok(serve.await?);
-    };
-
-    // Deployments drain connections before stopping the process. A consult
-    // can outlive the last connection, as can the report it schedules.
-    #[cfg(unix)]
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    tokio::select! {
-        result = serve => return Ok(result?),
-        result = tokio::signal::ctrl_c() => result?,
-        _ = async {
-            #[cfg(unix)]
-            terminate.recv().await;
-            #[cfg(not(unix))]
-            std::future::pending::<()>().await;
-        } => {}
-    }
-    middleware.drain_control_requests().await;
+    private_ai_gateway::http::app::serve_with_write_idle_timeout(listener, app).await?;
     Ok(())
 }
 
