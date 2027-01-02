@@ -34,6 +34,7 @@ The request uses camelCase:
 
 ```json
 {
+  "requestId": "req_0123...",
   "endpoint": "/v1/chat/completions",
   "apiKeyHash": "3f2c...",
   "model": "public-model-id",
@@ -56,6 +57,7 @@ The request uses camelCase:
 
 | Field | Required | Meaning |
 | --- | --- | --- |
+| `requestId` | No | Older gateways omit this field. When present, it is the gateway-generated ID shared with all reports for this request. A resend uses the same ID. Client headers, body fields and the sealed replay ID cannot set it. |
 | `endpoint` | Yes | Public inference path, present for every endpoint. |
 | `apiKeyHash` | No | Lowercase SHA-256 hex of the client's bearer token. Omitted for anonymous requests. |
 | `model` | No at the wire level | Public model ID from the client body. A control plane should reject a missing model for model inference. |
@@ -63,6 +65,11 @@ The request uses camelCase:
 | `request` | No | Content-derived routing features. Omitted when `middleware.send_request_features` is false or the gateway does not recognize the endpoint body. |
 | `tee` | No | `true` when the request arrived on a [TEE-only hostname](configuration-reference.md#tee-only-hostnames). The control plane should deny a non-TEE model, normally with `404`. |
 | `seenRequest` | No | Present for a sealed OHTTP request. See [sealed requests](#sealed-requests). |
+
+A broken connection can cause one resend of an unsealed consult. Treat it as
+the same request within the authorized scope. Reservations need an expiry
+because a timeout or lost reply can leave the gateway without the identity
+needed to report the outcome.
 
 ### Request features
 
@@ -427,7 +434,12 @@ timeout, transport error, or body from `/consult/pre` that does not parse under
 the rules above becomes a `503 control plane unavailable` denial. The gateway
 does not forward the inference request.
 
-The gateway reports a denial to `POST /consult/post` when the response carries
+If the client disconnects during the consult, the gateway finishes the consult
+without forwarding. An allow produces one terminal `499 client_disconnected`
+report with the returned identity and pricing and no selected route. A refusal
+or failed consult after disconnect produces no report.
+
+For a connected client, the gateway reports a denial when the response carries
 a tenant identity or its status is `429` or `5xx`. Any other denial without an
 identity produces no report and no log line, so unauthenticated traffic cannot
 flood the usage pipeline. An allowed response with no usable candidates becomes
@@ -524,7 +536,7 @@ best effort and ingestion must remain idempotent because a send may be retried.
 Streaming and cancellation do not erase accounting:
 
 - a client disconnect before the first upstream byte produces status `499`,
-  names the route in flight, carries `client_disconnected`, and omits `ttftMs`,
+  names the route in flight if any, carries `client_disconnected`, and omits `ttftMs`,
   including while the forward is pending after early commit;
 - a gateway-enforced connect or read deadline produces status `504` for the
   attempt and request outcome;

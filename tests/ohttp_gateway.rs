@@ -790,11 +790,14 @@ async fn a_sealed_inference_request_is_recorded_by_its_pre_consult() {
     let sealed = seal(&h.app, &inner).await;
     let expected = seen_request(&sealed.bytes);
     let response = post(&h.app, HOST, CHUNKED, sealed.bytes).await;
-    assert_eq!(open(&sealed.client, response).await.status, 200);
+    let opened = open(&sealed.client, response).await;
+    assert_eq!(opened.status, 200);
     assert!(log.seen.lock().unwrap().is_empty());
     let pre = log.pre.lock().unwrap().clone();
     assert_eq!(pre.len(), 1);
     assert_eq!(pre[0]["seenRequest"], expected);
+    assert_eq!(pre[0]["requestId"], opened.headers["x-request-id"]);
+    assert_ne!(pre[0]["requestId"], expected["id"]);
     assert_eq!(h.received.lock().unwrap().len(), 1);
 
     let (h, log) = harness_with_control(200, 409).await;
@@ -817,25 +820,33 @@ async fn a_pre_consult_that_records_a_sealed_request_is_not_retried() {
     // the gateway retries once when nothing is recorded.
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let control_url = format!("http://{}", listener.local_addr().unwrap());
-    let consults = Arc::new(Mutex::new(0));
-    let counted = consults.clone();
+    let consults = Arc::new(Mutex::new(Vec::new()));
+    let captured = consults.clone();
     tokio::spawn(async move {
         loop {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let counted = counted.clone();
+            let (socket, _) = listener.accept().await.unwrap();
+            let captured = captured.clone();
             tokio::spawn(async move {
-                use tokio::io::AsyncReadExt as _;
-                let mut head = Vec::new();
-                let mut buf = [0; 1024];
-                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
-                    match socket.read(&mut buf).await {
-                        Ok(0) | Err(_) => return,
-                        Ok(n) => head.extend_from_slice(&buf[..n]),
-                    }
-                }
-                if head.starts_with(b"POST /consult/pre ") {
-                    *counted.lock().unwrap() += 1;
-                }
+                let service =
+                    hyper::service::service_fn(move |req: Request<hyper::body::Incoming>| {
+                        let captured = captured.clone();
+                        async move {
+                            if req.uri().path() == "/consult/pre" {
+                                let bytes =
+                                    to_bytes(Body::new(req.into_body()), 4096).await.unwrap();
+                                captured
+                                    .lock()
+                                    .unwrap()
+                                    .push(serde_json::from_slice::<Value>(&bytes).unwrap());
+                            }
+                            Err::<axum::response::Response, _>(io::Error::from(
+                                io::ErrorKind::BrokenPipe,
+                            ))
+                        }
+                    });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(hyper_util::rt::TokioIo::new(socket), service)
+                    .await;
             });
         }
     });
@@ -845,16 +856,24 @@ async fn a_pre_consult_that_records_a_sealed_request_is_not_retried() {
     let plain = Request::post("/v1/chat/completions")
         .header("host", HOST)
         .header("content-type", "application/json")
-        .body(Body::from(&body[..]))
+        .header("x-request-id", "req_client_header")
+        .body(Body::from(r#"{"model":"tee/model","messages":[],"requestId":"req_client_body","request_id":"req_client_field"}"#))
         .unwrap();
     let response = h.app.clone().oneshot(plain).await.unwrap();
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(*consults.lock().unwrap(), 2);
+    let id = response.headers()["x-request-id"].to_str().unwrap();
+    assert!(!id.starts_with("req_client"));
+    {
+        let mut attempts = consults.lock().unwrap();
+        assert_eq!(attempts.len(), 2);
+        assert_eq!(attempts[0]["requestId"], id);
+        assert_eq!(attempts[1]["requestId"], id);
+        attempts.clear();
+    }
 
-    *consults.lock().unwrap() = 0;
     let opened = exchange(&h.app, &Inner::post_json("/v1/chat/completions", body)).await;
     assert_eq!(opened.status, 503);
-    assert_eq!(*consults.lock().unwrap(), 1);
+    assert_eq!(consults.lock().unwrap().len(), 1);
     assert!(h.received.lock().unwrap().is_empty());
 }
 

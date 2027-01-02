@@ -125,11 +125,9 @@ impl ControlClient {
     /// would only double the wait) or a connect failure (the control plane is
     /// unreachable; a retry cannot help).
     ///
-    /// Every request routed through here must be safe to repeat. consult_pre
-    /// without a seen request and the catalog GETs are decision queries with
-    /// no persisted side effect.
-    /// consult_post carries a `request_id` so that a control plane can recognize
-    /// a replay; the contract requires it to ingest usage idempotently.
+    /// Catalog GETs are read-only. Consults and reports carry a stable
+    /// requestId so the control plane can recognize a resend. Sealed
+    /// consults record a replay ID and must bypass this retry.
     async fn send_idempotent(
         &self,
         build: impl Fn() -> reqwest::RequestBuilder,
@@ -148,13 +146,14 @@ impl ControlClient {
     }
 
     /// Pre-request consult:
-    /// `{ endpoint, apiKeyHash?, model?, provider?, seenRequest? }` -> decision.
+    /// `{ requestId, endpoint, apiKeyHash?, model?, provider?, seenRequest? }` -> decision.
     /// Fails closed — any non-200, invalid JSON, timeout, or transport error
     /// returns a 503 denial. With a seen request, `409` means it was already
     /// seen, and the consult is sent once: a resend would find it seen.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn consult_pre(
         &self,
+        request_id: &str,
         model: Option<&str>,
         endpoint: &str,
         api_key_hash: Option<&str>,
@@ -166,6 +165,7 @@ impl ControlClient {
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
         struct Body<'a> {
+            request_id: &'a str,
             endpoint: &'a str,
             #[serde(skip_serializing_if = "Option::is_none")]
             api_key_hash: Option<&'a str>,
@@ -191,6 +191,7 @@ impl ControlClient {
         }
 
         let body = Body {
+            request_id,
             endpoint,
             api_key_hash,
             model,
@@ -401,6 +402,7 @@ mod tests {
         let client = ControlClient::new(&config("http://127.0.0.1:1")).unwrap();
         let consult = client
             .consult_pre(
+                "req-test",
                 Some("m"),
                 "/v1/chat/completions",
                 None,

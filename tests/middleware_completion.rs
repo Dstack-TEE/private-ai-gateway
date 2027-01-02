@@ -671,7 +671,9 @@ async fn wait_for_post(posts: &Arc<Mutex<Vec<Value>>>, pred: impl Fn(&Value) -> 
 }
 
 async fn assert_post_sequence(posts: &Arc<Mutex<Vec<Value>>>, statuses: &[u16]) {
-    wait_for_post(posts, |r| r["terminal"] == true).await;
+    if !statuses.is_empty() {
+        wait_for_post(posts, |r| r["terminal"] == true).await;
+    }
     // Give any duplicate or incorrectly scheduled late report time to arrive.
     tokio::time::sleep(Duration::from_millis(50)).await;
     let posts = posts.lock().unwrap();
@@ -4731,6 +4733,7 @@ async fn consult_pre_carries_request_features_and_post_echoes_prefix_hash() {
     assert_eq!(response.status().as_u16(), 200);
 
     let pre = pres.lock().unwrap().first().cloned().unwrap();
+    assert_eq!(pre["requestId"], "req-1");
     let features = &pre["request"];
     assert!(
         features["estimatedPromptTokens"].is_u64(),
@@ -4749,7 +4752,10 @@ async fn consult_pre_carries_request_features_and_post_echoes_prefix_hash() {
 
     // The post report echoes the key and its kind — billing keys cache
     // affinity on them.
-    let report = wait_for_post(&posts, |r| r["selectedRouteId"].is_string()).await;
+    assert_post_sequence(&posts, &[200]).await;
+    let report = &posts.lock().unwrap()[0];
+    assert!(report["selectedRouteId"].is_string());
+    assert_eq!(report["requestId"], pre["requestId"]);
     assert_eq!(report["prefixHash"].as_str(), Some(hash.as_str()));
     assert_eq!(report["sessionKind"], json!("inferred"));
 }
@@ -4942,6 +4948,87 @@ fn build_service_with_backend(backend: Arc<dyn UpstreamBackend>) -> Arc<AciServi
         )
         .unwrap(),
     )
+}
+
+#[tokio::test]
+async fn disconnect_during_consult_sends_one_scoped_report_only_on_allow() {
+    use tokio::sync::Notify;
+
+    let mut streaming = chat_input();
+    streaming.stream = true;
+    let mut sealed = chat_input();
+    sealed.seen_request = Some(private_ai_gateway::middleware::SeenRequest {
+        id: "ab".repeat(32),
+        expires_at: 1_700_000_300,
+    });
+    for (input, allow) in [
+        (chat_input(), true),
+        (streaming, true),
+        (sealed, true),
+        (images_input(), true),
+        (audio_input(), true),
+        (chat_input(), false),
+    ] {
+        let started = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let posts = Arc::new(Mutex::new(Vec::new()));
+        let decision = json!({
+            "allow": allow, "userId": 7, "organizationId": 11, "workspaceId": 13,
+            "virtualKeyId": 3, "spendMode": "regular",
+            "pricing": {"inputCostPerToken":"0.1"},
+            "candidates": [{"routeId":"mock:gpt-test","format":"openai"}]
+        });
+        let pre = {
+            let started = started.clone();
+            let release = release.clone();
+            let decision = decision.clone();
+            move || async move {
+                started.notify_one();
+                release.notified().await;
+                Json(decision)
+            }
+        };
+        let captured = posts.clone();
+        let app = Router::new().route("/consult/pre", post(pre)).route(
+            "/consult/post",
+            post(move |Json(report): Json<Value>| async move {
+                captured.lock().unwrap().push(report);
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mw = middleware(format!("http://{}", listener.local_addr().unwrap()));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (service, requests) = build_recording_service(200, b"{}".to_vec(), "application/json");
+        let request_id = input.request_id.clone();
+        let stream = input.stream;
+
+        // Drop the handler while the control plane still holds the decision.
+        tokio::select! {
+            _ = mw.handle_completion(&service, input) => panic!("consult returned early"),
+            _ = started.notified() => {}
+        }
+        release.notify_one();
+        assert_post_sequence(&posts, if allow { &[499] } else { &[] }).await;
+        server.abort();
+        assert!(requests.lock().unwrap().is_empty());
+        if allow {
+            let report = &posts.lock().unwrap()[0];
+            assert_eq!(report["requestId"], request_id);
+            assert_eq!(report["errorMessage"], "client_disconnected");
+            assert_eq!(report["isStreaming"], stream);
+            assert!(report["selectedRouteId"].is_null());
+            for key in [
+                "userId",
+                "organizationId",
+                "workspaceId",
+                "virtualKeyId",
+                "spendMode",
+                "pricing",
+            ] {
+                assert_eq!(report[key], decision[key], "{key}");
+            }
+        }
+    }
 }
 
 #[tokio::test]
