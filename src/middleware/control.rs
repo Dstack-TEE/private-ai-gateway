@@ -14,6 +14,7 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use super::config::MiddlewareConfig;
@@ -70,6 +71,8 @@ pub struct ControlClient {
     token: Option<String>,
     pre_timeout: Duration,
     post_timeout: Duration,
+    // Shutdown waits for the last consult or report to drop its receiver.
+    pub(super) pending: watch::Sender<()>,
 }
 
 impl ControlClient {
@@ -88,6 +91,7 @@ impl ControlClient {
             .map_err(|err| format!("failed to build control HTTP client: {err}"))?;
         Ok(Self {
             client,
+            pending: watch::channel(()).0,
             base_url: control_url.trim_end_matches('/').to_string(),
             token: config
                 .control_token
@@ -105,6 +109,17 @@ impl ControlClient {
                     .unwrap_or(DEFAULT_CONTROL_POST_TIMEOUT_MS),
             ),
         })
+    }
+
+    pub(super) async fn drain(&self) {
+        // Allow one retry each for the consult and its terminal report.
+        let budget = (self.pre_timeout + self.post_timeout) * 2;
+        if tokio::time::timeout(budget, self.pending.closed())
+            .await
+            .is_err()
+        {
+            tracing::warn!("timed out draining control requests");
+        }
     }
 
     fn url(&self, path: &str) -> String {
@@ -125,11 +140,9 @@ impl ControlClient {
     /// would only double the wait) or a connect failure (the control plane is
     /// unreachable; a retry cannot help).
     ///
-    /// Every request routed through here must be safe to repeat. consult_pre
-    /// without a seen request and the catalog GETs are decision queries with
-    /// no persisted side effect.
-    /// consult_post carries a `request_id` so that a control plane can recognize
-    /// a replay; the contract requires it to ingest usage idempotently.
+    /// Catalog GETs are read-only. Consults and reports carry a stable
+    /// requestId so the control plane can recognize a resend. Sealed
+    /// consults record a replay ID and must bypass this retry.
     async fn send_idempotent(
         &self,
         build: impl Fn() -> reqwest::RequestBuilder,
@@ -148,13 +161,14 @@ impl ControlClient {
     }
 
     /// Pre-request consult:
-    /// `{ endpoint, apiKeyHash?, model?, provider?, seenRequest? }` -> decision.
+    /// `{ requestId, endpoint, apiKeyHash?, model?, provider?, seenRequest? }` -> decision.
     /// Fails closed — any non-200, invalid JSON, timeout, or transport error
     /// returns a 503 denial. With a seen request, `409` means it was already
     /// seen, and the consult is sent once: a resend would find it seen.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn consult_pre(
         &self,
+        request_id: &str,
         model: Option<&str>,
         endpoint: &str,
         api_key_hash: Option<&str>,
@@ -166,6 +180,7 @@ impl ControlClient {
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
         struct Body<'a> {
+            request_id: &'a str,
             endpoint: &'a str,
             #[serde(skip_serializing_if = "Option::is_none")]
             api_key_hash: Option<&'a str>,
@@ -191,6 +206,7 @@ impl ControlClient {
         }
 
         let body = Body {
+            request_id,
             endpoint,
             api_key_hash,
             model,
@@ -291,7 +307,9 @@ impl ControlClient {
     ) -> Option<JoinHandle<()>> {
         let handle = tokio::runtime::Handle::try_current().ok()?;
         let control = self.clone();
+        let pending = self.pending.subscribe();
         Some(handle.spawn(async move {
+            let _pending = pending;
             if let Some(preceding) = preceding {
                 // The terminal is still needed if an earlier delivery task failed.
                 let _ = preceding.await;
@@ -401,6 +419,7 @@ mod tests {
         let client = ControlClient::new(&config("http://127.0.0.1:1")).unwrap();
         let consult = client
             .consult_pre(
+                "req-test",
                 Some("m"),
                 "/v1/chat/completions",
                 None,

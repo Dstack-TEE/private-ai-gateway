@@ -284,48 +284,71 @@ async fn run_inner(
         None
     };
 
-    let consult = match control
-        .consult_pre(
-            model,
-            client_endpoint.path(),
-            api_key_hash.as_deref(),
-            provider,
-            tee_only,
-            request_features.as_ref(),
-            seen_request.as_ref(),
-        )
-        .await
-    {
-        Ok(consult) => consult,
-        Err(AlreadySeen) => {
+    // Dropping the handler detaches the consult. Its result owns the armed
+    // meter, so even a disconnect racing the handoff reports exactly once.
+    // Only the handler can start a forward.
+    let control = control.clone();
+    let pending = control.pending.subscribe();
+    let consult_id = request_id.clone();
+    let consult_model = model.map(str::to_owned);
+    let consult_provider = provider.cloned();
+    let task = tokio::spawn(async move {
+        let consult = control
+            .consult_pre(
+                &consult_id,
+                consult_model.as_deref(),
+                client_endpoint.path(),
+                api_key_hash.as_deref(),
+                consult_provider.as_ref(),
+                tee_only,
+                request_features.as_ref(),
+                seen_request.as_ref(),
+            )
+            .await?;
+        let journal = MiddlewareReceiptJournal::default();
+        let meter = Meter {
+            control,
+            _pending: pending,
+            request_id: consult_id,
+            endpoint_path,
+            request_model: consult_model.unwrap_or_default(),
+            pricing: consult.pricing.clone(),
+            omit_usage_cost: consult.omit_usage_cost,
+            spend_mode: consult.spend_mode,
+            tenant: consult.tenant,
+            virtual_key_id: consult.virtual_key_id,
+            prefix_hash: request_features
+                .as_ref()
+                .and_then(|features| features.prefix_hash.clone()),
+            session_kind: request_features
+                .as_ref()
+                .and_then(|features| features.session_kind),
+            started,
+            is_streaming: stream,
+            armed: consult.allow.then(|| journal.clone()),
+            attempt_delivery: None,
+            images: None,
+            audio: None,
+            relay,
+        };
+        Ok((consult, meter, journal))
+    });
+    let (consult, mut meter, journal) = match task.await {
+        Ok(Ok(result)) => result,
+        Ok(Err(AlreadySeen)) => {
             tracing::info!(request_id = %request_id, "sealed request refused: already seen");
             return errors::replay_detected();
         }
-    };
-
-    let mut meter = Meter {
-        control: control.clone(),
-        request_id: request_id.clone(),
-        endpoint_path,
-        request_model: model.unwrap_or("").to_string(),
-        pricing: consult.pricing.clone(),
-        omit_usage_cost: consult.omit_usage_cost,
-        spend_mode: consult.spend_mode,
-        tenant: consult.tenant,
-        virtual_key_id: consult.virtual_key_id,
-        prefix_hash: request_features
-            .as_ref()
-            .and_then(|features| features.prefix_hash.clone()),
-        session_kind: request_features
-            .as_ref()
-            .and_then(|features| features.session_kind),
-        started,
-        is_streaming: stream,
-        armed: None,
-        attempt_delivery: None,
-        images: None,
-        audio: None,
-        relay,
+        Err(_) => {
+            tracing::error!(request_id = %request_id, "control consult task failed");
+            let body = errors::envelope_bytes(
+                surface,
+                errors::error_type(surface, 503),
+                "control plane unavailable",
+                Some(&request_id),
+            );
+            return finalize_generated(503, body, &[], e2ee, outcome_ctx);
+        }
     };
 
     // Denial (also the fail-closed control-unavailable path: allow=false, 503).
@@ -461,13 +484,6 @@ async fn run_inner(
             .user_id
             .map(|user_id| cache_salt_key.derive(user_id, caller_salt.as_deref())),
     };
-
-    // The receipt-draft journal is only consumed by the streaming finalizer; the
-    // buffered result carries its draft inline.
-    let journal = MiddlewareReceiptJournal::default();
-    // The consult above is not covered: a client that leaves during it has no
-    // identity to report under yet.
-    meter.arm(journal.clone());
 
     // An unset interval uses the 5-second default. Only 0 disables the
     // heartbeat and, with it, the pre-first-byte early commit below.
@@ -1133,15 +1149,14 @@ fn drop_conflicting_route_twins(candidates: Vec<RouteCandidate>) -> Vec<RouteCan
 // status, distinct from the client-facing mapped status.
 //
 // Every admitted request must produce exactly one terminal report, whichever
-// way the handler exits. The methods below cover the exits the code reaches;
-// `Drop` covers the one it does not — hyper dropping the handler future
-// because the client connection closed while the upstream was still being
-// waited for. While `armed` holds the forward's journal, that drop reports a
-// client disconnect against the candidate that was in flight.
+// way the handler exits. If hyper drops the handler during the consult
+// or forward, dropping the armed meter reports a client disconnect.
 pub(super) struct Meter {
     images: Option<super::images::ImageUsage>,
     audio: Option<super::audio::AudioUsage>,
     control: ControlClient,
+    // Keep shutdown waiting through Drop, until spawn_posts takes over.
+    _pending: tokio::sync::watch::Receiver<()>,
     request_id: String,
     endpoint_path: &'static str,
     request_model: String,
@@ -1156,7 +1171,7 @@ pub(super) struct Meter {
     session_kind: Option<SessionKind>,
     started: Instant,
     is_streaming: bool,
-    /// Present only between arming the forward and reporting its outcome.
+    /// Armed on admission until a terminal report or stream handoff.
     armed: Option<MiddlewareReceiptJournal>,
     pub(super) attempt_delivery: Option<JoinHandle<()>>,
     relay: Option<super::Relay>,
@@ -1522,14 +1537,6 @@ fn json_stream(
 }
 
 impl Meter {
-    /// Cover the forward's await: a drop while armed reports the request as
-    /// abandoned by the client. Every method that emits the terminal report
-    /// disarms; `failed_attempts` alone does not, since attempt rows are not
-    /// the request's outcome.
-    fn arm(&mut self, journal: MiddlewareReceiptJournal) {
-        self.armed = Some(journal);
-    }
-
     /// The terminal report has been scheduled or is owned by stream accounting.
     pub(super) fn disarm(&mut self) {
         self.armed = None;
@@ -1743,13 +1750,8 @@ impl Meter {
 
 impl Drop for Meter {
     fn drop(&mut self) {
-        // Reached only when the handler future was dropped between arming and
-        // the forward's return: hyper cancels the handler when the client
-        // connection closes, so this is the client giving up before the
-        // upstream answered — the same client-attributed 499 that
-        // response owner records for a disconnect mid-stream, with no TTFT
-        // because no byte ever arrived. The route is the candidate the
-        // forwarder was waiting on, when it had reached one.
+        // A detached consult has an empty journal. A cancelled forward
+        // also identifies the candidate it was waiting on, if any.
         let Some(journal) = self.armed.take() else {
             return;
         };

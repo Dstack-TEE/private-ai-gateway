@@ -210,6 +210,11 @@ impl Middleware {
         self.control.record_seen_request(request).await
     }
 
+    /// After draining client connections, wait for outstanding consults and reports.
+    pub async fn drain_control_requests(&self) {
+        self.control.drain().await;
+    }
+
     /// Run the completion flow: consult the control plane, shape
     /// candidate bodies, forward through the service, and finalize the response.
     pub async fn handle_completion(
